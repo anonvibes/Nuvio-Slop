@@ -1,0 +1,228 @@
+namespace nuvio.player_runtime
+
+// Port of session_events.rs: tracking scrobbles and add-on player events. The methods append what has to be
+// sent; the host sends in order (a stop must never overtake its start).
+
+/// `shouldSendStopScrobble`
+pub fn should_send_stop_scrobble(has_active_scrobble: bool, progress_percent: f32) -> bool {
+    has_active_scrobble || progress_percent >= 80.0f32
+}
+
+/// `shouldUpdateTrackingScrobbleAfterSeek`
+pub fn should_update_tracking_scrobble_after_seek(has_active_scrobble: bool, progress_percent: f32) -> bool {
+    has_active_scrobble && progress_percent >= 1.0f32 && progress_percent < 80.0f32
+}
+
+@derive(Copy, std.Eq)
+pub enum AddonPlaybackAction { Start, Pause, Stop }
+
+@derive(std.Eq)
+pub struct AddonPlaybackTarget {
+    pub type_: str
+    pub video_id: str
+}
+
+pub enum PlaybackSend {
+    Scrobble { action: nuvio.tracking.TrackingScrobbleAction, media: nuvio.tracking.TrackingMediaReference,
+        percent: f32, seek: bool }
+    Addon { target: AddonPlaybackTarget, action: AddonPlaybackAction, position_ms: i64, duration_ms: i64 }
+}
+
+/// What the scrobble rules read about the playback at this moment.
+pub struct ScrobbleContext {
+    pub position_ms: i64
+    pub duration_ms: i64
+    pub is_playing: bool
+    pub is_ended: bool
+    pub should_play: bool
+    /// `currentTrackingMedia()` for what plays now.
+    pub media: nuvio.tracking.TrackingMediaReference
+    /// The add-on item playing now (the playback session's type and video id).
+    pub target: AddonPlaybackTarget
+}
+
+pub struct ScrobbleState {
+    pub pending_seek_scrobble: bool = false
+    pub start_requested: bool = false
+    pub sent_completion: bool = false
+    pub media: Option<nuvio.tracking.TrackingMediaReference> = .None
+    pub last_addon_action: Option<AddonPlaybackAction> = .None
+    pub active_addon_target: Option<AddonPlaybackTarget> = .None
+}
+
+/// `currentTrackingMedia()`: a media server item is named by its IMDb id (`server_imdb_id`, from the title's
+/// details), never by the server's id.
+pub fn current_tracking_media(args: PlaybackArgs, active: ActiveSource, server_imdb_id: Option<str>)
+    -> nuvio.tracking.TrackingMediaReference {
+    let parent: str = args.parent_meta_id.clone()
+    let video_id: Option<str> = if active.video_id.is_empty() { .None } else { .Some(active.video_id.clone()) }
+    let title: str = args.title.clone()
+    if args.parent_meta_id.starts_with("srv1:") {
+        let imdb: str = server_imdb_id.clone() ?? ""
+        if imdb.starts_with("tt") {
+            parent = move imdb
+            video_id = .None
+        } else {
+            title = ""
+        }
+    }
+    nuvio.tracking.build_tracking_media_reference(args.playing_content_type(), parent, video_id,
+        .Some(move title), .None, active.season, active.episode, active.episode_title.clone())
+}
+
+fn short_clip(c: ScrobbleContext) -> bool { nuvio.watch.is_short_placeholder_duration(c.duration_ms) }
+
+/// `currentPlaybackProgressPercent`
+fn progress_percent(c: ScrobbleContext) -> f32 {
+    if c.duration_ms <= 0i64 { return 0.0f32 }
+    let p: f32 = c.position_ms.to_f32() / c.duration_ms.to_f32() * 100.0f32
+    if p < 0.0f32 { 0.0f32 } else if p > 100.0f32 { 100.0f32 } else { p }
+}
+
+fn copy_media(m: nuvio.tracking.TrackingMediaReference) -> nuvio.tracking.TrackingMediaReference {
+    // The type has no clone; its saved form carries every field.
+    try { std.json.decode<nuvio.tracking.TrackingMediaReference>(std.json.encode(m))? } catch {
+        std.json.Bad { .. } => nuvio.tracking.build_tracking_media_reference("", "", .None, .None, .None, .None, .None, .None)
+    }
+}
+
+fn ScrobbleState.remembered_or_current(s: ScrobbleState, c: ScrobbleContext) -> nuvio.tracking.TrackingMediaReference {
+    if s.media is .Some(m) { return copy_media(m) }
+    copy_media(c.media)
+}
+
+/// The per-item part of `resetIdentityStateIfNeeded`. The add-on target stays until a STOP is sent.
+pub fn ScrobbleState.reset(mut s: ScrobbleState) {
+    s.pending_seek_scrobble = false
+    s.start_requested = false
+    s.sent_completion = false
+    s.media = .None
+}
+
+/// `emitTrackingScrobbleStart`
+pub fn ScrobbleState.scrobble_start(mut s: ScrobbleState, c: ScrobbleContext, mut out: Vec<PlaybackSend>) {
+    if short_clip(c) || s.start_requested || !c.media.has_resolvable_identity() { return }
+    s.start_requested = true
+    s.media = .Some(copy_media(c.media))
+    out.push(PlaybackSend.Scrobble { action: .Start, media: copy_media(c.media), percent: progress_percent(c), seek: false })
+}
+
+/// `emitTrackingScrobbleTerminal`
+pub fn ScrobbleState.scrobble_terminal(mut s: ScrobbleState, action: nuvio.tracking.TrackingScrobbleAction,
+    percent: Option<f32>, c: ScrobbleContext, mut out: Vec<PlaybackSend>) {
+    if short_clip(c) { return }
+    if !s.start_requested && (percent ?? 0.0f32) < 80.0f32 { return }
+    let value: f32 = percent ?? progress_percent(c)
+    let media = s.remembered_or_current(c)
+    s.media = .None
+    if media.has_resolvable_identity() {
+        out.push(PlaybackSend.Scrobble { action: action, media: move media, percent: value, seek: false })
+    }
+    s.start_requested = false
+    s.pending_seek_scrobble = false
+}
+
+/// `emitStopScrobbleForCurrentProgress`
+pub fn ScrobbleState.stop_for_current_progress(mut s: ScrobbleState, c: ScrobbleContext, mut out: Vec<PlaybackSend>) {
+    if short_clip(c) { return }
+    let percent = progress_percent(c)
+    if !should_send_stop_scrobble(s.start_requested, percent) { return }
+    if percent >= 80.0f32 {
+        if s.sent_completion { return }
+        s.sent_completion = true
+    }
+    s.scrobble_terminal(.Stop, .Some(percent), c, mut out)
+}
+
+/// `emitTrackingSeekScrobbleStart`
+fn ScrobbleState.seek_scrobble_start(s: ScrobbleState, c: ScrobbleContext, mut out: Vec<PlaybackSend>) {
+    if short_clip(c) { return }
+    let media = s.remembered_or_current(c)
+    if !media.has_resolvable_identity() { return }
+    out.push(PlaybackSend.Scrobble { action: .Start, media: move media, percent: progress_percent(c), seek: true })
+}
+
+fn copy_target(t: AddonPlaybackTarget) -> AddonPlaybackTarget {
+    AddonPlaybackTarget { type_: t.type_.clone(), video_id: t.video_id.clone() }
+}
+
+fn addon_send(target: AddonPlaybackTarget, action: AddonPlaybackAction, c: ScrobbleContext) -> PlaybackSend {
+    PlaybackSend.Addon { target: copy_target(target), action: action, position_ms: c.position_ms, duration_ms: c.duration_ms }
+}
+
+/// `emitAddonPlayerEvent`
+pub fn ScrobbleState.addon_event(mut s: ScrobbleState, action: AddonPlaybackAction, c: ScrobbleContext,
+    mut out: Vec<PlaybackSend>) {
+    if short_clip(c) { return }
+    if action == AddonPlaybackAction.Stop {
+        let .Some(active) = s.active_addon_target else { return }
+        out.push(addon_send(active, AddonPlaybackAction.Stop, c))
+        s.active_addon_target = .None
+        s.last_addon_action = .None
+        return
+    }
+    let replaced = false
+    if s.active_addon_target is .Some(active) {
+        if active != c.target {
+            out.push(addon_send(active, AddonPlaybackAction.Stop, c))
+            replaced = true
+        }
+    }
+    if replaced {
+        s.active_addon_target = .None
+        s.last_addon_action = .None
+    }
+    if action == AddonPlaybackAction.Pause && s.active_addon_target.is_none() { return }
+    s.active_addon_target = .Some(copy_target(c.target))
+    s.last_addon_action = .Some(action)
+    out.push(addon_send(c.target, action, c))
+}
+
+/// The scrobble and add-on halves of `flushWatchProgress`.
+pub fn ScrobbleState.flush(mut s: ScrobbleState, action: nuvio.tracking.TrackingScrobbleAction, c: ScrobbleContext,
+    mut out: Vec<PlaybackSend>) {
+    match action {
+        .Pause => {
+            s.scrobble_terminal(.Pause, .None, c, mut out)
+            s.addon_event(AddonPlaybackAction.Pause, c, mut out)
+        },
+        .Stop => {
+            s.stop_for_current_progress(c, mut out)
+            s.addon_event(AddonPlaybackAction.Stop, c, mut out)
+        },
+        .Start => {},
+    }
+}
+
+/// The play-state half of the progress effect.
+pub fn ScrobbleState.on_playing_changed(mut s: ScrobbleState, previous_is_playing: bool, c: ScrobbleContext,
+    mut out: Vec<PlaybackSend>) {
+    let started = !previous_is_playing && c.is_playing
+    if started { s.addon_event(AddonPlaybackAction.Start, c, mut out) }
+    let pending = c.is_playing && s.pending_seek_scrobble
+    if pending {
+        s.pending_seek_scrobble = false
+        if s.start_requested { s.seek_scrobble_start(c, mut out) } else { s.scrobble_start(c, mut out) }
+    } else if started {
+        s.scrobble_start(c, mut out)
+    }
+}
+
+/// The rest of `scheduleProgressSyncAfterSeek`, after the progress was saved. `restart_scrobble` is whether
+/// it played (or was meant to) when the seek was asked for.
+pub fn ScrobbleState.after_seek(mut s: ScrobbleState, restart_scrobble: bool, c: ScrobbleContext,
+    mut out: Vec<PlaybackSend>) {
+    if s.last_addon_action is .Some(action) { s.addon_event(action, c, mut out) }
+    let percent = progress_percent(c)
+    if !should_update_tracking_scrobble_after_seek(s.start_requested, percent) { return }
+    let media = s.remembered_or_current(c)
+    if !media.has_resolvable_identity() || short_clip(c) { return }
+    out.push(PlaybackSend.Scrobble { action: .Stop, media: copy_media(media), percent: percent, seek: true })
+    if !restart_scrobble || !c.should_play || c.is_ended { return }
+    if c.is_playing {
+        s.pending_seek_scrobble = false
+        out.push(PlaybackSend.Scrobble { action: .Start, media: move media, percent: percent, seek: true })
+    } else {
+        s.pending_seek_scrobble = true
+    }
+}

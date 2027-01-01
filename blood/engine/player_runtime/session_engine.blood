@@ -1,0 +1,36 @@
+namespace nuvio.player_runtime
+
+// Port of session_engine.rs: the auto sync wiring and the subtitle style applied to the player. The
+// controller itself is the `Player` service; the host builds one per source.
+
+/// One subtitle auto sync may search.
+pub struct SyncCandidate {
+    pub url: str
+    pub language: str
+    pub name: str
+    pub headers: std.BTreeMap<str, str>
+}
+
+/// The candidate list of the current source, from the merged add-on subtitles.
+pub fn auto_sync_candidates(subtitles: [nuvio.player_settings.AddonSubtitle], active: ActiveSource) -> Vec<SyncCandidate> {
+    let out: Vec<SyncCandidate> = []
+    for i in 0..subtitles.len() {
+        let addon_name: str = subtitles[i].addon_name.clone() ?? ""
+        out.push(SyncCandidate {
+            url: subtitles[i].url.clone(),
+            language: subtitles[i].language.clone(),
+            name: if nuvio.content.is_blank(addon_name) { subtitles[i].display.clone() } else { move addon_name },
+            headers: active.external_subtitle_headers(subtitles[i].url),
+        })
+    }
+    out
+}
+
+/// `maybeAutoSyncPreferredSubtitleAtStart`: only a real preferred language gets a startup sync.
+pub fn preferred_subtitle_allows_auto_sync(preferred: str, user_explicit_subtitle: bool) -> bool {
+    if user_explicit_subtitle { return false }
+    let .Some(language) = nuvio.player_settings.normalize_language_code(.Some(preferred.clone())) else { return false }
+    !nuvio.content.is_blank(language)
+        && language != nuvio.player_settings.SUBTITLE_LANGUAGE_NONE
+        && language != nuvio.player_settings.SUBTITLE_LANGUAGE_FORCED
+}

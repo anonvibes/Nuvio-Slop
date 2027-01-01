@@ -1,0 +1,85 @@
+namespace nuvio.player_runtime
+
+// The scrobble cases of PlayerScreenRuntimeStateTest.kt, and the order of what is sent.
+
+test "a seek update needs active incomplete playback" {
+    assert should_update_tracking_scrobble_after_seek(true, 50.0f32)
+    assert !should_update_tracking_scrobble_after_seek(false, 50.0f32)
+    assert !should_update_tracking_scrobble_after_seek(true, 80.0f32)
+}
+
+test "a stop closes an active scrobble or records a completion" {
+    assert should_send_stop_scrobble(true, 0.0f32)
+    assert !should_send_stop_scrobble(false, 79.99f32)
+    assert should_send_stop_scrobble(false, 80.0f32)
+}
+
+fn scrobble_context(position_ms: i64, duration_ms: i64, playing: bool) -> ScrobbleContext {
+    let args = PlaybackArgs { title: "Film", parent_meta_id: "tt1", parent_meta_type: "movie" }
+    ScrobbleContext {
+        position_ms: position_ms, duration_ms: duration_ms, is_playing: playing, is_ended: false, should_play: true,
+        media: current_tracking_media(args, ActiveSource { video_id: "tt1" }, .None),
+        target: AddonPlaybackTarget { type_: "movie", video_id: "tt1" },
+    }
+}
+
+fn sent_names(out: [PlaybackSend]) -> str {
+    let names: Vec<str> = []
+    for i in 0..out.len() {
+        match out[i] {
+            .Scrobble { action, seek, .. } => {
+                let kind: str = if seek { "seek-" } else { "" }
+                names.push("$kind${action.wire_value()}")
+            },
+            .Addon { action, .. } => names.push(match action {
+                .Start => "addon-start",
+                .Pause => "addon-pause",
+                .Stop => "addon-stop",
+            }),
+        }
+    }
+    std.text.join(names, " ")
+}
+
+test "short error clips do not start or complete a scrobble" {
+    let s = ScrobbleState {}
+    let clip = scrobble_context(29000i64, 30000i64, true)
+    let out: Vec<PlaybackSend> = []
+    s.scrobble_start(clip, mut out)
+    s.stop_for_current_progress(clip, mut out)
+    assert !s.start_requested && !s.sent_completion
+    s.start_requested = true
+    s.scrobble_terminal(.Pause, .None, clip, mut out)
+    assert s.start_requested && out.is_empty()
+}
+
+test "play, seek, pause and stop are sent in order, completion once" {
+    let s = ScrobbleState {}
+    let out: Vec<PlaybackSend> = []
+    s.on_playing_changed(false, scrobble_context(0i64, 1000000i64, true), mut out)
+    s.after_seek(true, scrobble_context(500000i64, 1000000i64, true), mut out)
+    s.flush(.Pause, scrobble_context(500000i64, 1000000i64, false), mut out)
+    assert sent_names(out) == "addon-start start addon-start seek-stop seek-start pause addon-pause"
+    out.clear()
+    s.flush(.Stop, scrobble_context(900000i64, 1000000i64, false), mut out)
+    s.flush(.Stop, scrobble_context(900000i64, 1000000i64, false), mut out)
+    assert sent_names(out) == "stop addon-stop"
+}
+
+test "a seek while buffering restarts the scrobble once it plays" {
+    let s = ScrobbleState {}
+    let out: Vec<PlaybackSend> = []
+    s.scrobble_start(scrobble_context(100000i64, 1000000i64, true), mut out)
+    out.clear()
+    s.after_seek(true, scrobble_context(200000i64, 1000000i64, false), mut out)
+    assert sent_names(out) == "seek-stop" && s.pending_seek_scrobble
+    out.clear()
+    s.on_playing_changed(false, scrobble_context(200000i64, 1000000i64, true), mut out)
+    assert sent_names(out) == "addon-start seek-start"
+}
+
+test "a server item is not named by the server's id" {
+    let args = PlaybackArgs { title: "Film", parent_meta_id: "srv1:a:b", parent_meta_type: "movie" }
+    assert !current_tracking_media(args, ActiveSource {}, .None).has_resolvable_identity()
+    assert current_tracking_media(args, ActiveSource {}, .Some("tt9")).has_resolvable_identity()
+}
