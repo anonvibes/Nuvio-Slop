@@ -1,0 +1,86 @@
+namespace nuvio.streams
+
+// The Rust file has no tests of its own apart from the settings ones, which need core/.
+
+fn badge_rules(payload: str) -> StreamBadgeRules {
+    match move parse_stream_badge_import(" https://b.example.invalid/rules.json ", payload) {
+        .Ok(import) => StreamBadgeRules {}.upsert(import, true),
+        .Err(_) => StreamBadgeRules {},
+    }
+}
+
+const BADGES: str = r#"{"filters":[{"name":"4K","pattern":"2160p","groupId":"res"},{"name":"HD","pattern":"1080p","groupId":"res"},{"name":"NoWeb","pattern":"(?<!WEB[ .])DL"},{"name":"","pattern":"x"},{"name":"bad","pattern":"("}],"groups":[{"id":"res","name":"Resolution","extra":1}]}"#
+
+fn names_of(badges: Vec<StreamBadge>) -> str {
+    let names: Vec<str> = []
+    for b in badges {
+        names.push(b.name.clone())
+    }
+    std.text.join(names, ",")
+}
+
+test "a badge file is read and stored in the short form" {
+    let rules = badge_rules(BADGES)
+    assert rules.has_import()
+    assert rules.imports[0].source_url == "https://b.example.invalid/rules.json"
+    assert rules.imports[0].filters.len() == 4
+    let stored = encode_badge_rules(rules)
+    assert stored == r#"{"imports":[{"sourceUrl":"https://b.example.invalid/rules.json","filters":[{"groupId":"res","name":"4K","pattern":"2160p"},{"groupId":"res","name":"HD","pattern":"1080p"},{"name":"NoWeb","pattern":"(?<!WEB[ .])DL"},{"name":"bad","pattern":"("}],"groups":[{"id":"res","name":"Resolution"}]}]}"#
+    let .Some(back) = parse_stored_badge_rules(.Some(stored)) else {
+        assert false
+        return
+    }
+    assert back == rules
+}
+
+test "a broken or empty badge file says why" {
+    let bad = match move parse_stream_badge_import("u", "nope") {
+        .Ok(_) => "",
+        .Err(m) => m,
+    }
+    assert bad.starts_with("Invalid badge JSON: ")
+    let empty = match move parse_stream_badge_import("u", "{}") {
+        .Ok(_) => "",
+        .Err(m) => m,
+    }
+    assert empty == "Badge import did not contain any usable filters."
+}
+
+test "one import is active and at most three are kept" {
+    let filter = StreamBadgeFilter { name: "a", pattern: "a" }
+    let rules = StreamBadgeRules {}
+    let urls: Vec<str> = ["https://1", "https://2", "https://3", "https://4"]
+    for url in urls {
+        let filters: Vec<StreamBadgeFilter> = [filter.clone()]
+        rules = rules.upsert(StreamBadgeImport { source_url: url.clone(), filters }, true)
+    }
+    assert rules.imports.len() == 3
+    let second = rules.set_active_source("HTTPS://2")
+    assert second.imports[1].is_active && !second.imports[0].is_active && !second.imports[2].is_active
+    let removed = second.remove_source("https://2")
+    assert removed.imports.len() == 2 && removed.imports[0].is_active
+}
+
+test "badges match the stream texts and groups are only filled once by the player" {
+    let rules = badge_rules(BADGES)
+    let filters = compile_badge_filters(rules)
+    // The pattern "(" compiles on neither engine, so it is left out.
+    assert filters.len() == 3
+    let stream = StreamItem { name: .Some("Movie  2160p\nDL"), addon_name: "a", addon_id: "b" }
+    assert names_of(matched_badges(stream, filters)) == "4K,NoWeb"
+    let candidates: Vec<str> = badge_match_candidates(stream)
+    assert candidates.len() == 3 && candidates[0] == "Movie 2160p DL" && candidates[2] == "Movie 2160p DL a"
+    let meta: Vec<str> = ["1080p"]
+    assert names_of(matched_player_badges(.Some("x 2160p"), meta, filters)) == "4K"
+    assert names_of(matched_player_badges(.Some("x"), meta, filters)) == "HD"
+}
+
+test "presentation adds new badges once" {
+    let rules = badge_rules(BADGES)
+    let stream = StreamItem { name: .Some("2160p"), addon_name: "a", addon_id: "b" }
+    stream.badges.push(StreamBadge { name: "4k" })
+    let streams: Vec<StreamItem> = [stream]
+    let groups: Vec<AddonStreamGroup> = [AddonStreamGroup { addon_name: "a", addon_id: "b", streams }]
+    let shown = apply_stream_badges(groups, rules)
+    assert names_of(shown[0].streams[0].badges.clone()) == "4k"
+}

@@ -1,0 +1,27 @@
+namespace nuvio.streams
+
+// Kotlin `Regex(pattern, IGNORE_CASE)` for patterns the user supplies (`PatternRegex` in
+// stream_auto_play.rs). The linear engine has no look-around or back references; patterns that
+// need them run on the backtracking (PCRE) engine.
+
+pub enum PatternRegex {
+    Linear(regex.Matcher),
+    Backtracking(regex.PcreMatcher),
+}
+
+/// `.None` when neither engine accepts the pattern.
+pub fn PatternRegex.new(pattern: str, ignore_case: bool) -> Option<PatternRegex> {
+    let text: str = if ignore_case { "(?i)$pattern" } else { pattern.clone() }
+    let linear = try unicode_regex(text)
+    if move linear is .Ok(m) { return .Some(PatternRegex.Linear(m)) }
+    let backtracking = try regex.compile_pcre(text)
+    if move backtracking is .Ok(m) { return .Some(PatternRegex.Backtracking(m)) }
+    .None
+}
+
+pub fn PatternRegex.is_match(p: PatternRegex, text: str) -> bool {
+    match p {
+        .Linear(m) => regex.is_match(m, text),
+        .Backtracking(m) => m.is_match(std.bytes.of_str(text)),
+    }
+}

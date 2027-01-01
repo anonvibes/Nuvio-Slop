@@ -6,6 +6,7 @@ Evidence: `blood test --engine vm` on the files listed. `core/` does not exist y
 | --- | --- | --- | --- |
 | stream_models.rs | streams/stream_models.blood | 5 | done except `StreamsUiState` (needs library `DownloadStreamFilterMode`) |
 | stream_helpers.rs | streams/stream_helpers.blood | 13 (Rust 8) | done |
+| stream_badges.rs | streams/stream_badges.blood, pattern_regex.blood | 5 | rules, parser, matching done; settings repository waits for core |
 
 Notes
 - The two `torrent/debrid` enums are written with the Rust spelling (`CACHED` and so on).

@@ -1,0 +1,588 @@
+namespace nuvio.streams
+
+// Port of stream_badges.rs: badge rules, their parser, matching and presentation.
+// `StreamBadgeSettingsRepository` (storage and sync) waits for core/.
+
+pub const STREAM_BADGE_IMPORT_LIMIT: u64 = 3
+
+@derive(std.Eq, std.Json)
+pub struct StreamBadgeRules {
+    pub imports: Vec<StreamBadgeImport> = [],
+}
+
+pub fn StreamBadgeRules.has_import(r: StreamBadgeRules) -> bool { !r.imports.is_empty() }
+
+priv fn same_source(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
+
+pub fn StreamBadgeRules.normalized(r: StreamBadgeRules) -> StreamBadgeRules {
+    let out: Vec<StreamBadgeImport> = []
+    for import in r.imports {
+        let url = nuvio.content.uni_trim(import.source_url)
+        if url.is_empty() || import.filters.is_empty() { continue }
+        let next = import.clone()
+        next.source_url = url.clone()
+        let found = false
+        for i in 0..out.len() {
+            if same_source(out[i].source_url, url) {
+                out[i] = next.clone()
+                found = true
+                break
+            }
+        }
+        if !found && out.len() < STREAM_BADGE_IMPORT_LIMIT { out.push(next.clone()) }
+    }
+    if !out.is_empty() {
+        let active: u64 = 0
+        for i in 0..out.len() {
+            if out[i].is_active {
+                active = i
+                break
+            }
+        }
+        for i in 0..out.len() {
+            out[i].is_active = i == active
+        }
+    }
+    StreamBadgeRules { imports: out }
+}
+
+pub fn StreamBadgeRules.upsert(r: StreamBadgeRules, import: StreamBadgeImport, activate: bool) -> StreamBadgeRules {
+    let url: str = nuvio.content.uni_trim(import.source_url).clone()
+    if url.is_empty() { return r.normalized() }
+    let next = import.clone()
+    next.source_url = url.clone()
+    next.is_active = activate
+    let exists = false
+    let list: Vec<StreamBadgeImport> = []
+    for i in r.imports {
+        if same_source(i.source_url, url) {
+            exists = true
+            list.push(next.clone())
+        } else {
+            list.push(i.clone())
+        }
+    }
+    if !exists { list.push(next.clone()) }
+    if activate {
+        for i in 0..list.len() {
+            list[i].is_active = same_source(list[i].source_url, url)
+        }
+    }
+    StreamBadgeRules { imports: list }.normalized()
+}
+
+pub fn StreamBadgeRules.set_active_source(r: StreamBadgeRules, source_url: str) -> StreamBadgeRules {
+    let url: str = nuvio.content.uni_trim(source_url).clone()
+    let known = false
+    for i in r.imports {
+        if same_source(i.source_url, url) { known = true }
+    }
+    if url.is_empty() || !known { return r.normalized() }
+    let imports: Vec<StreamBadgeImport> = []
+    for i in r.imports {
+        let next = i.clone()
+        next.is_active = same_source(i.source_url, url)
+        imports.push(next)
+    }
+    StreamBadgeRules { imports }.normalized()
+}
+
+pub fn StreamBadgeRules.for_player(r: StreamBadgeRules, source_url: str) -> StreamBadgeRules {
+    if nuvio.content.is_blank(source_url) { r.normalized() } else { r.set_active_source(source_url) }
+}
+
+pub fn StreamBadgeRules.remove_source(r: StreamBadgeRules, source_url: str) -> StreamBadgeRules {
+    let url: str = nuvio.content.uni_trim(source_url).clone()
+    let imports: Vec<StreamBadgeImport> = []
+    for i in r.imports {
+        if !same_source(i.source_url, url) { imports.push(i.clone()) }
+    }
+    StreamBadgeRules { imports }.normalized()
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamBadgeImport {
+    pub source_url: str = "",
+    pub filters: Vec<StreamBadgeFilter> = [],
+    pub groups: Vec<StreamBadgeGroup> = [],
+    pub is_active: bool = true,
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamBadgeFilter {
+    pub id: str = "",
+    pub group_id: str = "",
+    pub name: str = "",
+    pub pattern: str = "",
+    @std.Json(rename: "imageURL")
+    pub image_url: str = "",
+    pub is_enabled: bool = true,
+    pub tag_color: str = "",
+    pub tag_style: str = "",
+    pub text_color: str = "",
+    pub border_color: str = "",
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamBadgeGroup {
+    pub id: str = "",
+    pub name: str = "",
+    pub color: str = "",
+    pub is_expanded: bool = true,
+}
+
+pub enum StreamBadgeImportResult {
+    Success { rules: StreamBadgeRules },
+    Error { message: str },
+}
+
+// What an imported badge file may hold: every field optional.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct BadgeFilterPayload {
+    id: Option<str> = .None,
+    group_id: Option<str> = .None,
+    name: Option<str> = .None,
+    pattern: Option<str> = .None,
+    @std.Json(rename: "imageURL")
+    image_url: Option<str> = .None,
+    is_enabled: Option<bool> = .None,
+    tag_color: Option<str> = .None,
+    tag_style: Option<str> = .None,
+    text_color: Option<str> = .None,
+    border_color: Option<str> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct BadgeGroupPayload {
+    id: Option<str> = .None,
+    name: Option<str> = .None,
+    color: Option<str> = .None,
+    is_expanded: Option<bool> = .None,
+}
+
+@derive(std.Json)
+struct BadgePayload {
+    filters: Vec<BadgeFilterPayload> = [],
+    groups: Vec<BadgeGroupPayload> = [],
+}
+
+priv fn trimmed_or_empty(value: Option<str>) -> str {
+    let text: str = value.clone() ?? ""
+    nuvio.content.uni_trim(text).clone()
+}
+
+/// Kotlin `object StreamBadgeRulesParser`.
+pub fn parse_stream_badge_import(source_url: str, payload: str) -> Result<StreamBadgeImport, str> {
+    let read = try std.json.decode<BadgePayload>(payload)
+    match move read {
+        .Ok(decoded) => badge_import_from(source_url, decoded),
+        .Err(e) => .Err("Invalid badge JSON: ${e.format()}"),
+    }
+}
+
+priv fn badge_import_from(source_url: str, decoded: BadgePayload) -> Result<StreamBadgeImport, str> {
+    let filters: Vec<StreamBadgeFilter> = []
+    for f in decoded.filters {
+        let name = trimmed_or_empty(f.name)
+        let pattern = trimmed_or_empty(f.pattern)
+        if name.is_empty() || pattern.is_empty() { continue }
+        filters.push(StreamBadgeFilter {
+            id: f.id.clone() ?? "",
+            group_id: f.group_id.clone() ?? "",
+            name,
+            pattern,
+            image_url: f.image_url.clone() ?? "",
+            is_enabled: f.is_enabled ?? true,
+            tag_color: f.tag_color.clone() ?? "",
+            tag_style: f.tag_style.clone() ?? "",
+            text_color: f.text_color.clone() ?? "",
+            border_color: f.border_color.clone() ?? "",
+        })
+    }
+    if filters.is_empty() { return .Err("Badge import did not contain any usable filters.") }
+    let groups: Vec<StreamBadgeGroup> = []
+    for g in decoded.groups {
+        groups.push(StreamBadgeGroup {
+            id: g.id.clone() ?? "",
+            name: g.name.clone() ?? "",
+            color: g.color.clone() ?? "",
+            is_expanded: g.is_expanded ?? true,
+        })
+    }
+    .Ok(StreamBadgeImport { source_url: nuvio.content.uni_trim(source_url).clone(), filters, groups, is_active: true })
+}
+
+pub struct CompiledStreamBadgeFilter {
+    pub badge: StreamBadge,
+    matcher: PatternRegex,
+    pub group_id: str,
+}
+
+priv fn badge_dedupe_key(badge: StreamBadge) -> str {
+    if nuvio.content.is_blank(badge.image_url) { std.text.lower(badge.name) } else { std.text.lower(badge.image_url) }
+}
+
+/// Runs of ASCII white space (`[ \t\n\x0B\x0C\r]+`) become one space.
+priv fn squash_space(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let in_space = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == ' ' || (b >= 9 && b <= 13) {
+            if !in_space { out.push_byte(' ') }
+            in_space = true
+        } else {
+            out.push_byte(b)
+            in_space = false
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Appends `badge` unless one with the same picture (or name) is already there.
+priv fn add_distinct(mut seen: Set<str>, mut out: Vec<StreamBadge>, badge: StreamBadge) {
+    if seen.insert(badge_dedupe_key(badge)) { out.push(badge.clone()) }
+}
+
+/// Kotlin `StreamBadgeMatcher.compile`.
+pub fn compile_badge_filters(rules: StreamBadgeRules) -> Vec<CompiledStreamBadgeFilter> {
+    let out: Vec<CompiledStreamBadgeFilter> = []
+    if !rules.has_import() { return out }
+    let normal = rules.normalized()
+    for import in normal.imports {
+        if !import.is_active { continue }
+        for f in import.filters {
+            if !f.is_enabled || nuvio.content.is_blank(f.name) || nuvio.content.is_blank(f.pattern) { continue }
+            let found = PatternRegex.new(f.pattern, false)
+            if move found is .Some(matcher) {
+                out.push(CompiledStreamBadgeFilter {
+                    badge: StreamBadge {
+                        name: f.name.clone(),
+                        image_url: f.image_url.clone(),
+                        tag_color: f.tag_color.clone(),
+                        tag_style: f.tag_style.clone(),
+                        text_color: f.text_color.clone(),
+                        border_color: f.border_color.clone(),
+                    },
+                    matcher,
+                    group_id: f.group_id.clone(),
+                })
+            }
+        }
+    }
+    out
+}
+
+priv fn matches_any(filters: [CompiledStreamBadgeFilter], index: u64, candidates: Vec<str>) -> bool {
+    for c in candidates {
+        if filters[index].matcher.is_match(c) { return true }
+    }
+    false
+}
+
+/// Kotlin `matchedBadges(candidates, filters)`.
+pub fn matched_badges_for(candidates: [str], filters: [CompiledStreamBadgeFilter]) -> Vec<StreamBadge> {
+    let out: Vec<StreamBadge> = []
+    if filters.len() == 0 || candidates.len() == 0 { return out }
+    let normalized: Vec<str> = []
+    for i in 0..candidates.len() {
+        normalized.push(squash_space(candidates[i]))
+    }
+    let seen: Set<str> = []
+    for i in 0..filters.len() {
+        if matches_any(filters, i, normalized) { add_distinct(mut seen, mut out, filters[i].badge) }
+    }
+    out
+}
+
+pub fn matched_badges(stream: StreamItem, filters: [CompiledStreamBadgeFilter]) -> Vec<StreamBadge> {
+    if filters.len() == 0 {
+        let none: Vec<StreamBadge> = []
+        return none
+    }
+    matched_badges_for(badge_match_candidates(stream), filters)
+}
+
+/// Two-phase badge matching for the player.
+pub fn matched_player_badges(
+    playback_candidate: Option<str>,
+    meta_candidates: [str],
+    filters: [CompiledStreamBadgeFilter],
+) -> Vec<StreamBadge> {
+    let out: Vec<StreamBadge> = []
+    let playback: Option<str> = match playback_candidate {
+        .Some(p) => .Some(squash_space(p)),
+        .None => .None,
+    }
+    let meta: Vec<str> = []
+    for i in 0..meta_candidates.len() {
+        meta.push(squash_space(meta_candidates[i]))
+    }
+    let hits: Vec<bool> = []
+    let covered: Set<str> = []
+    for i in 0..filters.len() {
+        let hit = match playback {
+            .Some(p) => filters[i].matcher.is_match(p),
+            .None => false,
+        }
+        hits.push(hit)
+        if hit && !nuvio.content.is_blank(filters[i].group_id) {
+            let _ = covered.insert(filters[i].group_id.clone())
+        }
+    }
+    let seen: Set<str> = []
+    for i in 0..filters.len() {
+        let open = nuvio.content.is_blank(filters[i].group_id) || !covered.contains(filters[i].group_id)
+        if hits[i] || (open && matches_any(filters, i, meta)) { add_distinct(mut seen, mut out, filters[i].badge) }
+    }
+    out
+}
+
+/// The texts of a stream that badge rules and quality detection look at.
+pub fn badge_match_candidates(stream: StreamItem) -> Vec<str> {
+    let all: Vec<Option<str>> = []
+    let raw_filename: Option<str> = .None
+    let raw_torrent: Option<str> = .None
+    let resolve_filename: Option<str> = .None
+    let resolve_torrent: Option<str> = .None
+    let parsed_values: Vec<Option<str>> = []
+    if stream.client_resolve is .Some(resolve) {
+        resolve_filename = resolve.filename.clone()
+        resolve_torrent = resolve.torrent_name.clone()
+        if resolve.stream is .Some(inner) {
+            if inner.raw is .Some(raw) {
+                raw_filename = raw.filename.clone()
+                raw_torrent = raw.torrent_name.clone()
+                if raw.parsed is .Some(p) {
+                    parsed_values.push(p.raw_title.clone())
+                    parsed_values.push(p.parsed_title.clone())
+                    parsed_values.push(p.resolution.clone())
+                    parsed_values.push(p.quality.clone())
+                    parsed_values.push(p.codec.clone())
+                    parsed_values.push(p.edition.clone())
+                    parsed_values.push(.Some(std.text.join(p.audio, " ")))
+                    parsed_values.push(.Some(std.text.join(p.channels, " ")))
+                    parsed_values.push(.Some(std.text.join(p.hdr, " ")))
+                    parsed_values.push(p.group.clone())
+                }
+            }
+        }
+    }
+    let cached_name: Option<str> = match stream.debrid_cache_status {
+        .Some(s) => s.cached_name.clone(),
+        .None => .None,
+    }
+    all.push(raw_filename)
+    all.push(resolve_filename)
+    all.push(stream.behavior_hints.filename.clone())
+    all.push(cached_name)
+    all.push(raw_torrent)
+    all.push(resolve_torrent)
+    all.push(stream.name.clone())
+    all.push(stream.title.clone())
+    all.push(stream.description.clone())
+    for i in 0..parsed_values.len() {
+        all.push(parsed_values[i].clone())
+    }
+    all.push(stream.source_name.clone())
+    all.push(.Some(stream.addon_name.clone()))
+    let out: Vec<str> = []
+    for value in all {
+        let .Some(text) = value else { continue }
+        let squashed = squash_space(text)
+        let tidy = nuvio.content.uni_trim(squashed)
+        if !tidy.is_empty() && !out.contains(tidy) { out.push(tidy.clone()) }
+    }
+    if out.len() > 1 {
+        out.push(std.text.join(out, " "))
+    }
+    out
+}
+
+/// Kotlin `StreamBadgePresentation.apply`. The rules are compiled once for all groups.
+pub fn apply_stream_badges(groups: [AddonStreamGroup], rules: StreamBadgeRules) -> Vec<AddonStreamGroup> {
+    let filters = compile_badge_filters(rules)
+    let out: Vec<AddonStreamGroup> = []
+    for g in 0..groups.len() {
+        let group = groups[g].clone()
+        if !filters.is_empty() {
+            for s in 0..group.streams.len() {
+                let matched = matched_badges(group.streams[s], filters)
+                if matched.is_empty() { continue }
+                if group.streams[s].badges.is_empty() {
+                    group.streams[s].badges = matched
+                } else {
+                    let seen: Set<str> = []
+                    for badge in group.streams[s].badges {
+                        let _ = seen.insert(badge_dedupe_key(badge))
+                    }
+                    for badge in matched {
+                        if seen.insert(badge_dedupe_key(badge)) { group.streams[s].badges.push(badge.clone()) }
+                    }
+                }
+            }
+        }
+        out.push(group)
+    }
+    out
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub enum StreamBackgroundMode { Normal, Cinematic }
+
+pub fn StreamBackgroundMode.label(m: StreamBackgroundMode) -> str {
+    match m {
+        .Normal => "Normal",
+        .Cinematic => "Cinematic",
+    }
+}
+
+/// The stored text, in any letter case.
+pub fn StreamBackgroundMode.from_stored(value: Option<str>) -> Option<StreamBackgroundMode> {
+    let .Some(v) = value else { return .None }
+    if std.text.eq_ignore_ascii_case(v, "Normal") { return .Some(.Normal) }
+    if std.text.eq_ignore_ascii_case(v, "Cinematic") { return .Some(.Cinematic) }
+    .None
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub enum StreamBadgePlacement { TOP, BOTTOM }
+
+pub fn StreamBadgePlacement.label(p: StreamBadgePlacement) -> str {
+    match p {
+        .TOP => "TOP",
+        .BOTTOM => "BOTTOM",
+    }
+}
+
+pub fn StreamBadgePlacement.from_stored(value: Option<str>) -> Option<StreamBadgePlacement> {
+    let .Some(v) = value else { return .None }
+    if std.text.eq_ignore_ascii_case(v, "TOP") { return .Some(.TOP) }
+    if std.text.eq_ignore_ascii_case(v, "BOTTOM") { return .Some(.BOTTOM) }
+    .None
+}
+
+pub struct StreamBadgeSettingsUiState {
+    pub rules: StreamBadgeRules = StreamBadgeRules {},
+    pub show_file_size_badges: bool = true,
+    pub show_addon_logo: bool = false,
+    pub show_in_player: bool = false,
+    pub player_badge_source: str = "",
+    pub badge_placement: StreamBadgePlacement = .BOTTOM,
+    pub background_mode: StreamBackgroundMode = .Normal,
+}
+
+// The stored form, as Kotlin writes it: empty texts and lists and `true` switches are left out.
+
+priv fn push_text_field(mut out: std.bytes.Bytes, mut first: bool, key: str, value: str) {
+    if value.is_empty() { return }
+    if !first { out.push_byte(',') }
+    first = false
+    out.push_str("\"$key\":")
+    out.push_str(std.json.encode(value))
+}
+
+priv fn push_key(mut out: std.bytes.Bytes, mut first: bool, key: str) {
+    if !first { out.push_byte(',') }
+    first = false
+    out.push_str("\"$key\":")
+}
+
+priv fn push_filter(mut out: std.bytes.Bytes, f: StreamBadgeFilter) {
+    out.push_byte('{')
+    let first = true
+    push_text_field(mut out, mut first, "id", f.id)
+    push_text_field(mut out, mut first, "groupId", f.group_id)
+    push_text_field(mut out, mut first, "name", f.name)
+    push_text_field(mut out, mut first, "pattern", f.pattern)
+    push_text_field(mut out, mut first, "imageURL", f.image_url)
+    if !f.is_enabled {
+        push_key(mut out, mut first, "isEnabled")
+        out.push_str("false")
+    }
+    push_text_field(mut out, mut first, "tagColor", f.tag_color)
+    push_text_field(mut out, mut first, "tagStyle", f.tag_style)
+    push_text_field(mut out, mut first, "textColor", f.text_color)
+    push_text_field(mut out, mut first, "borderColor", f.border_color)
+    out.push_byte('}')
+}
+
+priv fn push_group(mut out: std.bytes.Bytes, g: StreamBadgeGroup) {
+    out.push_byte('{')
+    let first = true
+    push_text_field(mut out, mut first, "id", g.id)
+    push_text_field(mut out, mut first, "name", g.name)
+    push_text_field(mut out, mut first, "color", g.color)
+    if !g.is_expanded {
+        push_key(mut out, mut first, "isExpanded")
+        out.push_str("false")
+    }
+    out.push_byte('}')
+}
+
+pub fn encode_badge_rules(rules: StreamBadgeRules) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    if !rules.imports.is_empty() {
+        out.push_str("\"imports\":[")
+        for i in 0..rules.imports.len() {
+            if i > 0 { out.push_byte(',') }
+            out.push_byte('{')
+            let first = true
+            push_text_field(mut out, mut first, "sourceUrl", rules.imports[i].source_url)
+            if !rules.imports[i].filters.is_empty() {
+                push_key(mut out, mut first, "filters")
+                out.push_byte('[')
+                for f in 0..rules.imports[i].filters.len() {
+                    if f > 0 { out.push_byte(',') }
+                    push_filter(mut out, rules.imports[i].filters[f])
+                }
+                out.push_byte(']')
+            }
+            if !rules.imports[i].groups.is_empty() {
+                push_key(mut out, mut first, "groups")
+                out.push_byte('[')
+                for g in 0..rules.imports[i].groups.len() {
+                    if g > 0 { out.push_byte(',') }
+                    push_group(mut out, rules.imports[i].groups[g])
+                }
+                out.push_byte(']')
+            }
+            if !rules.imports[i].is_active {
+                push_key(mut out, mut first, "isActive")
+                out.push_str("false")
+            }
+            out.push_byte('}')
+        }
+        out.push_byte(']')
+    }
+    out.push_byte('}')
+    out.to_str() ?? ""
+}
+
+/// Rules as stored; a single import saved by an older version is read too.
+pub fn parse_stored_badge_rules(value: Option<str>) -> Option<StreamBadgeRules> {
+    let .Some(text) = value else { return .None }
+    if nuvio.content.is_blank(text) { return .None }
+    // Kotlin ignores unknown keys, so a legacy single-import object decodes to empty rules here.
+    let decoded: Option<StreamBadgeRules> = .None
+    let rules: Option<StreamBadgeRules> = try std.json.decode<StreamBadgeRules>(text)
+    if rules is .Some(r) { decoded = .Some(r.normalized()) }
+    if decoded is .Some(r) {
+        if r.has_import() { return decoded }
+    }
+    let legacy: Option<StreamBadgeImport> = try std.json.decode<StreamBadgeImport>(text)
+    if legacy is .Some(single) {
+        let import = single.clone()
+        import.is_active = true
+        let imports: Vec<StreamBadgeImport> = [import]
+        let wrapped = StreamBadgeRules { imports }.normalized()
+        if wrapped.has_import() { return .Some(wrapped) }
+    }
+    decoded
+}
