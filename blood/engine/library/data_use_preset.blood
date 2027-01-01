@@ -1,0 +1,93 @@
+namespace nuvio.library
+
+// Port of engine-rs/src/library/data_use_preset.rs.
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum DataUsePreset {
+    LOW,
+    BALANCED,
+    HIGH,
+    CUSTOM,
+}
+
+pub fn DataUsePreset.multiplier(p: DataUsePreset) -> f64 {
+    match p {
+        .LOW => 0.67,
+        .BALANCED => 1.0,
+        .HIGH => 2.0,
+        .CUSTOM => 1.0,
+    }
+}
+
+// `balanced_kbps` scaled to this level, rounded to 100 kbps.
+pub fn DataUsePreset.scale(p: DataUsePreset, balanced_kbps: i32) -> i32 {
+    std.f64.round_ties_even(balanced_kbps.to_f64() * p.multiplier() / 100.0).to_i32() * 100
+}
+
+pub fn data_use_levels() -> Vec<DataUsePreset> {
+    [.LOW, .BALANCED, .HIGH]
+}
+
+pub fn preset_tiers() -> Vec<StreamResolutionTier> {
+    [.UHD_4K, .FHD_1080, .HD_720, .SD]
+}
+
+// preset_tiers without SD.
+pub fn setting_tiers() -> Vec<StreamResolutionTier> {
+    [.UHD_4K, .FHD_1080, .HD_720]
+}
+
+fn preset_matches(
+    preset: DataUsePreset,
+    values: StreamResolutionTier -> i32,
+    balanced: StreamResolutionTier -> i32,
+) -> bool {
+    let tiers = setting_tiers()
+    for t in tiers {
+        if values(t) != preset.scale(balanced(t)) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn effective_preset(
+    stored: DataUsePreset,
+    values: StreamResolutionTier -> i32,
+    balanced: StreamResolutionTier -> i32,
+) -> DataUsePreset {
+    if stored == .CUSTOM {
+        return .CUSTOM
+    }
+    if preset_matches(stored, values, balanced) {
+        return stored
+    }
+    let levels = data_use_levels()
+    for p in levels {
+        if preset_matches(p, values, balanced) {
+            return p
+        }
+    }
+    .CUSTOM
+}
+
+// High's multiplier before it became 2x.
+priv const LEGACY_HIGH_MULTIPLIER: f64 = 1.4
+
+pub fn is_legacy_high(
+    stored: DataUsePreset,
+    values: StreamResolutionTier -> i32,
+    balanced: StreamResolutionTier -> i32,
+) -> bool {
+    if stored != .HIGH {
+        return false
+    }
+    let tiers = setting_tiers()
+    for t in tiers {
+        let old = std.f64.round_ties_even(balanced(t).to_f64() * LEGACY_HIGH_MULTIPLIER / 100.0).to_i32() * 100
+        if values(t) != old {
+            return false
+        }
+    }
+    true
+}

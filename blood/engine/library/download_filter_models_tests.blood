@@ -1,0 +1,264 @@
+namespace nuvio.library
+
+priv const GB: i64 = 1000000000
+priv const MINUTES_90: i64 = 5400
+
+// The haystack Rust builds for a test stream holds the name and the add-on name.
+fn sized_stream(title: str, size: Option<i64>) -> QualityStream {
+    .{ haystack: std.text.lower("$title test"), known_size: size }
+}
+
+fn movie_stream(title: str, size: i64) -> QualityStream {
+    sized_stream(title, .Some(size))
+}
+
+fn offer(q: QualityClassifier, streams: [QualityStream]) -> Vec<QualityDownloadOption> {
+    q.pick_download_qualities(streams, default_filter_config(), .Some(MINUTES_90))
+}
+
+fn tiers_of(options: [QualityDownloadOption]) -> str {
+    let out = ""
+    for i in 0..options.len() {
+        out.push("${options[i].tier} ".replace("StreamResolutionTier.", ""))
+    }
+    out
+}
+
+fn name_of(options: [QualityDownloadOption], streams: [QualityStream], at: u64) -> str {
+    streams[options[at].stream_index].haystack.replace(" test", "")
+}
+
+test "high doubles balanced and old high limits are recognised" {
+    let defaults = default_filter_config()
+    let high = defaults.with_data_use(.HIGH)
+    assert high.tier_bitrate_kbps(.FHD_1080) == 12000
+    assert high.tier_bitrate_kbps(.UHD_4K) == 54000
+    assert high.data_use_preset() == .HIGH
+
+    let old = default_filter_config()
+    old.data_use = .HIGH
+    old.max_bitrate_kbps = 8400
+    old.bitrate_overrides_kbps = .{ UHD_4K: .Some(37800), HD_720: .Some(3400), SD: .Some(2900) }
+    assert is_legacy_high(old.data_use, { t => old.tier_bitrate_kbps(t) }, { t => default_tier_bitrate_kbps(t) })
+    assert old.with_data_use(.HIGH).tier_bitrate_kbps(.FHD_1080) == 12000
+    assert !is_legacy_high(high.data_use, { t => high.tier_bitrate_kbps(t) }, { t => default_tier_bitrate_kbps(t) })
+    old.data_use = .CUSTOM
+    assert !is_legacy_high(old.data_use, { t => old.tier_bitrate_kbps(t) }, { t => default_tier_bitrate_kbps(t) })
+}
+
+test "filter config json" {
+    let text = std.json.encode(default_filter_config())
+    assert text == r#"{"maxResolution":"FHD_1080","allowedSources":["WEBDL","WEBRIP"],"maxSizeBytes":16106127360,"showUnknownSizeStreams":false,"bitrateLimitEnabled":true,"maxBitrateKbps":6000,"scaleBitrateByCodec":true,"bitrateOverridesKbps":{},"dataUse":"BALANCED"}"#
+    assert std.json.decode<DownloadFilterConfig>("{}")? == default_filter_config()
+    let high = default_filter_config().with_data_use(.HIGH)
+    assert std.json.encode(high.bitrate_overrides_kbps.clone()) == r#"{"SD":4200,"HD_720":4800,"UHD_4K":54000}"#
+    assert std.json.decode<DownloadFilterConfig>(std.json.encode(high.clone()))? == high
+}
+
+test "sizes written into stream text are read" {
+    let q = QualityClassifier.new()?
+    assert q.size_in_text("Film 2160p\n👤 4 💾 24.3 GB") == .Some((24.3f64 * 1073741824.0).to_i64())
+    assert q.size_in_text("rip 1.5 gb extra 💾 700 MB") == .Some(734003200)
+    assert q.size_in_text("WEB-DL HEVC 1,66 GB group") == .Some((1.66f64 * 1073741824.0).to_i64())
+    assert q.size_in_text("DD+ 5.1 Atmos 15 mbps") == .None
+    assert q.size_in_text("Film 2025 1080p") == .None
+}
+
+test "bitrate limits follow length codec and resolution" {
+    let q = QualityClassifier.new()?
+    let config = default_filter_config()
+    let huge = movie_stream("Movie.2023.1080p.WEB-DL.H264-GRP", 7900000000)
+    let no_limit = default_filter_config()
+    no_limit.bitrate_limit_enabled = false
+    assert q.allows(no_limit, huge, .Some(MINUTES_90))
+    assert !q.allows(config, huge, .Some(MINUTES_90))
+    assert q.allows(config, huge, .None)
+    assert q.allows(config, huge, .Some(0))
+    assert !q.allows(config, movie_stream("Movie.1080p.WEB-DL.x264", 17 * GB), .Some(0))
+
+    assert q.allows(config, movie_stream("Movie.1080p.WEB-DL.x264", 3 * GB), .Some(MINUTES_90))
+    assert q.allows(config, movie_stream("Epic.1080p.WEB-DL.x264", 6500000000), .Some(10800))
+    assert !q.allows(config, movie_stream("Short.1080p.WEB-DL.x264", 6500000000), .Some(MINUTES_90))
+
+    let hevc = movie_stream("Movie.1080p.WEB-DL.x265.HEVC", 3 * GB)
+    assert !q.allows(config, hevc, .Some(MINUTES_90))
+    let unscaled = default_filter_config()
+    unscaled.scale_bitrate_by_codec = false
+    assert q.allows(unscaled, hevc, .Some(MINUTES_90))
+
+    assert q.allows(config, movie_stream("Movie.720p.WEB-DL.x264", 1500000000), .Some(MINUTES_90))
+    assert !q.allows(config, movie_stream("Movie.720p.WEB-DL.x264", 2 * GB), .Some(MINUTES_90))
+    assert config.bitrate_ceiling_kbps(.UHD_4K, .HEVC) == 16200.0
+    assert stream_bitrate_kbps(5400000000, MINUTES_90) == 8000.0
+}
+
+test "per resolution limits scale until set" {
+    let q = QualityClassifier.new()?
+    let config = default_filter_config()
+    assert config.tier_bitrate_kbps(.FHD_1080) == 6000
+    assert config.tier_bitrate_kbps(.HD_720) == 2400
+    assert config.tier_bitrate_kbps(.UHD_4K) == 27000
+    let custom = default_filter_config()
+    custom.bitrate_overrides_kbps = .{ HD_720: .Some(4000) }
+    assert custom.tier_bitrate_kbps(.HD_720) == 4000
+    assert custom.tier_bitrate_kbps(.UHD_4K) == 27000
+    let hd = movie_stream("Movie.720p.WEB-DL.x264", 1575000000)
+    assert !q.allows(config, hd, .Some(3600))
+    assert q.allows(custom, hd, .Some(3600))
+}
+
+fn codec_is(q: QualityClassifier, text: str, codec: StreamCodec) -> bool {
+    q.codec_of_text(text) == codec
+}
+
+test "text is read for codec hdr and sd height" {
+    let q = QualityClassifier.new()?
+    assert codec_is(q, "movie.1080p.web-dl.x265-grp", .HEVC)
+    assert codec_is(q, "movie 1080p h.265", .HEVC)
+    assert codec_is(q, "movie 1080p hevc", .HEVC)
+    assert codec_is(q, "movie 1080p av1 opus", .AV1)
+    assert codec_is(q, "movie 1080p x264", .AVC)
+    assert codec_is(q, "movie 1080p h264", .AVC)
+    assert codec_is(q, "movie 1080p web-dl", .UNKNOWN)
+    let formats = ["hdr", "hdr10", "hdr10+", "dolby vision", "dolby.vision", "dv", "hlg"]
+    for format in formats {
+        assert q.is_hdr_text("movie 2160p $format")
+    }
+    assert !q.is_hdr_text("movie 2160p web-dl x265")
+    assert !q.is_hdr_text("movie 1080p hdrip")
+    assert !q.is_hdr_text("movie 1080p dvd")
+    assert q.sd_height_of_text("movie 480p web-dl") == .Some(480)
+    assert q.sd_height_of_text("movie 576p") == .Some(576)
+    assert q.sd_height_of_text("movie 360p") == .Some(360)
+    assert q.sd_height_of_text("movie dvdrip") == .None
+    assert q.sd_height_of_text("movie 2160p") == .None
+}
+
+test "tiers are offered highest first and bloated streams skipped" {
+    let q = QualityClassifier.new()?
+    let fhd = movie_stream("Movie.1080p.WEB-DL.x264", 3 * GB)
+    let hd = movie_stream("Movie.720p.WEB-DL.x264", 1500000000)
+    let uhd = movie_stream("Movie.2160p.WEB-DL.x265", 6 * GB)
+    assert tiers_of(offer(q, [fhd.clone(), hd.clone()])) == "FHD_1080 HD_720 "
+    assert tiers_of(offer(q, [hd, uhd, fhd])) == "UHD_4K FHD_1080 HD_720 "
+
+    let streams = [movie_stream("Movie.1080p.WEB-DL.x264.Bloated", 7900000000), movie_stream("Movie.1080p.WEB-DL.x264.Lean", 3 * GB)]
+    let options = offer(q, streams)
+    assert options.len() == 1
+    assert name_of(options, streams, 0) == "movie.1080p.web-dl.x264.lean"
+    assert offer(q, [movie_stream("Movie.1080p.BluRay.Remux.x264", 25 * GB)]).is_empty()
+    assert offer(q, [movie_stream("Old.Movie.720p.BluRay.x264", 700000000)]).len() == 1
+
+    let pair = [movie_stream("Movie.1080p.WEB-DL.x264", 3 * GB), movie_stream("Movie.1080p.WEB-DL.x265", 2200000000)]
+    let picked = offer(q, pair)
+    assert picked.len() == 1
+    assert name_of(picked, pair, 0) == "movie.1080p.web-dl.x265"
+    assert offer(q, [movie_stream("Movie.1080p.BluRay.x264", 3 * GB)]).len() == 1
+    assert offer(q, [movie_stream("Movie.1080p.HDCAM.x264", GB)]).is_empty()
+    let blocked = movie_stream("Movie.1080p.WEB-DL.x264", 3 * GB)
+    blocked.downloadable = false
+    assert offer(q, [blocked]).is_empty()
+}
+
+test "4k keeps the size cap and drops implausible files" {
+    let q = QualityClassifier.new()?
+    let big = offer(q, [movie_stream("Movie.2160p.ATVP.WEB-DL.DV.x265", 18 * GB)])
+    assert big.len() == 1
+    assert !big[0].over_budget
+    assert offer(q, [movie_stream("Movie.2160p.BluRay.Remux.x265", 45 * GB)]).is_empty()
+
+    let copies: Vec<QualityStream> = []
+    for i in 0..10 {
+        let extra: i64 = i.to_i64() * 50000000
+        copies.push(movie_stream("Show.S01E01.2160p.ATVP.WEB-DL.DV.x265.$i", 11 * GB + extra))
+    }
+    copies.push(movie_stream("Show.S01E01.2160p.WEB-DL.x265.Tiny", 2400000000))
+    let best = q.pick_download_qualities(copies, default_filter_config(), .Some(3480))
+    assert best.len() == 1
+    assert name_of(best, copies, 0) == "show.s01e01.2160p.atvp.web-dl.dv.x265.0"
+
+    let fake = movie_stream("Lucky.S01E01.2160p.WEB-DL.x265.Small", 1600000000)
+    let lean = movie_stream("Lucky.S01E01.2160p.ATVP.WEB-DL.DV.x265.A", 9550000000)
+    let larger = movie_stream("Lucky.S01E01.2160p.ATVP.WEB-DL.DV.x265.B", 9880000000)
+    let three = [fake.clone(), larger, lean]
+    let option = q.pick_download_qualities(three, default_filter_config(), .Some(2850))
+    assert option.len() == 1
+    assert name_of(option, three, 0) == "lucky.s01e01.2160p.atvp.web-dl.dv.x265.a"
+    assert q.pick_download_qualities([fake], default_filter_config(), .Some(2850)).is_empty()
+
+    assert offer(q, [movie_stream("Movie.2160p.WEB-DL.x265", 6 * GB)]).len() == 1
+    assert offer(q, [movie_stream("Movie.2160p.WEB-DL.x264", 6 * GB)]).is_empty()
+    assert offer(q, [movie_stream("Movie.2160p.WEB-DL", 6 * GB)]).len() == 1
+    let roomy = default_filter_config()
+    roomy.max_bitrate_kbps = 10000
+    let both = [movie_stream("Movie.2160p.WEB-DL.x265", 6 * GB), movie_stream("Movie.1080p.BluRay.x264", 6500000000)]
+    assert tiers_of(q.pick_download_qualities(both, roomy, .Some(MINUTES_90))) == "FHD_1080 "
+}
+
+test "options report size bitrate codec and over budget" {
+    let q = QualityClassifier.new()?
+    let two = [movie_stream("Movie.1080p.WEB-DL.x264.B", 7500000000), movie_stream("Movie.1080p.WEB-DL.x264.A", 6500000000)]
+    let options = offer(q, two)
+    assert options.len() == 1
+    assert name_of(options, two, 0) == "movie.1080p.web-dl.x264.a"
+    assert options[0].over_budget
+
+    assert offer(q, [sized_stream("Movie.1080p.WEB-DL.x264", .None)]).is_empty()
+    let allow_unknown = default_filter_config()
+    allow_unknown.show_unknown_size_streams = true
+    assert q.pick_download_qualities([sized_stream("Movie.1080p.WEB-DL.x264", .None)], allow_unknown, .Some(MINUTES_90)).len() == 1
+    let assumed = q.pick_download_qualities([movie_stream("Movie.1080p.WEB-DL.x264", 3 * GB)], default_filter_config(), .None)
+    assert assumed[0].bitrate_kbps == .Some(4000)
+
+    let one = offer(q, [movie_stream("Movie.1080p.WEB-DL.x265", 2400000000)])
+    assert one[0].size_bytes == .Some(2400000000)
+    assert one[0].bitrate_kbps == .Some(3555)
+    assert one[0].codec == .HEVC
+    assert one[0].source == .WEBDL
+    assert offer(q, [movie_stream("Movie.2160p.WEB-DL.HDR10.x265", 6 * GB)])[0].hdr
+    assert !offer(q, [movie_stream("Movie.1080p.HDRip.x264", 3 * GB)])[0].hdr
+
+    assert offer(q, [movie_stream("Movie.1080p.WEB-DL.x265", 2700000000)])[0].over_budget
+    let unscaled = default_filter_config()
+    unscaled.scale_bitrate_by_codec = false
+    let kept = q.pick_download_qualities([movie_stream("Movie.1080p.WEB-DL.x265", 2700000000)], unscaled, .Some(MINUTES_90))
+    assert kept[0].bitrate_kbps == .Some(4000)
+}
+
+fn last_name(q: QualityClassifier, streams: [QualityStream]) -> str {
+    let options = offer(q, streams)
+    name_of(options, streams, options.len() - 1)
+}
+
+test "a 480p option appears only under 1080p and only when smaller" {
+    let q = QualityClassifier.new()?
+    let uhd = movie_stream("Movie.2160p.WEB-DL.x265", 6 * GB)
+    let fhd = movie_stream("Movie.1080p.WEB-DL.x264", 3 * GB)
+    let hd = movie_stream("Movie.720p.WEB-DL.x264", 1500000000)
+    let sd = movie_stream("Movie.480p.WEB-DL.x264", 700000000)
+    assert tiers_of(offer(q, [fhd.clone(), hd.clone(), sd.clone()])) == "FHD_1080 HD_720 SD "
+    assert tiers_of(offer(q, [uhd.clone(), fhd.clone(), hd.clone(), sd.clone()])) == "UHD_4K FHD_1080 HD_720 "
+    assert tiers_of(offer(q, [hd.clone(), sd.clone()])) == "HD_720 "
+    assert offer(q, [sd.clone()]).is_empty()
+    let roomy = default_filter_config()
+    roomy.max_bitrate_kbps = 10000
+    let three = [uhd, movie_stream("Movie.1080p.BluRay.x264", 6500000000), sd.clone()]
+    assert tiers_of(q.pick_download_qualities(three, roomy, .Some(MINUTES_90))) == "FHD_1080 SD "
+    let bloated = movie_stream("Movie.480p.WEB-DL.x264", 2 * GB)
+    assert tiers_of(offer(q, [fhd.clone(), hd, bloated.clone()])) == "FHD_1080 HD_720 "
+
+    let sd576 = movie_stream("Movie.576p.WEB-DL.x264", 1100000000)
+    let sd360 = movie_stream("Movie.360p.WEB-DL.x264", 400000000)
+    let untagged = movie_stream("Movie.DVDRip.x264", 800000000)
+    assert last_name(q, [fhd.clone(), sd576.clone(), sd360.clone(), untagged.clone(), sd.clone()]) == "movie.480p.web-dl.x264"
+    assert last_name(q, [fhd.clone(), sd576.clone(), untagged.clone(), sd360.clone()]) == "movie.360p.web-dl.x264"
+    assert last_name(q, [fhd.clone(), sd576.clone(), untagged]) == "movie.dvdrip.x264"
+    assert last_name(q, [fhd.clone(), sd576]) == "movie.576p.web-dl.x264"
+
+    let lean = [fhd.clone(), bloated.clone(), movie_stream("Movie.360p.WEB-DL.x264", 500000000)]
+    let options = offer(q, lean)
+    assert last_name(q, lean) == "movie.360p.web-dl.x264"
+    assert !options[options.len() - 1].over_budget
+    let over = offer(q, [fhd, bloated])
+    assert over[over.len() - 1].over_budget
+}

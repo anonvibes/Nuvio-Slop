@@ -2,4 +2,5 @@ Package {
     name: "nuvio"
     version: "0.1.0"
     entry: "nuvio.main"
+    deps: [Dep { name: "regex", source: .Blood }]
 }

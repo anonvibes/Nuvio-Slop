@@ -1,0 +1,733 @@
+namespace nuvio.library
+
+// Port of engine-rs/src/library/download_filter_models.rs.
+// A stream is described here by QualityStream (its match text and reported size) until the
+// streams area exists; see blood/status/library.md.
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum DownloadStreamFilterMode {
+    BEST_QUALITY,
+    DATA_SAVER,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum StreamResolutionTier {
+    SD,
+    HD_720,
+    FHD_1080,
+    UHD_4K,
+    UNKNOWN,
+}
+
+pub fn StreamResolutionTier.rank(t: StreamResolutionTier) -> i32 {
+    match t {
+        .SD => 1,
+        .HD_720 => 2,
+        .FHD_1080 => 3,
+        .UHD_4K => 4,
+        .UNKNOWN => 0,
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum StreamSourceType {
+    REMUX,
+    BLURAY,
+    WEBDL,
+    WEBRIP,
+    HDTV,
+    DVD,
+    CAM,
+    UNKNOWN,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum StreamCodec {
+    AVC,
+    HEVC,
+    AV1,
+    UNKNOWN,
+}
+
+pub fn StreamCodec.bitrate_factor(c: StreamCodec) -> f64 {
+    match c {
+        .AVC => 1.0,
+        .HEVC => 0.6,
+        .AV1 => 0.5,
+        .UNKNOWN => 1.0,
+    }
+}
+
+// The per-resolution limits. Field order is the tier order, so the JSON matches Rust's map.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct BitrateOverrides {
+    @std.Json(omit_empty)
+    pub SD: Option<i32> = .None,
+    @std.Json(omit_empty)
+    pub HD_720: Option<i32> = .None,
+    @std.Json(omit_empty)
+    pub FHD_1080: Option<i32> = .None,
+    @std.Json(omit_empty)
+    pub UHD_4K: Option<i32> = .None,
+    @std.Json(omit_empty)
+    pub UNKNOWN: Option<i32> = .None,
+}
+
+pub fn BitrateOverrides.for_tier(o: BitrateOverrides, tier: StreamResolutionTier) -> Option<i32> {
+    match tier {
+        .SD => o.SD,
+        .HD_720 => o.HD_720,
+        .FHD_1080 => o.FHD_1080,
+        .UHD_4K => o.UHD_4K,
+        .UNKNOWN => o.UNKNOWN,
+    }
+}
+
+pub const MIN_MAX_SIZE_BYTES: i64 = 3221225472
+pub const MAX_MAX_SIZE_BYTES: i64 = 21474836480
+pub const DEFAULT_MAX_SIZE_BYTES: i64 = 16106127360
+pub const DEFAULT_MAX_BITRATE_KBPS: i32 = 6000
+pub const MIN_MAX_BITRATE_KBPS: i32 = 1000
+pub const MAX_MAX_BITRATE_KBPS: i32 = 20000
+
+// Every field is written; a missing one takes its default.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct DownloadFilterConfig {
+    pub max_resolution: StreamResolutionTier = .FHD_1080,
+    // A sorted set: keep it in StreamSourceType order.
+    pub allowed_sources: Vec<StreamSourceType> = [.WEBDL, .WEBRIP],
+    pub max_size_bytes: i64 = 16106127360,
+    pub show_unknown_size_streams: bool = false,
+    pub bitrate_limit_enabled: bool = true,
+    pub max_bitrate_kbps: i32 = 6000,
+    pub scale_bitrate_by_codec: bool = true,
+    pub bitrate_overrides_kbps: BitrateOverrides = .{},
+    pub data_use: DataUsePreset = .BALANCED,
+}
+
+pub fn default_filter_config() -> DownloadFilterConfig {
+    .{}
+}
+
+pub fn resolution_bitrate_factor(tier: StreamResolutionTier) -> f64 {
+    match tier {
+        .SD => 0.35,
+        .HD_720 => 0.4,
+        .FHD_1080 => 1.0,
+        .UHD_4K => 4.5,
+        .UNKNOWN => 1.0,
+    }
+}
+
+pub fn resolution_size_factor(tier: StreamResolutionTier) -> f64 {
+    if tier == .UHD_4K { 2.5 } else { 1.0 }
+}
+
+pub fn default_tier_bitrate_kbps(tier: StreamResolutionTier) -> i32 {
+    (DEFAULT_MAX_BITRATE_KBPS.to_f64() * resolution_bitrate_factor(tier)).to_i32()
+}
+
+// The H.264 bitrate limit for `tier`, before the HEVC / AV1 allowance.
+pub fn DownloadFilterConfig.tier_bitrate_kbps(c: DownloadFilterConfig, tier: StreamResolutionTier) -> i32 {
+    match tier {
+        .FHD_1080 | .UNKNOWN => c.max_bitrate_kbps,
+        _ => c.bitrate_overrides_kbps.for_tier(tier)
+            ?? (c.max_bitrate_kbps.to_f64() * resolution_bitrate_factor(tier)).to_i32(),
+    }
+}
+
+// The level the current limits match; Custom when they were set per resolution.
+pub fn DownloadFilterConfig.data_use_preset(c: DownloadFilterConfig) -> DataUsePreset {
+    effective_preset(c.data_use, { t => c.tier_bitrate_kbps(t) }, { t => default_tier_bitrate_kbps(t) })
+}
+
+fn with_preset_limits(c: DownloadFilterConfig, preset: DataUsePreset) -> DownloadFilterConfig {
+    let next = c.clone()
+    next.data_use = preset
+    next.max_bitrate_kbps = preset.scale(default_tier_bitrate_kbps(.FHD_1080))
+    next.bitrate_overrides_kbps = .{
+        SD: .Some(preset.scale(default_tier_bitrate_kbps(.SD))),
+        HD_720: .Some(preset.scale(default_tier_bitrate_kbps(.HD_720))),
+        UHD_4K: .Some(preset.scale(default_tier_bitrate_kbps(.UHD_4K))),
+    }
+    next
+}
+
+pub fn DownloadFilterConfig.with_data_use(c: DownloadFilterConfig, preset: DataUsePreset) -> DownloadFilterConfig {
+    if preset != .CUSTOM {
+        return with_preset_limits(c, preset)
+    }
+    let start = if c.data_use_preset() == preset { c.clone() } else { with_preset_limits(c, .BALANCED) }
+    start.data_use = preset
+    start
+}
+
+pub fn DownloadFilterConfig.bitrate_ceiling_kbps(
+    c: DownloadFilterConfig,
+    resolution: StreamResolutionTier,
+    codec: StreamCodec,
+) -> f64 {
+    let codec_factor = if c.scale_bitrate_by_codec { codec.bitrate_factor() } else { 1.0 }
+    c.tier_bitrate_kbps(resolution).to_f64() * codec_factor
+}
+
+// ---- stream classification ----
+
+// What the classifier needs from a stream. `haystack` is the badge match candidates joined with a
+// space and lowercased; `known_size` is the first of videoSize, raw size, folder size, cached size.
+@derive(Eq, Show)
+pub struct QualityStream {
+    pub haystack: str,
+    pub known_size: Option<i64> = .None,
+    pub downloadable: bool = true,
+}
+
+// The compiled patterns; build once and reuse.
+pub struct QualityClassifier {
+    hdr: regex.Matcher,
+    hevc: regex.Matcher,
+    av1: regex.Matcher,
+    avc: regex.Matcher,
+    sd_height: regex.Matcher,
+    size_marked: regex.Matcher,
+    size_plain: regex.Matcher,
+    resolutions: Vec<regex.Matcher>,
+    resolution_tiers: Vec<StreamResolutionTier>,
+    sources: Vec<regex.Matcher>,
+    source_types: Vec<StreamSourceType>,
+}
+
+// Rust `is_match`: a search anywhere in the text (`Matcher.matches` wants the whole text).
+fn found_in(m: regex.Matcher, text: str) -> bool {
+    m.captures(text).is_some()
+}
+
+fn pattern(text: str) -> regex.Matcher fails { regex.Refused } {
+    regex.Matcher.compile(text, .{})?
+}
+
+pub fn QualityClassifier.new() -> QualityClassifier fails { regex.Refused } {
+    .{
+        hdr: pattern(r"((?-u:\b)hdr10\+?|(?-u:\b)hdr(?-u:\b)|(?-u:\b)hlg(?-u:\b)|dolby[ .-]?vision|(?-u:\b)dv(?-u:\b))")?,
+        hevc: pattern(r"(?-u:\b)(x265|h\.?265|hevc)(?-u:\b)")?,
+        av1: pattern(r"(?-u:\b)av1(?-u:\b)")?,
+        avc: pattern(r"(?-u:\b)(x264|h\.?264|avc)(?-u:\b)")?,
+        sd_height: pattern(r"(576|540|480|360|240)p")?,
+        size_marked: pattern(r"(?i)💾\s*(\d+(?:[.,]\d+)?)\s*(tib|tb|gib|gb|mib|mb)(?-u:\b)")?,
+        size_plain: pattern(r"(?i)(?:^|[^0-9A-Za-z_.])(\d+(?:[.,]\d+)?)\s*(tib|tb|gib|gb|mib|mb)(?-u:\b)")?,
+        resolutions: [
+            pattern(r"(2160p|(?-u:\b)4320p)")?,
+            pattern(r"(1080p|1080i)")?,
+            pattern(r"720p")?,
+            pattern(r"(576p|540p|480p|360p|240p)")?,
+            pattern(r"(?-u:\b)(4k|uhd|8k)(?-u:\b)")?,
+            pattern(r"(?-u:\b)fhd(?-u:\b)")?,
+            pattern(r"(?-u:\b)hd(?-u:\b)")?,
+            pattern(r"((?-u:\b)sd(?-u:\b)|dvdrip|dvdscr)")?,
+        ],
+        resolution_tiers: [.UHD_4K, .FHD_1080, .HD_720, .SD, .UHD_4K, .FHD_1080, .HD_720, .SD],
+        sources: [
+            pattern(r"remux")?,
+            pattern(r"(blu-?ray|bluray|(?-u:\b)(bdrip|brrip|bd25|bd50|bdmv)(?-u:\b))")?,
+            pattern(r"(web-?dl|web\.dl|(?-u:\b)(webdl|hdrip)(?-u:\b))")?,
+            pattern(r"(web-?rip|(?-u:\b)(webrip|web)(?-u:\b))")?,
+            pattern(r"(hdtv|(?-u:\b)(pdtv|dvbrip)(?-u:\b))")?,
+            pattern(r"(dvdrip|dvdscr|(?-u:\b)(dvd|xvid)(?-u:\b))")?,
+            pattern(r"((?-u:\b)cam(?-u:\b)|hdcam|camrip|(?-u:\b)ts(?-u:\b)|telesync|(?-u:\b)tc(?-u:\b)|telecine)")?,
+        ],
+        source_types: [.REMUX, .BLURAY, .WEBDL, .WEBRIP, .HDTV, .DVD, .CAM],
+    }
+}
+
+pub fn QualityClassifier.is_hdr_text(q: QualityClassifier, text: str) -> bool {
+    found_in(q.hdr, text)
+}
+
+pub fn QualityClassifier.codec_of_text(q: QualityClassifier, text: str) -> StreamCodec {
+    if found_in(q.hevc, text) {
+        .HEVC
+    } else if found_in(q.av1, text) {
+        .AV1
+    } else if found_in(q.avc, text) {
+        .AVC
+    } else {
+        .UNKNOWN
+    }
+}
+
+// The tagged line count of a standard-definition stream.
+pub fn QualityClassifier.sd_height_of_text(q: QualityClassifier, text: str) -> Option<i32> {
+    let .Some(found) = q.sd_height.captures(text) else {
+        return .None
+    }
+    let .Some(digits) = found.text(text, 1) else {
+        return .None
+    }
+    let value: u64 = std.num.parse_u64(digits) ?? 0
+    .Some(value.to_i32())
+}
+
+// Pixel counts come before words: "1080p UHD BluRay" is a 1080p file.
+pub fn QualityClassifier.resolution_of_text(q: QualityClassifier, text: str) -> StreamResolutionTier {
+    for i in 0..q.resolutions.len() {
+        if found_in(q.resolutions[i], text) {
+            return q.resolution_tiers[i]
+        }
+    }
+    .UNKNOWN
+}
+
+pub fn QualityClassifier.source_type_of_text(q: QualityClassifier, text: str) -> StreamSourceType {
+    for i in 0..q.sources.len() {
+        if found_in(q.sources[i], text) {
+            return q.source_types[i]
+        }
+    }
+    .UNKNOWN
+}
+
+// "💾 24.3 GB" first, then the first plain size; binary units, as add-ons print them.
+pub fn QualityClassifier.size_in_text(q: QualityClassifier, text: str) -> Option<i64> {
+    let found = q.size_marked.captures(text)
+    if found.is_none() {
+        found = q.size_plain.captures(text)
+    }
+    let .Some(captures) = found else {
+        return .None
+    }
+    let .Some(amount_text) = captures.text(text, 1) else {
+        return .None
+    }
+    let .Some(unit_text) = captures.text(text, 2) else {
+        return .None
+    }
+    let amount: f64 = std.num.parse_f64(amount_text.replace(",", ".")) ?? 0.0
+    let unit_name = std.text.lower(unit_text)
+    let unit: f64 = match unit_name {
+        "tib" | "tb" => 1099511627776.0,
+        "gib" | "gb" => 1073741824.0,
+        _ => 1048576.0,
+    }
+    let size = (amount * unit).to_i64()
+    if size > 0 { .Some(size) } else { .None }
+}
+
+// Detected file size in bytes, or None if no add-on reported one.
+pub fn QualityClassifier.size_of(q: QualityClassifier, stream: QualityStream) -> Option<i64> {
+    let size = stream.known_size
+    if size.is_none() {
+        size = q.size_in_text(stream.haystack)
+    }
+    if size is .Some(s) {
+        if s > 0 {
+            return .Some(s)
+        }
+    }
+    .None
+}
+
+// Average bitrate in kbps for a file of `size_bytes` lasting `runtime_seconds`.
+pub fn stream_bitrate_kbps(size_bytes: i64, runtime_seconds: i64) -> f64 {
+    size_bytes.to_f64() * 8.0 / runtime_seconds.to_f64() / 1000.0
+}
+
+pub fn QualityClassifier.allows(
+    q: QualityClassifier,
+    config: DownloadFilterConfig,
+    stream: QualityStream,
+    runtime_seconds: Option<i64>,
+) -> bool {
+    let resolution = q.resolution_of_text(stream.haystack)
+    if resolution != .UNKNOWN && resolution.rank() > config.max_resolution.rank() {
+        return false
+    }
+    let source = q.source_type_of_text(stream.haystack)
+    if source != .UNKNOWN && !config.allowed_sources.contains(source) {
+        return false
+    }
+    let size = q.size_of(stream)
+    if size is .Some(s) {
+        if s > config.max_size_bytes {
+            return false
+        }
+    } else if !config.show_unknown_size_streams {
+        return false
+    }
+    if config.bitrate_limit_enabled {
+        if size is .Some(s) {
+            if runtime_seconds is .Some(runtime) {
+                if runtime > 0
+                    && stream_bitrate_kbps(s, runtime) > config.bitrate_ceiling_kbps(resolution, q.codec_of_text(stream.haystack))
+                {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+// ---- quality picker ----
+
+// `stream_index` points into the list given to pick_download_qualities.
+@derive(Eq, Show)
+pub struct QualityDownloadOption {
+    pub tier: StreamResolutionTier,
+    pub stream_index: u64,
+    pub size_bytes: Option<i64>,
+    pub bitrate_kbps: Option<i32>,
+    pub codec: StreamCodec,
+    pub source: StreamSourceType,
+    pub hdr: bool,
+    pub over_budget: bool,
+}
+
+pub const ASSUMED_RUNTIME_SECONDS: i64 = 6000
+// Below this average bitrate (HEVC; scaled for other codecs) a "4K" file is treated as fake or starved.
+pub const MIN_4K_HEVC_KBPS: f64 = 8000.0
+pub const MIN_4K_SHARE_OF_MEDIAN: f64 = 0.5
+pub const MIN_4K_PEERS: u64 = 3
+
+priv struct Candidate {
+    option: QualityDownloadOption,
+    has_size: bool,
+    score: f64,
+}
+
+fn candidate(
+    q: QualityClassifier,
+    streams: [QualityStream],
+    index: u64,
+    tier: StreamResolutionTier,
+    config: DownloadFilterConfig,
+    runtime: i64,
+) -> Candidate {
+    let size = q.size_of(streams[index])
+    let codec = q.codec_of_text(streams[index].haystack)
+    let bitrate: Option<f64> = .None
+    let reported: Option<i32> = .None
+    if size is .Some(s) {
+        let b = stream_bitrate_kbps(s, runtime)
+        bitrate = .Some(b)
+        reported = .Some(b.to_i32())
+    }
+    let codec_factor = if config.scale_bitrate_by_codec { codec.bitrate_factor() } else { 1.0 }
+    .{
+        option: .{
+            tier,
+            stream_index: index,
+            size_bytes: size,
+            bitrate_kbps: reported,
+            codec,
+            source: q.source_type_of_text(streams[index].haystack),
+            hdr: q.is_hdr_text(streams[index].haystack),
+            over_budget: false,
+        },
+        has_size: size.is_some(),
+        // Dividing by the codec factor credits efficient codecs with the quality they deliver.
+        score: (bitrate ?? 0.0) / codec_factor,
+    }
+}
+
+fn without_bitrate_limit(c: DownloadFilterConfig) -> DownloadFilterConfig {
+    let next = c.clone()
+    next.bitrate_limit_enabled = false
+    next
+}
+
+fn tier_config_for(config: DownloadFilterConfig, tier: StreamResolutionTier) -> DownloadFilterConfig {
+    let next = config.clone()
+    next.max_resolution = tier
+    next.allowed_sources = [.REMUX, .BLURAY, .WEBDL, .WEBRIP, .HDTV, .DVD, .UNKNOWN]
+    let scaled = (config.max_size_bytes.to_f64() * resolution_size_factor(tier)).to_i64()
+    next.max_size_bytes = std.num.max(scaled, config.max_size_bytes)
+    next.bitrate_limit_enabled = true
+    next
+}
+
+// The first of the equally smallest.
+fn smallest_score(candidates: [Candidate]) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..candidates.len() {
+        if best is .Some(b) {
+            if candidates[i].score < candidates[b].score {
+                best = .Some(i)
+            }
+        } else {
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+fn four_k_codec(codec: StreamCodec) -> StreamCodec {
+    if codec == .UNKNOWN { .HEVC } else { codec }
+}
+
+fn pick4k(
+    q: QualityClassifier,
+    streams: [QualityStream],
+    of_tier: [u64],
+    tier_config: DownloadFilterConfig,
+    runtime: i64,
+) -> Option<QualityDownloadOption> {
+    let size_only = without_bitrate_limit(tier_config)
+    let sized: Vec<Candidate> = []
+    for i in of_tier {
+        if q.size_of(streams[i]).is_some() && q.allows(size_only, streams[i], .Some(runtime)) {
+            sized.push(candidate(q, streams, i, .UHD_4K, tier_config, runtime))
+        }
+    }
+    let sizes: Vec<i64> = []
+    for i in 0..sized.len() {
+        if sized[i].option.size_bytes is .Some(s) {
+            sizes.push(s)
+        }
+    }
+    sizes.sort()
+    let median: Option<f64> = .None
+    let n = sizes.len()
+    if n >= MIN_4K_PEERS {
+        median = .Some(if n % 2 == 1 { sizes[n / 2].to_f64() } else { (sizes[n / 2 - 1] + sizes[n / 2]).to_f64() / 2.0 })
+    }
+    let plausible: Vec<Candidate> = []
+    for c in sized {
+        // The floor scales with the file's codec; an untagged 4K file is assumed HEVC.
+        let floor = MIN_4K_HEVC_KBPS * four_k_codec(c.option.codec).bitrate_factor() / 0.6
+        if (c.option.bitrate_kbps ?? 0).to_f64() < floor {
+            continue
+        }
+        if median is .Some(m) {
+            if (c.option.size_bytes ?? 0).to_f64() < m * MIN_4K_SHARE_OF_MEDIAN {
+                continue
+            }
+        }
+        plausible.push(c.clone())
+    }
+    if smallest_score(plausible) is .Some(i) {
+        return .Some(plausible[i].option.clone())
+    }
+    .None
+}
+
+fn pick_within_budget(
+    q: QualityClassifier,
+    streams: [QualityStream],
+    group: [u64],
+    tier: StreamResolutionTier,
+    tier_config: DownloadFilterConfig,
+    runtime: i64,
+) -> Option<QualityDownloadOption> {
+    let best: Option<Candidate> = .None
+    for i in group {
+        if !q.allows(tier_config, streams[i], .Some(runtime)) {
+            continue
+        }
+        let next = candidate(q, streams, i, tier, tier_config, runtime)
+        let better = true
+        if best is .Some(b) {
+            // The first of equals wins.
+            better = if next.has_size != b.has_size { next.has_size } else { next.score > b.score }
+        }
+        if better {
+            best = .Some(move next)
+        }
+    }
+    if best is .Some(b) {
+        return .Some(b.option.clone())
+    }
+    .None
+}
+
+fn pick_over_budget(
+    q: QualityClassifier,
+    streams: [QualityStream],
+    group: [u64],
+    tier: StreamResolutionTier,
+    tier_config: DownloadFilterConfig,
+    runtime: i64,
+) -> Option<QualityDownloadOption> {
+    let size_only = without_bitrate_limit(tier_config)
+    let found: Vec<Candidate> = []
+    for i in group {
+        if q.size_of(streams[i]).is_some() && q.allows(size_only, streams[i], .Some(runtime)) {
+            found.push(candidate(q, streams, i, tier, tier_config, runtime))
+        }
+    }
+    let .Some(i) = smallest_score(found) else {
+        return .None
+    }
+    let option = found[i].option.clone()
+    option.over_budget = true
+    .Some(option)
+}
+
+fn pick_for_tier(
+    q: QualityClassifier,
+    streams: [QualityStream],
+    tier: StreamResolutionTier,
+    config: DownloadFilterConfig,
+    runtime: i64,
+) -> Option<QualityDownloadOption> {
+    let tier_config = tier_config_for(config, tier)
+    let of_tier: Vec<u64> = []
+    for i in 0..streams.len() {
+        if streams[i].downloadable && q.resolution_of_text(streams[i].haystack) == tier {
+            of_tier.push(i)
+        }
+    }
+    if tier == .UHD_4K {
+        return pick4k(q, streams, of_tier, tier_config, runtime)
+    }
+    // 480p tries each SD line count in preference order; .None is a file tagged only "SD" / "DVDRip".
+    let groups: Vec<Vec<u64>> = []
+    if tier == .SD {
+        let heights: Vec<Option<i32>> = [.Some(480), .Some(360), .Some(240), .None, .Some(540), .Some(576)]
+        for height in heights {
+            let group: Vec<u64> = []
+            for i in of_tier {
+                if q.sd_height_of_text(streams[i].haystack) == height {
+                    group.push(i)
+                }
+            }
+            if !group.is_empty() {
+                groups.push(move group)
+            }
+        }
+    } else {
+        groups.push(of_tier.clone())
+    }
+    for g in 0..groups.len() {
+        let found = pick_within_budget(q, streams, groups[g], tier, tier_config, runtime)
+        if found.is_some() {
+            return found
+        }
+    }
+    for g in 0..groups.len() {
+        let found = pick_over_budget(q, streams, groups[g], tier, tier_config, runtime)
+        if found.is_some() {
+            return found
+        }
+    }
+    .None
+}
+
+// The SD option is offered only under 1080p, and only when it is smaller than every higher one.
+fn without_surplus_sd(move options: Vec<QualityDownloadOption>) -> Vec<QualityDownloadOption> {
+    let sd_size: Option<i64> = .None
+    let has_sd = false
+    let top: Option<StreamResolutionTier> = .None
+    let smallest_higher: Option<i64> = .None
+    for i in 0..options.len() {
+        if options[i].tier == .SD {
+            has_sd = true
+            sd_size = options[i].size_bytes
+            continue
+        }
+        if top.is_none() {
+            top = .Some(options[i].tier)
+        }
+        if options[i].size_bytes is .Some(s) {
+            if smallest_higher is .Some(h) {
+                if s < h {
+                    smallest_higher = .Some(s)
+                }
+            } else {
+                smallest_higher = .Some(s)
+            }
+        }
+    }
+    if !has_sd {
+        return options
+    }
+    let not_smaller = false
+    if sd_size is .Some(s) {
+        if smallest_higher is .Some(h) {
+            not_smaller = s >= h
+        }
+    }
+    let fhd_is_top = top == .Some(StreamResolutionTier.FHD_1080)
+    if !fhd_is_top || not_smaller {
+        options.retain { o => o.tier != .SD }
+    }
+    options
+}
+
+// One option per resolution, highest first.
+pub fn QualityClassifier.pick_download_qualities(
+    q: QualityClassifier,
+    streams: [QualityStream],
+    config: DownloadFilterConfig,
+    runtime_seconds: Option<i64>,
+) -> Vec<QualityDownloadOption> {
+    let runtime: i64 = ASSUMED_RUNTIME_SECONDS
+    if runtime_seconds is .Some(r) {
+        if r > 0 {
+            runtime = r
+        }
+    }
+    let options: Vec<QualityDownloadOption> = []
+    let tiers = preset_tiers()
+    for t in tiers {
+        if pick_for_tier(q, streams, t, config, runtime) is .Some(o) {
+            options.push(o.clone())
+        }
+    }
+    // A real 4K file is never smaller than the 1080p one offered beside it.
+    let fhd_size: Option<i64> = .None
+    for i in 0..options.len() {
+        if options[i].tier == .FHD_1080 {
+            fhd_size = options[i].size_bytes
+            break
+        }
+    }
+    if fhd_size is .Some(f) {
+        options.retain { o => !(o.tier == .UHD_4K && (o.size_bytes ?? f) < f) }
+    }
+    without_surplus_sd(move options)
+}
+
+// The bitrate choices of the settings page.
+pub fn bitrate_choices_kbps(tier: StreamResolutionTier) -> Vec<i32> {
+    let choices: Vec<i32> = []
+    match tier {
+        .UHD_4K => {
+            for i in 4..=20 {
+                let v: i32 = i.to_i32() * 2000
+                choices.push(v)
+            }
+            choices.push(25000)
+            choices.push(27000)
+        },
+        .HD_720 => {
+            for i in 2..=16 {
+                choices.push(i.to_i32() * 500)
+            }
+        },
+        _ => {
+            for i in 1..=20 {
+                choices.push(i.to_i32() * 1000)
+            }
+        },
+    }
+    choices.sort()
+    let unique: Vec<i32> = []
+    for v in choices {
+        if unique.is_empty() || unique[unique.len() - 1] != v {
+            unique.push(v)
+        }
+    }
+    unique
+}
+
+// The resolutions the Data use card previews.
+pub fn preview_resolutions() -> Vec<StreamResolutionTier> {
+    [.FHD_1080, .UHD_4K]
+}
+
+// Where each release type (compact, streaming, Blu-ray encode, remux) typically ends at `tier`, in kbps.
+pub fn release_bands_kbps(tier: StreamResolutionTier) -> Vec<i32> {
+    if tier == .UHD_4K { [10000, 30000, 50000, 90000] } else { [4000, 10000, 20000, 40000] }
+}
