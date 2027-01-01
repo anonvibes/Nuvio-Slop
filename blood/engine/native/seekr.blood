@@ -1,0 +1,354 @@
+namespace nuvio.native
+
+// Port of native/seekr.rs: Seekr (https://seekr.tv) seek-bar previews. The lookup, VTT parsing and cue choice
+// are adapted from the Seekr previews SDK (tv.seekr:seekr-core, Apache License 2.0). The controls page cuts
+// the picture out of the sprite sheet. Without the user's own Seekr key nothing here is built.
+
+const MAX_SHEETS: u64 = 3
+const MAX_LOOKUPS: u32 = 3
+const MAX_TEXT_BYTES: u64 = 2097152
+const MAX_SHEET_BYTES: u64 = 8388608
+const MAX_SEEKR_REDIRECTS: u64 = 10
+
+/// What a download gave. `Busy`: Seekr is busy or unreachable for now, worth asking again.
+pub enum Fetched {
+    Body { bytes: Vec<u8> }
+    Nothing
+    Busy
+}
+
+/// What to look up for the running title. Holds the key: never print it.
+pub struct SeekrLookup {
+    pub api_key: str
+    pub query: str
+    pub duration_ms: i64
+}
+
+fn digits_only(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+fn tmdb_number(id: str) -> Option<i64> {
+    let parsed: Option<i64> = try std.num.parse_i64(id)
+    let .Some(n) = parsed else { return .None }
+    if n < -2147483648i64 || n > 2147483647i64 { return .None }
+    .Some(n)
+}
+
+/// The `/sprites` query for a title, or None when Seekr cannot identify it.
+pub fn seekr_query(content_id: str, content_type: str, season: Option<i32>, episode: Option<i32>) -> Option<str> {
+    let id: str = content_id.clone()
+    for prefix in ["tmdb:", "movie:", "series:"] {
+        if id.starts_with(prefix) { id = id[prefix.len()..id.len()].clone() }
+    }
+    id = id.split(":")[0].clone()
+    id = id.split("/")[0].trim().clone()
+    let imdb = id.starts_with("tt") && digits_only(id[2..id.len()].clone())
+    let tmdb = tmdb_number(id)
+    if !imdb && tmdb.is_none() { return .None }
+    let number: i64 = tmdb ?? 0i64
+    if season is .Some(s) && episode is .Some(e) {
+        let show: str = if imdb { "show_imdb_id=$id" } else { "show_tmdb_id=$number" }
+        return .Some("$show&season=$s&episode=$e")
+    }
+    // A series without an episode would be looked up as a film.
+    let kind = std.text.lower(content_type)
+    if kind == "series" || kind == "tv" || kind == "show" { return .None }
+    .Some(if imdb { "imdb_id=$id" } else { "tmdb_id=$number" })
+}
+
+fn is_https(url: str) -> bool { url.len() >= 8 && std.text.eq_ignore_ascii_case(url[0..8].clone(), "https://") }
+
+/// HTTPS only and size-limited. The key is sent only when given, and then redirects are refused.
+pub fn seekr_fetch(url: str, key: Option<str>, limit: u64) -> Fetched needs { http.Client } {
+    if !is_https(url) { return .Nothing }
+    let at: str = url.clone()
+    for hop in 0..MAX_SEEKR_REDIRECTS + 1 {
+        let request = http.ClientRequest.get(at).with_timeout(http.ClientTimeout {
+            connect_ms: 15000u64,
+            headers_ms: 15000u64,
+            total_ms: 15000u64,
+        })
+        // One over the limit, so that a body over it is told apart from a body of exactly that size.
+        request.max_response_bytes = limit + 1
+        if key is .Some(secret) {
+            let keyed: Option<http.ClientRequest> = try (move request).with_header("X-API-Key", secret)
+            let .Some(ready) = keyed else { return .Nothing }
+            request = ready
+        }
+        let reply: Option<nuvio.core.HttpResponse> = try nuvio.core.send(move request)
+        let .Some(response) = reply else { return .Busy }
+        let status = response.status
+        if status == 429 || (status >= 500 && status < 600) { return .Busy }
+        let moved = status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+        if moved && key.is_none() {
+            let .Some(location) = response.header("location") else { return .Nothing }
+            let .Some(next) = redirect_target(at, location) else { return .Nothing }
+            if !is_https(next) { return .Nothing }
+            at = next.clone()
+            continue
+        }
+        if status != 200 || response.body.len() > limit { return .Nothing }
+        return .Body { bytes: response.body.clone() }
+    }
+    .Nothing
+}
+
+struct Cue {
+    start_ms: i64
+    sheet_url: str
+    x: i32
+    y: i32
+    w: i32
+    h: i32
+}
+
+fn Cue.duplicate(c: Cue) -> Cue {
+    Cue { start_ms: c.start_ms, sheet_url: c.sheet_url.clone(), x: c.x, y: c.y, w: c.w, h: c.h }
+}
+
+/// `[hh:]mm:ss.mmm`
+fn parse_cue_time(time: str) -> Option<i64> {
+    let parts = time.split(":")
+    if parts.len() < 2 || parts.len() > 3 { return .None }
+    let parsed: Option<f64> = try std.num.parse_f64(parts[parts.len() - 1])
+    let .Some(seconds) = parsed else { return .None }
+    // Rust's `as i64` saturates; times this long are nonsense and refused.
+    if seconds != seconds || seconds > 1.0e12 || seconds < -1.0e12 { return .None }
+    let minutes: i64 = 0i64
+    for i in 0..parts.len() - 1 {
+        let value: Option<i64> = try std.num.parse_i64(parts[i])
+        let .Some(n) = value else { return .None }
+        if minutes > 1000000000i64 || n > 1000000000i64 || minutes < -1000000000i64 || n < -1000000000i64 { return .None }
+        minutes = minutes * 60 + n
+    }
+    .Some(minutes * 60000 + (seconds * 1000.0).to_i64())
+}
+
+fn parse_rect_number(text: str) -> Option<i32> {
+    let parsed: Option<i64> = try std.num.parse_i64(text.trim())
+    let .Some(n) = parsed else { return .None }
+    if n < -2147483648i64 || n > 2147483647i64 { return .None }
+    .Some(n.to_i32())
+}
+
+/// Where `needle` starts for the last time.
+fn last_index(text: str, needle: str) -> Option<u64> {
+    if needle.len() > text.len() { return .None }
+    let i = text.len() - needle.len()
+    loop (turn: u64 = 0) {
+        if text[i..text.len()].starts_with(needle) { return .Some(i) }
+        if i == 0 { return .None }
+        i -= 1
+        while i > 0 && !text.is_char_boundary(i) { i -= 1 }
+        continue(turn + 1)
+    }
+}
+
+fn cue_of(timing: str, payload: str) -> Option<Cue> {
+    let halves = timing.split("-->")
+    if halves.len() < 2 { return .None }
+    let .Some(start_ms) = parse_cue_time(halves[0].trim()) else { return .None }
+    let .Some(mark) = last_index(payload, "#xywh=") else { return .None }
+    let rect: Vec<i32> = []
+    let tail: str = payload[mark + 6..payload.len()].clone()
+    for part in tail.split(",") {
+        if parse_rect_number(part) is .Some(n) { rect.push(n) }
+    }
+    if rect.len() != 4 { return .None }
+    let .Some(hash) = last_index(payload, "#") else { return .None }
+    .Some(Cue { start_ms, sheet_url: payload[0..hash].clone(), x: rect[0], y: rect[1], w: rect[2], h: rect[3] })
+}
+
+fn parse_vtt(vtt: str) -> Vec<Cue> {
+    let lines = log_lines(vtt)
+    let cues: Vec<Cue> = []
+    if lines.len() < 2 { return cues }
+    for i in 0..lines.len() - 1 {
+        if cue_of(lines[i], lines[i + 1]) is .Some(cue) {
+            // Kept in start order, equal starts in file order.
+            let at = cues.len()
+            while at > 0 && cues[at - 1].start_ms > cue.start_ms { at -= 1 }
+            if at == cues.len() {
+                cues.push(cue.duplicate())
+            } else {
+                let next: Vec<Cue> = []
+                for k in 0..cues.len() {
+                    if k == at { next.push(cue.duplicate()) }
+                    next.push(cues[k].duplicate())
+                }
+                cues = move next
+            }
+        }
+    }
+    cues
+}
+
+fn bytes_at(bytes: [u8], at: u64, want: str) -> bool {
+    if bytes.len() < at + want.len() { return false }
+    for i in 0..want.len() {
+        if bytes[at + i] != want.byte(i) { return false }
+    }
+    true
+}
+
+fn image_type(bytes: [u8]) -> Option<str> {
+    if bytes.len() >= 3 && bytes[0] == 0xFFu8 && bytes[1] == 0xD8u8 && bytes[2] == 0xFFu8 {
+        .Some("image/jpeg")
+    } else if bytes.len() >= 4 && bytes[0] == 0x89u8 && bytes_at(bytes, 1u64, "PNG") {
+        .Some("image/png")
+    } else if bytes_at(bytes, 0u64, "RIFF") && bytes_at(bytes, 8u64, "WEBP") {
+        .Some("image/webp")
+    } else {
+        .None
+    }
+}
+
+/// Runs in the controls page: keeps the named sheets, cuts the cue's rectangle out (at most 320 wide) and
+/// hands it to seek-preview.js.
+const PAGE_SCRIPT: str = r#"(function(bucket,id,data,keep,x,y,w,h){
+var sheets=window.nuvioSeekrSheets||(window.nuvioSeekrSheets={});
+Object.keys(sheets).forEach(function(k){if(keep.indexOf(Number(k))<0)delete sheets[k];});
+if(data){var added=new Image();added.src=data;sheets[id]=added;}
+var sheet=sheets[id];
+if(!sheet)return;
+function draw(){
+var W=sheet.naturalWidth,H=sheet.naturalHeight;
+if(!W||!H||W*H>16000000)return;
+var sx=Math.max(0,Math.min(x,W-1)),sy=Math.max(0,Math.min(y,H-1));
+var sw=Math.max(1,Math.min(w,W-sx)),sh=Math.max(1,Math.min(h,H-sy));
+var ow=Math.min(sw,320),oh=Math.max(1,Math.min(320,Math.floor(sh*ow/sw)));
+var canvas=document.createElement('canvas');canvas.width=ow;canvas.height=oh;
+canvas.getContext('2d').drawImage(sheet,sx,sy,sw,sh,0,0,ow,oh);
+if(window.seekPreviewFrame)window.seekPreviewFrame({bucketMs:bucket,src:canvas.toDataURL('image/jpeg',0.8)});
+}
+if(sheet.complete&&sheet.naturalWidth)draw();else sheet.addEventListener('load',draw,{once:true});
+})"#
+
+struct SentSheet {
+    url: str
+    id: u64
+}
+
+/// One playback's Seekr previews: the track is looked up for the first picture, sprite sheets are downloaded
+/// only when a position on them is asked for. Every failure is silent.
+pub struct SeekrSession {
+    pub lookup: SeekrLookup
+    priv cues: Option<Vec<Cue>>
+    priv failed_lookups: u32
+    /// The sheets the page holds, the least recently used first.
+    priv sent: Vec<SentSheet>
+    priv next_id: u64
+    priv closed: bool
+}
+
+pub fn SeekrSession.new(move lookup: SeekrLookup) -> SeekrSession {
+    SeekrSession { lookup: move lookup, cues: .None, failed_lookups: 0u32, sent: [], next_id: 0u64, closed: false }
+}
+
+/// True after a lookup that failed to get through, while another try is still allowed.
+pub fn SeekrSession.lookup_pending(s: SeekrSession) -> bool { s.cues.is_none() && s.failed_lookups > 0u32 }
+
+pub fn SeekrSession.close(mut s: SeekrSession) { s.closed = true }
+
+/// None: Seekr was busy.
+fn load_track(lookup: SeekrLookup, fetch: |str, Option<str>, u64| -> Fetched) -> Option<Vec<Cue>> {
+    let none: Vec<Cue> = []
+    let query = lookup.query.clone()
+    let duration = lookup.duration_ms
+    // The only request that carries the key; redirects are not followed, so it stays on api.seekr.tv.
+    let url = "https://api.seekr.tv/sprites?$query&duration_ms=$duration"
+    let body: Vec<u8> = match fetch(url, .Some(lookup.api_key.clone()), MAX_TEXT_BYTES) {
+        .Body { bytes } => bytes.clone(),
+        .Nothing => return .Some(move none),
+        .Busy => return .None,
+    }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(nuvio.core.lossy_text(body.view_of()))
+    let .Some(value) = parsed else { return .None }
+    let .Some(found) = value.get_view("vtt_url") else { return .None }
+    if !found.is_str() { return .None }
+    let vtt_url: str = (found.as_str() ?? "").clone()
+    // st=1 asks for cue times already on the player's timeline.
+    let separator: str = if vtt_url.contains("?") { "&" } else { "?" }
+    match fetch("$vtt_url${separator}st=1", .None, MAX_TEXT_BYTES) {
+        .Body { bytes } => .Some(parse_vtt(nuvio.core.lossy_text(bytes.view_of()))),
+        .Nothing => .Some(move none),
+        .Busy => .None,
+    }
+}
+
+/// The page script showing the picture at `position_ms`; None when Seekr has nothing for it. `fetch` is
+/// `seekr_fetch` outside tests.
+pub fn SeekrSession.script(mut s: SeekrSession, position_ms: i64, fetch: |str, Option<str>, u64| -> Fetched) -> Option<str> {
+    if s.closed { return .None }
+    if s.cues.is_none() {
+        match load_track(s.lookup, fetch) {
+            .Some(cues) => s.cues = .Some(cues.clone()),
+            .None => {
+                s.failed_lookups += 1
+                if s.failed_lookups >= MAX_LOOKUPS {
+                    let none: Vec<Cue> = []
+                    s.cues = .Some(move none)
+                }
+            },
+        }
+    }
+    let picked: Option<Cue> = match s.cues {
+        .Some(cues) => {
+            if cues.is_empty() {
+                .None
+            } else {
+                let at: u64 = 0
+                for i in 0..cues.len() {
+                    if cues[i].start_ms <= position_ms { at = i }
+                }
+                .Some(cues[at].duplicate())
+            }
+        },
+        .None => .None,
+    }
+    let .Some(cue) = picked else { return .None }
+    let held: Option<u64> = .None
+    for i in 0..s.sent.len() {
+        if s.sent[i].url == cue.sheet_url { held = .Some(i) }
+    }
+    let id: u64 = 0
+    let data: str = ""
+    match held {
+        .Some(at) => {
+            id = s.sent[at].id
+            s.sent.retain({ entry => entry.url != cue.sheet_url })
+            s.sent.push(SentSheet { url: cue.sheet_url.clone(), id })
+        },
+        .None => {
+            let bytes: Vec<u8> = match fetch(cue.sheet_url.clone(), .None, MAX_SHEET_BYTES) {
+                .Body { bytes } => bytes.clone(),
+                .Nothing => return .None,
+                .Busy => return .None,
+            }
+            let .Some(kind) = image_type(bytes.view_of()) else { return .None }
+            id = s.next_id
+            s.next_id += 1
+            s.sent.push(SentSheet { url: cue.sheet_url.clone(), id })
+            if s.sent.len() > MAX_SHEETS {
+                let rest: Vec<SentSheet> = []
+                for i in 1..s.sent.len() { rest.push(SentSheet { url: s.sent[i].url.clone(), id: s.sent[i].id }) }
+                s.sent = move rest
+            }
+            let encoded = std.enc.base64_str(bytes.view_of(), .Standard)
+            data = "data:$kind;base64,$encoded"
+        },
+    }
+    let ids: Vec<str> = []
+    for entry in s.sent {
+        let held_id = entry.id
+        ids.push("$held_id")
+    }
+    let keep = std.text.join(ids, ",")
+    let (x, y, w, h) = (cue.x, cue.y, cue.w, cue.h)
+    .Some("$PAGE_SCRIPT($position_ms,$id,\"$data\",[$keep],$x,$y,$w,$h)")
+}

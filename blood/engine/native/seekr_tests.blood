@@ -1,0 +1,51 @@
+namespace nuvio.native
+
+// Port of the tests in native/seekr.rs.
+
+test "titles seekr can identify" {
+    assert seekr_query("tt0133093", "movie", .None, .None) == .Some("imdb_id=tt0133093")
+    assert seekr_query("tmdb:603", "movie", .None, .None) == .Some("tmdb_id=603")
+    assert seekr_query("tt0903747:2:3", "series", .Some(2i32), .Some(3i32)) == .Some("show_imdb_id=tt0903747&season=2&episode=3")
+    assert seekr_query("tt0903747", "series", .None, .None).is_none()
+    assert seekr_query("kitsu:1", "movie", .None, .None).is_none()
+}
+
+fn body(text: str) -> Fetched { .Body { bytes: std.bytes.of_str(text) } }
+
+fn fake_seekr(url: str, has_key: bool, mut asked: Vec<str>, mut keyed: Vec<bool>) -> Fetched {
+    asked.push(url.clone())
+    keyed.push(has_key)
+    if url.contains("/sprites?") {
+        body("{\"vtt_url\":\"https://s.example/t.vtt\"}")
+    } else if url.contains("t.vtt") {
+        body("WEBVTT\n\n00:00.000 --> 00:10.000\nhttps://s.example/1.jpg#xywh=0,0,160,90\n\n00:10.000 --> 00:20.000\nhttps://s.example/1.jpg#xywh=160,0,160,90\n")
+    } else {
+        let jpeg: Vec<u8> = [0xFFu8, 0xD8u8, 0xFFu8, 0x00u8]
+        .Body { bytes: move jpeg }
+    }
+}
+
+test "a picture is cut from its sheet and the sheet is sent once" {
+    let asked: Vec<str> = []
+    let keyed: Vec<bool> = []
+    let session = SeekrSession.new(SeekrLookup { api_key: "key", query: "imdb_id=tt1", duration_ms: 20000i64 })
+    let first = session.script(1000i64, { url, key, limit => fake_seekr(url, key.is_some(), mut asked, mut keyed) }) ?? ""
+    assert first.ends_with("(1000,0,\"data:image/jpeg;base64,/9j/AA==\",[0],0,0,160,90)")
+    assert first.starts_with("(function(bucket,id,data,keep,x,y,w,h){")
+    let second = session.script(12000i64, { url, key, limit => fake_seekr(url, key.is_some(), mut asked, mut keyed) }) ?? ""
+    assert second.ends_with("(12000,0,\"\",[0],160,0,160,90)")
+    assert asked.len() == 3
+    assert asked[0] == "https://api.seekr.tv/sprites?imdb_id=tt1&duration_ms=20000"
+    assert asked[1] == "https://s.example/t.vtt?st=1"
+    // Only the lookup carries the key.
+    assert keyed[0] && !keyed[1] && !keyed[2]
+}
+
+test "a busy seekr is asked three times then left alone" {
+    let session = SeekrSession.new(SeekrLookup { api_key: "key", query: "imdb_id=tt1", duration_ms: 1i64 })
+    assert session.script(0i64, { url, key, limit => Fetched.Busy }).is_none()
+    assert session.lookup_pending()
+    assert session.script(0i64, { url, key, limit => Fetched.Busy }).is_none()
+    assert session.script(0i64, { url, key, limit => Fetched.Busy }).is_none()
+    assert !session.lookup_pending()
+}
