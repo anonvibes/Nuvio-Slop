@@ -110,3 +110,19 @@ pub fn encode_server_connection(c: ServerConnection) -> str {
 pub fn decode_server_connection(text: str) -> ServerConnection fails { std.json.Bad } {
     connection_from_wire(std.json.decode<ServerConnectionWire>(text)?)
 }
+
+pub fn encode_server_connections(connections: Vec<ServerConnection>) -> str {
+    let wires: Vec<ServerConnectionWire> = []
+    for c in connections {
+        wires.push(connection_wire(c))
+    }
+    std.json.encode(wires)
+}
+
+pub fn decode_server_connections(text: str) -> Vec<ServerConnection> fails { std.json.Bad } {
+    let out: Vec<ServerConnection> = []
+    for w in std.json.decode<Vec<ServerConnectionWire>>(text)? {
+        out.push(connection_from_wire(w))
+    }
+    out
+}

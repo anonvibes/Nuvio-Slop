@@ -1,0 +1,455 @@
+namespace nuvio.servers
+
+// Port of the saved-list half of server_repository.rs: the connections of one profile, their saved tokens and
+// the account sync bookkeeping. The caller passes the active profile in and keeps the ServerRepository.
+// Not here yet: signing a server in and calling it with token renewal (they need the provider registry), the
+// screen state flow, and telling the sync service that something changed (watch `local_version`).
+
+const MAX_ACCOUNT_TOKEN_LENGTH: u64 = 1024
+
+pub fn profile_scoped_device_id(client_id: str, profile_id: i32) -> str {
+    if profile_id == 1 {
+        client_id.clone()
+    } else {
+        "$client_id-p$profile_id"
+    }
+}
+
+pub struct ServerRepository {
+    pub profile_id: Option<i32>,
+    pub connections: Vec<ServerConnection>,
+    pub revision: i32,
+    pub tokens: Map<str, str>,
+    pub sync_state: ServerSyncState,
+    pub local_version: i64,
+}
+
+pub fn ServerRepository.new() -> ServerRepository {
+    ServerRepository { profile_id: .None, connections: [], revision: 0, tokens: Map.new(), sync_state: ServerSyncState {}, local_version: 0i64 }
+}
+
+fn connections_key(profile_id: i32) -> str {
+    "profile.$profile_id.connections"
+}
+
+fn sync_key(profile_id: i32) -> str {
+    "profile.$profile_id.sync"
+}
+
+fn credential_key(reference: str) -> str {
+    "credential.$reference"
+}
+
+pub fn new_server_id(prefix: str) -> str needs { std.sys.Random } fails { ServerException } {
+    let digits = "0123456789abcdef"
+    try {
+        let seed = std.sys.Random.bytes(8u64)?
+        let out = std.bytes.Bytes.with_capacity(16u64)
+        for i in 0..15u64 {
+            let b = seed[i / 2]
+            let nibble = if i % 2 == 0 { b / 16 } else { b % 16 }
+            out.push_byte(digits.byte(nibble.to_u64()))
+        }
+        let text = out.to_str() catch { std.Malformed { .. } => "" }
+        "$prefix$text"
+    } catch {
+        _ => fail ServerException.new(.Failed, .None)
+    }
+}
+
+/// The libraries the server lists now, keeping what was switched off before.
+pub fn merge_libraries(previous: Vec<ServerLibrary>, current: Vec<ServerLibrary>) -> Vec<ServerLibrary> {
+    let out: Vec<ServerLibrary> = []
+    for library in current {
+        let merged = library.clone()
+        merged.selected = true
+        for old in previous {
+            if old.id == library.id {
+                merged.selected = old.selected
+            }
+        }
+        out.push(move merged)
+    }
+    out
+}
+
+fn stored_connections(storage: nuvio.core.Storage, profile_id: i32) -> Vec<ServerConnection> needs { std.sys.Fs } {
+    let .Some(text) = read_server_value(storage, connections_key(profile_id)) else {
+        return []
+    }
+    let read = try decode_server_connections(text)
+    match read {
+        .Ok(list) => list.clone(),
+        .Err(_) => [],
+    }
+}
+
+fn stored_sync_state(storage: nuvio.core.Storage, profile_id: i32) -> ServerSyncState needs { std.sys.Fs } {
+    let .Some(text) = read_server_value(storage, sync_key(profile_id)) else {
+        return ServerSyncState {}
+    }
+    let read = try std.json.decode<ServerSyncState>(text)
+    match read {
+        .Ok(state) => state.clone(),
+        .Err(_) => ServerSyncState {},
+    }
+}
+
+fn load(mut r: ServerRepository, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs } {
+    r.tokens = Map.new()
+    r.profile_id = .Some(profile_id)
+    r.sync_state = stored_sync_state(storage, profile_id)
+    r.connections = stored_connections(storage, profile_id)
+    r.revision += 1
+}
+
+pub fn ServerRepository.ensure_loaded(mut r: ServerRepository, storage: nuvio.core.Storage, active_profile: i32) needs { std.sys.Fs } {
+    let loaded = match r.profile_id {
+        .Some(id) => id == active_profile,
+        .None => false,
+    }
+    if !loaded {
+        load(mut r, storage, active_profile)
+    }
+}
+
+pub fn ServerRepository.clear_local_state(mut r: ServerRepository, storage: nuvio.core.Storage) needs { std.sys.Fs, std.sys.Clock } {
+    r.tokens = Map.new()
+    r.profile_id = .None
+    r.sync_state = ServerSyncState {}
+    clear_server_values(storage)
+    r.connections = []
+    r.revision += 1
+}
+
+pub fn ServerRepository.remove_profile(mut r: ServerRepository, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    for connection in stored_connections(storage, profile_id) {
+        delete_credential(mut r, storage, connection.credential_ref)
+    }
+    let _ = try_write_server_value(storage, connections_key(profile_id), .None)
+    let _ = try_write_server_value(storage, sync_key(profile_id), .None)
+    if r.profile_id is .Some(id) {
+        if id == profile_id {
+            load(mut r, storage, profile_id)
+        }
+    }
+}
+
+pub fn ServerRepository.connection(r: ServerRepository, connection_id: str) -> Option<ServerConnection> {
+    for c in r.connections {
+        if c.id == connection_id {
+            return .Some(c.clone())
+        }
+    }
+    .None
+}
+
+pub fn ServerRepository.enabled_connections(r: ServerRepository) -> Vec<ServerConnection> {
+    let out: Vec<ServerConnection> = []
+    for c in r.connections {
+        if c.enabled {
+            out.push(c.clone())
+        }
+    }
+    out
+}
+
+pub fn ServerRepository.source_label(r: ServerRepository, connection: ServerConnection) -> str {
+    let name: str = match connection.provider_id {
+        "plex" => "Plex",
+        "silo" => "Silo",
+        "jellyfin" => "Jellyfin",
+        "emby" => "Emby",
+        _ => connection.provider_id.clone(),
+    }
+    let server = connection.name.clone()
+    "$name · $server"
+}
+
+pub fn ServerRepository.token(mut r: ServerRepository, storage: nuvio.core.Storage, reference: str) -> Option<str> needs { std.sys.Fs } {
+    if r.tokens.lookup(reference) is .Some(token) {
+        return .Some(token.clone())
+    }
+    let .Some(token) = read_server_value(storage, credential_key(reference)) else {
+        return .None
+    }
+    r.tokens.insert(reference.clone(), token.clone())
+    .Some(token.clone())
+}
+
+pub fn ServerRepository.session(mut r: ServerRepository, storage: nuvio.core.Storage, connection_id: str) -> Option<ServerSession> needs { std.sys.Fs } {
+    let .Some(connection) = r.connection(connection_id) else {
+        return .None
+    }
+    if !connection.enabled {
+        return .None
+    }
+    let .Some(token) = r.token(storage, connection.credential_ref) else {
+        return .None
+    }
+    .Some(ServerSession { connection: connection.clone(), token: token.clone() })
+}
+
+// Unlike the rest, a sign-in that cannot save its key is reported to the screen.
+fn write_credential(mut r: ServerRepository, storage: nuvio.core.Storage, reference: str, token: str) needs { std.sys.Fs, std.sys.Clock } {
+    write_server_value(storage, credential_key(reference), token)
+    r.tokens.insert(reference.clone(), token.clone())
+}
+
+fn delete_credential(mut r: ServerRepository, storage: nuvio.core.Storage, reference: str) needs { std.sys.Fs, std.sys.Clock } {
+    // A saved "" is never looked up: the connection naming it is gone.
+    r.tokens.insert(reference.clone(), "")
+    let _ = try_write_server_value(storage, credential_key(reference), .None)
+}
+
+// Kotlin's Json leaves defaults out.
+fn persist_sync_state(r: ServerRepository, storage: nuvio.core.Storage) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(profile_id) = r.profile_id else {
+        return
+    }
+    let fields: Vec<str> = []
+    if r.sync_state.pending_push {
+        fields.push("\"pendingPush\":true")
+    }
+    if r.sync_state.synced_keys is .Some(keys) {
+        let list = std.json.encode(keys)
+        fields.push("\"syncedKeys\":$list")
+    }
+    let text = "{"
+    for i in 0..fields.len() {
+        if i > 0 {
+            text.push(",")
+        }
+        text.push(fields[i])
+    }
+    text.push("}")
+    let _ = try_write_server_value(storage, sync_key(profile_id), .Some(text.clone()))
+}
+
+fn save_connections(mut r: ServerRepository, storage: nuvio.core.Storage, move connections: Vec<ServerConnection>, local: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(profile_id) = r.profile_id else {
+        return
+    }
+    if local {
+        r.sync_state.pending_push = true
+        r.local_version += 1
+        persist_sync_state(r, storage)
+    }
+    let _ = try_write_server_value(storage, connections_key(profile_id), .Some(encode_server_connections(connections)))
+    r.connections = move connections
+    r.revision += 1
+}
+
+/// Saves a signed-in server, replacing the one with the same id.
+pub fn ServerRepository.store(mut r: ServerRepository, storage: nuvio.core.Storage, connection: ServerConnection, token: str) needs { std.sys.Fs, std.sys.Clock } {
+    write_credential(mut r, storage, connection.credential_ref, token)
+    let connections: Vec<ServerConnection> = []
+    for c in r.connections {
+        if c.id != connection.id {
+            connections.push(c.clone())
+        }
+    }
+    connections.push(connection.clone())
+    save_connections(mut r, storage, move connections, true)
+}
+
+/// The settings a screen changes on one server.
+pub enum ServerChange {
+    Libraries { current: Vec<ServerLibrary> },
+    LibrarySelected { library_id: str, selected: bool },
+    CatalogMetadata { enabled: bool },
+    ImportWatchState { enabled: bool },
+    Enabled { enabled: bool },
+}
+
+pub fn ServerRepository.change(mut r: ServerRepository, storage: nuvio.core.Storage, connection_id: str, change: ServerChange) needs { std.sys.Fs, std.sys.Clock } {
+    let connections: Vec<ServerConnection> = []
+    for c in r.connections {
+        let next = c.clone()
+        if next.id == connection_id {
+            match change {
+                .Libraries { current } => next.libraries = merge_libraries(c.libraries, current),
+                .LibrarySelected { library_id, selected } => {
+                    for i in 0..next.libraries.len() {
+                        if next.libraries[i].id == library_id {
+                            next.libraries[i].selected = selected
+                        }
+                    }
+                },
+                .CatalogMetadata { enabled } => next.use_catalog_metadata = enabled,
+                .ImportWatchState { enabled } => next.import_watch_state = enabled,
+                .Enabled { enabled } => next.enabled = enabled,
+            }
+        }
+        connections.push(move next)
+    }
+    save_connections(mut r, storage, move connections, true)
+}
+
+/// Forgets a server. The caller signs its session out first when it can.
+pub fn ServerRepository.remove(mut r: ServerRepository, storage: nuvio.core.Storage, connection_id: str) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(connection) = r.connection(connection_id) else {
+        return
+    }
+    let connections: Vec<ServerConnection> = []
+    for c in r.connections {
+        if c.id != connection_id {
+            connections.push(c.clone())
+        }
+    }
+    save_connections(mut r, storage, move connections, true)
+    delete_credential(mut r, storage, connection.credential_ref)
+}
+
+/// What the account gets: Silo leaves its short-lived access token out.
+fn account_token(provider_id: str, token: str) -> str {
+    if provider_id == "silo" {
+        let silo = nuvio.servers.silo.SiloProvider { client: nuvio.servers.silo.SiloClient { device_id: "", app_version: "" } }
+        silo.token_for_account(token)
+    } else {
+        token.clone()
+    }
+}
+
+fn keeps_local(provider_id: str, local: str, from_account: str) -> bool {
+    if provider_id != "silo" {
+        return false
+    }
+    let silo = nuvio.servers.silo.SiloProvider { client: nuvio.servers.silo.SiloClient { device_id: "", app_version: "" } }
+    silo.keeps_local_token(local, from_account)
+}
+
+fn utf16_len(text: str) -> u64 {
+    let source = std.bytes.of_str(text)
+    let count: u64 = 0
+    for i in 0..source.len() {
+        let b = source[i]
+        if b < 128 || b >= 192 {
+            count += if b >= 240 { 2u64 } else { 1u64 }
+        }
+    }
+    count
+}
+
+pub fn ServerRepository.sync_snapshot(mut r: ServerRepository, storage: nuvio.core.Storage, profile_id: i32) -> Option<ServerSyncSnapshot> needs { std.sys.Fs } {
+    let loaded = match r.profile_id {
+        .Some(id) => id == profile_id,
+        .None => false,
+    }
+    if !loaded {
+        return .None
+    }
+    let servers: Vec<SyncedServer> = []
+    for connection in r.connections.clone() {
+        let .Some(saved) = r.token(storage, connection.credential_ref) else {
+            continue
+        }
+        let token = account_token(connection.provider_id, saved)
+        if utf16_len(token) <= MAX_ACCOUNT_TOKEN_LENGTH {
+            servers.push(to_synced(connection, token))
+        }
+    }
+    let keys: Option<Vec<str>> = match r.sync_state.synced_keys {
+        .Some(k) => .Some(k.clone()),
+        .None => .None,
+    }
+    .Some(ServerSyncSnapshot { profile_id, version: r.local_version, servers: move servers, pending_push: r.sync_state.pending_push, synced_keys: move keys })
+}
+
+fn key_of(c: ServerConnection) -> str {
+    server_key(c.provider_id, c.remote_server_id, c.remote_user_id)
+}
+
+/// Takes the account's list over, unless the profile or the list changed since `snapshot`.
+pub fn ServerRepository.apply_sync(mut r: ServerRepository, storage: nuvio.core.Storage, snapshot: ServerSyncSnapshot, servers: Vec<SyncedServer>, keys: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let loaded = match r.profile_id {
+        .Some(id) => id == snapshot.profile_id,
+        .None => false,
+    }
+    if !loaded || r.local_version != snapshot.version {
+        return false
+    }
+    let current = r.connections.clone()
+    let used: Set<str> = Set.new()
+    let changed = false
+    let connections: Vec<ServerConnection> = []
+    for server in servers {
+        let key = server.key()
+        let local: Option<ServerConnection> = .None
+        for c in current {
+            if key_of(c) == key {
+                local = .Some(c.clone())
+            }
+        }
+        let reference = ""
+        let id = ""
+        if local is .Some(l) {
+            reference = l.credential_ref.clone()
+            id = l.id.clone()
+        } else {
+            reference = new_server_id("k")?
+            let taken = used.contains(server.id)
+            for c in current {
+                if c.id == server.id {
+                    taken = true
+                }
+            }
+            id = if taken { new_server_id("c")? } else { server.id.clone() }
+        }
+        let _ = used.insert(id.clone())
+        let chosen = server.token.clone()
+        if local is .Some(l) {
+            if r.token(storage, reference) is .Some(mine) {
+                if keeps_local(l.provider_id, mine, server.token) {
+                    chosen = mine.clone()
+                }
+            }
+        }
+        let same = match r.token(storage, reference) {
+            .Some(t) => t == chosen,
+            .None => false,
+        }
+        if !same {
+            write_credential(mut r, storage, reference, chosen)
+            changed = true
+        }
+        connections.push(to_connection(server, id, reference))
+    }
+    let offered: Set<str> = Set.new()
+    for s in snapshot.servers {
+        let _ = offered.insert(s.key())
+    }
+    for c in current {
+        if !used.contains(c.id) && !offered.contains(key_of(c)) {
+            let _ = used.insert(c.id.clone())
+            connections.push(c.clone())
+        }
+    }
+    for c in current {
+        if !used.contains(c.id) {
+            delete_credential(mut r, storage, c.credential_ref)
+        }
+    }
+    r.sync_state = ServerSyncState { pending_push: false, synced_keys: .Some(keys.clone()) }
+    if changed || encode_server_connections(connections) != encode_server_connections(current) {
+        save_connections(mut r, storage, move connections, false)
+    }
+    persist_sync_state(r, storage)
+    true
+}
+
+pub fn ServerRepository.mark_pushed(mut r: ServerRepository, storage: nuvio.core.Storage, snapshot: ServerSyncSnapshot) needs { std.sys.Fs, std.sys.Clock } {
+    let loaded = match r.profile_id {
+        .Some(id) => id == snapshot.profile_id,
+        .None => false,
+    }
+    if !loaded {
+        return
+    }
+    let keys: Vec<str> = []
+    for s in snapshot.servers {
+        keys.push(s.key())
+    }
+    r.sync_state = ServerSyncState { pending_push: r.sync_state.pending_push && r.local_version != snapshot.version, synced_keys: .Some(move keys) }
+    persist_sync_state(r, storage)
+}
