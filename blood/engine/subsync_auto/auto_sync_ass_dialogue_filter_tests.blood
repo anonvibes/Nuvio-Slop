@@ -60,3 +60,18 @@ test "too little dialogue keeps every event" {
     let none: Vec<AssStyle> = []
     assert ass_dialogue_events(events, none)?.len() == 25
 }
+
+test "the typeset tag scanner is exact" {
+    let matching: Vec<str> = [
+        r"{\pos(10,20)}Sign", r"{\pos (10,20)}Sign", r"{\move(0,0,10,10)}Anim", r"{\org(100,100)}Rot",
+        r"{\clip(0,0,10,10)}Clip", r"{\iclip(0,0,10,10)}IClip", r"{\t(0,100,\alpha&HFF&)}Fade",
+        r"{\p1}m 0 0 l 10 10", r"{\k40}ka", r"{\kf25}ra", r"{\Ko10}o", r"{\frz-15}tilted", r"{\fr10}rot",
+        r"{\fax0.5}shear", r"{\fay-0.2}shear",
+    ]
+    let other: Vec<str> = [
+        "Plain dialogue line", r"{\i1}Italic{\i0}", r"{\b1\an8}Top bold", r"{\fad(200,200)}Soft fade",
+        r"{\p0}Reset drawing", r"{\fnArial\fs40}Styled", r"Line with \N and \h",
+    ]
+    for text in matching { assert has_typeset_tag(text) }
+    for text in other { assert !has_typeset_tag(text) }
+}

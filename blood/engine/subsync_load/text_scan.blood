@@ -1,0 +1,64 @@
+namespace nuvio.subsync_load
+
+// Byte-offset text helpers shared by the cue parser and the text retimer.
+
+/// Kotlin `Char.isWhitespace()`.
+pub fn is_kotlin_whitespace(c: std.text.Char) -> bool {
+    let u: u32 = c
+    if u == 0xA0 || u == 0x2007 || u == 0x202F || u == 0x85 { return false }
+    if u >= 0x1C && u <= 0x1F { return true }
+    std.text.is_whitespace(c)
+}
+
+pub fn trim_start_index(text: str, start: u64, end: u64) -> u64 {
+    let at = start
+    while at < end {
+        let d = std.text.decode_char(text, at)
+        if !is_kotlin_whitespace(d.c) { break }
+        at += d.len
+    }
+    at
+}
+
+pub fn trim_end_index(text: str, start: u64, end: u64) -> u64 {
+    if start >= end { return end }
+    let at = end
+    while at > start {
+        let prev = text.floor_char_boundary(at - 1)
+        if !is_kotlin_whitespace(std.text.decode_char(text, prev).c) { break }
+        at = prev
+    }
+    at
+}
+
+pub fn kotlin_trim(s: str) -> str {
+    let start = trim_start_index(s, 0, s.len())
+    let end = trim_end_index(s, start, s.len())
+    s[start..end].clone()
+}
+
+pub fn line_end_at(text: str, pos: u64) -> u64 {
+    if pos > text.len() { return text.len() }
+    text.find_from("\n", pos) ?? text.len()
+}
+
+pub fn is_line_break_byte(b: u8) -> bool { b == 10 || b == 13 }
+
+pub fn is_blank_byte(b: u8) -> bool { b == 32 || b == 9 }
+
+pub fn is_digit_byte(b: u8) -> bool { b >= 48 && b <= 57 }
+
+/// Whether the bytes of `text` from `at` spell `word`, ignoring ASCII case.
+pub fn matches_ignore_case_at(text: str, at: u64, word: str) -> bool {
+    if at + word.len() > text.len() { return false }
+    for i in 0..word.len() {
+        if ascii_lower_byte(text.byte(at + i)) != ascii_lower_byte(word.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+pub fn starts_with_ignore_case(line: str, prefix: str) -> bool { matches_ignore_case_at(line, 0, prefix) }

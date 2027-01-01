@@ -1,0 +1,50 @@
+namespace nuvio.subsync_load
+
+// `parser_handles_tricky_srt_vtt_ass_and_entity_edge_cases` and the swapped-column retimer case
+// from subsync_auto/tests.rs.
+
+priv fn times(c: SubtitleSyncCue, start: i64, end: i64) -> bool { c.start_time_ms == start && c.end_time_ms == end }
+
+test "tricky srt, entities and malformed timing" {
+    let tricky = "\u{FEFF}1\r\n00:00:01,5 --> 00:00:03,45\r\n<i>Hello</i>  \t  &amp;  &lt;b&gt;world&lt;/b&gt;  \r\n  a < b &nbsp; &quot;quoted&quot; \r\n   \r\n00:00:05,123456 --> 00:00:07,000\r\n<font color=\"#fff\">No index line</font>\r\n\r\n3\r\n00:00:08,000 --> 00:00:09,000\r\n<i>   </i>\r\n\r\n4\r\n00:00:10,000 --> 00:00:11,000 --> 00:00:12,000\r\nMalformed\r\n"
+    let cues = parse_subtitle_cues(tricky, .Some("https://host/test.srt"))?
+    assert cues.len() == 2
+    assert times(cues[0], 1500, 3450)
+    assert cues[0].text == "Hello & <b>world</b>\na < b \"quoted\""
+    assert times(cues[1], 5123, 7000)
+    assert cues[1].text == "No index line"
+}
+
+test "srt with missing blank lines and indexes" {
+    let malformed = "1\n00:00:01,000 --> 00:00:03,000\nFirst line without trailing blank\n2\n00:00:04,500 --> 00:00:06,200\tX1:10 X2:200\nSecond cue right after first\n00:00:08,000 --> 00:00:10,000\talign:middle\nThird cue missing both blank line and index\n4\n00:00:12,000 --> 00:00:14,000\nLine with a number on its own:\n42\nstill part of cue 4!"
+    let cues = parse_subtitle_cues(malformed, .Some("https://host/broken.srt"))?
+    assert cues.len() == 4
+    assert times(cues[1], 4500, 6200)
+    assert times(cues[2], 8000, 10000)
+    assert cues[3].text == "Line with a number on its own:\n42\nstill part of cue 4!"
+}
+
+test "web vtt metadata blocks and inline timestamps" {
+    let vtt = "WEBVTT - Test File\n\nSTYLE\n::cue { color: white; }\n\nNOTE\nIgnore this comment\n\ncue-1\n00:10.500 --> 00:12.750 align:start line:90%\nFirst <00:11.000><c.yellow>word</c> here\n\n01:02:03.040 --> 01:02:05.000\nSecond line"
+    let cues = parse_subtitle_cues(vtt, .Some("https://host/sub.vtt"))?
+    assert cues.len() == 2
+    assert times(cues[0], 10500, 12750)
+    assert cues[0].text == "First word here"
+    assert times(cues[1], 3723040, 3725000)
+}
+
+test "the ass events header must stand on its own line" {
+    assert !has_ass_events_header("1\n00:00:01,000 --> 00:00:02,000\nLook at [Events] now\n")
+    assert has_ass_events_header("[Script Info]\n  [events] \t\nDialogue: ...")
+}
+
+test "a swapped column ass file is retimed in place" {
+    let body = "[Events]\r\nFormat: Layer, End, Start, Style, Text\r\nDialogue: 0, 0:00:03.00, 0:00:01.00, Default, Hello, world\r\n"
+    let timeline = nuvio.subsync_auto.AutoSyncTimelineRetimeResult {
+        cues: [nuvio.subsync_auto.AutoSyncRetimedCue { original_start_time_ms: 1000, original_end_time_ms: 3000, start_time_ms: 2500, end_time_ms: 4500 }],
+        alignment_scale: 1.0,
+        alignment_intercept_ms: 1500.0,
+    }
+    let out = retime_subtitle_timeline(body, timeline)? ?? ""
+    assert out == "[Events]\nFormat: Layer, End, Start, Style, Text\nDialogue: 0, 0:00:04.50, 0:00:02.50, Default, Hello, world\n"
+}

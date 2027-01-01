@@ -1,0 +1,247 @@
+namespace nuvio.subsync_load
+
+// AutoSyncSubtitleTextRetimer.kt: rewrites cue timestamps in the subtitle text, for players that
+// load the file themselves (mpv). SRT, WebVTT and ASS/SSA; None for anything else.
+
+const ASS_DEFAULT_FIELD_COUNT: u64 = 10
+const ASS_DEFAULT_START_INDEX: u64 = 1
+const ASS_DEFAULT_END_INDEX: u64 = 2
+const ASS_MIN_DURATION_MS: i64 = 10
+
+@derive(Copy)
+priv struct TimingEntry {
+    start_ts: TextRange,
+    end_ts: TextRange,
+    start_has_hours: bool,
+    start_dot: bool,
+    end_has_hours: bool,
+    end_dot: bool,
+    original_start_ms: i64,
+    original_end_ms: i64,
+    start_ms: i64,
+    end_ms: i64,
+}
+
+pub fn retime_subtitle_timeline(body: str, timeline: nuvio.subsync_auto.AutoSyncTimelineRetimeResult) -> Option<str> fails { regex.Refused } {
+    let mapper = nuvio.subsync_auto.AutoSyncTimelineTimeMapper.new(timeline)
+    retime_subtitle_text(body, mapper)?
+}
+
+pub fn retime_subtitle_text<M: nuvio.subsync_auto.SubtitleTimeMapping>(body: str, mapper: M) -> Option<str> fails { regex.Refused } {
+    let text = clean_subtitle_text(body)
+    if looks_like_ttml(text)? { return .None }
+    // Not a prefix sample: embedded [Fonts] or [Graphics] can push [Events] far into the file.
+    if has_ass_events_header(text) { retime_ass(text, mapper) } else { retime_timing_lines(text, mapper) }
+}
+
+/// SRT and WebVTT: every `start --> end` line, keeping cue settings after the end time.
+priv fn retime_timing_lines<M: nuvio.subsync_auto.SubtitleTimeMapping>(text: str, mapper: M) -> Option<str> {
+    let len = text.len()
+    let entries: Vec<TimingEntry> = []
+    let pos: u64 = 0
+    while pos <= len {
+        let line_end = line_end_at(text, pos)
+        if index_of_arrow(text, pos, line_end) is .Some(arrow) {
+            if parse_timing_line(text, pos, line_end, arrow, mapper) is .Some(entry) {
+                entries.push(entry)
+            }
+        }
+        if line_end >= len { break }
+        pos = line_end + 1
+    }
+    if entries.is_empty() { return .None }
+    clamp_introduced_overlaps(mut entries)
+    let out = ""
+    let cursor: u64 = 0
+    for entry in entries {
+        out.push(text[cursor..entry.start_ts.from])
+        append_formatted_like(mut out, entry.start_ms, entry.start_has_hours, entry.start_dot)
+        out.push(text[entry.start_ts.to..entry.end_ts.from])
+        append_formatted_like(mut out, entry.end_ms, entry.end_has_hours, entry.end_dot)
+        cursor = entry.end_ts.to
+    }
+    out.push(text[cursor..len])
+    .Some(out)
+}
+
+priv fn after_start(start: i64, by: i64) -> i64 {
+    if start > std.i64.MAX - by { std.i64.MAX } else { start + by }
+}
+
+priv fn parse_timing_line<M: nuvio.subsync_auto.SubtitleTimeMapping>(text: str, line_start: u64, line_end: u64, arrow: u64, mapper: M) -> Option<TimingEntry> {
+    let start_from = trim_start_index(text, line_start, arrow)
+    let start_to = trim_end_index(text, start_from, arrow)
+    let .Some(start_original) = parse_timestamp_ms_range(text, start_from, start_to) else { return .None }
+    let end_from = trim_start_index(text, arrow + 3, line_end)
+    let end_to = end_from
+    while end_to < line_end {
+        let b = text.byte(end_to)
+        if !(is_digit_byte(b) || b == 58 || b == 46 || b == 44) { break }
+        end_to += 1
+    }
+    let .Some(end_original) = parse_timestamp_ms_range(text, end_from, end_to) else { return .None }
+    let original_end_ms = std.num.max(end_original, after_start(start_original, 1))
+    let start_ms = mapper.map_start_ms(start_original)
+    let start_text = text[start_from..start_to].clone()
+    let end_text = text[end_from..end_to].clone()
+    .Some(TimingEntry {
+        start_ts: TextRange { from: start_from, to: start_to },
+        end_ts: TextRange { from: end_from, to: end_to },
+        start_has_hours: has_hours(start_text),
+        start_dot: start_text.contains("."),
+        end_has_hours: has_hours(end_text),
+        end_dot: end_text.contains("."),
+        original_start_ms: start_original,
+        original_end_ms,
+        start_ms,
+        end_ms: std.num.max(mapper.map_end_ms(original_end_ms), after_start(start_ms, 1)),
+    })
+}
+
+priv fn has_hours(timestamp: str) -> bool {
+    let colons: u64 = 0
+    for i in 0..timestamp.len() {
+        if timestamp.byte(i) == 58 { colons += 1 }
+    }
+    colons >= 2
+}
+
+/// A retimed cue that now runs into the next one is cut at its start, as long as the source did not overlap.
+priv fn clamp_introduced_overlaps(mut entries: Vec<TimingEntry>) {
+    let index: u64 = 0
+    while index + 1 < entries.len() {
+        let next_original_start = entries[index + 1].original_start_ms
+        let next_start = entries[index + 1].start_ms
+        let current = entries[index]
+        if current.original_end_ms <= next_original_start && current.end_ms > next_start && next_start > current.start_ms {
+            current.end_ms = next_start
+            entries[index] = current
+        }
+        index += 1
+    }
+}
+
+/// ASS/SSA: the Start and End fields of each Dialogue line in [Events].
+priv fn retime_ass<M: nuvio.subsync_auto.SubtitleTimeMapping>(text: str, mapper: M) -> Option<str> {
+    let len = text.len()
+    let out = ""
+    let in_events = false
+    let field_count = ASS_DEFAULT_FIELD_COUNT
+    let start_index = ASS_DEFAULT_START_INDEX
+    let end_index = ASS_DEFAULT_END_INDEX
+    let rewritten: u64 = 0
+    let pos: u64 = 0
+    while pos <= len {
+        let line_end = line_end_at(text, pos)
+        let start = trim_start_index(text, pos, line_end)
+        let end = trim_end_index(text, start, line_end)
+        let handled = false
+        if start < end {
+            let line = text[start..end].clone()
+            if line.starts_with("[") && line.ends_with("]") {
+                in_events = std.text.eq_ignore_ascii_case(line, "[Events]")
+                // Bulk-copy multi-MB [Fonts] / [Graphics] sections verbatim.
+                if !in_events && (std.text.eq_ignore_ascii_case(line, "[Fonts]") || std.text.eq_ignore_ascii_case(line, "[Graphics]")) {
+                    let after = if line_end < len { line_end + 1 } else { len }
+                    let next = find_next_ass_section_after_bulk(text, after)
+                    out.push(text[pos..next])
+                    if next >= len { break }
+                    pos = next
+                    continue
+                }
+            } else if in_events && starts_with_ignore_case(line, "Format:") {
+                let fields: Vec<str> = []
+                let payload = line[7..line.len()].clone()
+                for f in payload.split(",") {
+                    fields.push(kotlin_trim(f))
+                }
+                field_count = fields.len()
+                start_index = field_position(fields, "Start") ?? ASS_DEFAULT_START_INDEX
+                end_index = field_position(fields, "End") ?? ASS_DEFAULT_END_INDEX
+            } else if in_events && starts_with_ignore_case(line, "Dialogue:") {
+                let parts = split_ass_comma_ranges(text, start + 9, line_end, field_count, false)
+                if start_index != end_index && parts.len() > std.num.max(start_index, end_index) {
+                    let s_raw = parts[start_index]
+                    let s_start = trim_start_index(text, s_raw.from, s_raw.to)
+                    let s_end = trim_end_index(text, s_start, s_raw.to)
+                    let e_raw = parts[end_index]
+                    let e_start = trim_start_index(text, e_raw.from, e_raw.to)
+                    let e_end = trim_end_index(text, e_start, e_raw.to)
+                    if parse_timestamp_ms_range(text, s_start, s_end) is .Some(start_original) {
+                        if parse_timestamp_ms_range(text, e_start, e_end) is .Some(end_original) {
+                            let start_ms = mapper.map_start_ms(start_original)
+                            let end_ms = std.num.max(
+                                mapper.map_end_ms(std.num.max(end_original, after_start(start_original, 1))),
+                                after_start(start_ms, ASS_MIN_DURATION_MS),
+                            )
+                            if start_index < end_index {
+                                out.push(text[pos..s_start])
+                                append_ass_timestamp(mut out, start_ms)
+                                out.push(text[s_raw.to..e_start])
+                                append_ass_timestamp(mut out, end_ms)
+                                out.push(text[e_raw.to..line_end])
+                            } else {
+                                out.push(text[pos..e_start])
+                                append_ass_timestamp(mut out, end_ms)
+                                out.push(text[e_raw.to..s_start])
+                                append_ass_timestamp(mut out, start_ms)
+                                out.push(text[s_raw.to..line_end])
+                            }
+                            rewritten += 1
+                            handled = true
+                        }
+                    }
+                }
+            }
+        }
+        if !handled { out.push(text[pos..line_end]) }
+        if line_end >= len { break }
+        out.push("\n")
+        pos = line_end + 1
+    }
+    if rewritten == 0 { .None } else { .Some(out) }
+}
+
+priv fn field_position(fields: Vec<str>, name: str) -> Option<u64> {
+    for i in 0..fields.len() {
+        if std.text.eq_ignore_ascii_case(fields[i], name) { return .Some(i) }
+    }
+    .None
+}
+
+/// `HH:MM:SS,mmm` in the original's style: same decimal separator, hours only if it had them or needs them.
+priv fn append_formatted_like(mut out: str, ms: i64, had_hours: bool, dot: bool) {
+    let hours = ms / 3600000
+    if had_hours || hours > 0 {
+        if hours < 10 { out.push("0") }
+        out.push("$hours:")
+    }
+    append_two_digits(mut out, (ms / 60000) % 60)
+    out.push(":")
+    append_two_digits(mut out, (ms / 1000) % 60)
+    out.push(if dot { "." } else { "," })
+    let millis = ms % 1000
+    push_digit(mut out, millis / 100)
+    append_two_digits(mut out, millis % 100)
+}
+
+/// ASS time: `H:MM:SS.CC`, rounded to centiseconds.
+priv fn append_ass_timestamp(mut out: str, ms: i64) {
+    let centis = after_start(ms, 5) / 10
+    let hours = centis / 360000
+    out.push("$hours:")
+    append_two_digits(mut out, (centis / 6000) % 60)
+    out.push(":")
+    append_two_digits(mut out, (centis / 100) % 60)
+    out.push(".")
+    append_two_digits(mut out, centis % 100)
+}
+
+priv fn push_digit(mut out: str, value: i64) {
+    out.push("$value")
+}
+
+priv fn append_two_digits(mut out: str, value: i64) {
+    push_digit(mut out, value / 10)
+    push_digit(mut out, value % 10)
+}

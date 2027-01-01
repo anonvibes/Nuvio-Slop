@@ -1,0 +1,75 @@
+namespace nuvio.subsync_auto
+
+// The result types of auto_sync_timeline_retime.rs.
+
+@derive(Copy, Eq)
+pub struct AutoSyncRetimedCue {
+    pub original_start_time_ms: i64,
+    pub original_end_time_ms: i64,
+    pub start_time_ms: i64,
+    pub end_time_ms: i64,
+}
+
+@derive(Copy)
+pub struct AutoSyncCueGroup {
+    pub reference_start_index: i32,
+    pub reference_count: i32,
+    pub target_start_index: i32,
+    pub target_count: i32,
+    pub cost: f64,
+}
+
+pub struct AutoSyncTimelineRetimeResult {
+    pub cues: Vec<AutoSyncRetimedCue> = []
+    pub groups: Vec<AutoSyncCueGroup> = []
+    pub target_coverage: f64 = 0.0
+    pub reference_coverage: f64 = 0.0
+    pub skipped_target_cues: i32 = 0
+    pub longest_target_skip_run: i32 = 0
+    pub average_group_cost: f64 = 0.0
+    pub one_to_one_groups: i32 = 0
+    pub one_to_two_groups: i32 = 0
+    pub two_to_one_groups: i32 = 0
+    pub one_to_three_groups: i32 = 0
+    pub three_to_one_groups: i32 = 0
+    pub two_to_two_groups: i32 = 0
+    pub confident: bool = false
+    pub alignment_source: str = ""
+    pub alignment_scale: f64 = 0.0
+    pub alignment_intercept_ms: f64 = 0.0
+    pub activity_margin: f64 = 0.0
+    pub simple_group_ratio: f64 = 0.0
+    pub median_group_residual_ms: f64 = 0.0
+    pub reject_reason: Option<str> = .None
+}
+
+priv fn shift_at(r: AutoSyncTimelineRetimeResult, t: i64) -> f64 {
+    std.f64.abs((r.alignment_scale - 1.0) * t.to_f64() + r.alignment_intercept_ms)
+}
+
+/// Largest correction the alignment transform applies anywhere in the subtitle's span.
+pub fn AutoSyncTimelineRetimeResult.max_alignment_shift_ms(r: AutoSyncTimelineRetimeResult) -> f64 {
+    let n = r.cues.len()
+    if n == 0 { return std.f64.abs(r.alignment_intercept_ms) }
+    std.f64.max(shift_at(r, r.cues[0].original_start_time_ms), shift_at(r, r.cues[n - 1].original_start_time_ms))
+}
+
+const TRANSFORM_DISAGREEMENT_MS: f64 = 300.0
+
+priv fn gap_at(candidate: AutoSyncTimelineRetimeResult, current: AutoSyncTimelineRetimeResult, t: i64) -> f64 {
+    std.f64.abs((candidate.alignment_scale - current.alignment_scale) * t.to_f64() + candidate.alignment_intercept_ms - current.alignment_intercept_ms)
+}
+
+/// `.Some(true)` = prefer `candidate`, `.Some(false)` = keep `current`, `.None` = no opinion.
+pub fn prefer_tighter_fit_on_disagreement(candidate: AutoSyncTimelineRetimeResult, current: AutoSyncTimelineRetimeResult) -> Option<bool> {
+    if !candidate.confident || !current.confident { return .None }
+    let n = candidate.cues.len()
+    if n == 0 { return .None }
+    let first = candidate.cues[0].original_start_time_ms
+    let last = candidate.cues[n - 1].original_start_time_ms
+    if std.f64.max(gap_at(candidate, current, first), gap_at(candidate, current, last)) <= TRANSFORM_DISAGREEMENT_MS {
+        return .None
+    }
+    if candidate.median_group_residual_ms == current.median_group_residual_ms { return .None }
+    .Some(candidate.median_group_residual_ms < current.median_group_residual_ms)
+}

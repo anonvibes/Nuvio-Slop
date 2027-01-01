@@ -1,0 +1,126 @@
+namespace nuvio.subsync_load
+
+/// A constant shift, so these tests do not depend on the matcher's mapper.
+priv struct Shift { by: i64 }
+
+impl nuvio.subsync_auto.SubtitleTimeMapping for Shift {
+    fn map_start_ms(m: Shift, original_ms: i64) -> i64 { original_ms + m.by }
+    fn map_end_ms(m: Shift, original_ms: i64) -> i64 { original_ms + m.by }
+}
+
+priv struct Stretch { from: i64 }
+
+impl nuvio.subsync_auto.SubtitleTimeMapping for Stretch {
+    fn map_start_ms(m: Stretch, original_ms: i64) -> i64 {
+        if original_ms == m.from { 2400 } else { original_ms }
+    }
+    fn map_end_ms(m: Stretch, original_ms: i64) -> i64 {
+        if original_ms == m.from { 2600 } else { 3400 }
+    }
+}
+
+priv fn shift_text(body: str, offset: i64) -> Option<str> fails { regex.Refused } {
+    let mapper = Shift { by: offset }
+    retime_subtitle_text(body, mapper)?
+}
+
+priv fn gives(value: Option<str>, want: str) -> bool {
+    match value {
+        .Some(v) => v == want,
+        .None => false,
+    }
+}
+
+priv fn cue_starts(text: str) -> Vec<i64> fails { regex.Refused } {
+    let out: Vec<i64> = []
+    for c in parse_subtitle_cues(text, .None)? {
+        out.push(c.start_time_ms)
+    }
+    out
+}
+
+test "srt shifts timestamps and keeps text" {
+    let body = "1\n00:00:01,000 --> 00:00:02,500\n<i>Hello</i>\n\n2\n00:00:04,000 --> 00:00:05,000\nWorld"
+    assert gives(shift_text(body, 1500)?, "1\n00:00:02,500 --> 00:00:04,000\n<i>Hello</i>\n\n2\n00:00:05,500 --> 00:00:06,500\nWorld")
+}
+
+test "web vtt keeps cue settings and adds hours only when needed" {
+    let body = "WEBVTT\n\n59:58.000 --> 59:59.500 align:start line:10%\nLate line"
+    assert gives(shift_text(body, 3000)?, "WEBVTT\n\n01:00:01.000 --> 01:00:02.500 align:start line:10%\nLate line")
+}
+
+test "ass rewrites only start and end fields" {
+    let body = "[Script Info]\nTitle: Test\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,Arial,20\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,{\\an8}Top, with comma\nComment: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,note"
+    let want = body.replace("Dialogue: 0,0:00:01.00,0:00:02.50,", "Dialogue: 0,0:00:01.25,0:00:02.75,")
+    assert gives(shift_text(body, 250)?, want)
+}
+
+test "ass with embedded fonts before events is retimed as ass" {
+    let body = "[Script Info]\nTitle: Test\n\n[Fonts]\nfontname: a.ttf\n"
+    for i in 0..2000 {
+        body.push("M9TAT\"\"(\"\"0@*\"<@*\"9$i\n")
+    }
+    body.push("\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,Line")
+    let want = body.replace("0:00:01.00,0:00:02.50", "0:00:01.25,0:00:02.75")
+    assert gives(shift_text(body, 250)?, want)
+}
+
+test "cr and crlf headers" {
+    assert has_ass_events_header("[Script Info]\r\nScriptType: v4.00+\r\n\r\n[Events]\r\nFormat: Start, End, Text\r\n")
+    let cr = "[Fonts]\rfontname: a.ttf\rAB[CD\r  [Events]\rFormat: Start, End, Text\r"
+    let cr_from = (cr.find("\r") ?? 0) + 1
+    assert find_next_ass_section_after_bulk(cr, cr_from) == (cr.find("  [Events]") ?? 0)
+    let crlf = "[Fonts]\r\nfontname: a.ttf\r\nAB[CD\r\n  [Events]\r\nFormat: Start, End, Text\r\n"
+    let crlf_from = (crlf.find("\n") ?? 0) + 1
+    assert find_next_ass_section_after_bulk(crlf, crlf_from) == (crlf.find("  [Events]") ?? 0)
+}
+
+test "formats without rewritable timing return none" {
+    let ttml = "<tt xmlns=\"http://www.w3.org/ns/ttml\"><body><p begin=\"1s\" end=\"2s\">x</p></body></tt>"
+    assert shift_text(ttml, 1000)?.is_none()
+    assert shift_text("no timing here", 1000)?.is_none()
+    let colliding = "[Events]\nFormat: Layer, Name, Start, Text\nDialogue: 0,Actor,0:00:01.00,Hello"
+    assert shift_text(colliding, 1000)?.is_none()
+}
+
+test "retimed cue running into the next is cut" {
+    let body = "1\n00:00:01,000 --> 00:00:02,000\nFirst\n\n2\n00:00:02,000 --> 00:00:03,000\nSecond"
+    let mapper = Stretch { from: 2000 }
+    let out = retime_subtitle_text(body, mapper)? ?? ""
+    assert out.contains("00:00:01,000 --> 00:00:02,400")
+    assert out.contains("00:00:02,400 --> 00:00:03,400")
+}
+
+test "plain cue parsing" {
+    let srt = "1\n00:00:01,000 --> 00:00:02,000\n<i>Hi</i>  there &amp; you\n2\n00:00:03,000 --> 00:00:04,000\n- Yes"
+    let cues = parse_subtitle_cues(srt, .None)?
+    assert cues.len() == 2
+    assert cues[0].text == "Hi there & you"
+    assert cues[1].start_time_ms == 3000
+    let ttml = "<tt frameRate=\"25\"><p begin=\"00:00:01:05\" end=\"2.5s\">a<br/>b</p></tt>"
+    let timed = parse_subtitle_cues(ttml, .None)?
+    assert timed[0].start_time_ms == 1200
+    assert timed[0].end_time_ms == 2500
+    assert timed[0].text == "a\nb"
+}
+
+test "times without a nearby cue use the whole film transform" {
+    let timeline = nuvio.subsync_auto.AutoSyncTimelineRetimeResult {
+        cues: [nuvio.subsync_auto.AutoSyncRetimedCue { original_start_time_ms: 1000, original_end_time_ms: 2000, start_time_ms: 1000, end_time_ms: 2000 }],
+        confident: true,
+        alignment_scale: 1.001,
+        alignment_intercept_ms: -400.0,
+    }
+    let body = "1\n00:10:00,000 --> 00:10:01,000\nOnly cue the matcher dropped"
+    assert gives(retime_subtitle_timeline(body, timeline)?, "1\n00:10:00,200 --> 00:10:01,201\nOnly cue the matcher dropped")
+}
+
+test "indented events after embedded fonts parse and retime" {
+    let ass = "[Script Info]\nScriptType: v4.00+\n[Fonts]\nfontname: embedded.ttf\n!!%[not-a-header]abcdef1234567890\n  [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:05.00,0:00:07.50,Default,,0,0,0,,Hello world\nDialogue: 0,0:00:10.00,0:00:12.00,Default,,0,0,0,,Second line\n"
+    let before: Vec<i64> = [5000, 10000]
+    let after: Vec<i64> = [6500, 11500]
+    assert cue_starts(ass)? == before
+    let retimed = shift_text(ass, 1500)? ?? ""
+    assert retimed.contains("fontname: embedded.ttf")
+    assert cue_starts(retimed)? == after
+}

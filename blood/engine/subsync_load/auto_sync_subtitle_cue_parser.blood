@@ -1,0 +1,866 @@
+namespace nuvio.subsync_load
+
+// AutoSyncSubtitleCueParser.kt: SRT / WebVTT / ASS / TTML cue parsing.
+// Positions are byte offsets (Kotlin's are UTF-16 indices).
+// The Kotlin `cancellationCheck` is not carried over: a caller cancels the task instead.
+
+@derive(Copy, Eq)
+priv enum SubtitleFormatHint { Srt, WebVtt, Ass, Ttml }
+
+@derive(Copy)
+priv struct AssFieldLayout {
+    field_count: u64,
+    start_index: u64,
+    end_index: u64,
+    style_index: u64,
+    name_index: u64,
+    effect_index: u64,
+    text_index: u64,
+}
+
+priv fn default_ass_layout() -> AssFieldLayout {
+    AssFieldLayout { field_count: 10, start_index: 1, end_index: 2, style_index: 3, name_index: 4, effect_index: 8, text_index: 9 }
+}
+
+priv fn cue_regex(pattern: str) -> regex.Matcher fails { regex.Refused } {
+    regex.Matcher.compile(pattern, regex.CompileOptions { ucp: false, budget: .Runtime })?
+}
+
+pub fn parse_subtitle_cues(text: str, source_url: Option<str>) -> Vec<SubtitleSyncCue> fails { regex.Refused } {
+    let cleaned = clean_subtitle_text(text)
+    match detect_subtitle_format(source_url, cleaned)? {
+        .WebVtt => parse_vtt(cleaned),
+        .Ass => parse_ass(cleaned)?,
+        .Ttml => parse_ttml(cleaned)?,
+        .Srt => parse_srt(cleaned),
+    }
+}
+
+pub fn clean_subtitle_text(raw_text: str) -> str {
+    if !raw_text.contains("\u{FEFF}") && !raw_text.contains("\r") {
+        return raw_text.clone()
+    }
+    raw_text.replace("\u{FEFF}", "").replace("\r\n", "\n").replace("\r", "\n")
+}
+
+/// Exact zero-regex equivalent of `^[ \t]*\[Events\][ \t]*$` (ignore case, multiline).
+pub fn has_ass_events_header(text: str) -> bool {
+    let len = text.len()
+    let from: u64 = 0
+    while from < len {
+        let idx = text.find_from("[", from) ?? len
+        if idx >= len { break }
+        from = idx + 1
+        if !matches_ignore_case_at(text, idx, "[Events]") { continue }
+        let left = idx
+        while left > 0 && is_blank_byte(text.byte(left - 1)) { left -= 1 }
+        if left != 0 && !is_line_break_byte(text.byte(left - 1)) { continue }
+        let right = idx + 8
+        while right < len && is_blank_byte(text.byte(right)) { right += 1 }
+        if right >= len || is_line_break_byte(text.byte(right)) { return true }
+    }
+    false
+}
+
+/// First 512 UTF-16 units (the Kotlin prefix sample for the TTML test).
+priv fn prefix_512(text: str) -> str {
+    let units: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        let u: u32 = d.c
+        units += if u >= 0x10000 { 2 } else { 1 }
+        if units > 512 { break }
+        at += d.len
+    }
+    text[0..at].clone()
+}
+
+/// The Kotlin TTML detection regex over the first 512 characters.
+pub fn looks_like_ttml(text: str) -> bool fails { regex.Refused } {
+    let detect = cue_regex(r"(?i)<tt(?:[ \t\n\x0B\x0C\r>])")?
+    regex.find(detect, prefix_512(text)).is_some()
+}
+
+pub fn find_next_ass_section_after_bulk(text: str, start_pos: u64) -> u64 {
+    let len = text.len()
+    let scan = start_pos
+    while scan < len {
+        let bracket = text.find_from("[", scan) ?? len
+        if bracket >= len { return len }
+        let line_start = bracket
+        let at_line_start = false
+        while true {
+            if line_start == 0 || is_line_break_byte(text.byte(line_start - 1)) {
+                at_line_start = true
+                break
+            }
+            if !is_blank_byte(text.byte(line_start - 1)) { break }
+            line_start -= 1
+        }
+        if at_line_start && line_start >= start_pos {
+            let header_end = bracket
+            while header_end < len && !is_line_break_byte(text.byte(header_end)) { header_end += 1 }
+            let trim_end = trim_end_index(text, bracket, header_end)
+            if trim_end > bracket + 2 && text.byte(trim_end - 1) == 93 && is_known_ass_section_header(text[bracket..trim_end].clone()) {
+                return line_start
+            }
+            scan = header_end + 1
+        } else {
+            scan = bracket + 1
+        }
+    }
+    len
+}
+
+priv fn is_known_ass_section_header(header: str) -> bool {
+    let known: Vec<str> = ["[Events]", "[Script Info]", "[V4 Styles]", "[V4+ Styles]", "[Fonts]", "[Graphics]"]
+    for name in known {
+        if std.text.eq_ignore_ascii_case(header, name) { return true }
+    }
+    header.len() >= 10 && matches_ignore_case_at(header, 0, "[Aegisub ")
+}
+
+pub fn index_of_arrow(text: str, start: u64, end: u64) -> Option<u64> {
+    let stop = std.num.min(end, text.len())
+    if start >= stop { return .None }
+    let at = text.find_from("-->", start) ?? stop
+    if at + 3 > stop { return .None }
+    .Some(at)
+}
+
+@derive(Copy)
+priv struct DigitRun { value: i64, digits: u64, next: u64 }
+
+@overflow(wrap)
+priv fn digit_run(text: str, from: u64, end: u64) -> DigitRun {
+    let i = from
+    let value: i64 = 0
+    while i < end && is_digit_byte(text.byte(i)) {
+        value = value * 10 + (text.byte(i) - 48).to_i64()
+        i += 1
+    }
+    DigitRun { value, digits: i - from, next: i }
+}
+
+@overflow(wrap)
+priv fn clock_ms(hours: i64, minutes: i64, seconds: i64, millis: i64) -> i64 {
+    (hours * 3600 + minutes * 60 + seconds) * 1000 + millis
+}
+
+/// Exact equivalent of `(?:(\d+):)?(\d{1,2}):(\d{2})([.,](\d+))?`.
+pub fn parse_timestamp_ms_range(text: str, raw_start: u64, raw_end: u64) -> Option<i64> {
+    let start = trim_start_index(text, raw_start, raw_end)
+    let end = trim_end_index(text, start, raw_end)
+    if start >= end { return .None }
+    let first = digit_run(text, start, end)
+    let i = first.next
+    if first.digits == 0 || i >= end || text.byte(i) != 58 { return .None }
+    let second = digit_run(text, i + 1, end)
+    i = second.next
+    if second.digits == 0 { return .None }
+    let hours: i64 = 0
+    let minutes: i64 = first.value
+    let seconds: i64 = second.value
+    if i < end && text.byte(i) == 58 {
+        if second.digits > 2 { return .None }
+        let third = digit_run(text, i + 1, end)
+        i = third.next
+        if third.digits != 2 { return .None }
+        hours = first.value
+        minutes = second.value
+        seconds = third.value
+    } else if first.digits > 2 || second.digits != 2 {
+        return .None
+    }
+    let millis: i64 = 0
+    if i < end {
+        if text.byte(i) != 46 && text.byte(i) != 44 { return .None }
+        i += 1
+        let fraction: u64 = 0
+        while i < end {
+            if !is_digit_byte(text.byte(i)) { return .None }
+            if fraction < 3 { millis = millis * 10 + (text.byte(i) - 48).to_i64() }
+            fraction += 1
+            i += 1
+        }
+        if fraction == 0 { return .None }
+        if fraction == 1 { millis *= 100 }
+        if fraction == 2 { millis *= 10 }
+    }
+    .Some(clock_ms(hours, minutes, seconds, millis))
+}
+
+@derive(Copy)
+pub struct TextRange { pub from: u64, pub to: u64 }
+
+/// Kotlin `splitAssCommaRanges`: splits `text[start..end]` at commas into at most `max_parts`
+/// (at most 32) ranges.
+pub fn split_ass_comma_ranges(text: str, start: u64, end: u64, max_parts: u64, trim: bool) -> Vec<TextRange> {
+    let limit = std.num.min(max_parts, 32)
+    let parts: Vec<TextRange> = []
+    let cursor = start
+    while parts.len() + 1 < limit {
+        let comma = text.find_from(",", cursor) ?? end
+        if comma >= end { break }
+        parts.push(ass_range(text, cursor, comma, trim))
+        cursor = comma + 1
+    }
+    parts.push(ass_range(text, cursor, end, trim))
+    parts
+}
+
+priv fn ass_range(text: str, from: u64, to: u64, trim: bool) -> TextRange {
+    if !trim { return TextRange { from, to } }
+    let a = trim_start_index(text, from, to)
+    TextRange { from: a, to: trim_end_index(text, a, to) }
+}
+
+priv fn url_path(source_url: Option<str>) -> str {
+    let url = source_url ?? ""
+    let query = url.find("?") ?? url.len()
+    let path = url[0..query].clone()
+    let hash = path.find("#") ?? path.len()
+    std.text.lower(path[0..hash].clone())
+}
+
+priv fn ends_with_any(path: str, suffixes: Vec<str>) -> bool {
+    for suffix in suffixes {
+        if path.ends_with(suffix) { return true }
+    }
+    false
+}
+
+priv fn detect_subtitle_format(source_url: Option<str>, text: str) -> SubtitleFormatHint fails { regex.Refused } {
+    let path = url_path(source_url)
+    let start = trim_start_index(text, 0, text.len())
+    if ends_with_any(path, [".vtt", ".webvtt"]) || matches_at(text, start, "WEBVTT") {
+        return .WebVtt
+    }
+    if ends_with_any(path, [".ass", ".ssa"]) || has_ass_events_header(text) {
+        return .Ass
+    }
+    if ends_with_any(path, [".ttml", ".dfxp", ".xml"]) || looks_like_ttml(text)? {
+        return .Ttml
+    }
+    .Srt
+}
+
+priv fn matches_at(text: str, at: u64, word: str) -> bool {
+    if at + word.len() > text.len() { return false }
+    for i in 0..word.len() {
+        if text.byte(at + i) != word.byte(i) { return false }
+    }
+    true
+}
+
+/// Trimmed start, trimmed end and line end of the line starting at a position.
+@derive(Copy)
+priv struct Line { start: u64, end: u64, line_end: u64 }
+
+priv fn line_at(text: str, pos: u64) -> Line {
+    let line_end = line_end_at(text, pos)
+    let start = trim_start_index(text, pos, line_end)
+    Line { start, end: trim_end_index(text, start, line_end), line_end }
+}
+
+priv fn push_cue_line(mut buffer: str, text: str, start: u64, end: u64) {
+    if !buffer.is_empty() { buffer.push("\n") }
+    buffer.push(text[start..end])
+}
+
+priv fn push_cue(mut cues: Vec<SubtitleSyncCue>, start_time_ms: i64, end_time_ms: i64, buffer: str) {
+    if buffer.is_empty() { return }
+    let body = normalize_cue_text_fast(buffer)
+    if !body.is_empty() {
+        cues.push(SubtitleSyncCue { start_time_ms, end_time_ms, text: body })
+    }
+}
+
+priv fn parse_srt(text: str) -> Vec<SubtitleSyncCue> {
+    let len = text.len()
+    let cues: Vec<SubtitleSyncCue> = []
+    let pos: u64 = 0
+    while pos < len {
+        let line = line_at(text, pos)
+        while line.start >= line.end {
+            pos = line.line_end + 1
+            if pos >= len { return cues }
+            line = line_at(text, pos)
+        }
+        let timing = line
+        pos = line.line_end + 1
+        if is_all_digits(text, line.start, line.end) && pos < len {
+            let next = line_at(text, pos)
+            pos = next.line_end + 1
+            if next.start >= next.end { continue }
+            timing = next
+        }
+        let range = parse_start_end_time_ms_range(text, timing.start, timing.end)
+        let usable = match range {
+            .Some(r) => r.end_ms > r.start_ms,
+            .None => false,
+        }
+        if !usable {
+            pos = skip_to_blank_line(text, pos)
+            continue
+        }
+        // Collect cue lines, stopping early if a malformed SRT omits the blank line before the next cue.
+        let buffer = ""
+        while pos < len {
+            let body = line_at(text, pos)
+            if body.start >= body.end {
+                pos = body.line_end + 1
+                break
+            }
+            if !buffer.is_empty() {
+                if parse_start_end_time_ms_range(text, body.start, body.end).is_some() { break }
+                if is_all_digits(text, body.start, body.end) && body.line_end + 1 < len {
+                    let peek = line_at(text, body.line_end + 1)
+                    if peek.start < peek.end && parse_start_end_time_ms_range(text, peek.start, peek.end).is_some() { break }
+                }
+            }
+            pos = body.line_end + 1
+            push_cue_line(mut buffer, text, body.start, body.end)
+        }
+        if range is .Some(r) {
+            push_cue(mut cues, r.start_ms, r.end_ms, buffer)
+        }
+    }
+    cues
+}
+
+priv fn skip_to_blank_line(text: str, start_pos: u64) -> u64 {
+    let pos = start_pos
+    while pos < text.len() {
+        let n_end = line_end_at(text, pos)
+        let s = trim_start_index(text, pos, n_end)
+        pos = n_end + 1
+        if s >= n_end { break }
+    }
+    pos
+}
+
+priv fn parse_vtt(text: str) -> Vec<SubtitleSyncCue> {
+    let len = text.len()
+    let cues: Vec<SubtitleSyncCue> = []
+    let pos: u64 = 0
+    while pos < len {
+        let line = line_at(text, pos)
+        let next_pos = line.line_end + 1
+        if line.start >= line.end || matches_at(text, line.start, "WEBVTT") {
+            pos = next_pos
+            continue
+        }
+        if is_web_vtt_metadata_header(text[line.start..line.end].clone()) {
+            let peek_start = len
+            let peek_end = len
+            if next_pos < len {
+                let peek = line_at(text, next_pos)
+                peek_start = peek.start
+                peek_end = peek.end
+            }
+            if peek_start >= peek_end || index_of_arrow(text, peek_start, peek_end).is_none() {
+                pos = skip_to_blank_line(text, next_pos)
+                continue
+            }
+        }
+        let timing = line
+        let text_pos = next_pos
+        if index_of_arrow(text, line.start, line.end).is_none() {
+            if next_pos >= len {
+                pos = next_pos
+                continue
+            }
+            let next = line_at(text, next_pos)
+            if index_of_arrow(text, next.start, next.end).is_none() {
+                pos = next_pos
+                continue
+            }
+            timing = next
+            text_pos = next.line_end + 1
+        }
+        let .Some(range) = parse_start_end_time_ms_range(text, timing.start, timing.end) else {
+            pos = next_pos
+            continue
+        }
+        if range.end_ms <= range.start_ms {
+            pos = next_pos
+            continue
+        }
+        let buffer = ""
+        let scan = text_pos
+        while scan < len {
+            let body = line_at(text, scan)
+            scan = body.line_end + 1
+            if body.start >= body.end { break }
+            push_cue_line(mut buffer, text, body.start, body.end)
+        }
+        push_cue(mut cues, range.start_ms, range.end_ms, buffer)
+        pos = scan
+    }
+    cues
+}
+
+/// Dialogue only (`AutoSyncAssDialogueFilter`): signs, karaoke and titles differ between releases.
+priv fn parse_ass(text: str) -> Vec<SubtitleSyncCue> fails { regex.Refused } {
+    let section = ""
+    let layout = default_ass_layout()
+    let style_format: Vec<str> = []
+    let styles: Vec<nuvio.subsync_auto.AssStyle> = []
+    let events: Vec<nuvio.subsync_auto.AssEvent> = []
+    let len = text.len()
+    let pos: u64 = 0
+    while pos < len {
+        let at = line_at(text, pos)
+        let start = at.start
+        let end = at.end
+        pos = at.line_end + 1
+        if start >= end { continue }
+        let line = text[start..end].clone()
+        if line.starts_with("[") && line.ends_with("]") {
+            section = std.text.lower(line)
+            // Skip multi-megabyte embedded [Fonts] / [Graphics] payloads in one jump.
+            if section == "[fonts]" || section == "[graphics]" {
+                pos = find_next_ass_section_after_bulk(text, pos)
+            }
+        } else if section == "[events]" {
+            if starts_with_ignore_case(line, "Dialogue:") {
+                if parse_ass_dialogue_range(text, start + 9, end, layout) is .Some(event) {
+                    events.push(nuvio.subsync_auto.copy_ass_event(event))
+                }
+            } else if starts_with_ignore_case(line, "Format:") {
+                let fields = parse_ass_format(line[7..line.len()].clone())
+                layout = AssFieldLayout {
+                    field_count: fields.len(),
+                    start_index: index_of_field(fields, "Start") ?? 1,
+                    end_index: index_of_field(fields, "End") ?? 2,
+                    style_index: index_of_field(fields, "Style") ?? 3,
+                    name_index: index_of_field(fields, "Name") ?? 4,
+                    effect_index: index_of_field(fields, "Effect") ?? 8,
+                    text_index: index_of_field(fields, "Text") ?? 9,
+                }
+            }
+        } else if section.contains("styles") {
+            if starts_with_ignore_case(line, "Format:") {
+                style_format = parse_ass_format(line[7..line.len()].clone())
+            } else if starts_with_ignore_case(line, "Style:") {
+                if parse_ass_style(line[6..line.len()].clone(), style_format, section == "[v4 styles]") is .Some(style) {
+                    styles.push(nuvio.subsync_auto.AssStyle { name: style.name.clone(), alignment: style.alignment })
+                }
+            }
+        }
+    }
+    let cues: Vec<SubtitleSyncCue> = []
+    for event in nuvio.subsync_auto.ass_dialogue_events(events, styles)? {
+        push_cue(mut cues, event.start_time_ms, event.end_time_ms, strip_ass_overrides_and_newlines(event.raw_text))
+    }
+    cues.sort_by_key { c => c.start_time_ms }
+    cues
+}
+
+priv fn strip_ass_overrides_and_newlines(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let len = raw.len()
+    let at: u64 = 0
+    // Once no '}' is left, later '{' are plain text (keeps a run of them linear).
+    let may_close = true
+    while at < len {
+        let b = raw.byte(at)
+        if b == 123 && may_close {
+            let close = raw.find_from("}", at) ?? len
+            if close < len {
+                at = close + 1
+                continue
+            }
+            may_close = false
+        } else if b == 92 && at + 1 < len {
+            let next = raw.byte(at + 1)
+            if next == 78 || next == 110 {
+                out.push_byte(10)
+                at += 2
+                continue
+            }
+            if next == 104 {
+                out.push_byte(32)
+                at += 2
+                continue
+            }
+        }
+        out.push_byte(b)
+        at += 1
+    }
+    // Only whole ASCII sequences were removed or replaced, so the bytes stay UTF-8.
+    out.to_str() catch { std.Malformed { .. } => raw.clone() }
+}
+
+priv fn parse_ass_format(payload: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in payload.split(",") {
+        out.push(kotlin_trim(part))
+    }
+    out
+}
+
+priv fn index_of_field(fields: Vec<str>, name: str) -> Option<u64> {
+    for i in 0..fields.len() {
+        if std.text.eq_ignore_ascii_case(fields[i], name) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn parse_ass_style(payload: str, fields: Vec<str>, legacy_ssa: bool) -> Option<nuvio.subsync_auto.AssStyle> {
+    let parts = parse_ass_format(payload)
+    let name_index = index_of_field(fields, "Name") ?? 0
+    if name_index >= parts.len() || parts[name_index].is_empty() { return .None }
+    let alignment: Option<i32> = .None
+    if index_of_field(fields, "Alignment") is .Some(i) {
+        if i < parts.len() { alignment = parse_i32(parts[i]) }
+    }
+    // SSA v4 numbers alignment 1-3 bottom, 5-7 top, 9-11 middle; ASS uses the numpad.
+    if legacy_ssa && alignment is .Some(a) {
+        if a >= 5 && a <= 7 {
+            alignment = .Some(a + 2)
+        } else if a >= 9 && a <= 11 {
+            alignment = .Some(a - 5)
+        }
+    }
+    .Some(nuvio.subsync_auto.AssStyle { name: parts[name_index].clone(), alignment })
+}
+
+priv fn parse_i32(text: str) -> Option<i32> {
+    let wide: Option<i64> = try std.num.parse_i64(text)
+    match wide {
+        .Some(v) => if v >= -2147483648 && v <= 2147483647 { .Some(v.to_i32()) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn parse_ass_dialogue_range(text: str, payload_start: u64, payload_end: u64, layout: AssFieldLayout) -> Option<nuvio.subsync_auto.AssEvent> {
+    let parts = split_ass_comma_ranges(text, payload_start, payload_end, layout.field_count, true)
+    let count = parts.len()
+    if count <= layout.start_index || count <= layout.text_index { return .None }
+    let .Some(start) = parse_timestamp_ms_range(text, parts[layout.start_index].from, parts[layout.start_index].to) else {
+        return .None
+    }
+    let fallback = clock_ms(0, 0, 3, start)
+    let end = fallback
+    if layout.end_index < count {
+        end = parse_timestamp_ms_range(text, parts[layout.end_index].from, parts[layout.end_index].to) ?? fallback
+    }
+    if end <= start { return .None }
+    .Some(nuvio.subsync_auto.AssEvent {
+        start_time_ms: start,
+        end_time_ms: end,
+        style: ass_field(text, parts, layout.style_index),
+        name: ass_field(text, parts, layout.name_index),
+        effect: ass_field(text, parts, layout.effect_index),
+        raw_text: ass_field(text, parts, layout.text_index),
+    })
+}
+
+priv fn ass_field(text: str, parts: Vec<TextRange>, i: u64) -> str {
+    if i >= parts.len() { return "" }
+    let part = parts[i]
+    if part.from >= part.to { return "" }
+    text[part.from..part.to].clone()
+}
+
+priv struct TtmlAttrs {
+    begin: regex.Matcher,
+    start: regex.Matcher,
+    end: regex.Matcher,
+}
+
+priv fn attr_regex(name: str) -> regex.Matcher fails { regex.Refused } {
+    let pattern = "(?i)(?-u:\\b)"
+    pattern.push(name)
+    pattern.push("[ \\t\\n\\x0B\\x0C\\r]*=[ \\t\\n\\x0B\\x0C\\r]*[\"']([^\"']+)[\"']")
+    cue_regex(pattern)?
+}
+
+priv fn capture_text(text: str, found: regex.Captures, group: u64) -> str {
+    match found.get(group) {
+        .Some(span) => text[span.lo..span.hi].clone(),
+        .None => "",
+    }
+}
+
+priv fn find_attr(attrs: str, pattern: regex.Matcher) -> Option<str> {
+    let .Some(found) = pattern.captures(attrs) else { return .None }
+    let value = capture_text(attrs, found, 1)
+    if kotlin_trim(value).is_empty() { return .None }
+    .Some(value)
+}
+
+priv fn parse_ttml(text: str) -> Vec<SubtitleSyncCue> fails { regex.Refused } {
+    let paragraph = cue_regex(r"(?is)<p(?-u:\b)([^>]*)>(.*?)</p>")?
+    let breaks = cue_regex(r"(?i)<br[ \t\n\x0B\x0C\r]*/?>")?
+    let attr = TtmlAttrs { begin: attr_regex("begin")?, start: attr_regex("start")?, end: attr_regex("end")? }
+    let frame_rate = parse_ttml_frame_rate(text)?
+    let cues: Vec<SubtitleSyncCue> = []
+    for found in paragraph.captures_all(text) {
+        let attrs = capture_text(text, found, 1)
+        let start_raw = find_attr(attrs, attr.begin)
+        if start_raw.is_none() { start_raw = find_attr(attrs, attr.start) }
+        let .Some(raw) = start_raw else { continue }
+        let .Some(start) = parse_ttml_timestamp(raw, frame_rate)? else { continue }
+        let end_time: Option<i64> = .None
+        if find_attr(attrs, attr.end) is .Some(end_raw) {
+            end_time = parse_ttml_timestamp(end_raw, frame_rate)?
+        }
+        let end = end_time ?? (if start > std.i64.MAX - 3000 { std.i64.MAX } else { start + 3000 })
+        if end <= start { continue }
+        push_cue(mut cues, start, end, replace_matches(breaks, capture_text(text, found, 2), "\n"))
+    }
+    cues.sort_by_key { c => c.start_time_ms }
+    cues
+}
+
+priv fn replace_matches(m: regex.Matcher, text: str, with: str) -> str {
+    let out = ""
+    let done: u64 = 0
+    let spans = regex.find_all(m, text)
+    for i in 0..spans.len() {
+        let span = spans.get(i)
+        out.push(text[done..span.lo])
+        out.push(with)
+        done = span.hi
+    }
+    out.push(text[done..text.len()])
+    out
+}
+
+priv fn number_of(text: str) -> Option<f64> { try std.num.parse_f64(kotlin_trim(text)) }
+
+priv fn parse_ttml_frame_rate(text: str) -> f64 fails { regex.Refused } {
+    let root_pattern = cue_regex(r"(?is)<tt(?-u:\b)([^>]*)>")?
+    let root = match root_pattern.captures(text) {
+        .Some(found) => capture_text(text, found, 1),
+        .None => "",
+    }
+    let base: Option<f64> = .None
+    if find_attr(root, attr_regex("ttp:frameRate")?) is .Some(v) { base = number_of(v) }
+    if base.is_none() && find_attr(root, attr_regex("frameRate")?) is .Some(v) { base = number_of(v) }
+    let raw = find_attr(root, attr_regex("ttp:frameRateMultiplier")?)
+    if raw.is_none() { raw = find_attr(root, attr_regex("frameRateMultiplier")?) }
+    let multiplier: f64 = 1.0
+    if raw is .Some(value) { multiplier = ratio_of(value) ?? 1.0 }
+    let effective = (base ?? 30.0) * multiplier
+    if std.f64.is_finite(effective) && effective > 0.0 { effective } else { 30.0 }
+}
+
+/// `"1000 1001"` as a fraction.
+priv fn ratio_of(value: str) -> Option<f64> {
+    let spaced = value.replace("\t", " ").replace("\n", " ").replace("\r", " ").replace("\x0C", " ")
+    let parts: Vec<str> = []
+    for part in spaced.split(" ") {
+        let trimmed = kotlin_trim(part)
+        if !trimmed.is_empty() { parts.push(move trimmed) }
+    }
+    if parts.len() != 2 { return .None }
+    let .Some(n) = number_of(parts[0]) else { return .None }
+    let .Some(d) = number_of(parts[1]) else { return .None }
+    if d > 0.0 { .Some(n / d) } else { .None }
+}
+
+priv fn parse_ttml_timestamp(raw: str, frame_rate: f64) -> Option<i64> fails { regex.Refused } {
+    let trimmed = kotlin_trim(raw)
+    let space = trimmed.find(" ") ?? trimmed.len()
+    let cleaned = trimmed[0..space].clone()
+    if parse_clock_time_with_frames(cleaned, frame_rate) is .Some(value) { return .Some(value) }
+    if parse_timestamp_ms_range(cleaned, 0, cleaned.len()) is .Some(value) { return .Some(value) }
+    parse_ttml_offset_time(cleaned)?
+}
+
+priv fn parse_clock_time_with_frames(raw: str, frame_rate: f64) -> Option<i64> {
+    let parts = raw.split(":")
+    if parts.len() != 4 { return .None }
+    let hours: Option<i64> = try std.num.parse_i64(parts[0])
+    let minutes: Option<i64> = try std.num.parse_i64(parts[1])
+    let seconds: Option<i64> = try std.num.parse_i64(parts[2])
+    let .Some(h) = hours else { return .None }
+    let .Some(m) = minutes else { return .None }
+    let .Some(s) = seconds else { return .None }
+    let .Some(frames) = (try std.num.parse_f64(parts[3])).ok() else { return .None }
+    let total = h.to_f64() * 3600000.0 + m.to_f64() * 60000.0 + s.to_f64() * 1000.0 + frames * 1000.0 / frame_rate
+    .Some(std.num.max(total.to_i64(), 0))
+}
+
+/// `parse_ttml_offset_time` from player_settings/subtitle_text.rs (`12.5s`, `200ms`, `1h`).
+priv fn parse_ttml_offset_time(cleaned: str) -> Option<i64> fails { regex.Refused } {
+    let pattern = cue_regex(r"(?i)^([0-9]+(?:\.[0-9]+)?)(ms|h|m|s)$")?
+    let .Some(found) = pattern.captures(cleaned) else { return .None }
+    let .Some(value) = number_of(capture_text(cleaned, found, 1)) else { return .None }
+    let multiplier: f64 = match std.text.lower(capture_text(cleaned, found, 2)) {
+        "h" => 3600000.0,
+        "m" => 60000.0,
+        "s" => 1000.0,
+        "ms" => 1.0,
+        _ => { return .None },
+    }
+    .Some(std.num.max((value * multiplier).to_i64(), 0))
+}
+
+priv fn is_web_vtt_metadata_header(line: str) -> bool {
+    line == "STYLE" || line == "REGION" || line == "NOTE" || line.starts_with("NOTE ") || line.starts_with("NOTE\t")
+}
+
+@derive(Copy)
+priv struct TimeRange { start_ms: i64, end_ms: i64 }
+
+priv fn parse_start_end_time_ms_range(text: str, start: u64, end: u64) -> Option<TimeRange> {
+    let .Some(arrow) = index_of_arrow(text, start, end) else { return .None }
+    // Reject lines with multiple arrows.
+    if index_of_arrow(text, arrow + 3, end).is_some() { return .None }
+    let .Some(left) = timing_side(text, start, arrow) else { return .None }
+    let .Some(right) = timing_side(text, arrow + 3, end) else { return .None }
+    .Some(TimeRange { start_ms: left, end_ms: right })
+}
+
+priv fn timing_side(text: str, from: u64, to: u64) -> Option<i64> {
+    let a = trim_start_index(text, from, to)
+    let b = trim_end_index(text, a, to)
+    let space = a
+    while space < b && !is_blank_byte(text.byte(space)) { space += 1 }
+    parse_timestamp_ms_range(text, a, space)
+}
+
+priv fn is_all_digits(text: str, start: u64, end: u64) -> bool {
+    if start >= end { return false }
+    let at = start
+    while at < end {
+        let d = std.text.decode_char(text, at)
+        let u: u32 = d.c
+        let numeric = (u >= 48 && u <= 57) || (u >= 128 && std.text.is_alphanumeric(d.c) && !std.text.is_alphabetic(d.c))
+        if !numeric { return false }
+        at += d.len
+    }
+    true
+}
+
+priv struct CueTextBuilder {
+    out: str,
+    line_has_content: bool,
+    pending_space: bool,
+}
+
+priv fn CueTextBuilder.space(mut b: CueTextBuilder) {
+    if b.line_has_content { b.pending_space = true }
+}
+
+priv fn CueTextBuilder.push(mut b: CueTextBuilder, c: std.text.Char) {
+    let u: u32 = c
+    if u == 32 || u == 9 {
+        b.space()
+    } else if u == 10 {
+        b.line_has_content = false
+        b.pending_space = false
+    } else if is_kotlin_whitespace(c) {
+        // Other whitespace is kept only inside a line.
+        if b.line_has_content {
+            if b.pending_space {
+                b.out.push(" ")
+                b.pending_space = false
+            }
+            std.text.push_char(mut b.out, c)
+        }
+    } else {
+        if !b.line_has_content && !b.out.is_empty() {
+            b.out.push("\n")
+        } else if b.pending_space {
+            b.out.push(" ")
+        }
+        b.pending_space = false
+        b.line_has_content = true
+        std.text.push_char(mut b.out, c)
+    }
+}
+
+/// An ASCII piece (a tag opener or a decoded entity) as the next character.
+priv fn CueTextBuilder.push_ascii(mut b: CueTextBuilder, text: str) {
+    b.push(std.text.decode_char(text, 0).c)
+}
+
+/// Strips timestamp/HTML tags, decodes the common entities, collapses spaces and drops blank lines.
+priv fn normalize_cue_text_fast(input: str) -> str {
+    let builder = CueTextBuilder { out: "", line_has_content: false, pending_space: false }
+    let len = input.len()
+    let i: u64 = 0
+    // The next '>', remembered so many stray '<' stay linear.
+    let next_close: Option<u64> = .None
+    let no_more_close = false
+    while i < len {
+        let b = input.byte(i)
+        if b == 60 {
+            let stale = match next_close {
+                .Some(close) => close <= i,
+                .None => true,
+            }
+            if !no_more_close && stale {
+                let found = input.find_from(">", i + 1) ?? len
+                if found < len {
+                    next_close = .Some(found)
+                } else {
+                    next_close = .None
+                    no_more_close = true
+                }
+            }
+            if next_close is .Some(close) {
+                if close > i + 1 && is_strippable_tag(input, i + 1, close) {
+                    i = close + 1
+                    continue
+                }
+            }
+            builder.push_ascii("<")
+            i += 1
+        } else if b == 38 {
+            if matches_at(input, i, "&nbsp;") {
+                builder.space()
+                i += 6
+            } else if matches_at(input, i, "&amp;") {
+                builder.push_ascii("&")
+                i += 5
+            } else if matches_at(input, i, "&lt;") {
+                builder.push_ascii("<")
+                i += 4
+            } else if matches_at(input, i, "&gt;") {
+                builder.push_ascii(">")
+                i += 4
+            } else if matches_at(input, i, "&quot;") {
+                builder.push_ascii("\"")
+                i += 6
+            } else {
+                builder.push_ascii("&")
+                i += 1
+            }
+        } else {
+            let d = std.text.decode_char(input, i)
+            builder.push(d.c)
+            i += d.len
+        }
+    }
+    let keep = builder.out.len()
+    while keep > 0 {
+        let prev = builder.out.floor_char_boundary(keep - 1)
+        let d = std.text.decode_char(builder.out, prev)
+        let u: u32 = d.c
+        if u == 10 || !is_kotlin_whitespace(d.c) { break }
+        keep = prev
+    }
+    builder.out[0..keep].clone()
+}
+
+/// A VTT timestamp tag or an HTML/cue tag; `start..end` is the content between `<` and `>`.
+priv fn is_strippable_tag(text: str, start: u64, end: u64) -> bool {
+    let i = start
+    if text.byte(i) == 47 { i += 1 }
+    let name_start = i
+    while i < end {
+        let b = text.byte(i)
+        if !(std.text.is_ascii_alnum(b) || b == 46 || b == 95 || b == 45) { break }
+        i += 1
+    }
+    if i > name_start && (i == end || text.byte(i) == 32) { return true }
+    parse_timestamp_ms_range(text, start, end).is_some()
+}

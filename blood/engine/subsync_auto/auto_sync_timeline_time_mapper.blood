@@ -1,0 +1,102 @@
+namespace nuvio.subsync_auto
+
+// Kotlin `AutoSyncTimelineTimeMapper.kt`.
+
+pub trait SubtitleTimeMapping {
+    fn map_start_ms(m: Self, original_ms: i64) -> i64
+    fn map_end_ms(m: Self, original_ms: i64) -> i64
+}
+
+const EXACT_BOUNDARY_TOLERANCE_MS: i64 = 20
+const BOUNDARY_TOLERANCE_MS: i64 = 500
+
+/// Maps original subtitle times onto a retimed timeline: the nearest retimed cue boundary when one
+/// is close enough, otherwise the timeline's whole-film transform.
+pub struct AutoSyncTimelineTimeMapper {
+    alignment_scale: f64,
+    alignment_intercept_ms: f64,
+    start_original: Vec<i64>,
+    start_retimed: Vec<i64>,
+    end_original: Vec<i64>,
+    end_retimed: Vec<i64>,
+}
+
+/// Kotlin `Double.roundToLong()` (half up, saturating). NaN gives 0.
+pub fn round_to_long(v: f64) -> i64 {
+    if std.f64.is_nan(v) { return 0 }
+    std.f64.floor(v + 0.5).to_i64()
+}
+
+pub fn AutoSyncTimelineTimeMapper.new(timeline: AutoSyncTimelineRetimeResult) -> AutoSyncTimelineTimeMapper {
+    let by_start: Vec<AutoSyncRetimedCue> = []
+    let by_end: Vec<AutoSyncRetimedCue> = []
+    for c in timeline.cues {
+        by_start.push(c)
+        by_end.push(c)
+    }
+    by_start.sort_by_key { c => c.original_start_time_ms }
+    by_end.sort_by_key { c => c.original_end_time_ms }
+    let start_original: Vec<i64> = []
+    let start_retimed: Vec<i64> = []
+    let end_original: Vec<i64> = []
+    let end_retimed: Vec<i64> = []
+    for c in by_start {
+        start_original.push(c.original_start_time_ms)
+        start_retimed.push(c.start_time_ms)
+    }
+    for c in by_end {
+        end_original.push(c.original_end_time_ms)
+        end_retimed.push(c.end_time_ms)
+    }
+    AutoSyncTimelineTimeMapper {
+        alignment_scale: timeline.alignment_scale,
+        alignment_intercept_ms: timeline.alignment_intercept_ms,
+        start_original,
+        start_retimed,
+        end_original,
+        end_retimed,
+    }
+}
+
+priv fn AutoSyncTimelineTimeMapper.map_time(m: AutoSyncTimelineTimeMapper, original_ms: i64, originals: Vec<i64>, retimed: Vec<i64>) -> i64 {
+    let n = originals.len()
+    if n > 0 {
+        let low: u64 = 0
+        let high = n
+        while low < high {
+            let mid = low + (high - low) / 2
+            if originals[mid] < original_ms { low = mid + 1 } else { high = mid }
+        }
+        let first = if low >= 2 { low - 2 } else { 0 }
+        let last = std.num.min(low + 2, n - 1)
+        let best_index = n
+        let best_error = std.i64.MAX
+        let index = first
+        while index <= last {
+            let diff = originals[index] - original_ms
+            let error = if diff < 0 { -diff } else { diff }
+            if error < best_error {
+                best_index = index
+                best_error = error
+            }
+            index += 1
+        }
+        if best_index < n && best_error <= BOUNDARY_TOLERANCE_MS {
+            if best_error <= EXACT_BOUNDARY_TOLERANCE_MS { return std.num.max(retimed[best_index], 0) }
+            // Preserve relative timing for filtered events near a dialogue boundary.
+            let delta_ms = round_to_long((original_ms - originals[best_index]).to_f64() * m.alignment_scale)
+            return std.num.max(retimed[best_index] + delta_ms, 0)
+        }
+    }
+    std.num.max(round_to_long(original_ms.to_f64() * m.alignment_scale + m.alignment_intercept_ms), 0)
+}
+
+impl SubtitleTimeMapping for AutoSyncTimelineTimeMapper {
+    fn map_start_ms(m: AutoSyncTimelineTimeMapper, original_ms: i64) -> i64 {
+        m.map_time(original_ms, m.start_original, m.start_retimed)
+    }
+
+    fn map_end_ms(m: AutoSyncTimelineTimeMapper, original_ms: i64) -> i64 {
+        m.map_time(original_ms, m.end_original, m.end_retimed)
+    }
+}
