@@ -1,0 +1,44 @@
+namespace nuvio.tracking.simkl
+
+fn get_activities() -> SimklApiRequest {
+    SimklApiRequest { method: .Get, path: "/sync/activities" }
+}
+
+fn status_of(status: u16, body: str, token: Option<str>) -> str {
+    let reply = http.StubReply.Ok { status, body: std.bytes.of_str(body) }
+    let config = http.ClientStubConfig.empty().with_default_reply(move reply)
+    provide { http.Client.Stub(move config), std.tasks.SimClock, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        let client = SimklApiClient {}
+        match try client.execute(get_activities(), token) {
+            .Ok(response) => {
+                let text = response.body.clone()
+                "ok $text"
+            },
+            .Err(e) => {
+                let text = e.message.clone()
+                "failed $text"
+            },
+        }
+    }
+}
+
+test "a request needs a sign-in" {
+    assert status_of(200u16, "{}", .None) == "failed Simkl authentication is required"
+}
+
+test "a good answer is returned and a refusal carries the server's words" {
+    assert status_of(200u16, "{}", .Some("t")) == "ok {}"
+    assert status_of(404u16, r#"{"message":"no such thing"}"#, .Some("t")) == "failed no such thing"
+}
+
+test "a busy server is asked five times" {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 503u16, body: std.bytes.of_str("") })
+    provide { http.Client.Stub(move config), std.tasks.SimClock, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        let client = SimklApiClient {}
+        match try client.execute(get_activities(), .Some("t")) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message == "Simkl request failed with HTTP 503",
+        }
+        assert http.ClientStubCtrl.request_count() == 5
+    }
+}

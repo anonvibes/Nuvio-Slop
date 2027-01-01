@@ -1,0 +1,128 @@
+namespace nuvio.tracking.simkl
+
+// Port of the client in engine-rs/src/tracking/simkl/simkl_api_client.rs: pacing, retries, redirects.
+// The caller passes the access token and drops the sign-in when a signed-in request answers 401
+// (the auth repository is not ported yet). `mut` stands in for Rust's one-request-at-a-time lock.
+
+const SIMKL_MAX_RESPONSE_BODY_BYTES: u64 = 8388608
+const MAX_ATTEMPTS: u64 = 5
+const SYNC_WRITE_LOCK_RETRY_DELAY_MS: i64 = 3000
+const RETRY_JITTER_BOUND_MS: u64 = 1000
+
+pub struct SimklApiClient {
+    pub config: SimklClientConfig = SimklClientConfig {},
+    pub next_get_at: i64 = 0,
+    pub next_post_at: i64 = 0,
+}
+
+fn sleep_ms(ms: i64) needs { std.sys.Clock } {
+    std.time.sleep(std.time.millis(ms))
+}
+
+/// 0..=1000; no random numbers means no jitter.
+fn jitter_ms() -> i64 needs { std.sys.Random } {
+    try {
+        let bytes = std.sys.Random.bytes(4u64)?
+        let total: u64 = 0
+        for i in 0..bytes.len() {
+            total = total * 256 + bytes[i].to_u64()
+        }
+        (total % (RETRY_JITTER_BOUND_MS + 1)).to_i64()
+    } catch {
+        std.os.Errno { .. } => 0
+    }
+}
+
+fn transport_failure() -> SimklApiException {
+    SimklApiException { status: .None, error_code: .Some("transport_failure"), message: "Simkl request failed" }
+}
+
+/// One exchange; `None` when nothing came back.
+fn transmit(request: SimklApiRequest, url: str, mut headers: Vec<SimklHeader>) -> Option<SimklRawResponse> needs { http.Client } {
+    let built: http.ClientRequest = match request.method {
+        .Get => http.ClientRequest.get(url),
+        .Post => http.ClientRequest.post(url),
+        .Delete => http.ClientRequest.delete(url),
+    }
+    let outgoing = built.with_timeout(http.ClientTimeout { connect_ms: nuvio.core.CONNECT_TIMEOUT_MS, headers_ms: nuvio.core.REQUEST_TIMEOUT_MS, total_ms: nuvio.core.REQUEST_TIMEOUT_MS }).with_max_response_bytes(SIMKL_MAX_RESPONSE_BODY_BYTES * 4)
+    if request.method != SimklHttpMethod.Get {
+        outgoing = outgoing.with_text_body(request.body.clone())
+        let typed = false
+        for h in headers {
+            if std.text.eq_ignore_ascii_case(h.name, "Content-Type") { typed = true }
+        }
+        if !typed {
+            let fallback: str = if request.method == SimklHttpMethod.Post { "application/x-www-form-urlencoded" } else { "application/json" }
+            headers.push(SimklHeader { name: "Content-Type", value: fallback.clone() })
+        }
+    }
+    try {
+        for h in headers {
+            outgoing = outgoing.with_header(h.name, h.value)?
+        }
+        let reply = http.execute_with_redirects(outgoing, http.RedirectConfig {})?
+        let kept: Vec<SimklHeader> = []
+        let names: Vec<str> = ["content-type", "retry-after"]
+        for name in names {
+            if reply.headers.get(name) is .Some(value) { kept.push(SimklHeader { name: name.clone(), value: value.clone() }) }
+        }
+        let bytes = reply.body.clone()
+        let length: u64 = std.num.min(bytes.len(), SIMKL_MAX_RESPONSE_BODY_BYTES)
+        let text = nuvio.core.lossy_text(bytes.view_of()[0u64..length])
+        .Some(SimklRawResponse { status: reply.status, headers: kept, body: text })
+    } catch {
+        _ => .None
+    }
+}
+
+pub fn SimklApiClient.execute(mut c: SimklApiClient, request: SimklApiRequest, access_token: Option<str>) -> SimklApiResponse
+    needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { SimklApiException } {
+    let token: Option<str> = .None
+    if request.requires_authentication {
+        if !has_text(access_token) {
+            fail SimklApiException { status: .Some(401u16), error_code: .Some("authentication_required"), message: "Simkl authentication is required" }
+        }
+        token = access_token.clone()
+    }
+    let max_attempts: u64 = if request.retry_policy == SimklRetryPolicy.Never { 1 } else { MAX_ATTEMPTS }
+    let sync_write_lock_retried = false
+    for attempt in 0..max_attempts {
+        let scheduled: i64 = if request.method == SimklHttpMethod.Get { c.next_get_at } else { c.next_post_at }
+        let now = nuvio.core.now_millis()
+        if scheduled > now { sleep_ms(scheduled - now) }
+        let url = build_simkl_api_url(c.config, SIMKL_API_BASE_URL, request.path, request.query)
+        let headers = simkl_request_headers(c.config, token, request.method == SimklHttpMethod.Post)
+        let outcome = transmit(request, url, mut headers)
+        let completed = nuvio.core.now_millis()
+        if request.method == SimklHttpMethod.Get {
+            c.next_get_at = std.num.max(c.next_get_at, completed + GET_INTERVAL_MS)
+        } else {
+            c.next_post_at = std.num.max(c.next_post_at, completed + POST_INTERVAL_MS)
+        }
+        let .Some(response) = outcome else {
+            if attempt == max_attempts - 1 { fail transport_failure() }
+            sleep_ms(retry_delay_ms(attempt, .None, jitter_ms()))
+            continue
+        }
+        if request.method == SimklHttpMethod.Get && request.path.starts_with("/sync/") {
+            nuvio.core.log_line("SimklSync", simkl_sync_response_log_message(request, response, attempt + 1))
+        }
+        let locked: bool = if simkl_error_code(response.body) is .Some(code) { code == "rate_limit" } else { false }
+        if request.retry_policy == SimklRetryPolicy.SyncWrite && response.status == 400 && !sync_write_lock_retried && locked && attempt < max_attempts - 1 {
+            sync_write_lock_retried = true
+            sleep_ms(SYNC_WRITE_LOCK_RETRY_DELAY_MS)
+            continue
+        }
+        match classify_simkl_response(response.status, request.scrobble_stop_conflict_is_success) {
+            .Success => { return SimklApiResponse { status: response.status, body: response.body.clone(), is_soft_success: false } },
+            .SoftSuccess => { return SimklApiResponse { status: response.status, body: response.body.clone(), is_soft_success: true } },
+            .Reauthenticate => { fail to_api_exception(response) },
+            .Fail => { fail to_api_exception(response) },
+            .Retry => {
+                if attempt == max_attempts - 1 { fail to_api_exception(response) }
+                sleep_ms(retry_delay_ms(attempt, response.header("retry-after"), jitter_ms()))
+            },
+        }
+    }
+    fail transport_failure()
+}
