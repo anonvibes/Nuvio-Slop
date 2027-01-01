@@ -1,0 +1,401 @@
+namespace nuvio.player_settings
+
+// Port of external_playback.rs: the decisions. Blood has no Continue Watching upsert or scrobble
+// coordinator yet, so the tracker returns what has to happen (`PlaybackEffect`) in order, and time is
+// passed in. Starting the player and reading its pipe or socket are not ported (status file).
+
+const SEEK_DEBOUNCE_MS: i64 = 700
+const SAVE_EVERY_MS: i64 = 10000
+
+@derive(std.Eq)
+pub struct ExternalPlaybackSample {
+    pub position_ms: i64,
+    pub duration_ms: i64,
+    pub playing: bool,
+    pub ended: bool,
+}
+
+pub enum PlaybackEffect {
+    /// Save Continue Watching; `sync_remote` also pushes it to the account.
+    Save { sample: ExternalPlaybackSample, sync_remote: bool }
+    /// Send a scrobble (and, unless `seek`, the add-on player event).
+    Scrobble { action: nuvio.tracking.TrackingScrobbleAction, position_ms: i64, duration_ms: i64, seek: bool }
+}
+
+pub fn scrobble_percent(position_ms: i64, duration_ms: i64) -> f64 {
+    let percent = position_ms.to_f64() / duration_ms.to_f64() * 100.0
+    if percent < 0.0 { 0.0 } else if percent > 100.0 { 100.0 } else { percent }
+}
+
+/// Kotlin `ExternalPlaybackTracker`.
+pub struct ExternalPlaybackTracker {
+    pub last: Option<ExternalPlaybackSample> = .None,
+    pub sampled_at_ms: i64 = 0i64,
+    pub saved_at_ms: Option<i64> = .None,
+    /// When a pending seek settles; call `seek_settled` then.
+    pub seek_due_ms: Option<i64> = .None,
+}
+
+priv fn scrobble(sample: ExternalPlaybackSample, action: nuvio.tracking.TrackingScrobbleAction, seek: bool) -> PlaybackEffect {
+    PlaybackEffect.Scrobble { action: action, position_ms: sample.position_ms, duration_ms: sample.duration_ms, seek: seek }
+}
+
+priv fn ExternalPlaybackTracker.save(
+    mut t: ExternalPlaybackTracker,
+    sample: ExternalPlaybackSample,
+    sync_remote: bool,
+    mut out: Vec<PlaybackEffect>,
+) {
+    if !nuvio.watch.should_store_progress(sample.position_ms, sample.duration_ms) { return }
+    t.saved_at_ms = .Some(t.sampled_at_ms)
+    out.push(PlaybackEffect.Save { sample: sample.clone(), sync_remote: sync_remote })
+}
+
+pub fn ExternalPlaybackTracker.update(
+    mut t: ExternalPlaybackTracker,
+    sample: ExternalPlaybackSample,
+    now_ms: i64,
+) -> Vec<PlaybackEffect> {
+    let out: Vec<PlaybackEffect> = []
+    if sample.duration_ms <= 0 || nuvio.watch.is_short_placeholder_duration(sample.duration_ms) { return out }
+    let previous: Option<ExternalPlaybackSample> = t.last.clone()
+    if previous is .Some(p) {
+        if p.ended { return out }
+    }
+    if sample.position_ms < 0 { return out }
+    if previous.is_none() && !sample.ended && (!sample.playing || sample.position_ms == 0) { return out }
+    let elapsed = if now_ms > t.sampled_at_ms { now_ms - t.sampled_at_ms } else { 0i64 }
+    let position = if sample.ended { sample.duration_ms } else if sample.position_ms < sample.duration_ms { sample.position_ms } else { sample.duration_ms }
+    let current = ExternalPlaybackSample { position_ms: position, duration_ms: sample.duration_ms, playing: sample.playing, ended: sample.ended }
+    t.last = .Some(current.clone())
+    t.sampled_at_ms = now_ms
+    if current.ended {
+        t.seek_due_ms = .None
+        return out
+    }
+    let transition = true
+    let jump: i64 = 0
+    if previous is .Some(p) {
+        transition = p.playing != current.playing
+        jump = current.position_ms - p.position_ms
+    }
+    let sought = if current.playing { jump < -2000 || jump > elapsed * 2 + 2000 } else { jump != 0 }
+    if transition {
+        t.seek_due_ms = .None
+        let action: nuvio.tracking.TrackingScrobbleAction = if current.playing { .Start } else { .Pause }
+        out.push(scrobble(current, action, false))
+    } else if sought {
+        t.seek_due_ms = .Some(now_ms + SEEK_DEBOUNCE_MS)
+    }
+    let due = match t.saved_at_ms {
+        .Some(at) => now_ms - at >= SAVE_EVERY_MS,
+        .None => true,
+    }
+    if transition || (current.playing && due && t.seek_due_ms.is_none()) {
+        t.save(current, !current.playing, mut out)
+    }
+    out
+}
+
+pub fn ExternalPlaybackTracker.seek_settled(mut t: ExternalPlaybackTracker) -> Vec<PlaybackEffect> {
+    let out: Vec<PlaybackEffect> = []
+    t.seek_due_ms = .None
+    let latest: Option<ExternalPlaybackSample> = t.last.clone()
+    let .Some(sample) = latest else { return out }
+    t.save(sample, true, mut out)
+    let percent = sample.position_ms.to_f64() / sample.duration_ms.to_f64() * 100.0
+    if sample.playing && percent >= 1.0 && percent < 80.0 {
+        out.push(scrobble(sample, .Stop, true))
+        out.push(scrobble(sample, .Start, true))
+    }
+    out
+}
+
+/// What is left to do when the player closes, and the result to record (none when nothing played).
+pub struct PlaybackFinish {
+    pub effects: Vec<PlaybackEffect> = [],
+    pub result: Option<ExternalPlaybackResult> = .None,
+}
+
+pub fn ExternalPlaybackTracker.finish(
+    mut t: ExternalPlaybackTracker,
+    session: nuvio.watch.WatchProgressPlaybackSession,
+) -> PlaybackFinish {
+    let out: Vec<PlaybackEffect> = []
+    t.seek_due_ms = .None
+    let latest: Option<ExternalPlaybackSample> = t.last.clone()
+    t.last = .None
+    let .Some(sample) = latest else { return PlaybackFinish {} }
+    t.save(sample, false, mut out)
+    if sample.position_ms == 0 { out.push(scrobble(sample, .Stop, false)) }
+    PlaybackFinish {
+        effects: move out,
+        result: .Some(ExternalPlaybackResult {
+            position_ms: sample.position_ms,
+            duration_ms: .Some(sample.duration_ms),
+            ended_by_user: !sample.ended,
+            playback_session: .Some(session.clone()),
+        }),
+    }
+}
+
+/// Kotlin `record_external_playback_progress`: the final save (always synced) and stop scrobble.
+pub fn external_result_effects(result: ExternalPlaybackResult) -> Vec<PlaybackEffect> {
+    let out: Vec<PlaybackEffect> = []
+    if result.playback_session.is_none() { return out }
+    // A completed playback may carry no position at all, so only drop position-less results that were
+    // not reported as played to the end.
+    if result.position_ms <= 0 && result.ended_by_user { return out }
+    let duration: i64 = result.duration_ms ?? 0
+    if result.duration_ms.is_some() && nuvio.watch.is_short_placeholder_duration(duration) { return out }
+    out.push(PlaybackEffect.Save {
+        sample: ExternalPlaybackSample { position_ms: result.position_ms, duration_ms: duration, playing: false, ended: !result.ended_by_user },
+        sync_remote: true,
+    })
+    if duration > 0 {
+        let position = if result.ended_by_user { result.position_ms } else { duration }
+        out.push(PlaybackEffect.Scrobble { action: .Stop, position_ms: position, duration_ms: duration, seek: false })
+    }
+    out
+}
+
+priv fn milliseconds(data: str) -> Option<i64> {
+    let parsed: Option<f64> = try std.num.parse_f64(data)
+    let .Some(v) = move parsed else { return .None }
+    if !std.f64.is_finite(v) || v < 0.0 { return .None }
+    .Some(std.f64.floor(v * 1000.0 + 0.5).to_i64())
+}
+
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 { .Some(b - 48) }
+    else if b >= 65 && b <= 70 { .Some(b - 55) }
+    else if b >= 97 && b <= 102 { .Some(b - 87) }
+    else { .None }
+}
+
+priv fn percent_decode(value: str) -> str {
+    let bytes = std.bytes.of_str(value)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == 37 && i + 2 < bytes.len() {
+            if hex_digit(bytes[i + 1]) is .Some(high) {
+                if hex_digit(bytes[i + 2]) is .Some(low) {
+                    out.push_byte(high * 16 + low)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        out.push_byte(bytes[i])
+        i += 1
+    }
+    nuvio.core.lossy_text(out.view_of())
+}
+
+priv fn is_file_url(value: str) -> bool { std.text.lower(value).starts_with("file:") }
+
+priv fn event_text(event: std.json.Value, key: str) -> Option<str> {
+    let .Some(found) = event.get_view(key) else { return .None }
+    match found {
+        .Null => .None,
+        .Str { value } => .Some(value.clone()),
+        _ => .Some(found.encode()),
+    }
+}
+
+/// mpv's JSON IPC property changes to samples.
+pub struct MpvEvents {
+    pub source: str,
+    pub matched: bool = false,
+    pub duration: i64 = 0i64,
+    pub position: Option<i64> = .None,
+    pub paused: bool = false,
+    pub last_update_ms: i64 = 0i64,
+    pub previous: Option<ExternalPlaybackSample> = .None,
+    /// Samples not yet taken by the caller.
+    pub out: Vec<ExternalPlaybackSample> = [],
+}
+
+pub fn MpvEvents.new(request: ExternalPlayerPlaybackRequest, now_ms: i64) -> MpvEvents {
+    MpvEvents { source: nuvio.content.uni_trim(request.source_url).clone(), duration: request.duration_ms ?? 0, last_update_ms: now_ms }
+}
+
+/// True once the playback this monitor follows is over.
+pub fn MpvEvents.accept(mut m: MpvEvents, line: str, now_ms: i64) -> bool {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(line)
+    let .Some(event) = move parsed else { return false }
+    let name: str = event_text(event, "event") ?? ""
+    if name == "shutdown" { return m.finish(false, now_ms) }
+    if name == "start-file" && m.matched { return m.finish(false, now_ms) }
+    if name == "end-file" && m.matched {
+        let reason: str = event_text(event, "reason") ?? ""
+        return m.finish(reason == "eof", now_ms)
+    }
+    if name != "property-change" { return false }
+    let .Some(data) = event_text(event, "data") else { return false }
+    let property: str = event_text(event, "name") ?? ""
+    if property == "path" {
+        if !m.matches_source(data) { return m.finish(false, now_ms) }
+        m.matched = true
+    } else if property == "duration" {
+        let value: i64 = milliseconds(data) ?? 0
+        if value <= 0 { return false }
+        m.duration = value
+    } else if property == "time-pos" {
+        let .Some(value) = milliseconds(data) else { return false }
+        m.position = .Some(value)
+    } else if property == "pause" {
+        if data == "true" { m.paused = true } else if data == "false" { m.paused = false }
+    } else if property == "eof-reached" {
+        return m.matched && data == "true" && m.finish(true, now_ms)
+    }
+    false
+}
+
+priv fn MpvEvents.matches_source(m: MpvEvents, path: str) -> bool {
+    if path == m.source { return true }
+    if is_file_url(m.source) {
+        let expected = percent_decode(m.source)
+        let actual: str = if is_file_url(path) { percent_decode(path) } else { "file://$path" }
+        // "file:///x" and the plain path "/x" name the same file.
+        return actual == expected
+    }
+    path == encode_illegal_url_characters(m.source)
+}
+
+pub fn MpvEvents.finish(mut m: MpvEvents, ended: bool, now_ms: i64) -> bool {
+    m.flush(true, ended, now_ms)
+    true
+}
+
+pub fn MpvEvents.flush(mut m: MpvEvents, finishing: bool, ended: bool, now_ms: i64) {
+    let .Some(current) = m.position else { return }
+    if !m.matched || m.duration <= 0 { return }
+    let was_playing: Option<bool> = .None
+    if m.previous is .Some(p) { was_playing = .Some(p.playing) }
+    let previous_playing: bool = was_playing ?? false
+    if !finishing && !m.paused && previous_playing && now_ms - m.last_update_ms < 500 { return }
+    let playing: bool = if ended { was_playing ?? !m.paused } else { !m.paused }
+    let sample = ExternalPlaybackSample {
+        position_ms: if ended { m.duration } else if current < m.duration { current } else { m.duration },
+        duration_ms: m.duration,
+        playing: playing,
+        ended: ended,
+    }
+    if m.previous is .Some(p) {
+        if p == sample { return }
+    }
+    m.out.push(sample.clone())
+    m.previous = .Some(sample)
+    m.last_update_ms = now_ms
+}
+
+/// VLC's luacli replies and log lines to samples.
+pub struct VlcEvents {
+    pub source: str,
+    pub fallback_duration: i64 = 0i64,
+    pub matched: bool = false,
+    pub playing: Option<bool> = .None,
+    pub position: Option<i64> = .None,
+    pub last: Option<ExternalPlaybackSample> = .None,
+    pub playlist_ended: bool = false,
+    pub interrupted: bool = false,
+    pub detached: bool = false,
+    pub out: Vec<ExternalPlaybackSample> = [],
+}
+
+pub fn VlcEvents.new(request: ExternalPlayerPlaybackRequest) -> VlcEvents {
+    VlcEvents {
+        source: percent_decode(nuvio.content.uni_trim(request.source_url)),
+        fallback_duration: request.duration_ms ?? 0,
+    }
+}
+
+pub fn VlcEvents.log(mut v: VlcEvents, line: str) {
+    if line.ends_with("] main playlist: end of playlist, exiting") { v.playlist_ended = true }
+    if line.ends_with("] lua interface: Requested shutdown.") || line.contains("] main input error:") {
+        v.interrupted = true
+    }
+}
+
+/// True when the line answered the status question.
+pub fn VlcEvents.accept(mut v: VlcEvents, raw: str) -> bool {
+    if v.detached { return false }
+    let start: u64 = 0
+    while start < raw.len() && (raw[start..start + 1].starts_with(">") || raw[start..start + 1].starts_with(" ")) {
+        start += 1
+    }
+    let line: str = raw[start..raw.len()].clone()
+    if line.starts_with("( new input: ") {
+        v.matched = line == "( new input: ${v.source} )"
+        if !v.matched { v.detached = true }
+        v.playing = .None
+    } else if line.starts_with("( state ") {
+        if line == "( state stopped )" && v.last.is_some() { v.detached = true }
+        v.playing = if line == "( state playing )" && v.matched { Option.Some(true) }
+            else if line == "( state paused )" && v.matched { Option.Some(false) }
+            else { Option.None }
+        v.matched = false
+        v.position = .None
+        return true
+    } else {
+        let .Some(active) = v.playing else { return false }
+        let parsed: Option<i64> = try std.text.parse_i64(line)
+        let .Some(seconds) = move parsed else { return false }
+        if seconds > 2147483647 || seconds < -2147483648 { return false }
+        let ms = seconds * 1000
+        match v.position {
+            .None => { v.position = .Some(ms) },
+            .Some(current) => {
+                v.playing = .None
+                let duration = if ms > 0 { ms } else { v.fallback_duration }
+                if duration > 0 && current >= 0 && (current > 0 || v.last.is_some()) {
+                    let sample = ExternalPlaybackSample {
+                        position_ms: if current < duration { current } else { duration },
+                        duration_ms: duration,
+                        playing: active,
+                        ended: false,
+                    }
+                    v.last = .Some(sample.clone())
+                    v.out.push(sample)
+                }
+            },
+        }
+    }
+    false
+}
+
+pub fn VlcEvents.finish(mut v: VlcEvents) {
+    let latest: Option<ExternalPlaybackSample> = v.last.clone()
+    let .Some(sample) = latest else { return }
+    if !v.detached && v.playlist_ended && !v.interrupted && sample.playing && sample.duration_ms - sample.position_ms <= 1000 {
+        v.out.push(ExternalPlaybackSample { position_ms: sample.duration_ms, duration_ms: sample.duration_ms, playing: sample.playing, ended: true })
+    }
+}
+
+/// The lines that ask mpv to report the properties `MpvEvents` reads.
+pub fn mpv_observations() -> str {
+    let names: Vec<str> = ["path", "duration", "pause", "time-pos", "eof-reached"]
+    let lines: Vec<str> = []
+    for i in 0..names.len() {
+        lines.push("{\"command\":[\"observe_property\",$i,\"${names[i]}\"]}\n")
+    }
+    std.text.join(lines, "")
+}
+
+/// The monitor arguments mpv gets, after the program name.
+pub fn add_mpv_monitor_arguments(mut command: Vec<str>, id: str) -> str {
+    let endpoint = "\\\\.\\pipe\\mpv-$id"
+    let at: u64 = if command.len() > 0 { 1u64 } else { 0u64 }
+    try { command.insert(at, "--input-ipc-server=$endpoint")? } catch { std.NotFound {} => {} }
+    endpoint
+}
+
+/// The monitor arguments VLC gets, after the program name.
+pub fn add_vlc_monitor_arguments(mut command: Vec<str>, port: u16, password: str) {
+    let at: u64 = if command.len() > 0 { 1u64 } else { 0u64 }
+    let config = "cli={host='telnet://127.0.0.1:$port',password='$password'}"
+    try { command.insert(at, "--extraintf=luacli")? } catch { std.NotFound {} => {} }
+    try { command.insert(at + 1, "--lua-config=$config")? } catch { std.NotFound {} => {} }
+}

@@ -1,0 +1,127 @@
+namespace nuvio.player_settings
+
+// The tracker cases of external_progress_tests.rs, asserted on the effects (the Rust tests look at the
+// saved library and the scrobbler, which Blood does not have yet), plus monitor parsing cases.
+
+priv fn playback_session() -> nuvio.watch.WatchProgressPlaybackSession {
+    nuvio.watch.WatchProgressPlaybackSession {
+        profile_id: 1, content_type: "movie", parent_meta_id: "tt1", parent_meta_type: "movie",
+        video_id: "tt1", title: "External playback",
+    }
+}
+
+priv fn sample(position_ms: i64, duration_ms: i64, playing: bool) -> ExternalPlaybackSample {
+    ExternalPlaybackSample { position_ms: position_ms, duration_ms: duration_ms, playing: playing, ended: false }
+}
+
+priv fn note(effects: Vec<PlaybackEffect>, mut log: Vec<str>) {
+    for i in 0..effects.len() {
+        match effects[i] {
+            .Save { sample, sync_remote } => log.push("save ${sample.position_ms} $sync_remote"),
+            .Scrobble { action, position_ms, duration_ms, .. } => log.push("${action.wire_value()} $position_ms/$duration_ms"),
+        }
+    }
+}
+
+test "live_progress_and_early_exit" {
+    let t = ExternalPlaybackTracker {}
+    let log: Vec<str> = []
+    note(t.update(sample(20000, 200000, true), 0i64), mut log)
+    note(t.update(sample(30000, 200000, true), 10000i64), mut log)
+    note(t.update(sample(32000, 200000, false), 12000i64), mut log)
+    note(t.update(sample(32000, 200000, false), 13000i64), mut log)
+    note(t.update(sample(32000, 200000, true), 14000i64), mut log)
+    note(t.update(sample(56000, 200000, true), 14500i64), mut log)
+    note(t.update(sample(80000, 200000, true), 15000i64), mut log)
+    assert t.seek_due_ms.is_some()
+    note(t.seek_settled(), mut log)
+    note(t.update(sample(83000, 200000, true), 18000i64), mut log)
+    let finished = t.finish(playback_session())
+    note(finished.effects.clone(), mut log)
+    let .Some(result) = finished.result else {
+        assert false
+        return
+    }
+    assert result.ended_by_user
+    note(external_result_effects(result), mut log)
+    let all = std.text.join(log, ";")
+    assert all == "start 20000/200000;save 20000 false;save 30000 false;pause 32000/200000;save 32000 true;start 32000/200000;save 32000 false;save 80000 true;stop 80000/200000;start 80000/200000;save 83000 false;save 83000 true;stop 83000/200000"
+}
+
+test "completion_stops_at_the_end" {
+    let t = ExternalPlaybackTracker {}
+    let log: Vec<str> = []
+    note(t.update(sample(20000, 200000, true), 0i64), mut log)
+    note(t.update(ExternalPlaybackSample { position_ms: 199000, duration_ms: 200000, playing: false, ended: true }, 10i64), mut log)
+    let finished = t.finish(playback_session())
+    let .Some(result) = finished.result else {
+        assert false
+        return
+    }
+    assert !result.ended_by_user
+    note(external_result_effects(result), mut log)
+    let all = std.text.join(log, ";")
+    assert all == "start 20000/200000;save 20000 false;save 200000 true;stop 200000/200000"
+    assert scrobble_percent(200000, 200000) == 100.0
+}
+
+test "paused_seek_saves_even_after_a_long_pause" {
+    let t = ExternalPlaybackTracker {}
+    let log: Vec<str> = []
+    note(t.update(sample(20000, 200000, true), 0i64), mut log)
+    note(t.update(sample(21000, 200000, false), 1000i64), mut log)
+    note(t.update(sample(41000, 200000, false), 31000i64), mut log)
+    note(t.seek_settled(), mut log)
+    note(t.update(sample(0, 200000, false), 32000i64), mut log)
+    let finished = t.finish(playback_session())
+    note(finished.effects.clone(), mut log)
+    let all = std.text.join(log, ";")
+    assert all == "start 20000/200000;save 20000 false;pause 21000/200000;save 21000 true;save 41000 true;stop 0/200000"
+}
+
+test "invalid_samples_are_not_taken" {
+    let t = ExternalPlaybackTracker {}
+    assert t.update(sample(0, 182000, true), 0i64).is_empty()
+    assert t.update(sample(10000, 182000, false), 0i64).is_empty()
+    assert t.update(sample(5000, 0, true), 0i64).is_empty()
+    assert t.update(ExternalPlaybackSample { position_ms: 5000, duration_ms: 30000, playing: true, ended: true }, 0i64).is_empty()
+    assert t.last.is_none()
+    assert t.finish(playback_session()).result.is_none()
+}
+
+test "mpv_events_follow_only_the_launched_file" {
+    let request = ExternalPlayerPlaybackRequest { source_url: "https://h.example/a.mkv" }
+    let m = MpvEvents.new(request, 0i64)
+    assert !m.accept("{\"event\":\"property-change\",\"name\":\"path\",\"data\":\"https://h.example/a.mkv\"}", 0i64)
+    assert !m.accept("{\"event\":\"property-change\",\"name\":\"duration\",\"data\":200.5}", 0i64)
+    assert !m.accept("{\"event\":\"property-change\",\"name\":\"time-pos\",\"data\":20}", 0i64)
+    assert !m.accept("{\"event\":\"property-change\",\"name\":\"pause\",\"data\":false}", 0i64)
+    m.flush(false, false, 0i64)
+    assert m.out.len() == 1
+    assert m.out[0].position_ms == 20000
+    assert m.out[0].duration_ms == 200500
+    assert m.accept("{\"event\":\"end-file\",\"reason\":\"eof\"}", 10i64)
+    assert m.out[1].ended
+    let other = MpvEvents.new(request, 0i64)
+    assert other.accept("{\"event\":\"property-change\",\"name\":\"path\",\"data\":\"https://h.example/b.mkv\"}", 0i64)
+}
+
+test "vlc_replies_become_samples" {
+    let v = VlcEvents.new(ExternalPlayerPlaybackRequest { source_url: "file:///tmp/a%20b.mkv" })
+    assert !v.accept("> ( new input: file:///tmp/a b.mkv )")
+    assert v.accept("( state playing )")
+    assert !v.accept("199")
+    assert !v.accept("200")
+    v.log("[0] main playlist: end of playlist, exiting")
+    v.finish()
+    assert v.out.len() == 2
+    assert v.out[1].ended
+}
+
+test "monitor_arguments_go_after_the_program" {
+    let command: Vec<str> = ["vlc", "url"]
+    add_vlc_monitor_arguments(mut command, 4212u16, "pw")
+    assert command[1] == "--extraintf=luacli"
+    assert command[2] == "--lua-config=cli={host='telnet://127.0.0.1:4212',password='pw'}"
+    assert mpv_observations().starts_with("{\"command\":[\"observe_property\",0,\"path\"]}\n")
+}
