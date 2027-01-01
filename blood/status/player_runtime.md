@@ -1,6 +1,6 @@
 # player_runtime (the session_* files and mod)
 
-Evidence: `blood check` clean and `blood test engine/player_runtime` (native) all pass, 170 tests,
+Evidence: `blood check` clean and `blood test engine/player_runtime` (native) all pass (180 tests on 2027-01-02),
 including the other agent's files in the same folder. `blood build` was not run for this area.
 Nothing here has driven a real player or been run against a real service.
 
