@@ -1,6 +1,6 @@
 namespace nuvio.servers
 
-// Port of the pure half of http_util.rs: URL building and escaping. Sending waits for nuvio.core.
+// Port of http_util.rs: URL building and escaping. Sending is in http_send.blood.
 
 const HEX: str = "0123456789ABCDEF"
 

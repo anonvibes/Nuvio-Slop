@@ -168,7 +168,7 @@ pub fn ServerRepository.source_label(r: ServerRepository, connection: ServerConn
 
 pub fn ServerRepository.token(mut r: ServerRepository, storage: nuvio.core.Storage, reference: str) -> Option<str> needs { std.sys.Fs } {
     if r.tokens.lookup(reference) is .Some(token) {
-        return .Some(token.clone())
+        return if token.is_empty() { .None } else { .Some(token.clone()) }
     }
     let .Some(token) = read_server_value(storage, credential_key(reference)) else {
         return .None
@@ -360,6 +360,19 @@ fn key_of(c: ServerConnection) -> str {
     server_key(c.provider_id, c.remote_server_id, c.remote_user_id)
 }
 
+/// Rust keeps these in a sorted set, so they are saved that way.
+fn sorted_unique(keys: Vec<str>) -> Vec<str> {
+    let set: std.BTreeSet<str> = std.BTreeSet.new()
+    for k in keys {
+        let _ = set.insert(k.clone())
+    }
+    let out: Vec<str> = []
+    for k in set.to_vec_cloned() {
+        out.push(k.clone())
+    }
+    out
+}
+
 /// Takes the account's list over, unless the profile or the list changed since `snapshot`.
 pub fn ServerRepository.apply_sync(mut r: ServerRepository, storage: nuvio.core.Storage, snapshot: ServerSyncSnapshot, servers: Vec<SyncedServer>, keys: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
     let loaded = match r.profile_id {
@@ -430,7 +443,7 @@ pub fn ServerRepository.apply_sync(mut r: ServerRepository, storage: nuvio.core.
             delete_credential(mut r, storage, c.credential_ref)
         }
     }
-    r.sync_state = ServerSyncState { pending_push: false, synced_keys: .Some(keys.clone()) }
+    r.sync_state = ServerSyncState { pending_push: false, synced_keys: .Some(sorted_unique(keys)) }
     if changed || encode_server_connections(connections) != encode_server_connections(current) {
         save_connections(mut r, storage, move connections, false)
     }

@@ -2,12 +2,15 @@
 
 `blood check` clean. `blood test engine/servers` (native): 92 of 92 pass. With `--engine vm`: 57 run and pass,
 35 are refused because they need native effects (web stubs, the in-memory disk, Unicode text).
-Rust has about 180 server tests; these 92 cover the same ground for what is ported, not one for one.
+Rust has 172 server tests. The ported ones are not one for one: plex.tv sign-in 9 of 10, Plex playback 11 of 16,
+Silo 18 of 28. Most service tests check the outcome and the number of requests, not the exact path, headers and
+body sent.
 Nothing has talked to a real Plex, Silo, Jellyfin or Emby server.
 
 ## Ported
 
-- Models, messages, stored JSON, URL helpers, HTTP sending on core.
+- Models, messages, stored JSON, URL helpers, HTTP sending on core (`http_send.blood` is the sending half of
+  `http_util.rs`).
 - Plex: pictures, mapper, requests, plex.tv sign-in, playback provider.
 - Silo: pictures (pure part), mapper, playback bodies, provider (sign-in, browsing, playback, token upkeep).
 - Jellyfin/Emby: mapper and provider.
