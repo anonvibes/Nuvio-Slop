@@ -15,4 +15,9 @@ search, library, title page (with cast), settings (add-ons on/off).
 ## Not checked
 - The tests cover reading the engine's answers and state changes, not drawing or networking.
 - Only tried with test data from Cinemeta, at 1280x800 and one high-resolution screen.
-- In the real window only one click was tried (profile to home). Typing, scrolling and the other buttons are untried there.
+- Real window: choosing a profile, the menu, typing a search, opening a poster and Back work (posted mouse and key messages, not a hand on the mouse). Scrolling, resizing and the other buttons are untried.
+
+## Differs from the React screens
+- Profiles: no background glow, "Add Profile" instead of "Manage Profiles".
+- Menu: no Calendar. Search: no Random title or Discover. Library: Saved only.
+- Settings: add-on switches plus three rows marked not ported. Title page: "132 min", not "2h 12m"; no Play.
