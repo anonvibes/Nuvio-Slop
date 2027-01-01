@@ -417,3 +417,17 @@ pub enum StreamsEmptyStateReason { NoAddonsInstalled, NoCompatibleAddons, NoStre
 pub fn stream_addon_instance_id(addon: nuvio.content.ManagedAddon, manifest_id: str) -> str {
     "addon:$manifest_id:${addon.manifest_url}"
 }
+
+@derive(std.Eq)
+pub struct StreamsUiState {
+    pub request_token: Option<str> = .None,
+    pub groups: Vec<AddonStreamGroup> = [],
+    pub selected_filter: Option<str> = .None,
+    pub download_filter_mode: nuvio.library.DownloadStreamFilterMode = .BEST_QUALITY,
+    pub is_any_loading: bool = false,
+    pub empty_state_reason: Option<StreamsEmptyStateReason> = .None,
+    pub auto_play_stream: Option<StreamItem> = .None,
+    pub auto_play_candidates: Vec<StreamItem> = [],
+    pub is_direct_auto_play_flow: bool = false,
+    pub show_direct_auto_play_overlay: bool = false,
+}

@@ -4,7 +4,7 @@ Evidence: `blood test engine/streams` from `blood/` (native), all pass; `blood c
 
 | Rust file | Blood file | Blood tests | State |
 | --- | --- | --- | --- |
-| stream_models.rs | streams/stream_models.blood | 5 | done except `StreamsUiState` (not ported yet) |
+| stream_models.rs | streams/stream_models.blood | 5 | done |
 | stream_helpers.rs | streams/stream_helpers.blood | 13 (Rust 8) | done |
 | stream_badges.rs | streams/stream_badges.blood, pattern_regex.blood | 5 | rules, parser, matching done; settings in stream_badge_settings.blood |
 | stream_auto_play.rs | streams/stream_auto_play.blood, stream_quality.blood | 6 (Rust 5) | done |

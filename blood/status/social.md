@@ -12,5 +12,5 @@ Evidence: `blood test engine/social` from `blood/` (native), all pass; `blood ch
 | notifications.rs | social/notifications.blood | shared 1 | done |
 | controller_sound.rs, controller_sound_tests.rs | social/controller_sound.blood | shared 1 | done (uses core BoolSetting) |
 | appearance_bridge.rs, data_saver_bridge.rs, party_bridge.rs, mod.rs | - | 0 | not ported |
-| discord_presence_manager.rs | - | 0 | not ported |
+| discord_presence_manager.rs, its tests | social/discord_activity.blood | 3 (Rust 6) | activity mapping only; the pipe to Discord, retry over it and following the setting are not ported |
 | party_api.rs, party_channel.rs, party_repository.rs | - | 0 | not ported (party code rules are in party_sync.blood) |

@@ -1,0 +1,169 @@
+namespace nuvio.social
+
+// Port of the activity mapping in discord_presence_manager.rs. Talking to Discord over its named
+// pipe and following the setting are not ported.
+
+/// Discord activity type 3 = "Watching".
+const WATCHING_ACTIVITY_TYPE: i32 = 3
+const MAX_ACTIVITY_TEXT_LENGTH: u64 = 128
+const MAX_ACTIVITY_IMAGE_LENGTH: u64 = 300
+const PAUSED_SUFFIX: str = " • Paused"
+const PAUSED_SUFFIX_UNITS: u64 = 9
+
+@derive(std.Eq, std.Json)
+pub struct DiscordActivity {
+    @std.Json(rename: "type", omit_empty)
+    pub type_: Option<i32> = .None,
+    @std.Json(omit_empty)
+    pub name: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub details: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub state: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub timestamps: Option<DiscordActivityTimestamps> = .None,
+    @std.Json(omit_empty)
+    pub assets: Option<DiscordActivityAssets> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct DiscordActivityTimestamps {
+    @std.Json(omit_empty)
+    pub start: Option<i64> = .None,
+    @std.Json(omit_empty)
+    pub end: Option<i64> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct DiscordActivityAssets {
+    @std.Json(omit_empty)
+    pub large_image: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub large_text: Option<str> = .None,
+}
+
+/// Shown when nothing has been published yet, so the profile still reads "Watching Nuvio".
+pub fn idle_activity() -> DiscordActivity {
+    DiscordActivity { type_: .Some(WATCHING_ACTIVITY_TYPE), details: .Some("Browsing Nuvio") }
+}
+
+/// The copy retried when Discord refuses an activity: plain text fields only.
+pub fn plain_activity(activity: DiscordActivity) -> DiscordActivity {
+    let plain = activity.clone()
+    plain.name = .None
+    plain.assets = .None
+    plain
+}
+
+priv fn digits_end(bytes: [u8], from: u64) -> u64 {
+    let at = from
+    while at < bytes.len() && bytes[at] >= 48u8 && bytes[at] <= 57u8 {
+        at += 1
+    }
+    at
+}
+
+priv fn spaces_end(bytes: [u8], from: u64) -> u64 {
+    let at = from
+    while at < bytes.len() && (bytes[at] == 32u8 || (bytes[at] >= 9u8 && bytes[at] <= 13u8)) {
+        at += 1
+    }
+    at
+}
+
+/// "S1E2 - Pilot" becomes "S1, E2: Pilot"; anything else stays as it is.
+priv fn to_discord_episode_label(label: str) -> str {
+    let text: str = nuvio.content.uni_trim(label).clone()
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() == 0 || bytes[0] != 83u8 { return label.clone() }
+    let season_end = digits_end(bytes, 1)
+    if season_end == 1 || season_end >= bytes.len() || bytes[season_end] != 69u8 { return label.clone() }
+    let episode_end = digits_end(bytes, season_end + 1)
+    if episode_end == season_end + 1 { return label.clone() }
+    let title = ""
+    if episode_end < bytes.len() {
+        let dash = spaces_end(bytes, episode_end)
+        if dash >= bytes.len() || bytes[dash] != 45u8 { return label.clone() }
+        let rest: str = text[spaces_end(bytes, dash + 1)..text.len()].clone()
+        if rest.contains("\n") { return label.clone() }
+        title = nuvio.content.uni_trim(rest).clone()
+    }
+    let season: str = text[1..season_end].clone()
+    let episode: str = text[season_end + 1..episode_end].clone()
+    if title.is_empty() { "S$season, E$episode" } else { "S$season, E$episode: $title" }
+}
+
+pub fn utf16_length(text: str) -> u64 {
+    let units: u64 = 0
+    for c in text.chars() {
+        let u: u32 = c
+        units += if u < 0x10000 { 1 } else { 2 }
+    }
+    units
+}
+
+/// Kotlin `String?.toDiscordActivityText` (lengths are UTF-16 units).
+pub fn to_discord_activity_text(value: Option<str>, max_length: u64) -> Option<str> {
+    let raw: str = value ?? ""
+    let text: str = nuvio.content.uni_trim(raw).clone()
+    if text.is_empty() { return .None }
+    let clamped: str = text.clone()
+    if utf16_length(text) > max_length {
+        let cut = take_utf16(text, max_length - 1)
+        clamped = "${nuvio.content.uni_trim(cut)}…"
+    }
+    while utf16_length(clamped) < 2 {
+        clamped = "$clamped "
+    }
+    .Some(clamped)
+}
+
+pub fn to_discord_activity_image(value: Option<str>) -> Option<str> {
+    let .Some(raw) = value else { return .None }
+    let url: str = nuvio.content.uni_trim(raw).clone()
+    let lower = std.text.lower(url)
+    if utf16_length(url) <= MAX_ACTIVITY_IMAGE_LENGTH && (lower.starts_with("https://") || lower.starts_with("http://")) {
+        return .Some(url.clone())
+    }
+    .None
+}
+
+pub fn to_discord_activity(snapshot: PresenceSnapshot, now_millis: i64) -> DiscordActivity {
+    match snapshot {
+        .Player { title, episode_label, poster_url, is_playing, position_ms, duration_ms } => {
+            let episode: Option<str> = .None
+            if episode_label is .Some(label) { episode = .Some(to_discord_episode_label(label)) }
+            let display_title = to_discord_activity_text(.Some(title.clone()), MAX_ACTIVITY_TEXT_LENGTH)
+            // Discord expects Unix timestamps in seconds.
+            let start = (now_millis - position_ms) / 1000
+            let state: Option<str> = .None
+            if is_playing {
+                state = to_discord_activity_text(episode.clone(), MAX_ACTIVITY_TEXT_LENGTH)
+            } else {
+                // Shorten the episode first so a long label cannot cut the suffix.
+                let short = to_discord_activity_text(episode.clone(), MAX_ACTIVITY_TEXT_LENGTH - PAUSED_SUFFIX_UNITS)
+                let line = "Paused"
+                if short is .Some(text) { line = "${nuvio.content.uni_trim(text)}$PAUSED_SUFFIX" }
+                state = .Some(line)
+            }
+            let timestamps: Option<DiscordActivityTimestamps> = .None
+            if is_playing {
+                let end: Option<i64> = .None
+                if duration_ms > 0 { end = .Some(start + duration_ms / 1000) }
+                timestamps = .Some(DiscordActivityTimestamps { start: .Some(start), end })
+            }
+            let assets: Option<DiscordActivityAssets> = .None
+            if to_discord_activity_image(poster_url.clone()) is .Some(image) {
+                assets = .Some(DiscordActivityAssets { large_image: .Some(image.clone()), large_text: display_title.clone() })
+            }
+            DiscordActivity {
+                type_: .Some(WATCHING_ACTIVITY_TYPE),
+                name: display_title.clone(),
+                details: display_title.clone(),
+                state,
+                timestamps,
+                assets,
+            }
+        },
+    }
+}

@@ -1,0 +1,52 @@
+namespace nuvio.social
+
+fn presence(title: str, episode: Option<str>, poster: Option<str>, playing: bool, position_ms: i64) -> PresenceSnapshot {
+    PresenceSnapshot.Player {
+        title: title.clone(), episode_label: episode.clone(), poster_url: poster.clone(), is_playing: playing,
+        position_ms, duration_ms: 60000,
+    }
+}
+
+fn many(piece: str, count: u64) -> str {
+    let out = ""
+    for _i in 0..count {
+        out = "$out$piece"
+    }
+    out
+}
+
+test "player snapshots are mapped" {
+    let playing = to_discord_activity(presence("Show", .Some("S1E2 - Pilot"), .Some("https://x/p.jpg"), true, 10000), 100000)
+    assert (playing.state ?? "") == "S1, E2: Pilot"
+    assert playing.timestamps == .Some(DiscordActivityTimestamps { start: .Some(90), end: .Some(150) })
+    assert std.json.encode(playing) == r#"{"type":3,"name":"Show","details":"Show","state":"S1, E2: Pilot","timestamps":{"start":90,"end":150},"assets":{"large_image":"https://x/p.jpg","large_text":"Show"}}"#
+    assert std.json.encode(plain_activity(playing)) == r#"{"type":3,"details":"Show","state":"S1, E2: Pilot","timestamps":{"start":90,"end":150}}"#
+    let paused = to_discord_activity(presence("Show", .Some("S1E2"), .None, false, 10000), 100000)
+    assert (paused.state ?? "") == "S1, E2 • Paused" && paused.timestamps.is_none()
+    assert (to_discord_activity(presence("Dune", .None, .None, false, 0), 0).state ?? "") == "Paused"
+    assert std.json.encode(idle_activity()) == r#"{"type":3,"details":"Browsing Nuvio"}"#
+}
+
+test "text fields stay within Discord limits" {
+    assert utf16_length(to_discord_activity_text(.Some(many("x", 300)), 128) ?? "") == 128
+    assert utf16_length(to_discord_activity_text(.Some("x"), 128) ?? "") == 2
+    assert to_discord_activity_text(.Some("   "), 128).is_none()
+    assert (to_discord_activity_text(.Some(" Dune "), 128) ?? "") == "Dune"
+    let xs = many("x", 126)
+    assert (to_discord_activity_text(.Some("$xs😀B"), 128) ?? "") == "$xs…"
+    let fewer = many("x", 125)
+    let tail = many("y", 10)
+    assert (to_discord_activity_text(.Some("$fewer😀$tail"), 128) ?? "") == "$fewer😀…"
+    let long_label = many("E", 200)
+    let paused = to_discord_activity(presence("Dune", .Some("S1E2 - $long_label"), .None, false, 0), 0).state ?? ""
+    assert paused.ends_with("… • Paused") && utf16_length(paused) <= 128
+}
+
+test "only short web images are sent" {
+    assert to_discord_activity_image(.Some("https://img.example/p.jpg")).is_some()
+    let rest = many("a", 280)
+    assert to_discord_activity_image(.Some("https://img.example/$rest")).is_some()
+    assert to_discord_activity_image(.Some("https://img.example/${rest}a")).is_none()
+    assert to_discord_activity_image(.Some("data:image/png;base64,AAAA")).is_none()
+    assert to_discord_activity_image(.None).is_none()
+}
