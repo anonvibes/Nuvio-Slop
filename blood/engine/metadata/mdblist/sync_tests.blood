@@ -1,0 +1,25 @@
+namespace nuvio.metadata.mdblist
+
+fn seen(id: i64, at: str) -> MdbListWatchedRecord {
+    MdbListWatchedRecord { r#type: .Movie, media: media_of(MdbListIds { tmdb: .Some(id) }), watched_at: at.clone() }
+}
+
+fn change(id: i64, removed: bool, at: str) -> MdbListJournalRecord {
+    MdbListJournalRecord { r#type: .Movie, ids: MdbListIds { tmdb: .Some(id) }, removed: removed, action_at: at.clone(),
+        watched_at: .None, season: .None, episode: .None, episode_tmdb_id: .None, episode_tvdb_id: .None }
+}
+
+test "the journal removes and adds in order of time" {
+    let snapshot = new_sync_snapshot(5)
+    snapshot.watched = [seen(1, "2026-01-01T00:00:00Z"), seen(2, "2026-01-01T00:00:00Z")]
+    // Listed out of order: 1 is removed, then watched again later; 3 is new; 2 is removed last.
+    let journal: Vec<MdbListJournalRecord> = [
+        change(1, false, "2026-03-01T00:00:00Z"), change(1, true, "2026-02-01T00:00:00Z"),
+        change(3, false, "2026-02-02T00:00:00Z"), change(2, true, "2026-04-01T00:00:00Z"),
+    ]
+    let out = apply_journal(snapshot, journal)?
+    assert out.len() == 2
+    assert out[0].media.ids.tmdb == .Some(3)
+    assert out[1].media.ids.tmdb == .Some(1)
+    assert out[1].watched_at == "2026-03-01T00:00:00Z"
+}

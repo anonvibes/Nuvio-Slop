@@ -29,8 +29,8 @@ Differences in the new parts:
   the client id has no build setting.
 
 Not done:
-- MDBList account controller, sync, tracker, library changes, ratings service, episode mapping service and
-  metadata service.
+- MDBList tracker, library changes (loading lists, watchlist and list edits, `mdblist.setListVisible`),
+  marking watched and scrobbling, ratings sending and the ratings/metadata services, episode mapping service.
 - TMDB and MDBList settings repositories with events; metadata_settings_bridge.rs.
 - Rust tests that need a service or network, and the "release state" case of the release tests.
 
@@ -39,3 +39,10 @@ values; `library` and `ratings` tests are the network-free ones. `apply_enrichme
 collections, trailers, season posters and "more like this" have no test of their own.
 
 `metadata_settings_bridge` (2027-01-02): `metadataSettings.*` is ported (tested with stand-ins only).
+
+MDBList account and sync (2027-01-02, stand-in server only): `mdblist.snapshot/set/setProviderEnabled/
+connect/resume/cancel/disconnect/sync` and the `mdblist` topic. The synced history is saved (Rust's
+format) but nothing in Blood reads it into watched, progress or library yet. Signing in needs an MDBList
+client id, which Rust takes from local.properties; core has no setting for it, so `mdblist.connect`
+answers MISSING_CLIENT_ID (`MDBLIST_CLIENT_ID` in metadata/mdblist/bridge.blood). No automatic 15-minute
+sync and no background sign-in polling.

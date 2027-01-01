@@ -18,6 +18,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     if nuvio.player_runtime.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.home.browse_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.home.collections_method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.metadata.mdblist.mdblist_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.content.calendar_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.metadata.metadata_settings_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.streams.method_options(method) is .Some(o) { return .Some(o) }
@@ -48,6 +49,7 @@ pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
     if nuvio.home.collections_method_options(call.method).is_some() { return nuvio.home.collections_handle(app, call)? }
     if nuvio.metadata.metadata_settings_method_options(call.method).is_some() { return nuvio.metadata.metadata_settings_handle(app, call)? }
     if nuvio.content.calendar_method_options(call.method).is_some() { return nuvio.content.calendar_handle(app) }
+    if nuvio.metadata.mdblist.mdblist_method_options(call.method).is_some() { return nuvio.metadata.mdblist.mdblist_handle(app, call)? }
     fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
 }
 
@@ -56,7 +58,7 @@ pub fn snapshot_topics() -> Vec<str> {
     [
         "session", "home", "library", "addons", "settings", "playback", "profiles", "appearance", "downloads",
         "dataSaver", "plugins", "servers", "libraryExtras", "cloud", "watched", "homeExtras", "authOptions", "party",
-        "catalog", "discover", "searchHistory", "collections", "folderDetail", "tmdb", "debrid", "simkl", "tracking",
+        "catalog", "discover", "searchHistory", "collections", "folderDetail", "tmdb", "mdblist", "debrid", "simkl", "tracking",
     ]
 }
 
@@ -77,6 +79,7 @@ pub fn snapshot(app: App, topic: str) -> Option<str>
         "catalog" => .Some(nuvio.home.catalog_json(app)),
         "discover" => .Some(nuvio.home.discover_json(app)),
         "collections" => .Some(nuvio.home.collections_topic(app)),
+        "mdblist" => .Some(nuvio.metadata.mdblist.mdblist_json(app)),
         "folderDetail" => .Some(nuvio.home.folder_json(app)),
         // A Kids Home is sent as its titles are checked, not after the whole list (as in Rust).
         "home" => {

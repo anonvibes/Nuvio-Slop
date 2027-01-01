@@ -1,0 +1,55 @@
+namespace nuvio
+
+// The `mdblist.*` methods against a stand-in MDBList; no real account.
+
+fn mdb_server() -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("") })
+    config.routes.push(http.StubRoute.text(.Post, .Exact { path: "/oauth/device-authorization/" }, 200u16,
+        "{\"device_code\":\"d\",\"user_code\":\"AB12\",\"verification_uri\":\"https://mdblist.com/device\",\"expires_in\":600,\"interval\":5}"))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/user" }, 200u16, "{\"user_id\":5,\"username\":\"sam\"}"))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/sync/last_activities" }, 200u16,
+        "{\"server_time\":\"2026-09-01T12:00:00Z\",\"watched_at\":\"2026-09-01T11:00:00Z\"}"))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/sync/watched" }, 200u16,
+        "{\"movies\":[{\"watched_at\":\"2026-09-01T11:00:00Z\",\"movie\":{\"ids\":{\"tmdb\":1}}}]}"))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/sync/playback" }, 200u16, "[]"))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/sync/dropped" }, 200u16, "{\"shows\":[]}"))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/sync/seasons/dropped" }, 200u16, "{\"seasons\":[]}"))
+    move config
+}
+
+fn mdb(app: App, method: str, params: str) -> str needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
+    let call = nuvio.bridge.Call { id: "1", method: method.clone(), epoch: 1u64, params: move value }
+    let reply = try nuvio.metadata.mdblist.mdblist_handle(app, call)
+    match reply {
+        .Ok(text) => text.clone(),
+        .Err(e) => e.code.clone(),
+    }
+}
+
+test "MDBList settings, sign-in code and first sync" {
+    provide { http.Client.Stub(mdb_server()), std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        assert mdb(app, "mdblist.snapshot", "{}").contains("\"mode\":\"disconnected\"")
+        assert mdb(app, "mdblist.connect", "{}") == "MISSING_CLIENT_ID"
+        assert mdb(app, "mdblist.set", "{\"key\":\"enabled\",\"value\":true}").contains("\"enabled\":true")
+        assert mdb(app, "mdblist.setProviderEnabled", "{\"providerId\":\"imdb\",\"enabled\":false}").contains("\"useImdb\":false")
+        assert mdb(app, "mdblist.sync", "{}") == "ACCOUNT_REQUIRED"
+
+        app.metadata.mdblist.client.client_id = "client"
+        let waiting = mdb(app, "mdblist.connect", "{}")
+        assert waiting.contains("\"userCode\":\"AB12\"")
+        assert waiting.contains("\"verificationUrl\":\"https://mdblist.com/device?user_code=AB12\"")
+
+        let tokens = nuvio.metadata.mdblist.MdbListTokens { access_token: "a", refresh_token: "r", expires_at_epoch_ms: 4000000000000 }
+        assert app.metadata.mdblist.client.store.apply(app.core.storage, app.metadata.mdblist.client.store.scope(), .Authorize { tokens: move tokens }, .None)
+        let synced = mdb(app, "mdblist.sync", "{}")
+        assert synced.starts_with("{\"success\":true,")
+        assert synced.contains("\"mode\":\"connected\"")
+        assert synced.contains("\"username\":\"sam\"")
+        assert !synced.contains("\"lastSyncedAtEpochMs\":null")
+
+        assert mdb(app, "mdblist.disconnect", "{}").contains("\"mode\":\"disconnected\"")
+    }
+}

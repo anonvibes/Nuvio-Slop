@@ -1,0 +1,313 @@
+namespace nuvio.metadata.mdblist
+
+// The `mdblist.*` methods of integrations_bridge.rs with MdbListAccountController. Rust polls for the
+// sign-in in the background; here `mdblist.snapshot` and `mdblist.resume` ask when it is due.
+
+/// Rust builds this in from local.properties; core has no such build setting yet, so signing in answers
+/// MISSING_CLIENT_ID until the core owner adds one.
+const MDBLIST_CLIENT_ID: str = ""
+const MDBLIST_TOPIC: str = "mdblist"
+
+pub struct MdbListSyncStatus {
+    pub generation: i64 = 0
+    pub is_loading: bool = false
+    pub error: Option<str> = .None
+    pub auth_error: Option<str> = .None
+    pub retry_at: i64 = 0
+    pub revoke_failed: bool = false
+}
+
+pub struct MdbListAccount {
+    pub client: MdbListClient
+    pub status: std.sync.Mutex<MdbListSyncStatus>
+}
+
+pub fn MdbListAccount.new(client_id: str) -> MdbListAccount {
+    MdbListAccount { client: MdbListClient.new(client_id), status: std.sync.Mutex.new(MdbListSyncStatus {}) }
+}
+
+pub fn MdbListAccount.compiled() -> MdbListAccount { MdbListAccount.new(MDBLIST_CLIENT_ID) }
+
+pub fn MdbListAccount.close(move a: MdbListAccount) {
+    let MdbListAccount { client, status } = move a
+    MdbListClient.close(move client)
+    let _ = std.sync.Mutex.into_inner(move status)
+}
+
+/// Points the client at the active profile and drops what belonged to another account.
+fn current_account(app: nuvio.App) -> MdbListAuthScope needs { std.sys.Fs } {
+    app.metadata.mdblist.client.store.select_profile(app.core.storage, app.account.active_profile_id())
+    let scope = app.metadata.mdblist.client.store.scope()
+    app.metadata.mdblist.status.with { mut s =>
+        if s.generation != scope.generation { s = MdbListSyncStatus { generation: scope.generation } }
+    }
+    scope
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct MdbListAccountCard {
+    connected: bool,
+    username: Option<str>,
+    mode: str,
+    user_code: Option<str>,
+    verification_url: Option<str>,
+    credentials_configured: bool,
+    is_busy: bool,
+    error: Option<str>,
+    revoke_failed: bool,
+    is_syncing: bool,
+    last_synced_at_epoch_ms: Option<i64>,
+}
+
+@derive(std.Json)
+struct MdbListListCard {
+    key: str,
+    name: str,
+    visible: bool,
+}
+
+pub fn mdblist_json(app: nuvio.App) -> str needs { std.sys.Fs } {
+    let scope = current_account(app)
+    let auth = app.metadata.mdblist.client.store.state()
+    let settings = load_mdblist_settings(app.core.storage, scope.profile_id)
+        .with_account(auth.is_authenticated, scope, scope.profile_id)
+    let (status_error, auth_error, syncing, revoke_failed) = app.metadata.mdblist.status.with { mut s =>
+        let error: Option<str> = .None
+        if s.error is .Some(e) { error = .Some(e.clone()) }
+        let refused: Option<str> = .None
+        if s.auth_error is .Some(e) { refused = .Some(e.clone()) }
+        (move error, move refused, s.is_loading, s.revoke_failed)
+    }
+    let error: Option<str> = .None
+    if auth.error is .Some(e) {
+        error = .Some(e.code())
+    } else if auth_error is .Some(e) {
+        error = .Some(e.clone())
+    } else if status_error is .Some(e) {
+        error = .Some(e.clone())
+    }
+    let username: Option<str> = .None
+    let lists: Vec<MdbListListCard> = []
+    let last_synced: Option<i64> = .None
+    if auth.user is .Some(u) {
+        if u.username is .Some(n) { username = .Some(n.clone()) }
+        if auth.is_authenticated && u.id is .Some(id) {
+            let snapshot = load_sync_snapshot(app.core.storage, scope.profile_id, id)
+            last_synced = snapshot.checked_at_epoch_ms
+            if snapshot.library is .Some(library) {
+                for option in library.list_options() {
+                    lists.push(MdbListListCard { key: option.key.clone(), name: option.name.clone(), visible: option.visible })
+                }
+            }
+        }
+    }
+    let user_code: Option<str> = .None
+    let verification: Option<str> = .None
+    if auth.session is .Some(session) {
+        user_code = .Some(session.user_code.clone())
+        verification = .Some(session.verification_uri.clone())
+    }
+    let mode: str = if auth.is_authenticated {
+        "connected"
+    } else if auth.session.is_some() {
+        "awaiting_approval"
+    } else {
+        "disconnected"
+    }
+    let card = MdbListAccountCard { connected: auth.is_authenticated, username: move username, mode: move mode,
+        user_code: move user_code, verification_url: move verification,
+        credentials_configured: !nuvio.metadata.unicode_trim(app.metadata.mdblist.client.client_id).is_empty(),
+        is_busy: false, error: move error, revoke_failed: revoke_failed, is_syncing: syncing,
+        last_synced_at_epoch_ms: last_synced }
+    let parts: Vec<str> = ["\"listOptions\":${std.json.encode(lists)}"]
+    let flags: Vec<(str, bool)> = [
+        ("enabled", settings.enabled), ("hasApiKey", settings.has_api_key()), ("hasAccount", auth.is_authenticated),
+        ("hasCredentials", settings.has_credentials()), ("isActive", settings.is_active()), ("useImdb", settings.use_imdb),
+        ("useTmdb", settings.use_tmdb), ("useTomatoes", settings.use_tomatoes), ("useMetacritic", settings.use_metacritic),
+        ("useTrakt", settings.use_trakt), ("useLetterboxd", settings.use_letterboxd), ("useAudience", settings.use_audience),
+        ("useMal", settings.use_mal), ("showOnHero", settings.show_on_hero),
+    ]
+    for (name, value) in flags {
+        let text: str = if value { "true" } else { "false" }
+        parts.push("\"$name\":$text")
+    }
+    parts.push("\"account\":${std.json.encode(card)}")
+    "{${std.text.join(parts, ",")}}"
+}
+
+fn emit_mdblist(app: nuvio.App) needs { std.sys.Fs } { app.bridge.emit(MDBLIST_TOPIC, mdblist_json(app)) }
+
+fn note_failure(app: nuvio.App, e: MdbListCallError) {
+    app.metadata.mdblist.status.with { mut s =>
+        match e {
+            .Auth { error } => { s.auth_error = .Some(error.code()) },
+            .Api { status, .. } => { s.error = .Some(if status == .Some(429i32) { "RATE_LIMIT" } else { "UNAVAILABLE" }) },
+            .Cancelled => {},
+        }
+    }
+}
+
+/// Asks whether the code was approved, when it is time to.
+fn poll_sign_in(app: nuvio.App, scope: MdbListAuthScope) needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let state = app.metadata.mdblist.client.store.state()
+    if state.is_authenticated || state.session.is_none() { return }
+    match try app.metadata.mdblist.client.poll_device_authorization(app.core.storage, scope) {
+        .Ok(result) => {
+            if result == .Authorized {
+                match try app.metadata.mdblist.client.refresh_user(app.core.storage, scope) {
+                    .Ok(_) => {},
+                    .Err(e) => note_failure(app, e),
+                }
+            }
+        },
+        .Err(e) => note_failure(app, e),
+    }
+}
+
+/// The address to open, or None when already connected or the code could not be asked for.
+fn connect_account(app: nuvio.App, scope: MdbListAuthScope) -> Option<str> needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let state = app.metadata.mdblist.client.store.state()
+    if state.is_authenticated { return .None }
+    app.metadata.mdblist.status.with { mut s =>
+        s.error = .None
+        s.auth_error = .None
+        s.revoke_failed = false
+    }
+    if state.session is .Some(session) && session.expires_at_epoch_ms > nuvio.core.now_millis() {
+        return .Some(session.verification_uri_complete.clone())
+    }
+    match try app.metadata.mdblist.client.start_device_authorization(app.core.storage, scope) {
+        .Ok(session) => .Some(session.verification_uri_complete.clone()),
+        .Err(e) => {
+            note_failure(app, e)
+            .None
+        },
+    }
+}
+
+fn sync_now(app: nuvio.App, scope: MdbListAuthScope) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let busy = app.metadata.mdblist.status.with { mut s =>
+        let blocked = s.is_loading || s.retry_at > nuvio.core.now_millis()
+        if !blocked {
+            s.is_loading = true
+            s.error = .None
+        }
+        blocked
+    }
+    if busy { return false }
+    emit_mdblist(app)
+    let ratings = nuvio.tracking.load_tracking_settings(app.core.storage, scope.profile_id).rating_source
+    let wants_ratings: bool = match ratings {
+        .Some(p) => p == nuvio.tracking.TrackingProviderId.Mdblist,
+        .None => false,
+    }
+    let result = try refresh_sync(app.metadata.mdblist.client, app.core.storage, scope, wants_ratings)
+    let ok = result is .Ok(_)
+    app.metadata.mdblist.status.with { mut s =>
+        s.is_loading = false
+        if result is .Err(failure) {
+            if !failure.code.is_empty() { s.error = .Some(failure.code.clone()) }
+            s.retry_at = failure.retry_at ?? 0
+        }
+    }
+    ok
+}
+
+fn reply_with_url(app: nuvio.App, url: Option<str>) -> str needs { std.sys.Fs } {
+    let address: str = "null"
+    if url is .Some(u) { address = std.json.encode(u.clone()) }
+    "{\"snapshot\":${mdblist_json(app)},\"verificationUrl\":$address}"
+}
+
+fn set_mdblist_value(app: nuvio.App, profile_id: i32, call: nuvio.bridge.Call)
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let key = call.str_param("key")?
+    if call.get("value").is_none() { fail nuvio.bridge.BridgeError.of("INVALID_ARGUMENT", "value is required") }
+    if key == "apiKey" {
+        let .Some(raw) = call.opt_str("value") else { fail nuvio.bridge.BridgeError.of("INVALID_ARGUMENT", "$key must be a string") }
+        if raw.len() > 2048 { fail nuvio.bridge.BridgeError.of("INVALID_ARGUMENT", "Invalid value for $key") }
+        let trimmed: str = nuvio.metadata.unicode_trim(raw)
+        app.core.storage.put_string(SETTINGS_STORE, nuvio.core.profile_key(API_KEY_KEY, profile_id), .Some(move trimmed))
+        return
+    }
+    if key != "enabled" && key != "showOnHero" {
+        fail nuvio.bridge.BridgeError.of("UNKNOWN_SETTING", "Unknown MDBList setting: $key")
+    }
+    let .Some(value) = call.opt_bool("value") else { fail nuvio.bridge.BridgeError.of("INVALID_ARGUMENT", "$key must be a boolean") }
+    let stored: str = if key == "enabled" { ENABLED_KEY } else { SHOW_ON_HERO_KEY }
+    app.core.storage.put_boolean(SETTINGS_STORE, nuvio.core.profile_key(stored, profile_id), value)
+}
+
+pub fn mdblist_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "mdblist.set" | "mdblist.setProviderEnabled" | "mdblist.cancel" => .Some(nuvio.bridge.MethodOptions.serial()),
+        "mdblist.snapshot" | "mdblist.connect" | "mdblist.resume" | "mdblist.disconnect" | "mdblist.sync" =>
+            .Some(nuvio.bridge.MethodOptions.beside()),
+        _ => .None,
+    }
+}
+
+pub fn mdblist_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let method: str = call.method.clone()
+    let scope = current_account(app)
+    if method == "mdblist.set" {
+        set_mdblist_value(app, scope.profile_id, call)?
+    } else if method == "mdblist.setProviderEnabled" {
+        let provider = call.str_param("providerId")?
+        if !provider_priority_order().contains(provider) {
+            fail nuvio.bridge.BridgeError.of("INVALID_ARGUMENT", "Invalid value for providerId")
+        }
+        let enabled = call.bool_param("enabled")?
+        app.core.storage.put_boolean(SETTINGS_STORE, nuvio.core.profile_key("mdblist_use_$provider", scope.profile_id), enabled)
+    } else if method == "mdblist.connect" {
+        let url = connect_account(app, scope)
+        let state = app.metadata.mdblist.client.store.state()
+        if url.is_none() && !state.is_authenticated && state.session.is_none() {
+            let refused: Option<str> = app.metadata.mdblist.status.with { mut s =>
+                let out: Option<str> = .None
+                if s.auth_error is .Some(e) { out = .Some(e.clone()) }
+                out
+            }
+            let code: str = refused ?? "MDBLIST_AUTH_FAILED"
+            emit_mdblist(app)
+            fail nuvio.bridge.BridgeError.of(code, "MDBList device authorization could not be started")
+        }
+        emit_mdblist(app)
+        return reply_with_url(app, url)
+    } else if method == "mdblist.resume" {
+        poll_sign_in(app, scope)
+        let url: Option<str> = .None
+        if app.metadata.mdblist.client.store.state().session is .Some(session) { url = .Some(session.verification_uri_complete.clone()) }
+        emit_mdblist(app)
+        return reply_with_url(app, url)
+    } else if method == "mdblist.cancel" {
+        app.metadata.mdblist.client.cancel_device_authorization(app.core.storage)
+        app.metadata.mdblist.status.with { mut s => s = MdbListSyncStatus { generation: scope.generation } }
+    } else if method == "mdblist.disconnect" {
+        let revoked = match try app.metadata.mdblist.client.disconnect(app.core.storage, scope) {
+            .Ok(done) => done,
+            .Err(_) => false,
+        }
+        remove_sync_snapshot(app.core.storage, scope.profile_id)
+        let after = current_account(app)
+        app.metadata.mdblist.status.with { mut s => s = MdbListSyncStatus { generation: after.generation, revoke_failed: !revoked } }
+        emit_mdblist(app)
+        let failed: str = if revoked { "false" } else { "true" }
+        return "{\"snapshot\":${mdblist_json(app)},\"revokeFailed\":$failed}"
+    } else if method == "mdblist.sync" {
+        if !app.metadata.mdblist.client.store.state().is_authenticated {
+            fail nuvio.bridge.BridgeError.of("ACCOUNT_REQUIRED", "Connect MDBList before syncing your library")
+        }
+        let ok = sync_now(app, scope)
+        emit_mdblist(app)
+        let success: str = if ok { "true" } else { "false" }
+        return "{\"success\":$success,\"mdblist\":${mdblist_json(app)}}"
+    } else {
+        poll_sign_in(app, scope)
+        return mdblist_json(app)
+    }
+    emit_mdblist(app)
+    mdblist_json(app)
+}

@@ -1,0 +1,316 @@
+namespace nuvio.metadata.mdblist
+
+// MdbListSyncRemote, MdbListSyncEngine and the loading, saving and refreshing of MdbListSyncRepository
+// (sync.rs). The saved snapshot is read each time it is needed.
+
+const SYNC_STORE: str = "nuvio_mdblist_sync"
+const SYNC_PAYLOAD_KEY: str = "mdblist_sync_snapshot"
+const JOURNAL_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000
+
+pub struct MdbListSyncFailure {
+    /// UNAVAILABLE, INVALID_RESPONSE, RATE_LIMIT, AUTHORIZATION_REVOKED; "" when the account changed.
+    pub code: str
+    pub retry_at: Option<i64> = .None
+}
+
+fn invalid_sync() -> MdbListSyncFailure { MdbListSyncFailure { code: "INVALID_RESPONSE" } }
+
+fn call_failure(e: MdbListCallError) -> MdbListSyncFailure {
+    match e {
+        .Api { status, retry_at } => {
+            let code: str = if status == .Some(429i32) { "RATE_LIMIT" } else { "UNAVAILABLE" }
+            MdbListSyncFailure { code: move code, retry_at: retry_at }
+        },
+        .Auth { .. } => MdbListSyncFailure { code: "AUTHORIZATION_REVOKED" },
+        .Cancelled => MdbListSyncFailure { code: "" },
+    }
+}
+
+fn fetched(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope, path: str,
+    query: [nuvio.metadata.QueryParam], accepted: [i32])
+    -> MdbListHttpResponse needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListSyncFailure } {
+    let answer = try c.call(storage, .Get, path, query, "", scope, accepted)
+    match move answer {
+        .Ok(response) => response.clone(),
+        .Err(e) => fail call_failure(e),
+    }
+}
+
+fn plain(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope, path: str)
+    -> str needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListSyncFailure } {
+    let query: Vec<nuvio.metadata.QueryParam> = []
+    let accepted: Vec<i32> = []
+    let response = fetched(c, storage, scope, path, query.view_of(), accepted.view_of())?
+    response.body.clone()
+}
+
+fn page_query(initial: [nuvio.metadata.QueryParam], key: str, value: str, drop_since: bool) -> Vec<nuvio.metadata.QueryParam> {
+    let out: Vec<nuvio.metadata.QueryParam> = []
+    for p in initial { if !(drop_since && p.name == "since") { out.push(p.clone()) } }
+    out.push(param("limit", "1000"))
+    if !key.is_empty() { out.push(param(key, value)) }
+    out
+}
+
+fn query_mark(query: [nuvio.metadata.QueryParam]) -> str {
+    let parts: Vec<str> = []
+    for p in query { parts.push("${p.name}=${p.value}") }
+    std.text.join(parts, "&")
+}
+
+/// Every page of a list, following cursors or offsets.
+fn all_pages<T: std.Clone>(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope, path: str,
+    initial: Vec<nuvio.metadata.QueryParam>, decode: str -> Option<MdbListPage<T>>)
+    -> MdbListPage<T> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListSyncFailure } {
+    let journal = path == "/sync/journal"
+    let accepted: Vec<i32> = []
+    if journal { accepted.push(409i32) }
+    let current = page_query(initial.view_of(), "", "", false)
+    let visited: Set<str> = []
+    let results: Vec<T> = []
+    let server_time: Option<str> = .None
+    for _ in 0..1000 {
+        if !visited.insert(query_mark(current.view_of())) { fail invalid_sync() }
+        let response = fetched(c, storage, scope, path, current.view_of(), accepted.view_of())?
+        let .Some(page) = decode(response.body) else { fail invalid_sync() }
+        if page.requires_full_sync {
+            return MdbListPage<T> { items: [], requires_full_sync: true }
+        }
+        if response.status == 409i32 { fail MdbListSyncFailure { code: "UNAVAILABLE" } }
+        for item in page.items { results.push(item.clone()) }
+        if server_time.is_none() && page.server_time is .Some(t) { server_time = .Some(t.clone()) }
+        if page.next_cursor is .Some(cursor) {
+            current = page_query(initial.view_of(), "cursor", cursor, true)
+        } else if page.next_offset is .Some(offset) {
+            if journal { fail invalid_sync() }
+            current = page_query(initial.view_of(), "offset", "$offset", false)
+        } else {
+            return MdbListPage<T> { items: move results, server_time: move server_time }
+        }
+    }
+    fail invalid_sync()
+}
+
+fn watched_page(body: str) -> Option<MdbListPage<MdbListWatchedRecord>> {
+    let out: Option<MdbListPage<MdbListWatchedRecord>> = try decode_watched(body)
+    out
+}
+
+fn journal_page(body: str) -> Option<MdbListPage<MdbListJournalRecord>> {
+    let out: Option<MdbListPage<MdbListJournalRecord>> = try decode_journal(body)
+    out
+}
+
+fn dropped_show_page(body: str) -> Option<MdbListPage<MdbListDroppedRecord>> {
+    let out: Option<MdbListPage<MdbListDroppedRecord>> = try decode_dropped(body, false)
+    out
+}
+
+fn dropped_season_page(body: str) -> Option<MdbListPage<MdbListDroppedRecord>> {
+    let out: Option<MdbListPage<MdbListDroppedRecord>> = try decode_dropped(body, true)
+    out
+}
+
+fn rating_page(body: str) -> Option<MdbListPage<MdbListRatingRecord>> {
+    let out: Option<MdbListPage<MdbListRatingRecord>> = try decode_user_ratings(body)
+    out
+}
+
+fn watched_list(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope)
+    -> Vec<MdbListWatchedRecord> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListSyncFailure } {
+    let initial: Vec<nuvio.metadata.QueryParam> = [param("append_to_response", "poster")]
+    let page = all_pages(c, storage, scope, "/sync/watched", initial, watched_page)?
+    page.items.clone()
+}
+
+fn journal_time(value: str) -> i64 fails { MdbListSyncFailure } {
+    let parsed: Option<i64> = try timestamp_ms(value)
+    let .Some(at) = parsed else { fail invalid_sync() }
+    at
+}
+
+/// The watched list with the journal's additions and removals applied in order of time.
+pub fn apply_journal(snapshot: MdbListSyncSnapshot, journal: Vec<MdbListJournalRecord>)
+    -> Vec<MdbListWatchedRecord> fails { MdbListSyncFailure } {
+    let index = media_index(snapshot)
+    for j in journal { index.add(j.r#type, media_of(j.ids)) }
+    let order: Vec<str> = []
+    let records: Map<str, MdbListWatchedRecord> = []
+    for record in snapshot.watched {
+        let keyed = record.clone()
+        keyed.media = index.resolve(record.r#type, record.media.ids)
+        let key = keyed.key()
+        if !records.contains_str(key) { order.push(key.clone()) }
+        records.insert(key.clone(), record.clone())
+    }
+    let timed: Vec<(i64, u64)> = []
+    for i in 0..journal.len() {
+        let at = journal_time(journal[i].action_at)?
+        timed.push((at, i))
+        // Insertion keeps equal times in the server's order.
+        let spot = timed.len() - 1
+        while spot > 0 {
+            let (before, _) = timed[spot - 1]
+            if before <= at { break }
+            let held = timed[spot - 1]
+            timed[spot - 1] = timed[spot]
+            timed[spot] = held
+            spot -= 1
+        }
+    }
+    for (_, i) in timed {
+        let change = journal[i].clone()
+        let watched_at: str = change.watched_at ?? change.action_at.clone()
+        let record = MdbListWatchedRecord { r#type: change.r#type, media: index.resolve(change.r#type, change.ids),
+            watched_at: move watched_at, season: change.season, episode: change.episode,
+            episode_tmdb_id: change.episode_tmdb_id, episode_tvdb_id: change.episode_tvdb_id }
+        let key = record.key()
+        if change.removed {
+            if records.contains_str(key) {
+                let _ = records.remove(key)
+                let kept: Vec<str> = []
+                for k in order { if k != key { kept.push(k.clone()) } }
+                order = move kept
+            }
+        } else {
+            // What the journal leaves out is kept from the record it replaces.
+            let known = false
+            for (k, previous) in records.entries() {
+                if k != key { continue }
+                known = true
+                if previous.episode_title is .Some(t) { record.episode_title = .Some(t.clone()) }
+                if record.episode_tmdb_id.is_none() { record.episode_tmdb_id = previous.episode_tmdb_id }
+                if record.episode_tvdb_id.is_none() { record.episode_tvdb_id = previous.episode_tvdb_id }
+            }
+            if !known { order.push(key.clone()) }
+            records.insert(key.clone(), move record)
+        }
+    }
+    let out: Vec<MdbListWatchedRecord> = []
+    for key in order {
+        for (k, r) in records.entries() { if k == key { out.push(r.clone()) } }
+    }
+    out
+}
+
+/// Brings `previous` up to date: only the parts the activity times say changed are downloaded.
+pub fn synchronize(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope, previous: MdbListSyncSnapshot,
+    include_ratings: bool)
+    -> MdbListSyncSnapshot needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListSyncFailure } {
+    let body = plain(c, storage, scope, "/sync/last_activities")?
+    let decoded: Option<MdbListActivities> = try decode_activities(body)
+    let .Some(activities) = decoded else { fail invalid_sync() }
+    let before: Option<MdbListActivities> = .None
+    if previous.is_initialized && previous.activities is .Some(a) { before = .Some(a.clone()) }
+    let full = before.is_none()
+    let expired = true
+    if previous.watermark is .Some(mark) {
+        let age = journal_time(activities.server_time)? - journal_time(mark)?
+        expired = age < 0 || age >= JOURNAL_RETENTION_MS
+    }
+    let stale_watched = full || expired || previous.invalidated_buckets.contains(.Watched)
+    let stale_playback = full || expired || previous.invalidated_buckets.contains(.Playback)
+    let stale_dropped = full || expired || previous.invalidated_buckets.contains(.Dropped)
+    let stale_ratings = full || expired || previous.invalidated_buckets.contains(.Ratings)
+    let watched_changed = false
+    let playback_changed = false
+    let dropped_changed = false
+    let ratings_changed = false
+    if before is .Some(p) {
+        watched_changed = activities.watched_changed(p)
+        playback_changed = activities.playback_changed(p)
+        dropped_changed = activities.dropped_changed(p)
+        ratings_changed = activities.ratings_changed(p)
+    }
+    let next = previous.clone()
+    let replaced = false
+    if stale_watched {
+        next.watched = watched_list(c, storage, scope)?
+        replaced = true
+    } else if watched_changed {
+        let since: str = previous.watermark ?? ""
+        let initial: Vec<nuvio.metadata.QueryParam> = [param("since", since)]
+        let journal = all_pages(c, storage, scope, "/sync/journal", initial, journal_page)?
+        next.watched = if journal.requires_full_sync {
+            watched_list(c, storage, scope)?
+        } else {
+            apply_journal(previous, journal.items.clone())?
+        }
+        replaced = true
+    }
+    if stale_playback || playback_changed {
+        let text = plain(c, storage, scope, "/sync/playback")?
+        let playback: Option<Vec<MdbListPlayback>> = try decode_playback(text)
+        let .Some(found) = playback else { fail invalid_sync() }
+        next.playback = found.clone()
+        replaced = true
+    }
+    if stale_dropped || dropped_changed {
+        let none: Vec<nuvio.metadata.QueryParam> = []
+        let shows = all_pages(c, storage, scope, "/sync/dropped", none, dropped_show_page)?
+        let none_seasons: Vec<nuvio.metadata.QueryParam> = []
+        let seasons = all_pages(c, storage, scope, "/sync/seasons/dropped", none_seasons, dropped_season_page)?
+        let all = shows.items.clone()
+        for s in seasons.items { all.push(s.clone()) }
+        next.dropped = move all
+    }
+    let ratings_failed = false
+    if !include_ratings {
+        next.ratings = .None
+    } else if previous.ratings.is_none() || stale_ratings || ratings_changed {
+        let none: Vec<nuvio.metadata.QueryParam> = []
+        match try all_pages(c, storage, scope, "/sync/ratings", none, rating_page) {
+            .Ok(page) => { next.ratings = .Some(page.items.clone()) },
+            .Err(e) => {
+                if e.code.is_empty() { fail MdbListSyncFailure { code: "" } }
+                ratings_failed = true
+            },
+        }
+    }
+    next.watermark = .Some(activities.server_time.clone())
+    next.activities = .Some(activities.clone())
+    next.checked_at_epoch_ms = .Some(nuvio.core.now_millis())
+    next.is_initialized = true
+    // The activity times are saved either way, so only this mark asks for the ratings again.
+    let marks: Vec<MdbListSyncBucket> = []
+    if ratings_failed { marks.push(.Ratings) }
+    next.invalidated_buckets = move marks
+    if replaced { return next.normalize_media() }
+    next
+}
+
+// ---- the saved snapshot --------------------------------------------------------------------------
+
+fn sync_key(profile_id: i32) -> str { nuvio.core.profile_key(SYNC_PAYLOAD_KEY, profile_id) }
+
+/// The saved snapshot of this account, or an empty one.
+pub fn load_sync_snapshot(storage: nuvio.core.Storage, profile_id: i32, account_id: i64) -> MdbListSyncSnapshot
+    needs { std.sys.Fs } {
+    let payload: str = storage.get_string(SYNC_STORE, sync_key(profile_id)) ?? ""
+    let decoded: Result<MdbListSyncSnapshot, std.json.Bad> = try std.json.decode<MdbListSyncSnapshot>(payload)
+    if decoded is .Ok(s) && s.account_id == account_id && s.is_projectable() { return s.clone() }
+    new_sync_snapshot(account_id)
+}
+
+pub fn remove_sync_snapshot(storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_string(SYNC_STORE, sync_key(profile_id), .None)
+}
+
+/// Downloads what changed and saves it.
+pub fn refresh_sync(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope, include_ratings: bool)
+    needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListSyncFailure } {
+    let user = c.store.state().user
+    let account_id: i64 = 0
+    if user is .Some(u) { account_id = u.id ?? 0 }
+    if account_id <= 0 {
+        match try c.refresh_user(storage, scope) {
+            .Ok(found) => { account_id = found.id ?? 0 },
+            .Err(e) => fail call_failure(e),
+        }
+    }
+    let previous = load_sync_snapshot(storage, scope.profile_id, account_id)
+    let next = synchronize(c, storage, scope, previous, include_ratings)?
+    if !c.store.is_current(scope) { fail MdbListSyncFailure { code: "" } }
+    if !next.is_projectable() { fail invalid_sync() }
+    storage.put_string(SYNC_STORE, sync_key(scope.profile_id), .Some(std.json.encode(next)))
+}

@@ -5,12 +5,14 @@ namespace nuvio.metadata
 
 pub struct Service {
     pub tmdb: TmdbApi,
+    pub mdblist: nuvio.metadata.mdblist.MdbListAccount,
 }
 
-pub fn Service.new() -> Service { Service { tmdb: TmdbApi.new() } }
+pub fn Service.new() -> Service { Service { tmdb: TmdbApi.new(), mdblist: nuvio.metadata.mdblist.MdbListAccount.compiled() } }
 
 pub fn Service.close(move s: Service) {
-    let Service { tmdb } = move s
+    let Service { tmdb, mdblist } = move s
+    nuvio.metadata.mdblist.MdbListAccount.close(move mdblist)
     TmdbApi.close(move tmdb)
 }
 
