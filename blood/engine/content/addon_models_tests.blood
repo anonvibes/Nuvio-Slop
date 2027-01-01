@@ -1,0 +1,56 @@
+namespace nuvio.content
+
+// Kotlin `AddonTransportUrlsTest`, plus checks of the JSON shapes against serde's.
+
+test "unsafe characters are encoded once" {
+    let manifest = "https://addon.invalid/realdebrid=abc|premiumize=xyz/manifest.json"
+    assert build_addon_resource_url(manifest, "stream", "movie", "tt0111161", .None) == "https://addon.invalid/realdebrid=abc%7Cpremiumize=xyz/stream/movie/tt0111161.json"
+    let escaped = "https://addon.invalid/realdebrid=abc%7Cpremiumize=xyz/manifest.json"
+    assert encode_unsafe_http_url_characters(escaped) == escaped
+    assert build_addon_resource_url("https://addon.invalid/addon/manifest.json?config=one|two", "catalog", "movie", "popular", .Some("skip=0")) == "https://addon.invalid/addon/catalog/movie/popular/skip=0.json?config=one%7Ctwo"
+}
+
+test "path segments and manifest suffixes" {
+    assert encode_addon_path_segment("tt1:1:2 é") == "tt1%3A1%3A2%20%C3%A9"
+    assert ensure_manifest_suffix("https://a.invalid/x/?k=1") == "https://a.invalid/x/manifest.json?k=1"
+    assert ensure_manifest_suffix("https://a.invalid/manifest.json") == "https://a.invalid/manifest.json"
+    let urls: Vec<str> = ["https://a.invalid", "https://a.invalid/manifest.json", "https://b.invalid"]
+    assert dedupe_manifest_urls(urls).len() == 2
+}
+
+test "subtitle and kids add-on checks" {
+    assert is_managed_subtitles_url("https://opensubtitles-v3.strem.io/manifest.json")
+    assert is_managed_subtitles_url(RECOMMENDED_SUBTITLES_URL)
+    assert !is_managed_subtitles_url("https://a.invalid/manifest.json")
+    assert is_kids_conflicting_addon(AddonRow { url: "https://v3-Cinemeta.invalid", name: .None })
+}
+
+test "addon row json matches serde" {
+    let row = std.json.decode<AddonRow>("{\"url\":\"u\"}")?
+    assert std.json.encode(row) == "{\"url\":\"u\",\"name\":null,\"enabled\":true,\"sort_order\":0}"
+}
+
+test "catalog requirements" {
+    let c = std.json.decode<AddonCatalog>("{\"type\":\"movie\",\"id\":\"top\",\"name\":\"Top\",\"extra\":[{\"name\":\"genre\",\"isRequired\":true,\"defaultValue\":\" Drama \"}]}")?
+    assert c.required_genre_default() == .Some("Drama")
+    assert c.can_be_requested_with(.Some("Drama"))
+    assert !c.can_be_requested_with(.None)
+    assert !c.is_search_only_catalog()
+}
+
+test "titles of managed add-ons" {
+    let a = ManagedAddon { manifest_url: "https://a.invalid/thing/manifest.json?x=1" }
+    assert a.display_title() == "manifest.json"
+    a.user_set_name = .Some("Mine")
+    assert a.display_title() == "Mine"
+    let all: Vec<ManagedAddon> = [move a]
+    assert !is_waiting_for_first_enabled_manifest(all)
+    assert enabled_addons(all).len() == 1
+}
+
+test "number text follows serde" {
+    assert number_text("10") == "10"
+    assert number_text("1.50") == "1.5"
+    assert number_text("1e3") == "1000.0"
+    assert uni_trim("\u{a0} x y \u{3000}") == "x y"
+}

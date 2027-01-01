@@ -1,0 +1,132 @@
+namespace nuvio.content
+
+// core/json/JsonReaders.kt as this area uses it (kotlinx JsonPrimitive rules on std.json.Value).
+
+/// Rust `str::trim`: Unicode white space, where Blood's `trim` is ASCII only.
+pub fn uni_trim(s: str) -> str {
+    let at: u64 = 0
+    let start: u64 = 0
+    let end: u64 = 0
+    let seen = false
+    for c in s.chars() {
+        let u: u32 = c
+        let width: u64 = if u < 128 { 1 } else if u < 2048 { 2 } else if u < 65536 { 3 } else { 4 }
+        if !std.text.is_whitespace(c) {
+            if !seen {
+                start = at
+                seen = true
+            }
+            end = at + width
+        }
+        at += width
+    }
+    s[start..end].clone()
+}
+
+pub fn is_blank(s: str) -> bool { uni_trim(s).is_empty() }
+
+/// serde_json `Number::to_string()`: integers keep their text, everything else goes through f64.
+pub fn number_text(text: str) -> str {
+    let plain = !text.contains(".") && !text.contains("e") && !text.contains("E") && text != "-0"
+    if plain {
+        let whole: Option<i64> = try std.num.parse_i64(text)
+        if whole.is_some() { return text.clone() }
+        let big: Option<u64> = try std.num.parse_u64(text)
+        if big.is_some() { return text.clone() }
+    }
+    let f: f64 = std.num.parse_f64(text) ?? 0.0
+    "$f"
+}
+
+/// `JsonPrimitive.contentOrNull`: null and non-primitives give None.
+pub fn content(value: std.json.Value) -> Option<str> {
+    match value {
+        .Str { value } => .Some(value.clone()),
+        .Number { value } => .Some(number_text(value.text)),
+        .Bool { value } => {
+            let t: str = if value { "true" } else { "false" }
+            .Some(t)
+        },
+        .Null | .List { .. } | .Object { .. } => .None,
+    }
+}
+
+pub fn json_string(obj: std.json.Value, name: str) -> Option<str> {
+    match obj.get_view(name) {
+        .Some(v) => content(v),
+        .None => .None,
+    }
+}
+
+/// `JsonPrimitive.booleanOrNull`: booleans and the texts "true"/"false" in any case.
+pub fn boolean_value(value: std.json.Value) -> Option<bool> {
+    match value {
+        .Bool { value } => .Some(value),
+        .Str { value } => {
+            if std.text.eq_ignore_ascii_case(value, "true") {
+                .Some(true)
+            } else if std.text.eq_ignore_ascii_case(value, "false") {
+                .Some(false)
+            } else {
+                .None
+            }
+        },
+        .Null | .Number { .. } | .List { .. } | .Object { .. } => .None,
+    }
+}
+
+pub fn json_boolean(obj: std.json.Value, name: str) -> Option<bool> {
+    match obj.get_view(name) {
+        .Some(v) => boolean_value(v),
+        .None => .None,
+    }
+}
+
+pub fn json_long(obj: std.json.Value, name: str) -> Option<i64> {
+    let .Some(text) = json_string(obj, name) else { return .None }
+    let r: Option<i64> = try std.num.parse_i64(text)
+    r
+}
+
+pub fn json_int(obj: std.json.Value, name: str) -> Option<i32> {
+    let .Some(text) = json_string(obj, name) else { return .None }
+    parse_i32(text)
+}
+
+/// Rust `str::parse::<i32>().ok()`.
+pub fn parse_i32(text: str) -> Option<i32> {
+    let r: Option<i64> = try std.num.parse_i64(text)
+    let .Some(n) = r else { return .None }
+    if n < -2147483648 || n > 2147483647 { return .None }
+    .Some(n.to_i32())
+}
+
+/// The elements of `obj[name]` when it is an array, else none.
+pub fn json_array(obj: std.json.Value, name: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let .Some(found) = obj.get_view(name) else { return out }
+    match found {
+        .List { items } => {
+            for i in 0..items.len() {
+                out.push(items.get(i).clone())
+            }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .Object { .. } => {},
+    }
+    out
+}
+
+/// The value of `obj[name]` when it is an object.
+pub fn json_object(obj: std.json.Value, name: str) -> Option<std.json.Value> {
+    let .Some(found) = obj.get_view(name) else { return .None }
+    if !found.is_object() { return .None }
+    .Some(found.clone())
+}
+
+pub fn json_string_list(obj: std.json.Value, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for element in json_array(obj, name) {
+        if content(element) is .Some(v) && !is_blank(v) { out.push(v.clone()) }
+    }
+    out
+}

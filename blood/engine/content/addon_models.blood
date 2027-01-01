@@ -1,0 +1,375 @@
+namespace nuvio.content
+
+// AddonModels.kt, AddonCatalogRequirements.kt, AddonTransportUrls.kt, ManagedProfileAddons.kt.
+
+pub const ADDON_PLAYER_RESOURCE: str = "player"
+pub const ADDON_LIBRARY_RESOURCE: str = "library"
+pub const RECOMMENDED_SUBTITLES_URL: str = "https://opensubtitlesv3-pro.dexter21767.com/eyJsYW5ncyI6WyJlbmdsaXNoIl0sInNvdXJjZSI6ImFsbCIsImFpVHJhbnNsYXRlZCI6ZmFsc2UsImF1dG9BZGp1c3RtZW50IjpmYWxzZX0=/manifest.json"
+
+const OPENSUBTITLES_PRO_BASE: str = "https://opensubtitlesv3-pro.dexter21767.com/"
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct AddonResource {
+    pub name: str
+    pub types: Vec<str>
+    pub id_prefixes: Vec<str> = []
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct AddonExtraProperty {
+    pub name: str
+    pub is_required: bool = false
+    pub options: Vec<str> = []
+    pub options_limit: Option<i32>
+    pub default_value: Option<str>
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct AddonBehaviorHints {
+    pub configurable: bool = false
+    pub configuration_required: bool = false
+    pub adult: bool = false
+    pub p2p: bool = false
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct AddonCatalog {
+    @std.Json(rename: "type")
+    pub type_: str
+    pub id: str
+    pub name: str
+    pub extra: Vec<AddonExtraProperty> = []
+    pub extra_required: Vec<str> = []
+    pub show_in_home: Option<bool>
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct AddonManifest {
+    pub id: str
+    pub name: str
+    pub description: str
+    pub version: str
+    pub logo_url: Option<str>
+    pub resources: Vec<AddonResource>
+    pub types: Vec<str>
+    pub id_prefixes: Vec<str> = []
+    pub catalogs: Vec<AddonCatalog> = []
+    pub behavior_hints: AddonBehaviorHints = AddonBehaviorHints {}
+    pub transport_url: str
+}
+
+pub fn AddonManifest.supports_resource(m: AddonManifest, name: str, type_: str, id: str) -> bool {
+    for resource in m.resources {
+        if resource.name != name || !resource.types.contains(type_) { continue }
+        if resource.id_prefixes.is_empty() { return true }
+        for p in resource.id_prefixes {
+            if id.starts_with(p) { return true }
+        }
+    }
+    false
+}
+
+pub fn AddonManifest.is_tracking_addon(m: AddonManifest) -> bool {
+    for r in m.resources {
+        if r.name == ADDON_PLAYER_RESOURCE || r.name == ADDON_LIBRARY_RESOURCE { return true }
+    }
+    false
+}
+
+pub fn AddonCatalog.required_extra_names(c: AddonCatalog) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in c.extra {
+        if !e.is_required { continue }
+        let n = uni_trim(e.name)
+        if !n.is_empty() { out.push(n.clone()) }
+    }
+    for e in c.extra_required {
+        let n = uni_trim(e)
+        if !n.is_empty() { out.push(n.clone()) }
+    }
+    out
+}
+
+pub fn AddonCatalog.requires_extra(c: AddonCatalog, name: str) -> bool {
+    let want = name.lower()
+    for n in c.required_extra_names() {
+        if n.lower() == want { return true }
+    }
+    false
+}
+
+pub fn AddonCatalog.is_search_only_catalog(c: AddonCatalog) -> bool {
+    c.requires_extra("search")
+}
+
+pub fn AddonCatalog.required_genre_default(c: AddonCatalog) -> Option<str> {
+    if !c.requires_extra("genre") { return .None }
+    let first: Option<str> = .None
+    for e in c.extra {
+        if !std.text.eq_ignore_ascii_case(uni_trim(e.name), "genre") { continue }
+        let .Some(d) = e.default_value else { continue }
+        let t = uni_trim(d)
+        if t.is_empty() { continue }
+        if e.is_required { return .Some(t.clone()) }
+        if first.is_none() { first = .Some(t.clone()) }
+    }
+    first
+}
+
+pub fn AddonCatalog.can_be_requested_with(c: AddonCatalog, genre: Option<str>) -> bool {
+    let has_genre = match genre {
+        .Some(g) => !is_blank(g),
+        .None => false,
+    }
+    for n in c.required_extra_names() {
+        if !(std.text.eq_ignore_ascii_case(n, "genre") && has_genre) { return false }
+    }
+    true
+}
+
+@derive(std.Eq)
+pub struct ManagedAddon {
+    pub manifest_url: str
+    pub manifest: Option<AddonManifest> = .None
+    pub user_set_name: Option<str> = .None
+    pub enabled: bool = true
+    pub is_refreshing: bool = false
+    pub error_message: Option<str> = .None
+}
+
+pub fn ManagedAddon.clone_addon(a: ManagedAddon) -> ManagedAddon {
+    let manifest: Option<AddonManifest> = match a.manifest {
+        .Some(m) => .Some(clone_manifest(m)),
+        .None => .None,
+    }
+    ManagedAddon {
+        manifest_url: a.manifest_url.clone(),
+        manifest,
+        user_set_name: a.user_set_name.clone(),
+        enabled: a.enabled,
+        is_refreshing: a.is_refreshing,
+        error_message: a.error_message.clone(),
+    }
+}
+
+/// A deep copy by way of the JSON form, which carries every field.
+pub fn clone_manifest(m: AddonManifest) -> AddonManifest {
+    let r = try std.json.decode<AddonManifest>(std.json.encode(m))
+    match move r {
+        .Ok(v) => v,
+        .Err(_) => empty_manifest(),
+    }
+}
+
+fn empty_manifest() -> AddonManifest {
+    AddonManifest { id: "", name: "", description: "", version: "", logo_url: .None, resources: [], types: [], transport_url: "" }
+}
+
+pub fn ManagedAddon.is_active(a: ManagedAddon) -> bool {
+    a.enabled && a.manifest.is_some()
+}
+
+pub fn ManagedAddon.display_title(a: ManagedAddon) -> str {
+    let manifest_name: Option<str> = match a.manifest {
+        .Some(m) => .Some(m.name.clone()),
+        .None => .None,
+    }
+    if a.user_set_name is .Some(name) {
+        let same = match manifest_name {
+            .Some(mn) => mn == name,
+            .None => false,
+        }
+        if !is_blank(name) && !same { return name.clone() }
+    }
+    if manifest_name is .Some(name) { return name.clone() }
+    let path = split_query(a.manifest_url).path
+    let last: str = match try std.text.rfind(path, "/") {
+        .Ok(i) => path[i + 1..path.len()].clone(),
+        .Err(_) => path.clone(),
+    }
+    if is_blank(last) { "Addon" } else { last }
+}
+
+pub fn ManagedAddon.needs_initial_manifest_fetch(a: ManagedAddon) -> bool {
+    a.enabled && a.manifest.is_none()
+}
+
+@derive(std.Eq)
+pub struct AddonsUiState {
+    pub addons: Vec<ManagedAddon> = []
+    pub profile_load_pending: bool = false
+    pub profile_load_error: Option<str> = .None
+}
+
+pub enum AddAddonResult {
+    Success { manifest: AddonManifest },
+    TrackingConsentRequired { manifest: AddonManifest },
+    Error { message: str },
+}
+
+/// Kotlin `@Serializable AddonRow` (server table `addons` / profile snapshot).
+@derive(std.Json, std.Eq)
+pub struct AddonRow {
+    pub url: str
+    pub name: Option<str>
+    pub enabled: bool = true
+    pub sort_order: i32 = 0
+}
+
+pub fn AddonRow.clone_row(r: AddonRow) -> AddonRow {
+    AddonRow { url: r.url.clone(), name: r.name.clone(), enabled: r.enabled, sort_order: r.sort_order }
+}
+
+pub fn enabled_addons(addons: [ManagedAddon]) -> Vec<ManagedAddon> {
+    let out: Vec<ManagedAddon> = []
+    for a in addons {
+        if a.enabled { out.push(a.clone_addon()) }
+    }
+    out
+}
+
+pub fn has_pending_enabled_manifests(addons: [ManagedAddon]) -> bool {
+    for a in addons {
+        if a.enabled && a.is_refreshing { return true }
+    }
+    false
+}
+
+pub fn is_waiting_for_first_enabled_manifest(addons: [ManagedAddon]) -> bool {
+    let any_enabled = false
+    let any_refreshing = false
+    for a in addons {
+        if !a.enabled { continue }
+        any_enabled = true
+        if a.manifest.is_some() { return false }
+        if a.is_refreshing { any_refreshing = true }
+    }
+    any_enabled && any_refreshing
+}
+
+pub fn first_enabled_manifest_error(addons: [ManagedAddon]) -> Option<str> {
+    for a in addons {
+        if !a.enabled || a.manifest.is_some() { continue }
+        if a.error_message is .Some(m) && !is_blank(m) { return .Some(m.clone()) }
+    }
+    .None
+}
+
+pub struct UrlParts {
+    pub path: str
+    pub query: str
+    pub has_query: bool
+}
+
+/// Splits at the first `?`.
+pub fn split_query(url: str) -> UrlParts {
+    match try url.find("?") {
+        .Ok(i) => UrlParts { path: url[0..i].clone(), query: url[i + 1..url.len()].clone(), has_query: true },
+        .Err(_) => UrlParts { path: url.clone(), query: "", has_query: false },
+    }
+}
+
+fn hex_digit(n: u8) -> u8 {
+    if n < 10 { '0' + n } else { 'A' + (n - 10) }
+}
+
+fn push_percent(mut out: std.bytes.Bytes, b: u8) {
+    out.push_byte('%')
+    out.push_byte(hex_digit(b / 16))
+    out.push_byte(hex_digit(b % 16))
+}
+
+/// Ktor `encodeURLParameter`: everything but letters, digits and `-._~`.
+pub fn encode_addon_path_segment(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let keep = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+            || b == '-' || b == '.' || b == '_' || b == '~'
+        if keep { out.push_byte(b) } else { push_percent(mut out, b) }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn addon_transport_base_url(manifest_url: str) -> str {
+    let path = split_query(manifest_url).path
+    match try std.text.strip_suffix(path, "/manifest.json") {
+        .Ok(base) => base.clone(),
+        .Err(_) => path.clone(),
+    }
+}
+
+pub fn build_addon_resource_url(manifest_url: str, resource: str, type_: str, id: str, extra_path_segment: Option<str>) -> str {
+    let encoded_id = encode_addon_path_segment(id)
+    let base = addon_transport_base_url(manifest_url)
+    let parts = split_query(manifest_url)
+    let query: str = if parts.has_query && !is_blank(parts.query) { "?${parts.query}" } else { "" }
+    let extra: str = extra_path_segment.clone() ?? ""
+    let url: str = if extra.is_empty() {
+        "$base/$resource/$type_/$encoded_id.json"
+    } else {
+        "$base/$resource/$type_/$encoded_id/$extra.json"
+    }
+    url.push(query)
+    encode_unsafe_http_url_characters(url)
+}
+
+pub fn encode_unsafe_http_url_characters(value: str) -> str {
+    // Every character to escape is ASCII, so bytes of longer characters pass through untouched.
+    let out = std.bytes.Bytes.with_capacity(value.len())
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let bad = b == ' ' || b == '"' || b == '<' || b == '>' || b == '\\' || b == '^' || b == '`'
+            || b == '{' || b == '|' || b == '}' || b <= 31 || b == 127
+        if bad { push_percent(mut out, b) } else { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn ensure_manifest_suffix(url: str) -> str {
+    let parts = split_query(url)
+    let path = parts.path.clone()
+    while path.ends_with("/") {
+        path = path[0..path.len() - 1].clone()
+    }
+    let manifest_url: str = if path.ends_with("/manifest.json") { path.clone() } else { "$path/manifest.json" }
+    if !parts.query.is_empty() {
+        manifest_url.push("?")
+        manifest_url.push(parts.query)
+    }
+    encode_unsafe_http_url_characters(manifest_url)
+}
+
+pub fn dedupe_manifest_urls(urls: [str]) -> Vec<str> {
+    let seen: Set<str> = []
+    let out: Vec<str> = []
+    for u in urls {
+        let n = ensure_manifest_suffix(u)
+        if seen.insert(n.clone()) { out.push(n.clone()) }
+    }
+    out
+}
+
+fn is_legacy_subtitles_url(url: str) -> bool {
+    let full = ensure_manifest_suffix(url)
+    full == "https://opensubtitles-v3.strem.io/manifest.json" || full == "${OPENSUBTITLES_PRO_BASE}manifest.json"
+}
+
+fn is_configured_open_subtitles_pro_url(url: str) -> bool {
+    url.starts_with(OPENSUBTITLES_PRO_BASE) && !is_legacy_subtitles_url(url)
+}
+
+pub fn is_managed_subtitles_url(url: str) -> bool {
+    is_configured_open_subtitles_pro_url(url) || is_legacy_subtitles_url(url)
+}
+
+pub fn is_kids_conflicting_addon(row: AddonRow) -> bool {
+    let name: str = row.name.clone() ?? ""
+    let identity = "$name ${row.url}".lower()
+    identity.contains("cinemeta") || identity.contains("aiometadata") || identity.contains("catalog.nuvio.tv")
+}
