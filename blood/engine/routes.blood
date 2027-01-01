@@ -59,7 +59,16 @@ pub fn snapshot(app: App, topic: str) -> Option<str>
         "appearance" => .Some(nuvio.social.appearance_topic(app)),
         "dataSaver" => .Some(nuvio.social.data_saver_topic(app)),
         "searchHistory" => .Some(nuvio.home.search_history_topic(app)),
-        "home" => .Some(nuvio.home.home_json(app)),
+        // A Kids Home is sent as its titles are checked, not after the whole list (as in Rust).
+        "home" => {
+            let data = nuvio.home.home_json(app)
+            if nuvio.account.kids_profile(app).is_some() {
+                app.bridge.emit("home", data)
+                .None
+            } else {
+                .Some(data)
+            }
+        },
         "addons" => .Some(nuvio.content.addons_snapshot(app)),
         "downloads" => .Some(nuvio.library.downloads_snapshot(app)),
         "library" => .Some(nuvio.library.library_snapshot(app)),

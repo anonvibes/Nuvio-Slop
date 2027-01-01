@@ -721,6 +721,7 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         let selected = raw.to_i32()
         if app.account.profile(selected).is_none() { fail nuvio.bridge.BridgeError.failed("Profile does not exist") }
         authorize_selection(app, selected, call.opt_str("pin"))?
+        app.content.details.clear()
         advance_epoch(app)
         // Choosing the current profile again keeps what is loaded.
         if app.account.active_profile_id() != selected || app.account.active_profile().is_none() {

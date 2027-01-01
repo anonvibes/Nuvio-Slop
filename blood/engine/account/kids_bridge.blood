@@ -5,6 +5,14 @@ namespace nuvio.account
 
 // Titles checked before the first Home update; the rest follow in bigger batches.
 priv const FIRST_BATCH: u64 = 24
+// Rust refuses media servers inside the servers bridge, which is not served here yet.
+priv const EMPTY_SERVERS: str = "{\"providers\":[],\"connections\":[],\"signIn\":null}"
+
+/// What makes one Kids setting differ from another: a change to it drops what was loaded before.
+pub fn kids_setting(profile: Option<NuvioProfile>) -> str {
+    let .Some(p) = profile else { return "" }
+    "${p.kids_enabled}|${p.kids_max_rating}|${p.kids_config_id ?? "null"}|${p.kids_service_url ?? "null"}"
+}
 
 pub fn kids_profile(app: nuvio.App) -> Option<NuvioProfile> {
     let .Some(profile) = app.account.active_profile() else { return .None }
@@ -72,6 +80,9 @@ priv fn decide(app: nuvio.App, profile: NuvioProfile, refs: Vec<KidsRef>) -> Che
 pub fn kids_authorize(app: nuvio.App, method: str, params: std.json.Value)
     needs { std.sys.Fs, std.sys.Clock, http.Client } fails { nuvio.bridge.BridgeError } {
     let .Some(profile) = kids_profile(app) else { return }
+    if method.starts_with("servers.") {
+        fail nuvio.bridge.BridgeError.of("KIDS_BLOCKED", "Media servers are not available in kids mode.")
+    }
     let .Some(id_key) = rating_check_id_key(method, params) else { return }
     let title = media_ref(text_of(params, "type"), text_of(params, id_key))
     let refs: Vec<KidsRef> = []
@@ -103,6 +114,7 @@ priv fn home_view(app: nuvio.App, profile: NuvioProfile, data: std.json.Value) -
 pub fn kids_sanitize_reply(app: nuvio.App, method: str, move result: str) -> str
     needs { std.sys.Fs, std.sys.Clock, http.Client } {
     let .Some(profile) = kids_profile(app) else { return result }
+    if method.starts_with("servers.") { return EMPTY_SERVERS }
     let value = parsed_json(result)
     if value.is_object() {
         if method == "home.snapshot" { return home_view(app, profile, value) }
@@ -115,6 +127,7 @@ pub fn kids_sanitize_reply(app: nuvio.App, method: str, move result: str) -> str
 pub fn kids_sanitize_topic(app: nuvio.App, topic: str, move data: str) -> str
     needs { std.sys.Fs, std.sys.Clock, http.Client } {
     let .Some(profile) = kids_profile(app) else { return data }
+    if topic == "servers" { return EMPTY_SERVERS }
     sanitized_topic(app, profile, topic, parsed_json(data))
 }
 
@@ -151,6 +164,10 @@ priv fn as_loaded(view: str, loading: Option<bool>) -> str {
 pub fn kids_publish(app: nuvio.App, topic: str, data: str, epoch: u64, send: str -> ())
     needs { std.sys.Fs, std.sys.Clock, http.Client } {
     let .Some(profile) = kids_profile(app) else { return }
+    if topic == "servers" {
+        if same_profile(app, profile, epoch) { send(EMPTY_SERVERS) }
+        return
+    }
     if topic != "home" && topic != "details" {
         let safe = sanitized_topic(app, profile, topic, parsed_json(data))
         if same_profile(app, profile, epoch) { send(safe) }

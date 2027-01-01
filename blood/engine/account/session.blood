@@ -311,11 +311,27 @@ pub fn pull_account_profiles(app: nuvio.App) -> bool
         return false
     }
     sync_pin_cache(app.core, profiles)
+    let previous = app.account.active_profile_id()
+    let setting = kids_setting(app.account.active_profile())
     let repo = app.account.repo()
     apply_profile_list(mut repo, move profiles)
     persist_profiles(repo, app.core, auth)
     app.account.store_repo(move repo)
+    if app.account.active_profile_id() == previous && !setting.is_empty()
+        && kids_setting(app.account.active_profile()) != setting {
+        apply_kids_change(app)
+    }
     true
+}
+
+/// The active profile's Kids setting changed elsewhere: nothing loaded under the old one stays, and the
+/// add-ons and Home are read again (Rust's profile observer).
+pub fn apply_kids_change(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    advance_epoch(app)
+    app.content.details.clear()
+    app.home.home.clear()
+    app.bridge.emit("home", nuvio.home.home_json(app))
+    app.account.want_profile_data()
 }
 
 /// Makes `index` the profile everything is saved under, and sends the screens what changes with it.

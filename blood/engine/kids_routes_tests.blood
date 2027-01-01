@@ -1,0 +1,296 @@
+namespace nuvio
+
+// One test per place a kids profile is filtered or refused, through the same three filters the server
+// uses (routes.blood). The KidsScreen service and the add-ons are stand-ins: tt1 is allowed, tt2 is
+// not, and nothing is said about any other title.
+
+const VERDICTS: str = "{\"items\":[{\"type\":\"movie\",\"id\":\"tt1\",\"allowed\":true},{\"type\":\"movie\",\"id\":\"tt2\",\"allowed\":false},{\"type\":\"series\",\"id\":\"tt1\",\"allowed\":true}]}"
+const GOOD_BAD: str = "[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Good\",\"poster\":null},{\"id\":\"tt2\",\"type\":\"movie\",\"name\":\"Bad\",\"poster\":null},{\"id\":\"tt9\",\"type\":\"movie\",\"name\":\"Unknown\",\"poster\":null}]"
+
+fn service(status: u16) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status, body: std.bytes.of_str(VERDICTS) })
+}
+
+fn test_profile(kids: bool) -> nuvio.account.NuvioProfile {
+    let p = nuvio.account.default_profile()
+    p.user_id = "u"
+    p.profile_index = 1
+    p.kids_enabled = kids
+    p.kids_service_url = .Some("https://kids.example")
+    p.kids_config_id = .Some("cfg")
+    p
+}
+
+fn save_profile(core: nuvio.core.Core, kids: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let payload = nuvio.account.StoredProfilePayload { user_id: "u", active_profile_index: 1,
+        has_ever_selected_profile: true, remember_last_profile_enabled: false, profiles: [test_profile(kids)] }
+    core.storage.put_string(nuvio.account.PROFILE_STORE, "profiles", .Some(nuvio.account.stored_profiles_to_json(payload)))
+}
+
+fn use_profile(app: App, kids: bool) needs { std.sys.Fs, std.sys.Clock } {
+    save_profile(app.core, kids)
+    let repo = app.account.repo()
+    repo.state.active_profile = .Some(test_profile(kids))
+    app.account.store_repo(move repo)
+}
+
+/// What the server does with an event while a Kids profile is on: check it, then send what is safe.
+fn published(app: App, topic: str, data: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let sent: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    nuvio.account.kids_publish(app, topic, data, app.bridge.epoch(), { safe => sent.with { mut v => v.push(safe.clone()) } })
+    let out = std.sync.Mutex.into_inner(move sent)
+    out
+}
+
+fn call_of(method: str, params: str) -> nuvio.bridge.Call {
+    let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
+    nuvio.bridge.Call { id: "1", method: method.clone(), epoch: 1u64, params: move value }
+}
+
+/// The error code the request filter refuses with, or "" when the call goes through.
+fn refusal(app: App, method: str, params: str) -> str needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let outcome = try filter_request(app, call_of(method, params))
+    match outcome {
+        .Ok(_) => "",
+        .Err(e) => e.code.clone(),
+    }
+}
+
+fn only_good(text: str) -> bool { text.contains("Good") && !text.contains("Bad") && !text.contains("Unknown") }
+
+fn no_titles(text: str) -> bool { !text.contains("Good") && !text.contains("Bad") && !text.contains("Unknown") }
+
+test "kids: a call that opens or saves a title is checked first" {
+    provide { http.Client.Stub(service(200u16)), std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, true)
+        // Streams: by parentMetaId, else by videoId.
+        assert refusal(app, "streams.load", "{\"type\":\"movie\",\"videoId\":\"tt2\"}") == "KIDS_TITLE_BLOCKED"
+        assert refusal(app, "streams.load", "{\"type\":\"series\",\"videoId\":\"tt2:1:1\",\"parentMetaId\":\"tt1\"}") == ""
+        for method in ["details.load", "details.extras", "details.watched.toggle", "details.rating.set", "library.add", "library.remove"] {
+            assert refusal(app, method, "{\"type\":\"movie\",\"id\":\"tt2\"}") == "KIDS_TITLE_BLOCKED"
+            assert refusal(app, method, "{\"type\":\"movie\",\"id\":\"tt9\"}") == "KIDSSCREEN_UNAVAILABLE"
+            assert refusal(app, method, "{\"type\":\"movie\",\"id\":\"tt1\"}") == ""
+        }
+        assert refusal(app, "details.load", "{\"type\":\"channel\",\"id\":\"x\"}") == "KIDS_TITLE_BLOCKED"
+        // No title to check: the replies are filtered instead.
+        for method in ["details.person", "details.entity", "details.entity.page", "trailers.resolve", "addons.install", "plugins.addRepository", "downloads.enqueue"] {
+            assert refusal(app, method, "{}") == ""
+        }
+    }
+}
+
+test "kids: an unreachable rating service refuses everything" {
+    provide { http.Client.Stub(service(500u16)), std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, true)
+        assert refusal(app, "streams.load", "{\"type\":\"movie\",\"videoId\":\"tt1\"}") == "KIDSSCREEN_UNAVAILABLE"
+        assert no_titles(filter_reply(app, "details.person", "{\"movies\":$GOOD_BAD}"))
+    }
+}
+
+test "kids: title details, extras, person and company pages are filtered" {
+    provide { http.Client.Stub(service(200u16)), std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, true)
+        let blocked = filter_reply(app, "details.load", "{\"media\":{\"id\":\"tt2\",\"type\":\"movie\",\"name\":\"Bad\",\"poster\":null},\"episodes\":[{\"id\":\"e1\",\"title\":\"Episode\"}]}")
+        assert blocked == "{\"media\":null,\"episodes\":[]}"
+        // A blocked page as a whole is nothing at all.
+        assert filter_reply(app, "details.extras", "{\"id\":\"tt2\",\"type\":\"movie\",\"genres\":[],\"name\":\"Bad\"}") == "null"
+        let extras = filter_reply(app, "details.extras", "{\"id\":\"tt1\",\"type\":\"movie\",\"genres\":[],\"moreLikeThis\":$GOOD_BAD,\"collectionItems\":$GOOD_BAD}")
+        assert only_good(extras)
+        for method in ["details.person", "details.entity", "details.entity.page"] {
+            assert only_good(filter_reply(app, method, "{\"rails\":[{\"items\":$GOOD_BAD}]}"))
+        }
+    }
+}
+
+test "kids: home shows only judged titles, then adds the allowed ones" {
+    provide { http.Client.Stub(service(200u16)), std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, true)
+        let home = "{\"loading\":false,\"hero\":$GOOD_BAD,\"shelves\":[{\"items\":$GOOD_BAD}],\"continueWatching\":$GOOD_BAD}"
+        assert no_titles(filter_reply(app, "home.snapshot", home.clone()))
+        let sent = published(app, "home", home)
+        assert sent.len() == 2
+        assert no_titles(sent[0])
+        assert sent[0].contains("\"loading\":true")
+        assert only_good(sent[1])
+        assert sent[1].contains("\"loading\":false")
+    }
+}
+
+test "kids: the first home titles are sent before the rest are checked" {
+    provide { http.Client.Stub(service(200u16)), std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, true)
+        let items: Vec<str> = []
+        for i in 1..31 { items.push("{\"id\":\"tt$i\",\"type\":\"movie\",\"poster\":null}") }
+        let sent = published(app, "home", "{\"loading\":false,\"hero\":[${std.text.join(items, ",")}]}")
+        assert sent.len() == 3
+        assert http.ClientStubCtrl.request_count() == 2u64
+    }
+}
+
+test "kids: a details page checks its own title before it shows anything" {
+    provide { http.Client.Stub(service(200u16)), std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, true)
+        let page = "{\"loading\":true,\"media\":{\"id\":\"tt2\",\"type\":\"movie\",\"name\":\"Bad\",\"poster\":null},\"episodes\":[{\"id\":\"e1\"}]}"
+        let sent = published(app, "details", page)
+        assert sent.len() == 2
+        for view in sent {
+            assert view.contains("\"media\":null") && view.contains("\"episodes\":[]") && view.contains("\"loading\":true")
+        }
+    }
+}
+
+test "kids: a changed Kids setting drops what was loaded before" {
+    provide { http.Client.Stub(service(200u16)), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, true)
+        let before = app.bridge.epoch()
+        assert nuvio.account.kids_setting(.Some(test_profile(true))) != nuvio.account.kids_setting(.Some(test_profile(false)))
+        nuvio.account.apply_kids_change(app)
+        assert app.bridge.epoch() > before
+        assert app.account.take_profile_data_request()
+    }
+}
+
+test "kids: every other list sent to the screens hides what is not allowed" {
+    provide { http.Client.Stub(service(200u16)), std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, true)
+        // Judge tt1 and tt2 first, as the worker does.
+        let _ = filter_reply(app, "catalog.snapshot", "{\"items\":$GOOD_BAD}")
+        for topic in ["catalog", "discover", "homeExtras", "calendar", "watched", "library", "folderDetail", "collections", "party", "settings"] {
+            let shown = filter_event(app, topic, "{\"items\":$GOOD_BAD}") ?? ""
+            assert only_good(shown)
+        }
+        assert (filter_event(app, "session", "[1]") ?? "") == "{}"
+        assert (filter_event(app, "catalog", "not json") ?? "") == "{}"
+        assert filter_reply(app, "catalog.snapshot", "not json") == "null"
+    }
+}
+
+test "kids: cloud files and search history are emptied" {
+    provide { http.Client.Stub(service(200u16)), std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, true)
+        let cloud = "{\"enabled\":true,\"providers\":[{\"id\":\"t\",\"items\":[{\"name\":\"Bad film\"}]}]}"
+        assert (filter_event(app, "cloud", cloud.clone()) ?? "") == "{\"enabled\":true,\"providers\":[]}"
+        assert filter_reply(app, "cloud.refresh", cloud) == "{\"enabled\":true,\"providers\":[]}"
+        let history = "{\"enabled\":true,\"items\":[\"Bad words\"]}"
+        assert (filter_event(app, "searchHistory", history.clone()) ?? "") == "{\"enabled\":true,\"items\":[]}"
+        assert filter_reply(app, "search.historySnapshot", history) == "{\"enabled\":true,\"items\":[]}"
+    }
+}
+
+test "kids: media servers are refused and shown as none" {
+    provide { http.Client.Stub(service(200u16)), std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, true)
+        assert refusal(app, "servers.signIn.start", "{\"provider\":\"plex\"}") == "KIDS_BLOCKED"
+        assert refusal(app, "servers.add", "{}") == "KIDS_BLOCKED"
+        let empty = "{\"providers\":[],\"connections\":[],\"signIn\":null}"
+        assert (filter_event(app, "servers", "{\"providers\":[{\"id\":\"plex\"}],\"connections\":[{\"name\":\"Home\"}]}") ?? "") == empty
+        assert filter_reply(app, "servers.snapshot", "{\"connections\":[{\"name\":\"Home\"}]}") == empty
+    }
+}
+
+fn film(id: str, name: str) -> nuvio.library.LibraryItem {
+    nuvio.library.LibraryItem { id: id.clone(), type_: "movie", name: name.clone(), saved_at_epoch_ms: 0 }
+}
+
+test "kids: the saved library shows only allowed titles" {
+    provide { http.Client.Stub(service(200u16)), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, true)
+        let _ = app.library.library.toggle_saved(app.core, 1i32, film("tt1", "Good"))
+        let _ = app.library.library.toggle_saved(app.core, 1i32, film("tt2", "Bad"))
+        let raw = nuvio.library.library_snapshot(app)
+        assert raw.contains("Bad")
+        assert only_good(filter_reply(app, "library.snapshot", raw.clone()))
+        assert only_good(filter_event(app, "library", raw) ?? "")
+    }
+}
+
+test "kids: downloads show and change only allowed titles" {
+    provide { http.Client.Stub(service(200u16)), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, true)
+        for (id, title) in [("tt1", "Good"), ("tt2", "Bad")] {
+            let target = nuvio.library.DownloadTarget { content_type: "movie", video_id: id.clone(), parent_meta_id: id.clone(), parent_meta_type: "movie", title: title.clone() }
+            let stream = nuvio.streams.StreamItem { url: .Some("https://files.test/$id.mkv"), name: .Some("1080p"), addon_name: "Add-on", addon_id: "addon" }
+            assert app.library.downloads.enqueue(app.core, 1i32, target, stream) == .Started
+        }
+        let raw = nuvio.library.downloads_snapshot(app)
+        assert raw.contains("Bad")
+        // The filter settings beside the list have "Unknown" in their own names.
+        let shown = filter_reply(app, "downloads.snapshot", raw)
+        assert shown.contains("Good") && !shown.contains("Bad")
+        let items = app.library.downloads.items()
+        for item in items {
+            let outcome = try nuvio.library.handle(app, call_of("downloads.remove", "{\"id\":\"${item.id}\"}"))
+            match outcome {
+                .Ok(_) => assert item.title == "Good",
+                .Err(e) => {
+                    assert item.title == "Bad"
+                    assert e.code == "KIDS_TITLE_BLOCKED"
+                },
+            }
+        }
+        assert app.library.downloads.items().len() == 1
+    }
+}
+
+const FILTER_ADDON: str = "https://kids.example/cfg/manifest.json"
+
+test "kids: home rows come from the KidsScreen add-on only" {
+    provide { http.Client.Stub(service(404u16)), std.sys.MemFs, std.sys.Clock.Fixed } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        let profile: Option<nuvio.account.NuvioProfile> = .Some(test_profile(true))
+        let addons: Vec<nuvio.content.ManagedAddon> = [
+            nuvio.content.ManagedAddon { manifest_url: "https://other.example/manifest.json" },
+            nuvio.content.ManagedAddon { manifest_url: FILTER_ADDON },
+        ]
+        let kept = nuvio.account.for_kids_catalogs(move addons, profile)
+        assert kept.len() == 1
+        assert kept[0].manifest_url == FILTER_ADDON
+    }
+}
+
+test "kids: nothing that is not served yet answers at all" {
+    for method in ["streams.load", "playback.start", "search.query", "catalog.open", "discover.snapshot",
+        "calendar.snapshot", "library.add", "servers.signIn.start", "downloads.enqueue", "downloads.quality.options",
+        "random.pick", "posters.resolve", "collections.folder.open", "home.extras.snapshot", "profiles.kids.configure"] {
+        assert method_options(method) is .None
+    }
+}
+
+test "adult profiles are not filtered" {
+    provide { http.Client.Stub(service(500u16)), std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, false)
+        let list = "{\"items\":$GOOD_BAD}"
+        assert filter_reply(app, "library.snapshot", list.clone()) == list
+        assert (filter_event(app, "home", list.clone()) ?? "") == list
+        assert refusal(app, "streams.load", "{\"type\":\"movie\",\"videoId\":\"tt2\"}") == ""
+        assert refusal(app, "servers.add", "{}") == ""
+        assert http.ClientStubCtrl.request_count() == 0u64
+    }
+}
