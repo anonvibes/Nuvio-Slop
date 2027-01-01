@@ -76,3 +76,15 @@ test "the signature hash matches an independent calculation" {
     signature_number(mut h, .None)
     assert signature_value(h) == "bff229d5c27dae3a"
 }
+
+test "unreleased titles are filtered out" {
+    provide { std.sys.Clock.Fixed } {
+        let old = MetaPreview { id: "a", type_: "movie", name: "Old", release_info: .Some("2019") }
+        let future = MetaPreview { id: "b", type_: "movie", name: "Future", release_info: .Some("2099") }
+        let dated = MetaPreview { id: "c", type_: "movie", name: "Dated", raw_release_date: .Some("2999-01-01") }
+        let items: Vec<MetaPreview> = [old.clone(), future.clone(), dated.clone()]
+        let kept = filter_released_items(items, "2026-07-05", 1783209600000)
+        assert kept.len() == 1
+        assert kept[0].id == "a"
+    }
+}

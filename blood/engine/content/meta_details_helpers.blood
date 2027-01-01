@@ -728,3 +728,246 @@ pub fn parse_meta_details(payload: str) -> MetaDetails fails { MetaParseError } 
         videos: videos.clone(),
     }
 }
+
+// Release state and the series Play button.
+
+/// The first year 1900-2099 standing on its own (ASCII word boundaries).
+pub fn first_release_year(text: str) -> Option<i32> {
+    if text.len() < 4 { return .None }
+    for i in 0..text.len() - 3 {
+        let century = (text.byte(i) == '1' && text.byte(i + 1) == '9') || (text.byte(i) == '2' && text.byte(i + 1) == '0')
+        if !century || !year_digit(text.byte(i + 2)) || !year_digit(text.byte(i + 3)) { continue }
+        if i > 0 && word_byte(text.byte(i - 1)) { continue }
+        if i + 4 < text.len() && word_byte(text.byte(i + 4)) { continue }
+        return parse_i32(text[i..i + 4].clone())
+    }
+    .None
+}
+
+fn year_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+fn word_byte(b: u8) -> bool { year_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' }
+
+fn aired_at(raw: Option<str>, now_epoch_ms: i64) -> Option<bool> needs { std.sys.Clock } {
+    let .Some(text) = raw else { return .None }
+    nuvio.core.is_episode_release_aired_at(text, now_epoch_ms)
+}
+
+/// `Some(true)` unreleased, `Some(false)` released, `None` when the loaded data cannot tell.
+pub fn MetaDetails.is_unreleased(m: MetaDetails, today_iso_date: str, now_epoch_ms: i64) -> Option<bool> needs { std.sys.Clock } {
+    if aired_at(m.released, now_epoch_ms) is .Some(aired) { return .Some(!aired) }
+    for v in m.videos {
+        if aired_at(v.released, now_epoch_ms) is .Some(aired) && aired { return .Some(false) }
+    }
+    let status: str = m.status.clone() ?? ""
+    let low = uni_trim(status).lower()
+    if low == "planned" || low == "rumored" || low == "in production" || low == "post production" || low == "pilot" {
+        return .Some(true)
+    }
+    if low == "released" || low == "returning series" || low == "ended" || low == "canceled" || low == "cancelled" {
+        return .Some(false)
+    }
+    let raw_info: str = m.release_info.clone() ?? ""
+    let info = uni_trim(raw_info)
+    if info.is_empty() { return .None }
+    if nuvio.core.is_episode_release_aired_at(info, now_epoch_ms) is .Some(aired) { return .Some(!aired) }
+    let .Some(release_year) = first_release_year(info) else { return .None }
+    if today_iso_date.len() < 4 { return .None }
+    let .Some(current_year) = parse_i32(today_iso_date[0..4].clone()) else { return .None }
+    if release_year > current_year { return .Some(true) }
+    if release_year < current_year { return .Some(false) }
+    .None
+}
+
+/// The release state for the details hero, only when TMDB details enrichment ran.
+pub fn MetaDetails.release_state(m: MetaDetails, today_iso_date: str, now_epoch_ms: i64) -> Option<MetaReleaseState> needs { std.sys.Clock } {
+    let .Some(window) = m.tmdb_release_window else { return .None }
+    let is_movie = uni_trim(m.type_).lower() == "movie"
+    if is_movie && (window.theatrical.is_some() || window.digital.is_some()) {
+        let at_home: Option<bool> = aired_at(window.digital, now_epoch_ms)
+        let at_home_out: bool = at_home ?? false
+        let at_home_waiting = at_home.is_some() && !at_home_out
+        if at_home_out { return .Some(.Released) }
+        let cinema_date: Option<str> = if window.theatrical.is_some() { window.theatrical.clone() } else { m.released.clone() }
+        let cinema: Option<i64> = match cinema_date {
+            .Some(d) => nuvio.core.parse_episode_release_epoch_ms(d),
+            .None => .None,
+        }
+        if cinema is .Some(at) && at <= now_epoch_ms {
+            if at_home_waiting || now_epoch_ms - at < CINEMA_ONLY_WINDOW_MS { return .Some(.InCinemas) }
+            return .Some(.Released)
+        }
+        if cinema.is_some() || at_home_waiting { return .Some(.Unreleased) }
+    }
+    let .Some(unreleased) = m.is_unreleased(today_iso_date, now_epoch_ms) else { return .None }
+    if unreleased { .Some(.Unreleased) } else { .Some(.Released) }
+}
+
+pub fn MetaDetails.next_released_episode_after(
+    m: MetaDetails,
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
+    today_iso_date: str,
+) -> Option<MetaVideo> needs { std.sys.Clock } {
+    let sorted = m.sorted_playable_episodes()
+    let watched_video_id = nuvio.watch.build_playback_video_id(m.id, season_number, episode_number, .None)
+    let watched_index: Option<u64> = .None
+    for i in 0..sorted.len() {
+        let id = nuvio.watch.build_playback_video_id(m.id, sorted[i].season, sorted[i].episode, .Some(sorted[i].id.clone()))
+        if id == watched_video_id {
+            watched_index = .Some(i)
+            break
+        }
+    }
+    // Anime with absolute numbering on a tracking service against a multi-season add-on.
+    if watched_index.is_none() && season_number == .Some(1i32) {
+        if episode_number is .Some(number) && number > 0 {
+            let main: Vec<u64> = []
+            let seasons: Vec<i32> = []
+            for i in 0..sorted.len() {
+                let season = nuvio.watch.normalize_season_number(sorted[i].season)
+                if season <= 0 { continue }
+                main.push(i)
+                if !seasons.contains(season) { seasons.push(season) }
+            }
+            let at = (number - 1).to_u64()
+            if seasons.len() > 1 && at < main.len() { watched_index = .Some(main[at]) }
+        }
+    }
+    let .Some(found) = watched_index else { return .None }
+    let watched_season = sorted[found].season
+    for i in found + 1..sorted.len() {
+        let season = sorted[i].season
+        if nuvio.watch.should_surface_next_episode(
+            watched_season,
+            season,
+            today_iso_date,
+            sorted[i].released.clone(),
+            false,
+            sorted[i].available,
+            nuvio.core.now_millis(),
+        ) && nuvio.watch.normalize_season_number(season) > 0 {
+            return .Some(sorted[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn MetaDetails.series_primary_action(
+    m: MetaDetails,
+    entries: [nuvio.watch.WatchProgressEntry],
+    watched_items: [nuvio.watch.WatchedItem],
+    today_iso_date: str,
+    prefer_furthest_episode: bool,
+    show_unaired_next_up: bool,
+    watched_keys: Vec<str>,
+    allow_rewatch: bool,
+) -> Option<nuvio.watch.WatchingSeriesPrimaryAction> needs { std.sys.Clock } {
+    let content = nuvio.watch.WatchingContentRef { content_type: m.type_.clone(), id: m.id.clone() }
+    let watched: Vec<nuvio.watch.WatchingWatchedRecord> = []
+    let existing: Vec<str> = []
+    for w in watched_items {
+        if !std.text.eq_ignore_ascii_case(w.type_, m.type_) || !std.text.eq_ignore_ascii_case(w.id, m.id) { continue }
+        existing.push(nuvio.watch.watched_item_key(w.type_, w.id, w.season, w.episode))
+        watched.push(nuvio.watch.WatchingWatchedRecord {
+            content: nuvio.watch.WatchingContentRef { content_type: w.type_.clone(), id: w.id.clone() },
+            season_number: w.season,
+            episode_number: w.episode,
+            marked_at_epoch_ms: nuvio.watch.normalize_watched_marked_at_epoch_ms(w.marked_at_epoch_ms),
+        })
+    }
+    if !watched_keys.is_empty() {
+        for video in m.videos {
+            let .Some(season) = video.season else { continue }
+            let .Some(episode) = video.episode else { continue }
+            if existing.contains(nuvio.watch.watched_item_key(m.type_, m.id, .Some(season), .Some(episode))) { continue }
+            let marked = false
+            for key in nuvio.watch.watched_item_keys(m.type_, m.id, .Some(season), .Some(episode)) {
+                if watched_keys.contains(key) { marked = true }
+            }
+            if !marked { continue }
+            watched.push(nuvio.watch.WatchingWatchedRecord {
+                content: nuvio.watch.WatchingContentRef { content_type: m.type_.clone(), id: m.id.clone() },
+                season_number: .Some(season),
+                episode_number: .Some(episode),
+                marked_at_epoch_ms: nuvio.watch.normalize_watched_marked_at_epoch_ms(0),
+            })
+        }
+    }
+
+    let episodes: Vec<nuvio.watch.WatchingReleasedEpisode> = []
+    for video in m.videos {
+        let excluded = false
+        if video.season is .Some(s) {
+            for e in entries {
+                if e.parent_meta_id == content.id && std.text.eq_ignore_ascii_case(e.parent_meta_type, content.content_type) && e.excluded_next_up_seasons.contains(s) {
+                    excluded = true
+                }
+            }
+        }
+        if !excluded { episodes.push(nuvio.watch.to_domain_released_episode(video)) }
+    }
+    let progress: Vec<nuvio.watch.WatchingProgressRecord> = []
+    for e in entries {
+        progress.push(nuvio.watch.WatchingProgressRecord {
+            content: nuvio.watch.WatchingContentRef { content_type: e.parent_meta_type.clone(), id: e.parent_meta_id.clone() },
+            video_id: e.video_id.clone(),
+            season_number: e.season_number,
+            episode_number: e.episode_number,
+            last_updated_epoch_ms: e.last_updated_epoch_ms,
+            last_position_ms: e.last_position_ms,
+            is_completed: e.is_completed,
+            episode_title: e.episode_title.clone(),
+            episode_thumbnail: e.episode_thumbnail.clone(),
+            identity_key: e.video_id.clone(),
+        })
+    }
+    nuvio.watch.decide_series_primary_action(
+        content,
+        episodes,
+        progress,
+        watched,
+        today_iso_date,
+        prefer_furthest_episode,
+        show_unaired_next_up,
+        m.default_video_id.clone(),
+        allow_rewatch,
+    )
+}
+
+pub fn MetaVideo.is_released(v: MetaVideo) -> bool needs { std.sys.Clock } {
+    nuvio.watch.is_released_by(v.released.clone(), v.available, nuvio.core.now_millis())
+}
+
+/// Seasons whose first episode is not out yet are hidden whole.
+pub fn filter_unavailable_future_seasons(videos: [MetaVideo]) -> Vec<MetaVideo> needs { std.sys.Clock } {
+    let unavailable: Vec<i32> = []
+    for i in 0..videos.len() {
+        let season = nuvio.watch.normalize_season_number(videos[i].season)
+        if season <= 0 { continue }
+        // Only the season's first episode (by number, then date) decides.
+        let first = true
+        for j in 0..videos.len() {
+            if j == i || nuvio.watch.normalize_season_number(videos[j].season) != season { continue }
+            if episode_order_before(videos[j], videos[i]) || (j < i && !episode_order_before(videos[i], videos[j])) {
+                first = false
+                break
+            }
+        }
+        if first && !videos[i].is_released() { unavailable.push(season) }
+    }
+    let out: Vec<MetaVideo> = []
+    for v in videos {
+        if !unavailable.contains(nuvio.watch.normalize_season_number(v.season)) { out.push(v.clone()) }
+    }
+    out
+}
+
+fn episode_order_before(a: MetaVideo, b: MetaVideo) -> bool {
+    let ea: i32 = a.episode ?? 2147483647
+    let eb: i32 = b.episode ?? 2147483647
+    if ea != eb { return ea < eb }
+    let ra: str = a.released.clone() ?? ""
+    let rb: str = b.released.clone() ?? ""
+    ra < rb
+}

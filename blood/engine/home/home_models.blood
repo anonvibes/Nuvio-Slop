@@ -388,3 +388,26 @@ pub fn with_hero_meta(item: MetaPreview, meta: HomeHeroMeta) -> MetaPreview {
     out.external_ratings = meta.ratings.clone()
     out
 }
+
+fn preview_unreleased(item: MetaPreview, today_iso_date: str, now_epoch_ms: i64) -> bool needs { std.sys.Clock } {
+    if item.raw_release_date is .Some(raw) {
+        let trimmed = nuvio.content.uni_trim(raw)
+        if !trimmed.is_empty() {
+            if nuvio.core.is_episode_release_aired_at(trimmed, now_epoch_ms) is .Some(aired) { return !aired }
+        }
+    }
+    let .Some(info) = item.release_info else { return false }
+    if nuvio.core.is_episode_release_aired_at(nuvio.content.uni_trim(info), now_epoch_ms) is .Some(aired) { return !aired }
+    let .Some(year) = nuvio.content.first_release_year(info) else { return false }
+    if today_iso_date.len() < 4 { return false }
+    let .Some(current) = nuvio.content.parse_i32(today_iso_date[0..4].clone()) else { return false }
+    year > current
+}
+
+pub fn filter_released_items(items: [MetaPreview], today_iso_date: str, now_epoch_ms: i64) -> Vec<MetaPreview> needs { std.sys.Clock } {
+    let out: Vec<MetaPreview> = []
+    for i in items {
+        if !preview_unreleased(i, today_iso_date, now_epoch_ms) { out.push(i.clone()) }
+    }
+    out
+}
