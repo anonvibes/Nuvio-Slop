@@ -1,0 +1,176 @@
+namespace nuvio.player_runtime
+
+// The running playback over a fake player window (`PlayerHost.Fake`) and the recording `Player`.
+
+struct FakeHost {
+    log: Vec<str> = []
+    events: Vec<nuvio.native.PlayerEvent> = []
+    position_ms: i64 = 0i64
+    duration_ms: i64 = 0i64
+    attach_error: Option<str> = .None
+}
+
+fn new_host() -> u64 { std.hot.box_new_shared(FakeHost {}) }
+
+fn note(handle: u64, line: str) {
+    let _ = std.hot.try_with_box_mut<FakeHost, ()>(handle) { mut h => h.log.push(line.clone()) }
+}
+
+fn seen(handle: u64) -> str {
+    std.hot.try_with_box_mut<FakeHost, str>(handle) { mut h => std.text.join(h.log, ",") } ?? "?"
+}
+
+fn give(handle: u64, move event: nuvio.native.PlayerEvent) {
+    let carried: Vec<nuvio.native.PlayerEvent> = []
+    carried.push(move event)
+    let _ = std.hot.try_with_box_mut<FakeHost, ()>(handle) { mut h =>
+        let last: Option<nuvio.native.PlayerEvent> = try carried.pop()
+        if last is .Some(e) { h.events.push(move e) }
+    }
+}
+
+layer PlayerHost.Fake(handle: u64): PlayerHost {
+    fn attach(title: str, request: nuvio.native.AttachRequest, storage: nuvio.core.Storage) -> Option<str> {
+        note(handle, "attach $title")
+        std.hot.try_with_box_mut<FakeHost, Option<str>>(handle) { mut h => h.attach_error.clone() } ?? .None
+    }
+    fn replace_source(request: nuvio.native.AttachRequest) { note(handle, "replace") }
+    fn release() { note(handle, "release") }
+    fn pump(storage: nuvio.core.Storage) -> Vec<nuvio.native.PlayerEvent> {
+        std.hot.try_with_box_mut<FakeHost, Vec<nuvio.native.PlayerEvent>>(handle) { mut h =>
+            std.mem.replace(mut h.events, []) } ?? []
+    }
+    fn snapshot() -> nuvio.native.PlaybackSnapshot {
+        std.hot.try_with_box_mut<FakeHost, nuvio.native.PlaybackSnapshot>(handle) { mut h =>
+            nuvio.native.PlaybackSnapshot { is_loading: h.duration_ms == 0i64, is_opening: h.duration_ms == 0i64,
+                is_playing: h.duration_ms > 0i64, duration_ms: h.duration_ms, position_ms: h.position_ms } }
+            ?? nuvio.native.PlaybackSnapshot {}
+    }
+    fn chapters() -> Vec<PlayerChapter> { [] }
+    fn resize_mode() -> nuvio.native.ResizeMode { .Fit }
+    fn set_resize_mode(mode: nuvio.native.ResizeMode) {}
+    fn begin_embedded_host(window: Option<i64>, fullscreen: bool) {}
+    fn clear_embedded_host() {}
+    fn update_embedded_fullscreen(fullscreen: bool) { note(handle, "fullscreen") }
+    fn is_fullscreen() -> bool { false }
+    fn toggle_picture_in_picture(title: str) {}
+    fn close_picture_in_picture() { note(handle, "close-pip") }
+    fn set_display_sleep_inhibited(inhibited: bool) {}
+    fn set_volume_fade(fraction: f32) {}
+    fn open_url(url: str) -> bool { false }
+}
+
+priv fn film_stream() -> nuvio.streams.StreamItem {
+    nuvio.streams.StreamItem { url: .Some("https://cdn.example/film.mkv"), addon_name: "A", addon_id: "addon:a" }
+}
+
+priv fn film() -> nuvio.content.MetaDetails {
+    nuvio.content.MetaDetails { id: "tt1", type_: "movie", name: "Film" }
+}
+
+priv fn start_call(stream_id: str) -> nuvio.bridge.Call {
+    let params = "{\"streamId\":${json_text(stream_id)}}"
+    let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
+    nuvio.bridge.Call { id: "1", method: "playback.start", epoch: 0u64, params: move value }
+}
+
+/// Lists one stream, prepares its start and gives it to the player thread.
+priv fn begin(app: nuvio.App, mut driver: Driver, ticket: u64, embedded: Option<i64>)
+    needs { PlayerHost, std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
+    let id = app.player.register_stream(film_stream(), .Some(film()), .Some("tt1"), "movie", "tt1")
+    match move prepare_start(app, start_call(id))? {
+        .Player { plan } => {
+            let ready = move plan
+            ready.embedded_window = embedded
+            app.player.send(Command.Start { ticket: ticket, generation: app.bridge.playback_generation(),
+                plan: move ready })
+        },
+        .External { url } => { assert false },
+    }
+    driver.run_commands(app, 1000i64)
+}
+
+priv fn code_of(app: nuvio.App, ticket: u64) -> str {
+    let .Some(reply) = app.player.take_reply(ticket) else { return "no reply" }
+    if reply.code.is_empty() { "ok ${reply.host}" } else { reply.code.clone() }
+}
+
+test "a playback starts, saves where it got to and releases the player when stopped" {
+    let h = new_host()
+    let p = new_recorder()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let driver = Driver.new()
+        begin(app, mut driver, 7u64, .None)?
+        assert code_of(app, 7u64) == "ok native-window"
+        assert driver.has_session()
+        assert app.player.state_name() == "playing"
+        assert seen(h) == "attach Film"
+
+        let _ = std.hot.try_with_box_mut<FakeHost, ()>(h) { mut f =>
+            f.duration_ms = 3600000i64
+            f.position_ms = 600000i64
+        }
+        give(h, .Attached)
+        for i in 0..20 { driver.tick(app, 1000i64 + 250i64 * i.to_i64()) }
+
+        driver.stop(app)
+        assert !driver.has_session()
+        assert !app.player.is_active()
+        assert app.player.state_name() == "stopped"
+        assert seen(h) == "attach Film,release"
+        let saved = app.watch.progress.progress_for_video("tt1", .Some("tt1"), .None, .None)
+        let position: i64 = 0i64
+        if saved is .Some(entry) { position = entry.last_position_ms }
+        assert position == 600000i64
+    }
+}
+
+test "an embedded start waits for the controls page and gives up after the limit" {
+    let h = new_host()
+    let p = new_recorder()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let driver = Driver.new()
+
+        begin(app, mut driver, 1u64, .Some(42i64))?
+        assert code_of(app, 1u64) == "no reply"
+        give(h, .Presented)
+        driver.tick(app, 1100i64)
+        assert code_of(app, 1u64) == "ok tauri-window"
+        driver.stop(app)
+
+        begin(app, mut driver, 2u64, .Some(42i64))?
+        driver.tick(app, 1000i64 + PRESENTATION_TIMEOUT_MS.to_i64())
+        assert code_of(app, 2u64) == "PLAYBACK_FAILED"
+        assert !driver.has_session()
+        assert seen(h).ends_with("release")
+    }
+}
+
+test "a player that does not attach fails the start, and a stale stream id is refused" {
+    let h = new_host()
+    let p = new_recorder()
+    let _ = std.hot.try_with_box_mut<FakeHost, ()>(h) { mut f => f.attach_error = .Some("no player") }
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let driver = Driver.new()
+        begin(app, mut driver, 3u64, .None)?
+        assert code_of(app, 3u64) == "operation_failed"
+        assert !driver.has_session()
+        assert app.player.state_name() == "failed"
+
+        let refused: str = try {
+            let _ = prepare_start(app, start_call("stream-nope"))?
+            "accepted"
+        } catch { nuvio.bridge.BridgeError { code, message } => message.clone() }
+        assert refused == STREAM_GONE
+    }
+}
