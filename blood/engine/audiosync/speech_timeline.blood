@@ -1,0 +1,170 @@
+namespace nuvio.audiosync
+
+// Port of SpeechTimeline.kt: speech probability per 32 ms frame on the media timeline.
+// The Rust type locks itself; here the owner wraps it in a Mutex when threads share it.
+
+/// One detector chunk (silero_vad: 512 samples at 16 kHz).
+pub const FRAME_DURATION_US: i64 = 32000
+pub const FRAME_DURATION_MS: f64 = 32.0
+const INITIAL_CAPACITY: u64 = 32768
+/// Two minutes: shorter gaps cost less to carry than a separate transform.
+pub const DEFAULT_JOIN_GAP_FRAMES: i32 = 3750
+/// Six hours; anything beyond is ignored.
+const MAX_FRAMES: i32 = 675000
+
+pub fn frame_for_time_us(time_us: i64) -> i32 {
+    let q = time_us / FRAME_DURATION_US
+    (if time_us % FRAME_DURATION_US < 0 { q - 1 } else { q }).to_i32()
+}
+
+/// A stretch of the speech timeline: probabilities from `from_frame` on, NaN where unknown.
+pub struct SpeechSegment {
+    pub from_frame: i32
+    pub probabilities: Vec<f32>
+}
+
+pub fn SpeechSegment.new(from_frame: i32, move probabilities: Vec<f32>) -> SpeechSegment {
+    SpeechSegment { from_frame, probabilities }
+}
+
+pub fn SpeechSegment.to_frame(s: SpeechSegment) -> i32 {
+    s.from_frame + s.probabilities.len().to_i32()
+}
+
+pub fn SpeechSegment.known_frames(s: SpeechSegment) -> i32 {
+    let count: i32 = 0
+    for p in s.probabilities {
+        if !std.f32.is_nan(p) { count += 1 }
+    }
+    count
+}
+
+pub struct SpeechTimeline {
+    priv values: Vec<u8>
+    priv known: i32
+    /// One past the highest frame ever recorded, so scans stop there rather than at capacity.
+    priv known_end: i32
+    priv changes: i64
+}
+
+fn decoded(value: u8) -> f32 {
+    let root = (value - 1).to_f32() / 254.0
+    root * root
+}
+
+pub fn SpeechTimeline.new() -> SpeechTimeline {
+    SpeechTimeline { values: Vec.filled(INITIAL_CAPACITY, 0u8), known: 0, known_end: 0, changes: 0 }
+}
+
+pub fn SpeechTimeline.version(t: SpeechTimeline) -> i64 { t.changes }
+
+pub fn SpeechTimeline.record(mut t: SpeechTimeline, frame: i32, probability: f32) {
+    if frame < 0 || frame >= MAX_FRAMES { return }
+    let at = frame.to_i64().to_u64()
+    let required = at + 1
+    if required > t.values.len() {
+        let size = t.values.len()
+        while size < required { size *= 2 }
+        let target = std.num.min(size, MAX_FRAMES.to_i64().to_u64())
+        while t.values.len() < target { t.values.push(0u8) }
+    }
+    let root = std.f32.sqrt(std.f32.clamp(probability, 0.0, 1.0))
+    let quantized = (1 + (root * 254.0 + 0.5).to_i32()).to_u8()
+    if t.values[at] == 0 { t.known += 1 }
+    t.values[at] = quantized
+    if frame >= t.known_end { t.known_end = frame + 1 }
+    t.changes += 1
+}
+
+pub fn SpeechTimeline.known_frame_count(t: SpeechTimeline) -> i32 { t.known }
+
+/// The recorded part of [from_frame, to_frame), as (start, end) indices into `values`.
+fn SpeechTimeline.range(t: SpeechTimeline, from_frame: i32, to_frame: i32) -> (i32, i32) {
+    let start = std.num.max(from_frame, 0)
+    let end = std.num.min(to_frame, std.num.min(t.values.len().to_i32(), t.known_end))
+    if end <= start { (0, 0) } else { (start, end) }
+}
+
+fn SpeechTimeline.value(t: SpeechTimeline, frame: i32) -> u8 {
+    t.values[frame.to_i64().to_u64()]
+}
+
+/// Probabilities for [from_frame, to_frame); unknown frames are NaN.
+pub fn SpeechTimeline.snapshot(t: SpeechTimeline, from_frame: i32, to_frame: i32) -> Vec<f32> {
+    let length = std.num.max(to_frame.to_i64() - from_frame.to_i64(), 0i64).to_u64()
+    let out: Vec<f32> = Vec.filled(length, std.f32.NAN)
+    let (start, end) = t.range(from_frame, to_frame)
+    for frame in start..end {
+        let value = t.value(frame)
+        if value != 0 { out[(frame - from_frame).to_i64().to_u64()] = decoded(value) }
+    }
+    out
+}
+
+/// First and last known frame (inclusive), or None when nothing was analysed yet.
+pub fn SpeechTimeline.known_range(t: SpeechTimeline) -> Option<(i32, i32)> {
+    if t.known == 0 { return .None }
+    let (start, end) = t.range(0, std.i32.MAX)
+    let first: i32 = -1
+    let last: i32 = -1
+    for frame in start..end {
+        if t.value(frame) != 0 {
+            if first < 0 { first = frame }
+            last = frame
+        }
+    }
+    if first < 0 { .None } else { .Some((first, last)) }
+}
+
+pub fn SpeechTimeline.known_frames_in(t: SpeechTimeline, from_frame: i32, to_frame: i32) -> i32 {
+    let (start, end) = t.range(from_frame, to_frame)
+    let count: i32 = 0
+    for frame in start..end {
+        if t.value(frame) != 0 { count += 1 }
+    }
+    count
+}
+
+/// Known audio in [from_frame, to_frame) as separate stretches: runs of known frames, with unknown
+/// gaps shorter than `join_gap_frames` kept inside a stretch (as NaN). At most `max_frames` frames
+/// are returned, keeping the latest stretches.
+pub fn SpeechTimeline.segments(t: SpeechTimeline, from_frame: i32, to_frame: i32, join_gap_frames: i32, max_frames: i32) -> Vec<SpeechSegment> {
+    let kept: Vec<SpeechSegment> = Vec.new()
+    if t.known == 0 { return kept }
+    let (start, end) = t.range(from_frame, to_frame)
+    let runs: Vec<(i32, i32)> = Vec.new()
+    let run_start: i32 = -1
+    let last_known: i32 = -1
+    for frame in start..end {
+        if t.value(frame) == 0 { continue }
+        if run_start >= 0 && frame - last_known - 1 >= join_gap_frames {
+            runs.push((run_start, last_known))
+            run_start = -1
+        }
+        if run_start < 0 { run_start = frame }
+        last_known = frame
+    }
+    if run_start >= 0 { runs.push((run_start, last_known)) }
+    let chosen: Vec<(i32, i32)> = Vec.new()
+    let budget: i32 = max_frames
+    let index = runs.len()
+    while index > 0 && budget > 0 {
+        index -= 1
+        let (run_first, run_last) = runs[index]
+        let first = std.num.max(run_first.to_i64(), run_last.to_i64() + 1 - budget.to_i64()).to_i32()
+        chosen.push((first, run_last))
+        budget -= run_last + 1 - first
+    }
+    let at = chosen.len()
+    while at > 0 {
+        at -= 1
+        let (first, last) = chosen[at]
+        let probabilities: Vec<f32> = Vec.new()
+        for frame in first..last + 1 {
+            let value = t.value(frame)
+            probabilities.push(if value == 0 { std.f32.NAN } else { decoded(value) })
+        }
+        kept.push(SpeechSegment.new(first, move probabilities))
+    }
+    kept
+}

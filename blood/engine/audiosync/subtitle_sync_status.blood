@@ -1,0 +1,15 @@
+namespace nuvio.audiosync
+
+// Port of SubtitleSyncStatus.kt. The Rust StateFlow holder belongs to the app wiring.
+
+/// State of the on-device speech recognition model used by audio subtitle sync.
+@derive(std.Eq, std.Default)
+pub struct SpeechModelState {
+    pub supported: bool
+    pub size_mb: i32
+    pub downloaded: bool
+    pub downloading: bool
+    /// 0..1 while downloading.
+    pub progress: f32
+    pub error: Option<str>
+}

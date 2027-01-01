@@ -1,0 +1,30 @@
+namespace nuvio.audiosync
+
+// asr/asr_tokens.rs
+
+/// Joins recogniser tokens into words, each with the time its first token starts.
+pub fn merge_asr_tokens(tokens: [str], timestamps: [f64]) -> Vec<(f64, str)> {
+    let words: Vec<(f64, str)> = Vec.new()
+    let current: str = "".clone()
+    let start: f64 = 0.0
+    for i in 0..tokens.len() {
+        let token = tokens[i]
+        let starts_word = token.starts_with("▁") || token.starts_with(" ") || current.is_empty()
+        if starts_word {
+            if !current.is_empty() {
+                words.push((start, current.clone()))
+                current = "".clone()
+            }
+            start = if i < timestamps.len() { timestamps[i] } else { 0.0 }
+        }
+        let skipping = true
+        for c in token.chars() {
+            let u: u32 = c
+            if skipping && (u == 32 || u == 9601) { continue }
+            skipping = false
+            std.text.push_char(mut current, c)
+        }
+    }
+    if !current.is_empty() { words.push((start, current.clone())) }
+    words
+}

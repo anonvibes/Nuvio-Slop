@@ -1,0 +1,73 @@
+namespace nuvio.audiosync
+
+// Ports of SpeechStartsTest and the token test (audiosync/tests.rs).
+
+fn long_below(mut random: nuvio.core.KotlinRandom, n: i64) -> i64 {
+    // Kotlin nextLong(until) for a bound that is not a power of two.
+    loop (turn: u64 = 0) {
+        let high = random.next_int().to_i64()
+        let low = random.next_int().to_i64()
+        let raw = high * 4294967296i64 + low
+        let bits: i64 = if raw >= 0 { raw / 2 } else { (raw + std.i64.MAX + 1) / 2 + 4611686018427387904i64 }
+        let value = bits % n
+        if bits - value <= std.i64.MAX - (n - 1) { break value }
+        continue(turn + 1)
+    }
+}
+
+test "tokens merge into timed words" {
+    let tokens: Vec<str> = ["▁he", "llo", "▁wor", "ld"]
+    let words = merge_asr_tokens(tokens, [0.1, 0.2, 0.5, 0.6])
+    assert words.len() == 2
+    assert words[0].0 == 0.1 && words[0].1 == "hello"
+    assert words[1].0 == 0.5 && words[1].1 == "world"
+}
+
+test "speech starts mark where speech rises" {
+    let p: Vec<f32> = Vec.new()
+    for i in 0..40u64 { p.push(if i >= 10 && i < 25 { 0.9 } else { 0.05 }) }
+    p[35] = std.f32.NAN
+    let segments: Vec<SpeechSegment> = [SpeechSegment.new(100, move p)]
+    let rises = speech_starts(segments)
+    assert rises.len() == 1
+    assert rises[0].from_frame == 103
+    assert rises[0].probabilities.len() == 34
+    assert rises[0].probabilities[7] > 0.8
+    assert rises[0].probabilities[14] == 0.0
+    assert rises[0].probabilities[22] == 0.0
+    assert std.f32.is_nan(rises[0].probabilities[29])
+    assert std.f32.is_nan(rises[0].probabilities[32])
+}
+
+test "line starts are short intervals around each start" {
+    let cues: Vec<(i64, i64, str)> = [(1_000i64, 3_000i64, "Hello"), (5_000i64, 6_500i64, "There")]
+    let starts = SubtitleSpeechTrack.from_cues(cues).starts()
+    assert starts.size() == 2
+    assert starts.starts_ms[0] == 920 && starts.starts_ms[1] == 4_920
+    assert starts.ends_ms[0] == 1_080 && starts.ends_ms[1] == 5_080
+}
+
+test "line starts find the offset where dense dialogue overlap is ambiguous" {
+    let random = nuvio.core.KotlinRandom.new(4)
+    let t: i64 = 20_000
+    let cues: Vec<(i64, i64, str)> = Vec.new()
+    for _ in 0..120 {
+        let length = 2_400 + long_below(mut random, 400)
+        cues.push((t, t + length, "line"))
+        t += length + 300 + long_below(mut random, 900)
+    }
+    let true_shift_ms = 3_200.0
+    let frames = ((t + 10_000).to_f64() / FRAME_DURATION_MS).to_u64()
+    let p: Vec<f32> = Vec.filled(frames, 0.05f32)
+    for i in 0..cues.len() {
+        let from = ((cues[i].0.to_f64() + true_shift_ms + DETECTOR_BIAS_MS) / FRAME_DURATION_MS).to_u64()
+        let to = ((cues[i].1.to_f64() + true_shift_ms + DETECTOR_BIAS_MS) / FRAME_DURATION_MS).to_u64()
+        for f in from..std.num.min(to, frames) { p[f] = 0.9 }
+    }
+    let segments: Vec<SpeechSegment> = [SpeechSegment.new(0, move p)]
+    let track = SubtitleSpeechTrack.from_cues(cues)
+    let onsets = speech_starts(segments)
+    let found = estimate_alignment(onsets, track.starts(), [1.0], -60_000.0, 60_000.0, DETECTOR_BIAS_MS).get()?
+    assert std.f64.abs(found.shift_ms - true_shift_ms) < 150.0
+    assert found.separation > 0.2
+}

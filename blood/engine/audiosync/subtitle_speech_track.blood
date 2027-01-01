@@ -1,0 +1,164 @@
+namespace nuvio.audiosync
+
+// Port of SubtitleSpeechTrack.kt: dialogue intervals of a subtitle file, in subtitle time (ms).
+
+const MAX_CUE_DURATION_MS: i64 = 20_000
+/// Each line start counts within about 2.5 speech frames either side.
+const START_HALF_WIDTH_MS: i64 = 80
+
+pub struct SubtitleSpeechTrack {
+    /// Stands in for Kotlin's object identity (cache keys): derived from the timings, which are all
+    /// that a correlation depends on.
+    pub id: i64
+    pub starts_ms: Vec<i64>
+    pub ends_ms: Vec<i64>
+}
+
+@overflow(wrap)
+fn timing_id(starts: [i64], ends: [i64]) -> i64 {
+    let hash: i64 = starts.len().to_i64()
+    for s in starts { hash = hash * 1000003 + s }
+    for e in ends { hash = hash * 1000003 + e }
+    hash
+}
+
+fn track_of(move starts_ms: Vec<i64>, move ends_ms: Vec<i64>) -> SubtitleSpeechTrack {
+    let id = timing_id(starts_ms, ends_ms)
+    SubtitleSpeechTrack { id, starts_ms, ends_ms }
+}
+
+pub fn SubtitleSpeechTrack.size(t: SubtitleSpeechTrack) -> u64 { t.starts_ms.len() }
+
+/// Where lines start, as short intervals around each start.
+pub fn SubtitleSpeechTrack.starts(t: SubtitleSpeechTrack) -> SubtitleSpeechTrack {
+    let from: Vec<i64> = Vec.new()
+    let to: Vec<i64> = Vec.new()
+    for s in t.starts_ms {
+        from.push(s - START_HALF_WIDTH_MS)
+        to.push(s + START_HALF_WIDTH_MS)
+    }
+    track_of(move from, move to)
+}
+
+/// Fractional on-screen coverage per 32 ms frame for [from_frame, to_frame) after mapping
+/// subtitle time t to media time t * scale.
+pub fn SubtitleSpeechTrack.render(t: SubtitleSpeechTrack, from_frame: i32, to_frame: i32, scale: f64) -> Vec<f64> {
+    let length = std.num.max(to_frame.to_i64() - from_frame.to_i64(), 0i64).to_u64()
+    let out: Vec<f64> = Vec.filled(length, 0.0)
+    t.render_into(mut out, from_frame, scale)
+    out
+}
+
+pub fn SubtitleSpeechTrack.render_into(t: SubtitleSpeechTrack, mut out: Vec<f64>, from_frame: i32, scale: f64) {
+    let size = out.len()
+    for i in 0..size { out[i] = 0.0 }
+    if size == 0 { return }
+    for i in 0..t.starts_ms.len() {
+        let a = t.starts_ms[i].to_f64() * scale / FRAME_DURATION_MS - from_frame.to_f64()
+        let b = t.ends_ms[i].to_f64() * scale / FRAME_DURATION_MS - from_frame.to_f64()
+        if b <= 0.0 || a >= size.to_f64() { continue }
+        let start = std.f64.max(a, 0.0)
+        let end = std.f64.min(b, size.to_f64())
+        let first: u64 = start.to_u64()
+        let last: u64 = end.to_u64()
+        if first == last {
+            out[first] = out[first] + (end - start)
+        } else {
+            out[first] = out[first] + (first.to_f64() + 1.0 - start)
+            for f in first + 1..last { out[f] = out[f] + 1.0 }
+            if last < size { out[last] = out[last] + (end - last.to_f64()) }
+        }
+    }
+    for i in 0..size {
+        if out[i] > 1.0 { out[i] = 1.0 }
+    }
+}
+
+/// Number of cues whose mapped interval overlaps media time [from_ms, to_ms).
+pub fn SubtitleSpeechTrack.count_cues_in(t: SubtitleSpeechTrack, from_ms: f64, to_ms: f64, scale: f64, shift_ms: f64) -> i32 {
+    let count: i32 = 0
+    for i in 0..t.starts_ms.len() {
+        let a = t.starts_ms[i].to_f64() * scale + shift_ms
+        let b = t.ends_ms[i].to_f64() * scale + shift_ms
+        if b > from_ms && a < to_ms { count += 1 }
+    }
+    count
+}
+
+/// Builds the track from (start_ms, end_ms, text) cues, dropping sound-effect and lyric-only cues.
+pub fn SubtitleSpeechTrack.from_cues(cues: [(i64, i64, str)]) -> SubtitleSpeechTrack {
+    let kept: Vec<(i64, i64)> = Vec.new()
+    for i in 0..cues.len() {
+        let start = cues[i].0
+        let end = cues[i].1
+        if start >= 0 && end > start && end - start < MAX_CUE_DURATION_MS && is_dialogue(cues[i].2) {
+            kept.push((start, end))
+        }
+    }
+    kept.sort_by_key { c => c.0 }
+    let starts: Vec<i64> = Vec.new()
+    let ends: Vec<i64> = Vec.new()
+    for c in kept {
+        starts.push(c.0)
+        ends.push(c.1)
+    }
+    track_of(move starts, move ends)
+}
+
+/// Removes `</?[a-zA-Z][^>]*>`.
+fn strip_html_tags(text: str) -> str {
+    let out: str = "".clone()
+    let len = text.len()
+    let at: u64 = 0
+    let copied: u64 = 0
+    while at < len {
+        if text.byte(at) == 60u8 {
+            let name = if at + 1 < len && text.byte(at + 1) == 47u8 { at + 2 } else { at + 1 }
+            if name < len && std.text.is_ascii_alpha(text.byte(name)) {
+                let close = text.find_from(">", name + 1) ?? len
+                if close < len {
+                    out.push(text[copied..at])
+                    at = close + 1
+                    copied = at
+                    continue
+                }
+            }
+        }
+        at += 1
+    }
+    out.push(text[copied..len])
+    out
+}
+
+fn is_note_start(line: str) -> bool { line.starts_with("♪") || line.starts_with("♫") }
+
+fn is_note_end(line: str) -> bool { line.ends_with("♪") || line.ends_with("♫") }
+
+pub fn is_dialogue(text: str) -> bool {
+    // Bitmap or styled cues without text still mark dialogue.
+    let blank = true
+    for c in text.chars() {
+        if !std.text.is_whitespace(c) { blank = false }
+    }
+    if blank { return true }
+    let plain = strip_html_tags(text)
+    let filtered = match nuvio.player_settings.filter_sdh(plain) {
+        .Some(f) => f,
+        .None => return false,
+    }
+    let unix = filtered.replace("\r\n", "\n").replace("\r", "\n")
+    let lines: Vec<str> = Vec.new()
+    for l in unix.split("\n") {
+        let line = nuvio.content.uni_trim(l)
+        if !line.is_empty() { lines.push(line.clone()) }
+    }
+    if lines.is_empty() { return false }
+    if is_note_start(lines[0]) && is_note_end(lines[lines.len() - 1]) { return false }
+    for line in lines {
+        if is_note_start(line) || line.starts_with("#") || is_note_end(line) { continue }
+        for c in line.chars() {
+            if std.text.is_alphanumeric(c) { return true }
+        }
+    }
+    false
+}

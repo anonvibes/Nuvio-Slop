@@ -1,0 +1,73 @@
+namespace nuvio.audiosync
+
+/// Iterative in-place radix-2 complex FFT with precomputed twiddles and bit-reversal table.
+/// Rust also keeps the last four sizes in a global cache; here each user builds its own.
+pub struct Fft {
+    pub size: u64
+    priv cos_table: Vec<f64>
+    priv sin_table: Vec<f64>
+    priv bit_reversed: Vec<u64>
+}
+
+/// `size` must be a power of two, at least 2.
+pub fn Fft.new(size: u64) -> Fft
+    requires size >= 2
+{
+    let cos_table: Vec<f64> = Vec.with_capacity(size / 2)
+    let sin_table: Vec<f64> = Vec.with_capacity(size / 2)
+    for i in 0..size / 2 {
+        let angle = 2.0 * std.f64.PI * i.to_f64() / size.to_f64()
+        cos_table.push(std.f64.cos(angle))
+        sin_table.push(std.f64.sin(angle))
+    }
+    let bits: u64 = std.u64.trailing_zeros(size)
+    let bit_reversed: Vec<u64> = Vec.with_capacity(size)
+    for index in 0..size {
+        let reversed: u64 = 0
+        let value: u64 = index
+        for _ in 0..bits {
+            reversed = (reversed * 2) | (value % 2)
+            value = value / 2
+        }
+        bit_reversed.push(reversed)
+    }
+    Fft { size, cos_table, sin_table, bit_reversed }
+}
+
+/// Forward transform (e^{-i...}) when `inverse` is false. The inverse is unnormalized.
+pub fn Fft.transform(f: Fft, mut re: Vec<f64>, mut im: Vec<f64>, inverse: bool) {
+    for i in 0..f.size {
+        let j = f.bit_reversed[i]
+        if j > i {
+            let a = re[i]
+            re[i] = re[j]
+            re[j] = a
+            let b = im[i]
+            im[i] = im[j]
+            im[j] = b
+        }
+    }
+    let sign = if inverse { 1.0 } else { -1.0 }
+    let half: u64 = 1
+    while half < f.size {
+        let step = f.size / (half * 2)
+        let start: u64 = 0
+        while start < f.size {
+            let k: u64 = 0
+            for j in start..start + half {
+                let wr = f.cos_table[k]
+                let wi = sign * f.sin_table[k]
+                let l = j + half
+                let xr = re[l] * wr - im[l] * wi
+                let xi = re[l] * wi + im[l] * wr
+                re[l] = re[j] - xr
+                im[l] = im[j] - xi
+                re[j] = re[j] + xr
+                im[j] = im[j] + xi
+                k += step
+            }
+            start += half * 2
+        }
+        half *= 2
+    }
+}
