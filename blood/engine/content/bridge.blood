@@ -1,0 +1,170 @@
+namespace nuvio.content
+
+// The area's state inside `nuvio.App` and the `addons.*` methods (desktop_bridge_runtime.rs). Rust also
+// refreshes the Home page after a change; here Home is rebuilt when the screen next asks for it.
+
+pub const ADDONS_TOPIC: str = "addons"
+
+pub struct Service {
+    pub addons: AddonRepository,
+}
+
+pub fn Service.new() -> Service { Service { addons: AddonRepository.new() } }
+
+pub fn Service.close(move s: Service) {
+    let Service { addons } = move s
+    AddonRepository.close(move addons)
+}
+
+pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "addons.snapshot" | "addons.install" | "addons.toggle" | "addons.remove" | "addons.refresh"
+            | "addons.refreshAll" | "addons.move" => .Some(nuvio.bridge.MethodOptions.serial()),
+        _ => .None,
+    }
+}
+
+@derive(std.Json)
+struct AddonCardPlain {
+    id: str,
+    name: str,
+    @std.Json(rename: "manifestUrl")
+    manifest_url: str,
+    enabled: bool,
+    description: Option<str>,
+    logo: Option<str>,
+    refreshing: bool,
+    error: Option<str>,
+    configurable: bool,
+}
+
+@derive(std.Json)
+struct AddonResourceCard {
+    name: str,
+    types: Vec<str>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct AddonCard {
+    id: str,
+    name: str,
+    manifest_url: str,
+    enabled: bool,
+    description: Option<str>,
+    logo: Option<str>,
+    refreshing: bool,
+    error: Option<str>,
+    configurable: bool,
+    version: str,
+    resources: Vec<AddonResourceCard>,
+    catalog_count: u64,
+    types: Vec<str>,
+}
+
+pub fn addon_card_json(a: ManagedAddon) -> str {
+    let name = a.display_title()
+    let error: Option<str> = .None
+    if a.error_message is .Some(e) { error = .Some(e.clone()) }
+    let .Some(m) = a.manifest else {
+        return std.json.encode(AddonCardPlain { id: a.manifest_url.clone(), name: move name, manifest_url: a.manifest_url.clone(),
+            enabled: a.enabled, description: .None, logo: .None, refreshing: a.is_refreshing, error: move error, configurable: false })
+    }
+    let logo: Option<str> = .None
+    if m.logo_url is .Some(l) { logo = .Some(l.clone()) }
+    let resources: Vec<AddonResourceCard> = []
+    for r in m.resources { resources.push(AddonResourceCard { name: r.name.clone(), types: r.types.clone() }) }
+    std.json.encode(AddonCard {
+        id: a.manifest_url.clone(),
+        name: move name,
+        manifest_url: a.manifest_url.clone(),
+        enabled: a.enabled,
+        description: .Some(m.description.clone()),
+        logo: move logo,
+        refreshing: a.is_refreshing,
+        error: move error,
+        configurable: m.behavior_hints.configurable || m.behavior_hints.configuration_required,
+        version: m.version.clone(),
+        resources: move resources,
+        catalog_count: m.catalogs.len(),
+        types: m.types.clone(),
+    })
+}
+
+fn items_json(app: nuvio.App) -> str {
+    let ui = app.content.addons.ui_state()
+    let cards: Vec<str> = []
+    for a in ui.addons { cards.push(addon_card_json(a)) }
+    let joined = std.text.join(cards, ",")
+    "{\"items\":[$joined]}"
+}
+
+pub fn addons_snapshot(app: nuvio.App) -> str needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    app.content.addons.initialize(app.core)
+    items_json(app)
+}
+
+fn require_own_addons(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    if app.content.addons.uses_primary_profile_addons(app.core) {
+        fail nuvio.bridge.BridgeError.failed(
+            "This profile uses the main profile's add-ons. Switch to the main profile to change them.")
+    }
+}
+
+pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    let addons_method = call.method != "addons.snapshot"
+    if addons_method { app.content.addons.initialize(app.core) }
+    let consent = ""
+    match call.method {
+        "addons.snapshot" => return addons_snapshot(app),
+        "addons.install" => {
+            require_own_addons(app)?
+            let raw = call.str_param("url")?
+            let accept = call.opt_bool("acceptTracking") == .Some(true)
+            match app.content.addons.add_addon(app.core, app.bridge, raw) {
+                .Success { .. } => {},
+                .Error { message } => fail nuvio.bridge.BridgeError.failed(message),
+                .TrackingConsentRequired { manifest } => {
+                    if accept {
+                        match app.content.addons.install_with_tracking_consent(app.core, app.bridge, manifest) {
+                            .Error { message } => fail nuvio.bridge.BridgeError.failed(message),
+                            _ => {},
+                        }
+                    } else {
+                        // Held until the user accepts; the screen repeats the call with acceptTracking.
+                        let name = std.json.encode(manifest.name)
+                        let url = std.json.encode(manifest.transport_url)
+                        consent = ",\"trackingConsent\":{\"name\":$name,\"manifestUrl\":$url}"
+                    }
+                },
+            }
+        },
+        "addons.toggle" => {
+            require_own_addons(app)?
+            let id = call.str_param("id")?
+            let .Some(enabled) = call.opt_bool("enabled") else { fail nuvio.bridge.BridgeError.failed("enabled must be a boolean") }
+            app.content.addons.set_addon_enabled(app.core, app.bridge, id, enabled)
+        },
+        "addons.remove" => {
+            require_own_addons(app)?
+            app.content.addons.remove_addon(app.core, app.bridge, call.str_param("id")?)
+        },
+        "addons.refresh" => app.content.addons.refresh_addon(app.core, call.str_param("id")?, true),
+        "addons.refreshAll" => app.content.addons.refresh_all(app.core),
+        "addons.move" => {
+            require_own_addons(app)?
+            let from = call.i64_param("from")?
+            let to = call.i64_param("to")?
+            if from >= 0 && to >= 0 {
+                let _ = app.content.addons.move_addon(app.core, app.bridge, from.to_u64(), to.to_u64())
+            }
+        },
+        _ => fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}"),
+    }
+    let snapshot = items_json(app)
+    app.bridge.emit(ADDONS_TOPIC, snapshot)
+    if consent.is_empty() { return snapshot }
+    let open = snapshot[0..snapshot.len() - 1].clone()
+    "$open$consent}"
+}

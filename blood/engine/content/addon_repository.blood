@@ -1,0 +1,567 @@
+namespace nuvio.content
+
+// AddonRepository.kt. Rust refreshes manifests in the background (with up to six tries) and uploads
+// half a second after the last change; here both happen at once inside the call that asked, with one try.
+
+const ALREADY_INSTALLED: str = "That addon is already installed."
+const LOAD_MANIFEST_FAILED: str = "Unable to load manifest"
+/// Installed automatically for a brand-new, independent, non-kids profile.
+const DEFAULT_ADDON_URL: str = "https://catalog.nuvio.tv/manifest.json"
+const ADDON_LOG_TAG: str = "AddonRepository"
+
+pub struct AddonsInner {
+    pub ui: AddonsUiState = AddonsUiState { profile_load_pending: true },
+    pub initialized: bool = false,
+    pub profile_id: i32 = 1,
+    /// The saved list could not be read: this one is incomplete and must not replace the server's.
+    pub incomplete: bool = false,
+    pub cache: ManifestEntries = ManifestEntries {},
+    pub cache_loaded: bool = false,
+}
+
+pub struct AddonRepository {
+    pub inner: std.sync.Mutex<AddonsInner>,
+}
+
+pub fn AddonRepository.new() -> AddonRepository { AddonRepository { inner: std.sync.Mutex.new(AddonsInner {}) } }
+
+pub fn AddonRepository.close(move r: AddonRepository) {
+    let AddonRepository { inner } = move r
+    let _ = std.sync.Mutex.into_inner(move inner)
+}
+
+fn profiles_of(core: nuvio.core.Core) -> nuvio.account.ProfileRepository needs { std.sys.Fs, std.sys.Clock } {
+    let repo = nuvio.account.ProfileRepository.new()
+    let _ = nuvio.account.load_cached_profiles(mut repo, core)
+    repo
+}
+
+fn profile_of(core: nuvio.core.Core, profile_id: i32) -> Option<nuvio.account.NuvioProfile> needs { std.sys.Fs, std.sys.Clock } {
+    let repo = profiles_of(core)
+    let found: Option<nuvio.account.NuvioProfile> = .None
+    for p in repo.state.profiles {
+        if p.profile_index == profile_id && found.is_none() { found = .Some(nuvio.account.copy_profile(p)) }
+    }
+    found
+}
+
+fn group_of(core: nuvio.core.Core, profile_id: i32) -> Vec<i32> needs { std.sys.Fs, std.sys.Clock } {
+    let repo = profiles_of(core)
+    let copies: Vec<nuvio.account.NuvioProfile> = []
+    for p in repo.state.profiles { copies.push(nuvio.account.copy_profile(p)) }
+    nuvio.account.addon_group_members(copies, profile_id)
+}
+
+// On the official service a profile that uses the main profile's add-ons reads profile 1's list.
+fn source_profile(core: nuvio.core.Core, profile_id: i32) -> i32 needs { std.sys.Fs, std.sys.Clock } {
+    if profile_id == 1 { return profile_id }
+    if profile_of(core, profile_id) is .Some(p) {
+        if p.uses_primary_addons { return 1i32 }
+    }
+    profile_id
+}
+
+pub fn AddonRepository.ui_state(r: AddonRepository) -> AddonsUiState { r.inner.with { mut s => s.ui.clone() } }
+
+pub fn AddonRepository.current_profile_id(r: AddonRepository) -> i32 { r.inner.with { mut s => s.profile_id } }
+
+/// True while the active profile shows the main profile's add-ons, so changes cannot be kept.
+pub fn AddonRepository.uses_primary_profile_addons(r: AddonRepository, core: nuvio.core.Core) -> bool
+    needs { std.sys.Fs, std.sys.Clock } {
+    let current = r.current_profile_id()
+    source_profile(core, current) != current
+}
+
+fn AddonRepository.ensure_cache(r: AddonRepository, core: nuvio.core.Core) needs { std.sys.Fs } {
+    let loaded = r.inner.with { mut s => s.cache_loaded }
+    if loaded { return }
+    let blob = load_cached_manifests(core.storage) ?? ""
+    r.inner.with { mut s =>
+        if !s.cache_loaded {
+            s.cache.load(blob)
+            s.cache_loaded = true
+        }
+    }
+}
+
+fn AddonRepository.record_manifest(r: AddonRepository, core: nuvio.core.Core, url: str, payload: str)
+    needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_cache(core)
+    let now = nuvio.core.now_millis()
+    let blob = r.inner.with { mut s =>
+        if s.cache.record(url, payload, now) { s.cache.to_blob() } else { "" }
+    }
+    if !blob.is_empty() { save_cached_manifests(core.storage, blob) }
+}
+
+fn addon_by_url(addons: [ManagedAddon], url: str) -> Option<ManagedAddon> {
+    for a in addons {
+        if a.manifest_url == url { return .Some(a.clone()) }
+    }
+    .None
+}
+
+// Kotlin `ManagedAddon?.toPendingAddon`.
+fn AddonRepository.pending_addon(r: AddonRepository, existing: Option<ManagedAddon>, manifest_url: str, user_set_name: Option<str>,
+    enabled: Option<bool>) -> ManagedAddon {
+    let on = true
+    if enabled is .Some(e) {
+        on = e
+    } else if existing is .Some(a) {
+        on = a.enabled
+    }
+    let name: Option<str> = .None
+    if user_set_name is .Some(n) {
+        name = .Some(n.clone())
+    } else if existing is .Some(a) {
+        if a.user_set_name is .Some(n) { name = .Some(n.clone()) }
+    }
+    if existing is .Some(a) {
+        if a.manifest.is_some() {
+            let kept = a.clone()
+            kept.manifest_url = manifest_url.clone()
+            kept.is_refreshing = false
+            kept.user_set_name = move name
+            kept.enabled = on
+            return kept
+        }
+    }
+    // Seed from the URL-keyed cache so a profile switch can reuse an earlier manifest.
+    let cached: Option<AddonManifest> = r.inner.with { mut s => s.cache.manifest(manifest_url) }
+    if cached.is_some() {
+        return ManagedAddon { manifest_url: manifest_url.clone(), manifest: move cached, user_set_name: move name, enabled: on }
+    }
+    let .Some(a) = existing else {
+        let given: Option<str> = .None
+        if user_set_name is .Some(n) { given = .Some(n.clone()) }
+        return ManagedAddon { manifest_url: manifest_url.clone(), user_set_name: move given, enabled: on, is_refreshing: on }
+    }
+    let kept = a.clone()
+    kept.manifest_url = manifest_url.clone()
+    kept.user_set_name = move name
+    kept.enabled = on
+    if !a.is_refreshing {
+        kept.is_refreshing = on
+        kept.error_message = .None
+    }
+    kept
+}
+
+// The add-on list saved on this computer.
+fn local_rows(core: nuvio.core.Core, profile_id: i32) -> Vec<AddonRow> needs { std.sys.Fs, std.sys.Clock } {
+    let stored: Map<str, bool> = Map.new()
+    for state in load_addon_enabled_states(core.storage, profile_id) {
+        stored.insert(ensure_manifest_suffix(state.url), state.enabled)
+    }
+    let urls = load_installed_addon_urls(core.storage, profile_id)
+    let rows: Vec<AddonRow> = []
+    for url in dedupe_manifest_urls(urls.view_of()) {
+        let order: i32 = rows.len().to_i32()
+        rows.push(AddonRow { url: url.clone(), name: .None, enabled: stored.lookup(url) ?? true, sort_order: order })
+    }
+    rows
+}
+
+// Rows in saved order, with normalised addresses and no repeats.
+fn normalized_rows(rows: [AddonRow]) -> Vec<AddonRow> {
+    let sorted: Vec<AddonRow> = []
+    for row in rows {
+        let at = sorted.len()
+        while at > 0 && sorted[at - 1].sort_order > row.sort_order { at -= 1 }
+        let next: Vec<AddonRow> = []
+        for i in 0..at { next.push(sorted[i].clone()) }
+        next.push(row.clone())
+        for i in at..sorted.len() { next.push(sorted[i].clone()) }
+        sorted = move next
+    }
+    let seen: Set<str> = Set.new()
+    let out: Vec<AddonRow> = []
+    for row in sorted {
+        let url = ensure_manifest_suffix(row.url)
+        if !seen.insert(url.clone()) { continue }
+        let copy = row.clone()
+        copy.url = move url
+        out.push(move copy)
+    }
+    out
+}
+
+// Saves the rows' addresses and on/off states for each profile.
+fn save_rows(core: nuvio.core.Core, profile_ids: [i32], rows: [AddonRow]) needs { std.sys.Fs, std.sys.Clock } {
+    let urls: Vec<str> = []
+    let states: Vec<AddonState> = []
+    for row in rows {
+        urls.push(row.url.clone())
+        states.push(AddonState { url: row.url.clone(), enabled: row.enabled })
+    }
+    for profile_id in profile_ids {
+        save_installed_addon_urls(core.storage, profile_id, urls.view_of())
+        save_addon_enabled_states(core.storage, profile_id, states.view_of())
+    }
+}
+
+fn server_rows(core: nuvio.core.Core, profile_id: i32) -> Vec<AddonRow>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.watch.SyncError } {
+    let query = nuvio.core.PostgrestQuery.from("addons").select("*").eq("profile_id", "$profile_id").order("sort_order", true)
+    let answer = try query.run(core.supabase)
+    let value = match answer {
+        .Ok(v) => v.clone(),
+        .Err(e) => fail nuvio.watch.SyncError { message: e.message() },
+    }
+    let decoded: Option<Vec<AddonRow>> = try std.json.decode<Vec<AddonRow>>(value.encode())
+    let .Some(rows) = decoded else { fail nuvio.watch.SyncError { message: "unexpected add-on list" } }
+    rows.clone()
+}
+
+fn AddonRepository.persist(r: AddonRepository, core: nuvio.core.Core) needs { std.sys.Fs, std.sys.Clock } {
+    let ui = r.ui_state()
+    let listed: Vec<str> = []
+    let states: Vec<AddonState> = []
+    for a in ui.addons {
+        listed.push(a.manifest_url.clone())
+        states.push(AddonState { url: a.manifest_url.clone(), enabled: a.enabled })
+    }
+    let urls = dedupe_manifest_urls(listed.view_of())
+    for profile_id in group_of(core, r.current_profile_id()) {
+        save_installed_addon_urls(core.storage, profile_id, urls.view_of())
+        save_addon_enabled_states(core.storage, profile_id, states.view_of())
+    }
+}
+
+@derive(std.Json)
+struct AddonPushItem {
+    url: str,
+    name: str,
+    enabled: bool,
+    sort_order: i32,
+}
+
+fn push_addons(core: nuvio.core.Core, profile_id: i32, addons: Vec<AddonPushItem>)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.watch.SyncError } {
+    let list = std.json.encode(addons)
+    let params = nuvio.watch.with_origin(core, "{\"p_profile_id\":$profile_id,\"p_addons\":$list}")
+    let _ = nuvio.watch.sync_rpc(core, "sync_push_addons", params)?
+}
+
+fn AddonRepository.push_to_server(r: AddonRepository, core: nuvio.core.Core, bridge: nuvio.bridge.Hub)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if r.uses_primary_profile_addons(core) || nuvio.watch.signed_in_user(core).is_none() { return }
+    let incomplete = r.inner.with { mut s => s.incomplete }
+    if incomplete {
+        bridge.log(ADDON_LOG_TAG, "not uploaded: the saved add-on list could not be read")
+        return
+    }
+    let ui = r.ui_state()
+    let seen: Set<str> = Set.new()
+    let items: Vec<AddonPushItem> = []
+    for a in ui.addons {
+        if !seen.insert(a.manifest_url.clone()) { continue }
+        let name: Option<str> = .None
+        if a.user_set_name is .Some(n) { if !is_blank(n) { name = .Some(n.clone()) } }
+        if name.is_none() { if a.manifest is .Some(m) { name = .Some(m.name.clone()) } }
+        let order: i32 = items.len().to_i32()
+        items.push(AddonPushItem { url: a.manifest_url.clone(), name: name ?? "", enabled: a.enabled, sort_order: order })
+    }
+    try { push_addons(core, r.current_profile_id(), items)? } catch {
+        nuvio.watch.SyncError { message } => bridge.log(ADDON_LOG_TAG, "pushToServer() failed: $message")
+    }
+}
+
+// Applies `change` to every entry with this address.
+fn AddonRepository.set_manifest(r: AddonRepository, manifest_url: str, manifest: Option<AddonManifest>, error: Option<str>) {
+    r.inner.with { mut s =>
+        let next: Vec<ManagedAddon> = []
+        for a in s.ui.addons {
+            let copy = a.clone()
+            if a.manifest_url == manifest_url {
+                copy.is_refreshing = false
+                if manifest is .Some(m) {
+                    copy.manifest = .Some(m.clone())
+                    copy.error_message = .None
+                } else if a.enabled {
+                    if error is .Some(text) { copy.error_message = .Some(text.clone()) }
+                }
+            }
+            next.push(move copy)
+        }
+        s.ui.addons = move next
+    }
+}
+
+pub fn AddonRepository.refresh_addon(r: AddonRepository, core: nuvio.core.Core, manifest_url: str, force_refresh: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let fetched = try addon_get_text(manifest_url, force_refresh)
+    match fetched {
+        .Err(e) => r.set_manifest(manifest_url, .None, .Some(e.message())),
+        .Ok(payload) => {
+            let parsed = try parse_addon_manifest(manifest_url, payload)
+            match parsed {
+                .Ok(manifest) => {
+                    r.record_manifest(core, manifest_url, payload)
+                    r.set_manifest(manifest_url, .Some(manifest.clone()), .None)
+                },
+                .Err(e) => r.set_manifest(manifest_url, .None, .Some(e.message.clone())),
+            }
+        },
+    }
+}
+
+fn AddonRepository.refresh_addons_needing_manifest(r: AddonRepository, core: nuvio.core.Core)
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let ui = r.ui_state()
+    for a in ui.addons {
+        if !a.enabled { continue }
+        let now = nuvio.core.now_millis()
+        let url = a.manifest_url.clone()
+        let stale = a.manifest.is_some() && r.inner.with { mut s => s.cache.is_stale(url, now) }
+        if a.needs_initial_manifest_fetch() || stale { r.refresh_addon(core, url, false) }
+    }
+}
+
+pub fn AddonRepository.initialize(r: AddonRepository, core: nuvio.core.Core)
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let repo = profiles_of(core)
+    let profile_id = repo.active_profile_index
+    let ready = r.inner.with { mut s => s.initialized && s.profile_id == profile_id }
+    if ready { return }
+    let incomplete = waits_for_server_copy(core.storage, profile_id)
+    r.inner.with { mut s =>
+        s.initialized = true
+        s.profile_id = profile_id
+        s.incomplete = incomplete
+    }
+    r.ensure_cache(core)
+    let local = local_rows(core, profile_id)
+    let active = profile_of(core, profile_id)
+    let rows = reconcile_managed_profile_addons(local.view_of(), active)
+    let awaiting_cloud = nuvio.watch.signed_in_user(core).is_some()
+    if rows.is_empty() {
+        r.inner.with { mut s => s.ui = AddonsUiState { profile_load_pending: awaiting_cloud } }
+        return
+    }
+    let existing = r.ui_state()
+    let addons: Vec<ManagedAddon> = []
+    for row in rows {
+        addons.push(r.pending_addon(addon_by_url(existing.addons.view_of(), row.url), row.url, .None, .Some(row.enabled)))
+    }
+    // Local add-ons are enough to render: the remaining wait is per-add-on manifest resolution.
+    r.inner.with { mut s => s.ui = AddonsUiState { addons: addons.clone() } }
+    r.refresh_addons_needing_manifest(core)
+}
+
+/// Replaces the list with the server's copy for `profile_id`.
+pub fn AddonRepository.pull_from_server(r: AddonRepository, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, profile_id: i32)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    // Guests have no cloud list.
+    if nuvio.watch.signed_in_user(core).is_none() {
+        r.initialize(core)
+        return
+    }
+    r.ensure_cache(core)
+    r.inner.with { mut s => s.profile_id = profile_id }
+    let source = source_profile(core, profile_id)
+    let answer = try server_rows(core, source)
+    match answer {
+        .Err(e) => {
+            bridge.log(ADDON_LOG_TAG, "pullFromServer() failed: ${e.message}")
+            r.inner.with { mut s =>
+                s.ui.profile_load_pending = false
+                s.ui.profile_load_error = .Some("Could not load this profile's add-ons. Check your connection and try again.")
+            }
+        },
+        .Ok(found) => {
+            let reconciled = reconcile_managed_profile_addons(found.view_of(), profile_of(core, profile_id))
+            let existing = r.ui_state()
+            let seen: Set<str> = Set.new()
+            let addons: Vec<ManagedAddon> = []
+            for row in reconciled {
+                let url = ensure_manifest_suffix(row.url)
+                if !seen.insert(url.clone()) { continue }
+                let name: Option<str> = .None
+                if row.name is .Some(n) { if !is_blank(n) { name = .Some(n.clone()) } }
+                addons.push(r.pending_addon(addon_by_url(existing.addons.view_of(), url), url, name, .Some(row.enabled)))
+            }
+            r.inner.with { mut s => s.ui = AddonsUiState { addons: addons.clone() } }
+            r.persist(core)
+            r.inner.with { mut s =>
+                s.incomplete = false
+                s.initialized = true
+            }
+            server_copy_seen(core.storage, profile_id)
+            r.refresh_addons_needing_manifest(core)
+        },
+    }
+}
+
+fn AddonRepository.is_installed(r: AddonRepository, manifest_url: str) -> bool {
+    let ui = r.ui_state()
+    addon_by_url(ui.addons.view_of(), manifest_url).is_some()
+}
+
+fn AddonRepository.install_manifest(r: AddonRepository, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, manifest_url: str,
+    manifest: AddonManifest) -> AddAddonResult needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let addon = ManagedAddon { manifest_url: manifest_url.clone(), manifest: .Some(manifest.clone()) }
+    r.inner.with { mut s => s.ui.addons.push(addon.clone()) }
+    r.persist(core)
+    r.push_to_server(core, bridge)
+    .Success { manifest: manifest.clone() }
+}
+
+pub fn AddonRepository.install_with_tracking_consent(r: AddonRepository, core: nuvio.core.Core, bridge: nuvio.bridge.Hub,
+    manifest: AddonManifest) -> AddAddonResult needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if r.is_installed(manifest.transport_url) { return .Error { message: ALREADY_INSTALLED.clone() } }
+    r.install_manifest(core, bridge, manifest.transport_url, manifest)
+}
+
+/// The manifest address for what the user typed.
+pub fn addon_manifest_address(raw_url: str) -> str {
+    let trimmed = raw_url.trim()
+    let with_scheme = ""
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        with_scheme = trimmed.clone()
+    } else if trimmed.starts_with("stremio://") {
+        let rest = trimmed["stremio://".len()..trimmed.len()].clone()
+        with_scheme = "https://$rest"
+    } else {
+        with_scheme = "https://$trimmed"
+    }
+    let end = with_scheme.find("#") catch { NotFound => with_scheme.len() }
+    let bare = with_scheme[0..end].clone()
+    ensure_manifest_suffix(bare)
+}
+
+pub fn AddonRepository.add_addon(r: AddonRepository, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, raw_url: str)
+    -> AddAddonResult needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if is_blank(raw_url) { return .Error { message: "Enter an addon URL." } }
+    let manifest_url = addon_manifest_address(raw_url)
+    if r.is_installed(manifest_url) { return .Error { message: ALREADY_INSTALLED.clone() } }
+    let fetched = try addon_get_text(manifest_url, false)
+    let payload = match fetched {
+        .Ok(text) => text.clone(),
+        .Err(e) => return .Error { message: e.message() },
+    }
+    let parsed = try parse_addon_manifest(manifest_url, payload)
+    let manifest = match parsed {
+        .Ok(m) => m.clone(),
+        .Err(e) => return .Error { message: e.message.clone() },
+    }
+    r.record_manifest(core, manifest_url, payload)
+    if manifest.is_tracking_addon() { return .TrackingConsentRequired { manifest: move manifest } }
+    r.install_manifest(core, bridge, manifest_url, manifest)
+}
+
+pub fn AddonRepository.remove_addon(r: AddonRepository, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, manifest_url: str)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !r.is_installed(manifest_url) { return }
+    r.inner.with { mut s =>
+        let kept: Vec<ManagedAddon> = []
+        for a in s.ui.addons { if a.manifest_url != manifest_url { kept.push(a.clone()) } }
+        s.ui.addons = move kept
+    }
+    r.persist(core)
+    r.push_to_server(core, bridge)
+}
+
+pub fn AddonRepository.move_addon(r: AddonRepository, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, from: u64, to: u64) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let moved = r.inner.with { mut s =>
+        let len = s.ui.addons.len()
+        let ok = from < len && to < len && from != to
+        if ok {
+            let others: Vec<ManagedAddon> = []
+            for i in 0..len { if i != from { others.push(s.ui.addons[i].clone()) } }
+            let next: Vec<ManagedAddon> = []
+            for i in 0..to { next.push(others[i].clone()) }
+            next.push(s.ui.addons[from].clone())
+            for i in to..others.len() { next.push(others[i].clone()) }
+            s.ui.addons = move next
+        }
+        ok
+    }
+    if !moved { return false }
+    r.persist(core)
+    r.push_to_server(core, bridge)
+    true
+}
+
+pub fn AddonRepository.set_addon_enabled(r: AddonRepository, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, manifest_url: str,
+    enabled: bool) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let changed = false
+    let should_refresh = false
+    r.inner.with { mut s =>
+        let next: Vec<ManagedAddon> = []
+        for a in s.ui.addons {
+            let copy = a.clone()
+            if a.manifest_url == manifest_url && a.enabled != enabled {
+                changed = true
+                should_refresh = enabled && a.manifest.is_none()
+                copy.enabled = enabled
+            }
+            next.push(move copy)
+        }
+        s.ui.addons = move next
+    }
+    if !changed { return }
+    r.persist(core)
+    r.push_to_server(core, bridge)
+    if should_refresh { r.refresh_addon(core, manifest_url, false) }
+}
+
+pub fn AddonRepository.refresh_all(r: AddonRepository, core: nuvio.core.Core) needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let seen: Set<str> = Set.new()
+    let ui = r.ui_state()
+    for a in ui.addons {
+        if a.enabled && seen.insert(a.manifest_url.clone()) { r.refresh_addon(core, a.manifest_url, true) }
+    }
+}
+
+pub fn AddonRepository.on_profile_changed(r: AddonRepository, profile_id: i32) {
+    r.inner.with { mut s =>
+        if profile_id != s.profile_id || !s.initialized {
+            s.profile_id = profile_id
+            s.initialized = false
+            s.ui = AddonsUiState { profile_load_pending: true }
+        }
+    }
+}
+
+pub fn AddonRepository.clear_local_state(r: AddonRepository, core: nuvio.core.Core) needs { std.sys.Fs, std.sys.Clock } {
+    r.inner.with { mut s =>
+        s.profile_id = 1
+        s.initialized = false
+        s.ui = AddonsUiState {}
+        // Cache keys can embed per-account configuration tokens.
+        s.cache.clear()
+    }
+    save_cached_manifests(core.storage, "")
+}
+
+/// Deleted profile indices are reused, so leftover local add-on data must be wiped.
+pub fn AddonRepository.clear_local_data_for_deleted_profile(r: AddonRepository, core: nuvio.core.Core, profile_id: i32)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let urls: Vec<str> = []
+    let states: Vec<AddonState> = []
+    save_installed_addon_urls(core.storage, profile_id, urls.view_of())
+    save_addon_enabled_states(core.storage, profile_id, states.view_of())
+    remove_unreadable_copies(core.storage, profile_id)
+}
+
+/// Installs the default add-on for a brand-new guest profile, at most once per profile.
+pub fn AddonRepository.seed_default_addons_if_empty(r: AddonRepository, core: nuvio.core.Core, bridge: nuvio.bridge.Hub,
+    profile_id: i32) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if nuvio.watch.signed_in_user(core).is_some() { return }
+    if profile_id != r.current_profile_id() { return }
+    if profile_of(core, profile_id) is .Some(p) {
+        // Kids profiles get their managed add-on; linked profiles inherit another profile's.
+        if p.kids_enabled || p.uses_primary_addons || p.addon_sync_profile_id.is_some() { return }
+    }
+    if is_addon_defaults_seeded(core.storage, profile_id) { return }
+    let state = r.ui_state()
+    if state.profile_load_pending { return }
+    mark_addon_defaults_seeded(core.storage, profile_id)
+    for a in state.addons { if !is_managed_subtitles_url(a.manifest_url) { return } }
+    match r.add_addon(core, bridge, DEFAULT_ADDON_URL) {
+        .Error { message } => bridge.log(ADDON_LOG_TAG, "default add-on failed: $message"),
+        _ => {},
+    }
+}

@@ -1,0 +1,53 @@
+namespace nuvio.content
+
+// Against a stand-in server; no account.
+
+const MANIFEST: str = "{\"id\":\"a\",\"name\":\"Alpha\",\"description\":\"d\",\"version\":\"1.0.0\",\"resources\":[\"catalog\"],\"types\":[\"movie\"],\"catalogs\":[]}"
+
+fn manifest_server() -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(MANIFEST) })
+}
+
+test "what the user types becomes a manifest address" {
+    assert addon_manifest_address(" stremio://a.example/x/manifest.json ") == "https://a.example/x/manifest.json"
+    assert addon_manifest_address("a.example/x#f") == "https://a.example/x/manifest.json"
+}
+
+test "an add-on is installed, switched off, moved and removed" {
+    provide { http.Client.Stub(manifest_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        app.content.addons.initialize(app.core)
+        let first = app.content.addons.add_addon(app.core, app.bridge, "https://one.example/manifest.json")
+        match first {
+            .Success { manifest } => assert manifest.name == "Alpha",
+            _ => assert false,
+        }
+        match app.content.addons.add_addon(app.core, app.bridge, "one.example") {
+            .Error { message } => assert message == "That addon is already installed.",
+            _ => assert false,
+        }
+        let _ = app.content.addons.add_addon(app.core, app.bridge, "two.example")
+        assert app.content.addons.move_addon(app.core, app.bridge, 1u64, 0u64)
+        app.content.addons.set_addon_enabled(app.core, app.bridge, "https://one.example/manifest.json", false)
+        let saved = load_installed_addon_urls(app.core.storage, 1i32)
+        assert saved.len() == 2
+        assert saved[0] == "https://two.example/manifest.json"
+        let states = load_addon_enabled_states(app.core.storage, 1i32)
+        assert !states[1].enabled
+        app.content.addons.remove_addon(app.core, app.bridge, "https://two.example/manifest.json")
+        let ui = app.content.addons.ui_state()
+        assert ui.addons.len() == 1
+        assert addon_card_json(ui.addons[0]).contains("\"catalogCount\":0")
+    }
+}
+
+test "a damaged saved list is marked as waiting for the server" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let storage = nuvio.core.Storage.at("/data", "/cache")?
+        defer nuvio.core.Storage.close(move storage)
+        storage.put_string("nuvio_addons", "installed_addon_urls_1", .Some("[damaged"))
+        assert waits_for_server_copy(storage, 1i32)
+        server_copy_seen(storage, 1i32)
+    }
+}

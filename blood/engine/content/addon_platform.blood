@@ -1,0 +1,197 @@
+namespace nuvio.content
+
+// AddonPlatform.kt: requests to add-ons and their saved data. Redirects are followed (at most 20).
+// Answers are read as UTF-8; Rust also honours other charsets named by the add-on.
+
+const ADDON_STORE: str = "nuvio_addons"
+const CACHED_MANIFESTS_KEY: str = "cached_manifest_payloads"
+const ADDON_TIMEOUT_MS: u64 = 60000
+const ADDON_USER_AGENT: str = "okhttp/4.12.0"
+
+pub enum AddonFetchError {
+    Status { status: u16 },
+    Empty,
+    Failed { reason: str },
+}
+
+pub fn AddonFetchError.message(e: AddonFetchError) -> str {
+    match e {
+        .Status { status } => "Request failed with HTTP $status",
+        .Empty => "Empty response body",
+        .Failed { reason } => reason.clone(),
+    }
+}
+
+// The address a redirect leads to.
+fn redirected(from: str, location: str) -> str {
+    if location.starts_with("http://") || location.starts_with("https://") { return location.clone() }
+    let scheme_end = from.find("://") catch { NotFound => return location.clone() }
+    if location.starts_with("//") {
+        let scheme = from[0..scheme_end].clone()
+        return "$scheme:$location"
+    }
+    let parts = split_query(from)
+    let host_start = scheme_end + 3
+    let path = parts.path
+    let slash = host_start
+    while slash < path.len() && path.byte(slash) != 47 { slash += 1 }
+    let origin = path[0..slash].clone()
+    if location.starts_with("/") { return "$origin$location" }
+    let last = path.len()
+    while last > slash && path.byte(last - 1) != 47 { last -= 1 }
+    let folder = path[0..last].clone()
+    if last <= slash { return "$origin/$location" }
+    "$folder$location"
+}
+
+pub fn addon_get_text(url: str, no_cache: bool) -> str needs { http.Client } fails { AddonFetchError } {
+    let target = encode_unsafe_http_url_characters(url)
+    for hop in 0..21 {
+        let request = http.ClientRequest.get(target).with_timeout(
+            http.ClientTimeout { connect_ms: ADDON_TIMEOUT_MS, headers_ms: ADDON_TIMEOUT_MS, total_ms: ADDON_TIMEOUT_MS })
+        let headers: Vec<(str, str)> = [("Accept", "application/json"), ("User-Agent", ADDON_USER_AGENT)]
+        if no_cache { headers.push(("Cache-Control", "no-cache, no-store")) }
+        for i in 0..headers.len() {
+            let (name, value) = headers[i].clone()
+            let next = try request.clone().with_header(name, value)
+            if next is .Ok(ready) { request = ready.clone() }
+        }
+        let reply = try nuvio.core.send(move request)
+        match move reply {
+            .Err(e) => fail AddonFetchError.Failed { reason: e.message() },
+            .Ok(response) => {
+                let status = response.status
+                if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
+                    if response.header("Location") is .Some(location) {
+                        target = redirected(target, location)
+                        continue
+                    }
+                }
+                if !response.is_success() { fail AddonFetchError.Status { status: status } }
+                let text = response.text()
+                if is_blank(text) { fail AddonFetchError.Empty }
+                return text
+            },
+        }
+    }
+    fail AddonFetchError.Failed { reason: "too many redirects" }
+}
+
+// ---- AddonStorage ----
+
+fn urls_key(profile_id: i32) -> str { "installed_addon_urls_$profile_id" }
+
+fn states_key(profile_id: i32) -> str { "addon_enabled_states_$profile_id" }
+
+fn wait_key(profile_id: i32) -> str { "addons_wait_for_server_$profile_id" }
+
+pub fn load_installed_addon_urls(storage: nuvio.core.Storage, profile_id: i32) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(text) = storage.get_string(ADDON_STORE, urls_key(profile_id)) else { return [] }
+    let decoded: Option<Vec<str>> = try std.json.decode<Vec<str>>(text)
+    let .Some(urls) = decoded else {
+        storage.keep_unreadable(ADDON_STORE, urls_key(profile_id), text)
+        return []
+    }
+    urls.clone()
+}
+
+pub fn save_installed_addon_urls(storage: nuvio.core.Storage, profile_id: i32, urls: [str])
+    needs { std.sys.Fs, std.sys.Clock } {
+    let list = urls.to_vec()
+    storage.put_string(ADDON_STORE, urls_key(profile_id), .Some(std.json.encode(list)))
+}
+
+pub struct AddonState {
+    pub url: str,
+    pub enabled: bool,
+}
+
+fn parse_states(text: str) -> Option<Vec<AddonState>> {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(value) = parsed else { return .None }
+    match value {
+        .Object { keys, values } => {
+            let out: Vec<AddonState> = []
+            for i in 0..keys.len() {
+                let .Some(flag) = values[i].as_bool() else { return .None }
+                out.push(AddonState { url: keys[i].clone(), enabled: flag })
+            }
+            .Some(move out)
+        },
+        _ => .None,
+    }
+}
+
+pub fn load_addon_enabled_states(storage: nuvio.core.Storage, profile_id: i32) -> Vec<AddonState>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(text) = storage.get_string(ADDON_STORE, states_key(profile_id)) else { return [] }
+    let .Some(states) = parse_states(text) else {
+        storage.keep_unreadable(ADDON_STORE, states_key(profile_id), text)
+        return []
+    }
+    states.clone()
+}
+
+pub fn save_addon_enabled_states(storage: nuvio.core.Storage, profile_id: i32, states: [AddonState])
+    needs { std.sys.Fs, std.sys.Clock } {
+    let map: Map<str, bool> = Map.new()
+    for state in states { map.insert(state.url.clone(), state.enabled) }
+    let object = std.json.object()
+    for key in map.keys_view() {
+        object.push(key, std.json.Value.Bool { value: map.lookup(key) ?? true })
+    }
+    storage.put_string(ADDON_STORE, states_key(profile_id), .Some(object.finish().encode()))
+}
+
+pub fn remove_unreadable_copies(storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    for name in ["unreadable_installed_addon_urls", "unreadable_addon_enabled_states", "addons_wait_for_server"] {
+        storage.remove(ADDON_STORE, "${name}_$profile_id")
+    }
+}
+
+fn saved_text(storage: nuvio.core.Storage, key: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(text) = storage.get_string(ADDON_STORE, key) else { return .None }
+    if is_blank(text) { return .None }
+    .Some(text.clone())
+}
+
+/// True when the saved list could not be read, until `server_copy_seen`, also after a restart: the
+/// local list is incomplete and must not replace the server's. Ask before loading the list.
+pub fn waits_for_server_copy(storage: nuvio.core.Storage, profile_id: i32) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if !storage.is_readable(ADDON_STORE) || storage.get_boolean(ADDON_STORE, wait_key(profile_id)) == .Some(true) {
+        return true
+    }
+    let damaged = false
+    if saved_text(storage, urls_key(profile_id)) is .Some(text) {
+        let decoded: Option<Vec<str>> = try std.json.decode<Vec<str>>(text)
+        if decoded.is_none() { damaged = true }
+    }
+    if saved_text(storage, states_key(profile_id)) is .Some(text) {
+        if parse_states(text).is_none() { damaged = true }
+    }
+    if damaged { storage.put_boolean(ADDON_STORE, wait_key(profile_id), true) }
+    damaged
+}
+
+pub fn server_copy_seen(storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    storage.remove(ADDON_STORE, wait_key(profile_id))
+}
+
+pub fn load_cached_manifests(storage: nuvio.core.Storage) -> Option<str> needs { std.sys.Fs } {
+    storage.get_string(ADDON_STORE, CACHED_MANIFESTS_KEY)
+}
+
+pub fn save_cached_manifests(storage: nuvio.core.Storage, payload: str) needs { std.sys.Fs, std.sys.Clock } {
+    let value: Option<str> = .None
+    if !is_blank(payload) { value = .Some(payload.clone()) }
+    storage.put_string(ADDON_STORE, CACHED_MANIFESTS_KEY, value)
+}
+
+pub fn is_addon_defaults_seeded(storage: nuvio.core.Storage, profile_id: i32) -> bool needs { std.sys.Fs } {
+    storage.get_boolean(ADDON_STORE, "addon_defaults_seeded_$profile_id") ?? false
+}
+
+pub fn mark_addon_defaults_seeded(storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_boolean(ADDON_STORE, "addon_defaults_seeded_$profile_id", true)
+}
