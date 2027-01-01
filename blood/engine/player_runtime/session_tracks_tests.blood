@@ -12,6 +12,12 @@ pub struct RecordedPlayer {
     pub audio_selections: Vec<i32> = []
     pub subtitle_selections: Vec<i32> = []
     pub urls: Vec<str> = []
+    /// Play, pause, seek and speed calls in order.
+    pub calls: Vec<str> = []
+}
+
+fn record_call(handle: u64, line: str) {
+    let _ = std.hot.try_with_box_mut<RecordedPlayer, ()>(handle) { mut r => r.calls.push(line.clone()) }
 }
 
 fn new_recorder() -> u64 { std.hot.box_new_shared(RecordedPlayer {}) }
@@ -80,11 +86,11 @@ pub layer Player.Recording(handle: u64): Player {
     fn apply_subtitle_style(style: nuvio.player_settings.SubtitleStyleState) {}
     fn renders_ass_natively() -> bool { false }
     fn supports_ass_style_customization() -> bool { false }
-    fn play() {}
-    fn pause() {}
-    fn seek_to(position_ms: i64) {}
+    fn play() { record_call(handle, "play") }
+    fn pause() { record_call(handle, "pause") }
+    fn seek_to(position_ms: i64) { record_call(handle, "seek $position_ms") }
     fn seek_by(offset_ms: i64) {}
-    fn set_playback_speed(speed: f32) {}
+    fn set_playback_speed(speed: f32) { record_call(handle, "speed $speed") }
     fn volume() -> f32 { 1.0f32 }
     fn is_picture_in_picture_active() -> bool { false }
     fn update_controls(payload: str) {}

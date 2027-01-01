@@ -4,7 +4,7 @@ namespace nuvio.player_runtime
 // controls page report.
 
 pub fn Session.on_event(mut s: Session, app: nuvio.App, event: nuvio.native.PlayerEvent, now_ms: i64) -> SessionExit
-    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     match event {
         // The thread answers these while a start waits.
         .Presented | .PresentationFailed | .Attached | .RetryingWithOtherUserAgent => {},
@@ -15,11 +15,22 @@ pub fn Session.on_event(mut s: Session, app: nuvio.App, event: nuvio.native.Play
         },
         .ScrubFinish { position_ms } => {
             s.skip.note_manual_seek(s.state.snapshot.position_ms, position_ms)
-            s.state.finish_scrub(position_ms)
-            s.seek_and_sync(position_ms, now_ms)
+            if s.party_seek_target(app, position_ms) is .Some(target) {
+                s.state.finish_scrub(target)
+                s.seek_and_sync(target, now_ms)
+            } else {
+                s.state.finish_scrub(s.state.snapshot.position_ms)
+            }
             s.push_controls()
         },
-        .SetPlaybackSpeed { speed } => Player.set_playback_speed(speed),
+        .SetPlaybackSpeed { speed } => {
+            if s.party.blocks_control(s.party_locked(app)) {
+                s.push_controls()
+            } else {
+                Player.set_playback_speed(speed)
+                s.party_publish_rate(app, speed)
+            }
+        },
         .Error { message } => {
             app.bridge.log("PlayerRuntime", "playback error reported by the native player")
             s.on_playback_error(app, message, now_ms)
@@ -48,7 +59,8 @@ fn Session.show_controls(mut s: Session, visible: bool) needs { Player, PlayerHo
 }
 
 fn Session.on_control(mut s: Session, app: nuvio.App, kind: str, value: f64, now_ms: i64) -> SessionExit
-    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if s.handle_party_control(app, kind, value, now_ms) is .Some(exit) { return exit }
     if s.handle_track_control(app, kind, value) { return .Stay }
     if s.still.handle_control(kind, false) is .Some(effects) { return s.run_still(app, effects, now_ms) }
     if s.handle_next_control(app, kind, now_ms) { return .Stay }
@@ -61,14 +73,14 @@ fn Session.on_control(mut s: Session, app: nuvio.App, kind: str, value: f64, now
         "cursorActivity" | "keepChromeVisible" => s.show_controls(true),
         "hideChrome" => s.show_controls(false),
         "setPlaybackState" | "setPlaybackStateQuiet" => {
-            s.set_playing(value >= 0.5)
+            s.user_set_playing(app, value >= 0.5)
             if kind == "setPlaybackState" { s.state.controls_visible = true }
             s.push_controls()
         },
         "selectChapter" => {
             if chapter_start_ms(s.controls, value.to_i64().to_i32()) is .Some(start) {
                 s.skip.note_manual_seek(s.state.snapshot.position_ms, start)
-                s.seek_and_sync(start, now_ms)
+                if s.party_seek_target(app, start) is .Some(target) { s.seek_and_sync(target, now_ms) }
                 s.show_controls(true)
             }
         },
@@ -76,7 +88,7 @@ fn Session.on_control(mut s: Session, app: nuvio.App, kind: str, value: f64, now
             if s.skip.requested_target(s.state.snapshot.duration_ms) is .Some(target) {
                 s.skip.note_manual_seek(s.state.snapshot.position_ms, target)
                 s.skip.dismiss(mut s.controls, s.state.snapshot.duration_ms)
-                s.seek_and_sync(target, now_ms)
+                if s.party_seek_target(app, target) is .Some(wanted) { s.seek_and_sync(wanted, now_ms) }
                 s.push_controls()
             }
         },
@@ -124,7 +136,12 @@ fn Session.on_action(mut s: Session, app: nuvio.App, kind: str, now_ms: i64) -> 
         let seek = s.skip.relative_seek_request(offset_ms, s.state.snapshot.position_ms,
             s.state.snapshot.duration_ms, now_ms)
         s.skip.record_relative_seek(seek, now_ms)
-        Player.seek_by(offset_ms)
+        if s.state.initial_load_completed && party_synced(app.social.party.with { mut r => r.current_party() },
+            party_media_key_of(s.args, s.active)) {
+            if s.party_seek_target(app, seek.to_ms) is .Some(target) { Player.seek_to(target) }
+        } else {
+            Player.seek_by(offset_ms)
+        }
         if reveal { s.state.controls_visible = true }
         s.schedule_progress_sync(now_ms)
         s.push_controls()

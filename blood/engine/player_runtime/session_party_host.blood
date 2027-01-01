@@ -1,0 +1,353 @@
+namespace nuvio.player_runtime
+
+// The running half of session_party.rs: performs what the sync rules in session_party.blood ask of the
+// player, handles the party controls, and reports what plays (session_presence.rs).
+
+fn Session.party_now(s: Session, app: nuvio.App) -> i64 needs { std.sys.Clock } {
+    let mono = nuvio.social.party_mono_ms()
+    let wall = nuvio.core.now_millis()
+    app.social.party.with { mut r => r.now_ms(mono, wall) }
+}
+
+fn Session.party_of(s: Session, app: nuvio.App) -> Option<nuvio.social.ActiveParty> {
+    app.social.party.with { mut r => r.current_party() }
+}
+
+pub fn Session.party_locked(s: Session, app: nuvio.App) -> bool {
+    party_control_locked(s.party_of(app), party_media_key_of(s.args, s.active))
+}
+
+fn Session.party_is_synced(s: Session, app: nuvio.App) -> bool {
+    party_synced(s.party_of(app), party_media_key_of(s.args, s.active))
+}
+
+/// The party's position wins over the saved one.
+pub fn Session.party_owns_position(s: Session, app: nuvio.App) -> bool {
+    s.party_is_synced(app) && (app.social.party.with { mut r => r.playback.is_some() })
+}
+
+fn Session.party_publish(s: Session, app: nuvio.App, paused: bool, position_ms: i64, rate: Option<f32>)
+    needs { std.sys.Clock } {
+    if !s.party_is_synced(app) { return }
+    let speed: f32 = rate ?? app.social.party.with { mut r => r.playback_rate() } ?? s.state.snapshot.playback_speed
+    let mono = nuvio.social.party_mono_ms()
+    let wall = nuvio.core.now_millis()
+    app.social.party.with { mut r => r.publish_playback(paused, position_ms, speed, mono, wall) }
+}
+
+pub fn Session.party_publish_current(s: Session, app: nuvio.App) needs { std.sys.Clock } {
+    if !s.party_locked(app) {
+        s.party_publish(app, !s.state.should_play, s.state.snapshot.position_ms, .None)
+    }
+}
+
+pub fn Session.party_publish_rate(mut s: Session, app: nuvio.App, speed: f32) needs { std.sys.Clock } {
+    s.party.rate_nudge = .None
+    s.party_publish(app, !s.state.should_play, s.state.snapshot.position_ms, .Some(speed))
+}
+
+/// Where a seek the user asked for may go; the party is told when they control it. None: refused.
+pub fn Session.party_seek_target(mut s: Session, app: nuvio.App, target_ms: i64) -> Option<i64>
+    needs { std.sys.Clock } {
+    if s.party_locked(app) {
+        let playback = s.party_playback(app)
+        let now = s.party_now(app)
+        return s.party.own_seek_target(playback, now, s.state.snapshot.duration_ms, target_ms)
+    }
+    s.party_publish(app, !s.state.should_play, target_ms, .None)
+    .Some(target_ms)
+}
+
+fn Session.party_playback(s: Session, app: nuvio.App) -> Option<nuvio.social.PartyPlayback> {
+    app.social.party.with { mut r =>
+        let held: Option<nuvio.social.PartyPlayback> = .None
+        if r.playback is .Some(p) { held = .Some(p.clone()) }
+        held
+    }
+}
+
+/// Play or pause as the user asked.
+pub fn Session.user_set_playing(mut s: Session, app: nuvio.App, play: bool) needs { Player, std.sys.Clock } {
+    if s.party_locked(app) {
+        let effects = s.party.guest_set_playing(play, s.state.should_play)
+        s.run_party_effects(app, effects)
+        return
+    }
+    let restarted = play && s.state.snapshot.is_ended
+    s.set_playing(play)
+    s.party_publish(app, !play, if restarted { 0i64 } else { s.state.snapshot.position_ms }, .None)
+}
+
+fn Session.run_party_effects(mut s: Session, app: nuvio.App, effects: [PartyEffectOut])
+    needs { Player, std.sys.Clock } {
+    for i in 0..effects.len() {
+        match effects[i] {
+            .ShowMessage(text) => s.party.show_message(text),
+            .Play => Player.play(),
+            .Pause => Player.pause(),
+            .SetShouldPlay(play) => s.state.set_playing_intent(play),
+            .SeekTo(position) => Player.seek_to(position),
+            .SetSpeed(rate) => Player.set_playback_speed(rate),
+            .PublishPlayback { paused, position_ms, rate } => {
+                let mono = nuvio.social.party_mono_ms()
+                let wall = nuvio.core.now_millis()
+                app.social.party.with { mut r => r.publish_playback(paused, position_ms, rate, mono, wall) }
+            },
+            .SetLocalStatus { status, media_key, gap_ms } => {
+                let mono = nuvio.social.party_mono_ms()
+                let key: Option<str> = match media_key {
+                    .Some(k) => .Some(k.clone()),
+                    .None => .None,
+                }
+                app.social.party.with { mut r => r.set_local_status(status, key, gap_ms, mono) }
+            },
+        }
+    }
+}
+
+/// `handlePartyMediaChange`: the host moved the party to something else.
+fn Session.party_media_changed(mut s: Session, app: nuvio.App, media: nuvio.social.PartyMedia, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    if media.key() == party_media_key_of(s.args, s.active) { return }
+    if media.meta_id == s.args.parent_meta_id && s.args.is_series() {
+        if media.season is .Some(season) && media.episode is .Some(episode) {
+            if nuvio.player_runtime.skip.resolve_next_episode(s.videos, s.active.season, s.active.episode)
+                is .Some(next) {
+                if next.season == .Some(season) && next.episode == .Some(episode) {
+                    s.begin_episode_pick(app, copy_video(next), false, false, now_ms)
+                    return
+                }
+            }
+            for i in 0..s.videos.len() {
+                if s.videos[i].season == .Some(season) && s.videos[i].episode == .Some(episode) {
+                    let video = copy_video(s.videos[i])
+                    s.load_episode_streams(app, video, false)
+                    return
+                }
+            }
+        }
+    }
+    s.party.chat_visible = false
+    s.party.panel_token += 1
+}
+
+/// One turn of the party watch loop.
+pub fn Session.tick_party(mut s: Session, app: nuvio.App, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    let (events, notices, failed) = app.social.party.with { mut r =>
+        (std.mem.replace(mut r.events, []), std.mem.replace(mut r.notices, []),
+            std.mem.replace(mut r.create_error, .None))
+    }
+    if failed is .Some(error) { s.party.show_message(party_error_message(error)) }
+    for i in 0..events.len() {
+        s.party.show_message(party_event_message(events[i]))
+        if events[i] is .MediaChanged { media } { s.party_media_changed(app, media, now_ms) }
+    }
+    let mono = nuvio.social.party_mono_ms()
+    for i in 0..notices.len() { s.party.note_notice(notices[i], mono) }
+    s.party.expire_notice(mono)
+
+    let key = party_media_key_of(s.args, s.active)
+    let wall = nuvio.core.now_millis()
+    if s.party.episode_moved(key, s.party_of(app)) {
+        let media = current_party_media(s.args, s.active)
+        app.social.party.with { mut r => r.publish_media(media, 0i64, mono, wall) }
+    }
+    let party = s.party_of(app)
+    if party is .Some(p) {
+        if p.is_host() && p.sharing {
+            let stream = current_party_stream(s.args, s.active)
+            app.social.party.with { mut r => r.share_stream(stream) }
+        }
+    }
+
+    let snapshot = s.state.snapshot
+    let input = PartyTickInput {
+        now_ms: mono,
+        party_now_ms: s.party_now(app),
+        key: key,
+        load_completed: s.state.initial_load_completed,
+        has_error: s.state.error_message.is_some(),
+        position_ms: snapshot.position_ms,
+        duration_ms: snapshot.duration_ms,
+        playback_speed: snapshot.playback_speed,
+        is_loading: snapshot.is_loading,
+        is_ended: snapshot.is_ended,
+        is_playing: snapshot.is_playing,
+        should_play: s.state.should_play,
+        scrubbing: s.state.is_scrubbing_timeline,
+        startup_held: s.state.startup_hold.is_some(),
+        has_player: true,
+    }
+    let playback = s.party_playback(app)
+    let effects = s.party.sync(mut s.party_sync, s.party_of(app), playback, input)
+    s.run_party_effects(app, effects)
+
+    let has_party = s.party_of(app).is_some()
+    s.publish_party_controls(app)
+    if has_party || s.had_party { s.push_controls() }
+    s.had_party = has_party
+}
+
+/// `rememberPartyControlsState`
+fn Session.publish_party_controls(mut s: Session, app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    let party = s.party_of(app)
+    let (busy, unread) = app.social.party.with { mut r => (r.busy, r.chat.unread) }
+    let backend: str = nuvio.core.active_server_configuration(app.core.storage).backend_url
+    let name = ""
+    let color = ""
+    let image = ""
+    if app.account.active_profile() is .Some(profile) {
+        name = profile.name.clone()
+        color = profile.avatar_color_hex.clone()
+        let avatars: Vec<nuvio.account.AvatarCatalogItem> = app.account.state.with { mut st =>
+            let copies: Vec<nuvio.account.AvatarCatalogItem> = []
+            for i in 0..st.avatars.len() { copies.push(nuvio.account.copy_avatar(st.avatars[i])) }
+            copies
+        }
+        image = nuvio.account.profile_avatar_image_url(profile, avatars, backend) ?? ""
+    }
+    let playback = s.party_playback(app)
+    let waiting = false
+    let waiting_names: Vec<str> = []
+    if party is .Some(p) {
+        if playback is .Some(held) {
+            waiting = held.waiting
+            if held.paused && held.waiting {
+                let none: Vec<str> = []
+                for id in nuvio.social.waiting_member_ids(p, none) {
+                    if id == p.member_id { continue }
+                    if p.member(.Some(id.clone())) is .Some(member) { waiting_names.push(member.display_name.clone()) }
+                }
+            }
+        }
+    }
+    let input = PartyPanelInput {
+        available: nuvio.social.party_supported(app),
+        can_start: nuvio.social.party_can_use(app),
+        busy: busy,
+        unread: unread,
+        profile_name: name,
+        profile_image_url: image,
+        profile_color: color,
+        backend_url: backend.clone(),
+        should_play: s.state.should_play,
+        player_media: current_party_media(s.args, s.active),
+        has_shareable_stream: current_party_stream(s.args, s.active).is_some(),
+        waiting_paused: waiting && !s.state.should_play,
+        waiting: waiting,
+    }
+    let controls = s.party.controls(party, waiting_names.view_of(), input)
+    if s.party.chat_visible {
+        if s.party_of(app) is .Some(p) {
+            let messages: Vec<nuvio.social.PartyChatMessage> = app.social.party.with { mut r =>
+                let copies: Vec<nuvio.social.PartyChatMessage> = []
+                for i in 0..r.chat.messages.len() { copies.push(r.chat.messages[i].clone()) }
+                copies
+            }
+            controls.chat = PlayerControlChatState { unread: unread, ready: true,
+                messages: party_chat_rows(messages.view_of(), p, backend, false) }
+        }
+    }
+    s.controls.party = move controls
+}
+
+/// `handle_party_control`. None: not a party event.
+pub fn Session.handle_party_control(mut s: Session, app: nuvio.App, kind: str, value: f64, now_ms: i64)
+    -> Option<SessionExit> needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let party = s.party_of(app)
+    let .Some(command) = s.party.handle_control(party, kind, value) else { return .None }
+    let exit: SessionExit = .Stay
+    let mono = nuvio.social.party_mono_ms()
+    match command {
+        .SendChat(text) => nuvio.social.send_party_chat(app, text),
+        .RetryChat(key) => nuvio.social.retry_party_chat(app, key),
+        .RemoveMember(id) => s.queue_party_job(app, .RemoveMember { member_id: id.clone() }),
+        .Start => {
+            let media = current_party_media(s.args, s.active)
+            s.queue_party_job(app, .Create { media: move media })
+        },
+        // There is no clipboard here: the code is shown instead.
+        .CopyInvite => {
+            if s.party_of(app) is .Some(p) {
+                s.party.show_message("Party code: ${nuvio.social.format_party_code(p.code)}")
+            }
+        },
+        .SetHostOnly(enabled) => s.queue_party_job(app, .SetHostOnly { enabled: enabled }),
+        .SetSharing(enabled) => app.social.party.with { mut r => r.set_sharing(enabled) },
+        .WatchWithParty => {
+            if s.party_of(app) is .Some(p) {
+                s.flush_progress(app, .Stop)
+                let meta_type = json_text(p.media.meta_type)
+                let meta_id = json_text(p.media.meta_id)
+                let video: str = p.media.video_id ?? p.media.meta_id
+                let video_id = json_text(video)
+                app.player.publish_with(app.bridge, "openParty",
+                    "{\"metaType\":$meta_type,\"metaId\":$meta_id,\"videoId\":$video_id}")
+                exit = .Back
+            }
+        },
+        .SwitchParty => {
+            let media = current_party_media(s.args, s.active)
+            let position = s.state.snapshot.position_ms
+            let wall = nuvio.core.now_millis()
+            app.social.party.with { mut r => r.publish_media(media, position, mono, wall) }
+        },
+        .CatchUp => {},
+        .Leave => nuvio.social.leave_party(app),
+        .End => s.queue_party_job(app, .End),
+        .SetChatOpen(open) => app.social.party.with { mut r => r.chat.set_open(open) },
+        .Nothing => {},
+    }
+    s.publish_party_controls(app)
+    s.push_controls()
+    .Some(exit)
+}
+
+fn Session.queue_party_job(s: Session, app: nuvio.App, move job: nuvio.social.PartyJob) {
+    app.social.party.with { mut r => r.jobs.push(move job) }
+}
+
+/// `partyLeavePlayback`: the player closes; the seat stays.
+pub fn Session.party_leave_playback(s: Session, app: nuvio.App) needs { std.sys.Clock } {
+    let .Some(party) = s.party_of(app) else { return }
+    app.social.party.with { mut r => r.chat.set_open(false) }
+    let key = party.media.key()
+    let others_watching = false
+    for p in party.presence.values_view() {
+        if p.member_id != party.member_id && (p.media_key ?? "") == key && p.status != .Browsing {
+            others_watching = true
+        }
+    }
+    if s.party_playback(app) is .Some(playback) {
+        if key == party_media_key_of(s.args, s.active) && !playback.paused && !others_watching {
+            let mono = nuvio.social.party_mono_ms()
+            let wall = nuvio.core.now_millis()
+            let position = s.state.snapshot.position_ms
+            app.social.party.with { mut r => r.publish_playback(true, position, playback.rate, mono, wall) }
+        }
+    }
+    let mono = nuvio.social.party_mono_ms()
+    app.social.party.with { mut r => r.set_local_status(.Browsing, .None, .None, mono) }
+}
+
+/// Publishes what plays when the title, episode or play state changes.
+pub fn Session.tick_presence(s: Session, app: nuvio.App) {
+    let label = presence_episode_label(s.active.season, s.active.episode, s.active.episode_title.clone())
+    let playing = s.state.snapshot.is_playing
+    let current: Option<nuvio.social.PresenceSnapshot> = app.social.presence.with { mut p =>
+        let held: Option<nuvio.social.PresenceSnapshot> = .None
+        if p is .Some(found) { held = .Some(found.clone()) }
+        held
+    }
+    if presence_unchanged(current, s.args.title, label.clone(), playing) { return }
+    let next = nuvio.social.PresenceSnapshot.Player {
+        title: s.args.title.clone(),
+        episode_label: label,
+        poster_url: s.args.poster.clone(),
+        is_playing: playing,
+        position_ms: s.state.snapshot.position_ms,
+        duration_ms: s.state.snapshot.duration_ms,
+    }
+    app.social.presence.with { mut p => p = .Some(move next) }
+}

@@ -48,6 +48,11 @@ pub struct Session {
     pub search: Option<SourceSearch> = .None
     pub episode_pick: Option<EpisodePick> = .None
     pub pick: Option<PendingPick> = .None
+    pub party: PartyPlayerState = PartyPlayerState {}
+    pub party_sync: PartySyncLoop = PartySyncLoop {}
+    pub party_tick_ms: i64 = 0i64
+    /// The controls page was last told about a party.
+    pub had_party: bool = false
 }
 
 /// A start still waiting for the controls page.
@@ -192,6 +197,8 @@ pub fn Driver.request_back(mut d: Driver, app: nuvio.App) needs { PlayerHost, st
     let .Some(session) = std.mem.replace(mut d.session, .None) else { return }
     let current = session
     current.flush_progress(app, .Stop)
+    current.party_leave_playback(app)
+    app.social.presence.with { mut p => p = .None }
     if current.display_awake { PlayerHost.set_display_sleep_inhibited(false) }
     PlayerHost.release()
     PlayerHost.clear_embedded_host()

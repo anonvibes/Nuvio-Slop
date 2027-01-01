@@ -6,14 +6,18 @@ pub struct Service {
     pub party: std.sync.Mutex<PartyRepo>,
     /// A party was seen since the last time the saved code was dropped.
     pub had_party: std.sync.Mutex<bool>,
+    /// What the running player shows, for Discord.
+    pub presence: std.sync.Mutex<Option<PresenceSnapshot>>,
 }
 
 pub fn Service.new() -> Service {
-    Service { party: std.sync.Mutex.new(PartyRepo {}), had_party: std.sync.Mutex.new(false) }
+    Service { party: std.sync.Mutex.new(PartyRepo {}), had_party: std.sync.Mutex.new(false),
+        presence: std.sync.Mutex.new(.None) }
 }
 
 pub fn Service.close(move s: Service) {
-    let Service { party, had_party } = move s
+    let Service { party, had_party, presence } = move s
     let _ = std.sync.Mutex.into_inner(move party)
     let _ = std.sync.Mutex.into_inner(move had_party)
+    let _ = std.sync.Mutex.into_inner(move presence)
 }

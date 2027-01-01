@@ -134,13 +134,13 @@ fn Session.load_sources(mut s: Session, app: nuvio.App, force: bool) {
         s.active.episode, force, s.args.title)
 }
 
-fn Session.load_episode_streams(mut s: Session, app: nuvio.App, video: nuvio.content.MetaVideo, force: bool) {
+pub fn Session.load_episode_streams(mut s: Session, app: nuvio.App, video: nuvio.content.MetaVideo, force: bool) {
     let video_id = episode_video_id(s.args.parent_meta_id, video)
     app.player.load_streams(.EpisodeStreams, s.args.playing_content_type(), video_id, video.season,
         video.episode, force, s.args.title)
 }
 
-fn Session.show_episode_streams(mut s: Session, app: nuvio.App, video: nuvio.content.MetaVideo) {
+pub fn Session.show_episode_streams(mut s: Session, app: nuvio.App, video: nuvio.content.MetaVideo) {
     s.episodes.streams_for = .Some(EpisodeRef { id: video.id.clone(), title: video.title.clone(),
         season: video.season, episode: video.episode })
     s.load_episode_streams(app, video, false)
@@ -425,7 +425,7 @@ pub fn Session.tick_next(mut s: Session, app: nuvio.App, now_ms: i64)
         has_error: s.state.error_message.is_some(),
         offline: false,
         sleep_blocks: s.sleep.timer.blocks_automatic_next_episode(),
-        party_control_locked: false,
+        party_control_locked: s.party_locked(app),
         still_watching_open: s.still.countdown.is_some(),
         consecutive_auto_play_count: s.still.consecutive_auto_play_count,
         showing_episode_streams: s.episodes.streams_for.is_some(),
@@ -453,6 +453,10 @@ pub fn Session.tick_next(mut s: Session, app: nuvio.App, now_ms: i64)
 
 fn Session.play_next(mut s: Session, app: nuvio.App, automatic: bool, now_ms: i64)
     needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    if s.party.blocks_control(s.party_locked(app)) {
+        s.cancel_next()
+        return
+    }
     if automatic && s.sleep.timer.blocks_automatic_next_episode() {
         s.cancel_next()
         return
@@ -463,7 +467,7 @@ fn Session.play_next(mut s: Session, app: nuvio.App, automatic: bool, now_ms: i6
 }
 
 /// `playPlayerEpisode`: search the episode's streams; `tick_moves` picks one.
-fn Session.begin_episode_pick(mut s: Session, app: nuvio.App, move video: nuvio.content.MetaVideo, explicit: bool,
+pub fn Session.begin_episode_pick(mut s: Session, app: nuvio.App, move video: nuvio.content.MetaVideo, explicit: bool,
     automatic: bool, now_ms: i64) needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
     if s.next.searching || s.next.countdown.is_some() { return }
     let .Some(card) = episode_card(video) else { return }

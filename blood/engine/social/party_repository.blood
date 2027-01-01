@@ -36,11 +36,18 @@ pub enum PartyJob {
     ClockSample,
     ChatHistory,
     ChatSend { message: PartyChatMessage },
+    // Asked for by the player, whose thread makes no server calls.
+    Create { media: PartyMedia },
+    SetHostOnly { enabled: bool },
+    End,
+    RemoveMember { member_id: str },
 }
 
 pub struct PartyRepo {
     pub party: Option<ActiveParty> = .None,
     pub busy: bool = false,
+    /// Why the player's last request to start a party failed, until it has shown it.
+    pub create_error: Option<PartyError> = .None,
     pub playback: Option<PartyPlayback> = .None,
     pub shared_stream: Option<PartyStream> = .None,
     /// The server-side switch.
@@ -667,4 +674,10 @@ pub fn active_party_of(snapshot: PartySnapshot) -> Option<ActiveParty> {
         // On by default: the host's own link keeps everyone on the same stream.
         sharing: true,
     })
+}
+
+/// The party's own speed, once it has a playback.
+pub fn PartyRepo.playback_rate(r: PartyRepo) -> Option<f32> {
+    if r.playback is .Some(p) { return .Some(p.rate) }
+    .None
 }

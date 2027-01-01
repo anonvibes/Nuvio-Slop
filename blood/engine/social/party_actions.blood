@@ -337,6 +337,31 @@ fn run_party_job(app: nuvio.App, job: PartyJob) needs { http.Client, std.sys.Fs,
         if party_leave(app.core, party_id, party_device_id(app)) is .Err(_) { call_failed(app) }
         return
     }
+    // These look the party up themselves; Create runs while there is none.
+    match job {
+        .Create { media } => {
+            if create_party(app, media.clone()) is .Some(error) {
+                app.social.party.with { mut r =>
+                    r.create_error = .Some(error)
+                    r.changed = true
+                }
+            }
+            return
+        },
+        .SetHostOnly { enabled } => {
+            set_party_host_only(app, enabled)
+            return
+        },
+        .End => {
+            end_party(app)
+            return
+        },
+        .RemoveMember { member_id } => {
+            remove_party_member(app, member_id)
+            return
+        },
+        _ => {},
+    }
     let .Some(party) = app.social.party.with { mut r => r.current_party() } else { return }
     match job {
         .Heartbeat => apply_answer(app, party.id, party_heartbeat(app.core, party.id, party_device_id(app))),
@@ -378,7 +403,7 @@ fn run_party_job(app: nuvio.App, job: PartyJob) needs { http.Client, std.sys.Fs,
         },
         .ChatHistory => fetch_chat_history(app),
         .ChatSend { message } => send_chat_message(app, message),
-        .Leave { .. } => {},
+        .Leave { .. } | .Create { .. } | .SetHostOnly { .. } | .End | .RemoveMember { .. } => {},
     }
 }
 

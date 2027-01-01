@@ -259,6 +259,11 @@ pub fn Session.advance(mut s: Session, app: nuvio.App, now_ms: i64) -> SessionEx
         if s.run_still(app, effects, now_ms) == .Back { return .Back }
     }
     s.tick_moves(app, now_ms)
+    if now_ms >= s.party_tick_ms {
+        s.party_tick_ms = now_ms + PARTY_TICK_MS.to_i64()
+        s.tick_party(app, now_ms)
+        s.tick_presence(app)
+    }
     let version = app.player.panel_version()
     if version != s.panel_version {
         s.panel_version = version
@@ -297,7 +302,12 @@ fn Session.take_answers(mut s: Session, app: nuvio.App, now_ms: i64) -> SessionE
 fn Session.poll(mut s: Session, app: nuvio.App, now_ms: i64) -> SessionExit
     needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
     let reported = PlayerHost.snapshot()
-    let changed = s.state.take_snapshot(snapshot_copy(reported))
+    let seen = snapshot_copy(reported)
+    // While the party nudges the speed, the screens keep showing the party's own.
+    if s.party.rate_nudge.is_some() {
+        if (app.social.party.with { mut r => r.playback_rate() }) is .Some(rate) { seen.playback_speed = rate }
+    }
+    let changed = s.state.take_snapshot(seen)
     if s.check_error_clip(app, now_ms) {
         s.push_controls()
         return .Stay
@@ -311,7 +321,7 @@ fn Session.poll(mut s: Session, app: nuvio.App, now_ms: i64) -> SessionExit
             app.player.publish(app.bridge)
         }
     }
-    if s.state.apply_initial_seek(s.active, false) is .Some(target) { Player.seek_to(target) }
+    if s.state.apply_initial_seek(s.active, s.party_owns_position(app)) is .Some(target) { Player.seek_to(target) }
     if changed {
         let effects = s.state.on_signals_changed()
         if effects.ended {
@@ -368,7 +378,7 @@ pub fn Session.run_sleep(mut s: Session, app: nuvio.App, effects: [SleepEffect])
             .Pause => s.set_playing(false),
             .SaveProgress => s.persist_progress(app, false, true),
             .CancelNextEpisodeAutoPlay => s.cancel_next(),
-            .PublishToParty => {},
+            .PublishToParty => s.party_publish_current(app),
             .PushControls => s.push_controls(),
         }
     }
@@ -381,6 +391,7 @@ pub fn Session.set_playing(mut s: Session, play: bool) needs { Player } {
 }
 
 fn Session.tick_skip(mut s: Session, app: nuvio.App, now_ms: i64) needs { Player, std.sys.Fs, std.sys.Clock } {
+    let party_locked = s.party_locked(app)
     let snapshot = s.state.snapshot
     let tick = SkipTick {
         position_ms: snapshot.position_ms,
@@ -388,13 +399,13 @@ fn Session.tick_skip(mut s: Session, app: nuvio.App, now_ms: i64) needs { Player
         is_playing: snapshot.is_playing,
         is_loading: snapshot.is_loading,
         scrubbing: s.state.is_scrubbing_timeline,
-        may_auto_skip: s.state.initial_seek_applied && s.state.initial_load_completed,
+        may_auto_skip: s.state.initial_seek_applied && s.state.initial_load_completed && !party_locked,
         initial_position_ms: s.active.initial_position_ms,
         initial_progress_fraction: s.active.initial_progress_fraction,
         is_movie: !s.args.is_series(),
     }
     if s.skip.tick(mut s.controls, s.settings, tick) is .Some(seek) {
-        s.seek_and_sync(seek.target_ms, now_ms)
+        if s.party_seek_target(app, seek.target_ms) is .Some(target) { s.seek_and_sync(target, now_ms) }
         if seek.message is .Some(message) { s.controls.notify(message) }
     }
 }
