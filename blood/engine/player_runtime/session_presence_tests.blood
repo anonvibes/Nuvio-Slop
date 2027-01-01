@@ -1,0 +1,15 @@
+namespace nuvio.player_runtime
+
+test "the episode label needs both numbers" {
+    assert (presence_episode_label(.Some(1), .Some(2), .Some("Pilot")) ?? "") == "S1E2 - Pilot"
+    assert (presence_episode_label(.Some(1), .Some(2), .Some("  ")) ?? "") == "S1E2"
+    assert presence_episode_label(.None, .Some(2), .None).is_none()
+}
+
+test "display sleep and picture in picture shape" {
+    assert keeps_display_awake(false, false, true, true)
+    assert !keeps_display_awake(true, true, true, false)
+    assert !keeps_display_awake(false, false, true, false)
+    assert picture_in_picture_aspect(.Some(200), .Some(100)) == 2.0f32
+    assert picture_in_picture_aspect(.None, .Some(100)) == 16.0f32 / 9.0f32
+}

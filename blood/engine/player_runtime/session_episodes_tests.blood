@@ -1,0 +1,49 @@
+namespace nuvio.player_runtime
+
+fn video(id: str, season: i32, episode: i32) -> nuvio.content.MetaVideo {
+    nuvio.content.MetaVideo {
+        id: id.clone(), title: "Title $id", released: .None, thumbnail: .None, season_poster: .None,
+        season: .Some(season), episode: .Some(episode), overview: .None, runtime: .None, rating: .None,
+        imdb_id: .None, imdb_season: .None, imdb_episode: .None,
+    }
+}
+
+fn state() -> EpisodesState {
+    let s = EpisodesState {}
+    s.videos.push(video("sp", 0, 1))
+    s.videos.push(video("a", 1, 1))
+    s
+}
+
+test "specials are listed last and rows keep their index" {
+    let s = state()
+    let controls = ControlFields.new("en")
+    let watched: Set<str> = []
+    provide { std.sys.Clock.Fixed } {
+        s.publish_panel(mut controls, "tt1", .Some(1), .Some(1), watched, false)
+    }
+    let items = controls.arrays.lookup("episodeItems") ?? ""
+    assert items.starts_with("[{\"index\":1,\"id\":\"a\",\"title\":\"Title a\",\"code\":\"S1 E1\"")
+    let tabs = controls.arrays.lookup("episodeSeasons") ?? ""
+    assert tabs == "[{\"season\":1,\"label\":\"Season 1\",\"isSelected\":true},{\"season\":0,\"label\":\"Specials\",\"isSelected\":false}]"
+}
+
+test "the stream list opens and closes" {
+    let s = state()
+    let controls = ControlFields.new("en")
+    s.show_streams(1)
+    s.publish_streams(mut controls, true, "[]", "[]")
+    assert (controls.scalar("selectedEpisodeLabel") ?? "") == "\"S1 E1 • Title a\""
+    let back = s.handle_control("backToEpisodes", 0.0) ?? []
+    assert back.len() == 3
+    assert s.streams_for.is_none()
+    let none = s.handle_control("selectEpisode", 9.0) ?? []
+    assert none.len() == 0
+    assert s.handle_control("other", 0.0).is_none()
+}
+
+test "a tap plays a download, picks automatically or lists" {
+    assert episode_selection(true, true) == .Downloaded
+    assert episode_selection(false, false) == .AutoPlay
+    assert episode_selection(false, true) == .OpenStreams
+}

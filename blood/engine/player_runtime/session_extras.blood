@@ -1,0 +1,44 @@
+namespace nuvio.player_runtime
+
+// Port of session_extras.rs: chapters. The dispatch of `handlePlayerControlsEvent` is the host's; the host
+// reads the chapters from the player (waiting for the load first) and asks `chapters_ready` whether to stop.
+
+pub const CHAPTER_RETRIES: u32 = 8
+
+/// Files list chapters only after they open: retry a few times while the list is empty.
+pub fn chapters_ready(normalized_count: u64, attempts: u32) -> bool {
+    normalized_count > 0 || attempts >= CHAPTER_RETRIES
+}
+
+/// The `chapters` array of the controls. Empty when the chapter setting is off.
+pub fn chapters_json(chapters: [PlayerChapter], shown: bool) -> str {
+    let parts: Vec<str> = []
+    if shown {
+        for i in 0..chapters.len() {
+            let title: str = match chapters[i].title {
+                .Some(t) => json_text(t),
+                .None => "null",
+            }
+            parts.push("{\"startMs\":${chapters[i].start_ms},\"title\":$title}")
+        }
+    }
+    json_array(parts)
+}
+
+pub fn publish_chapters(mut controls: ControlFields, chapters: [PlayerChapter], exo_chapters_enabled: bool,
+    chapter_title_enabled: bool) {
+    controls.set_bool("chapterTitleEnabled", chapter_title_enabled)
+    controls.set_array("chapters", chapters_json(chapters, exo_chapters_enabled))
+}
+
+/// `selectChapter`: where the row `index` of the published array starts.
+pub fn chapter_start_ms(controls: ControlFields, index: i32) -> Option<i64> {
+    if index < 0 { return .None }
+    let .Some(text) = controls.arrays.lookup("chapters") else { return .None }
+    try {
+        let value = std.json.decode<std.json.Value>(text)?
+        value.at_view(index.to_u64())?.get_view("startMs")?.as_i64()
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}

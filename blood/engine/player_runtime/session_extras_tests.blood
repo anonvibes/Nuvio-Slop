@@ -1,0 +1,21 @@
+namespace nuvio.player_runtime
+
+test "chapters publish and are selected by row" {
+    let controls = ControlFields.new("en")
+    let chapters: Vec<PlayerChapter> = [
+        PlayerChapter { start_ms: 0i64, title: .Some("Start") },
+        PlayerChapter { start_ms: 90000i64 },
+    ]
+    publish_chapters(mut controls, chapters, true, false)
+    assert (controls.arrays.lookup("chapters") ?? "") == "[{\"startMs\":0,\"title\":\"Start\"},{\"startMs\":90000,\"title\":null}]"
+    assert (chapter_start_ms(controls, 1) ?? 0i64) == 90000i64
+    assert chapter_start_ms(controls, 2).is_none()
+    assert chapter_start_ms(controls, -1).is_none()
+    assert chapters_json(chapters, false) == "[]"
+}
+
+test "an empty chapter list is retried a few times" {
+    assert !chapters_ready(0, 7)
+    assert chapters_ready(0, 8)
+    assert chapters_ready(2, 0)
+}

@@ -1,0 +1,185 @@
+namespace nuvio.player_runtime
+
+// Port of session_episodes.rs: the episodes panel and its events. The host fetches the details, searches the
+// streams and switches; the rows of an episode's stream list come from the sources panel code.
+
+/// What the open stream list keeps of its episode.
+pub struct EpisodeRef {
+    pub id: str
+    pub title: str
+    pub season: Option<i32> = .None
+    pub episode: Option<i32> = .None
+}
+
+pub struct EpisodesState {
+    /// The series' episode list.
+    pub videos: Vec<nuvio.content.MetaVideo> = []
+    /// The episode whose stream list is open.
+    pub streams_for: Option<EpisodeRef> = .None
+    pub loading_videos: bool = false
+}
+
+pub fn episode_code(season: Option<i32>, episode: Option<i32>) -> str {
+    let .Some(e) = episode else { return "" }
+    match season {
+        .Some(s) => "S$s E$e",
+        .None => "E$e",
+    }
+}
+
+pub fn selected_episode_label(selected: EpisodeRef) -> str {
+    let code = episode_code(selected.season, selected.episode)
+    if selected.title.trim().is_empty() { return code }
+    if code.is_empty() { return selected.title.clone() }
+    "$code • ${selected.title}"
+}
+
+/// `index` into the series' episode list, as the panel's rows carry it.
+pub fn EpisodesState.episode_index(s: EpisodesState, value: f64) -> Option<u64> {
+    if value < 0.0 { return .None }
+    let index = value.to_u64()
+    if index < s.videos.len() { .Some(index) } else { .None }
+}
+
+/// Remembers `index` as the episode whose streams are shown.
+pub fn EpisodesState.show_streams(mut s: EpisodesState, index: u64) {
+    s.streams_for = .Some(EpisodeRef {
+        id: s.videos[index].id.clone(), title: s.videos[index].title.clone(),
+        season: s.videos[index].season, episode: s.videos[index].episode,
+    })
+}
+
+/// False when the details are already being read or there is nothing to read.
+pub fn EpisodesState.begin_meta_lookup(mut s: EpisodesState, is_series: bool, parent_meta_id: str) -> bool {
+    if !is_series || parent_meta_id.is_empty() || s.loading_videos { return false }
+    s.loading_videos = true
+    true
+}
+
+pub fn EpisodesState.finish_meta_lookup(mut s: EpisodesState, move videos: Option<Vec<nuvio.content.MetaVideo>>) {
+    s.loading_videos = false
+    if videos is .Some(found) { s.videos = found.clone() }
+}
+
+@derive(Copy, std.Eq)
+pub enum EpisodeEffect {
+    CancelNextEpisodeAutoPlay
+    /// A tap on an episode: ask `episode_selection` what to do with it.
+    Select(u64)
+    /// Search this episode's streams (forced or not) and show them.
+    OpenStreams(u64)
+    /// Search the open list again.
+    ReloadStreams
+    /// Play the row of the open stream list.
+    SwitchToStream(u64)
+    ClearEpisodeStreams
+    RefreshEpisodeStreams
+    CloseModals
+    PushControls
+}
+
+@derive(Copy, std.Eq)
+pub enum EpisodeSelection { Downloaded, AutoPlay, OpenStreams }
+
+pub fn episode_selection(has_download: bool, manual_mode: bool) -> EpisodeSelection {
+    if has_download { .Downloaded } else if !manual_mode { .AutoPlay } else { .OpenStreams }
+}
+
+/// None when `kind` does not belong to the episodes panel. "episodes" is `open_panel`.
+pub fn EpisodesState.handle_control(mut s: EpisodesState, kind: str, value: f64) -> Option<Vec<EpisodeEffect>> {
+    let out: Vec<EpisodeEffect> = []
+    match kind {
+        "selectEpisode" => {
+            if s.episode_index(value) is .Some(index) {
+                out.push(.CancelNextEpisodeAutoPlay)
+                out.push(.Select(index))
+                out.push(.PushControls)
+            }
+        }
+        // A long press always opens the stream list, even when a tap would pick a stream.
+        "openEpisodeStreams" => {
+            if s.episode_index(value) is .Some(index) {
+                out.push(.CancelNextEpisodeAutoPlay)
+                out.push(.OpenStreams(index))
+            }
+        }
+        "selectEpisodeStream" => {
+            if value >= 0.0 && s.streams_for.is_some() {
+                out.push(.SwitchToStream(value.to_u64()))
+                out.push(.CloseModals)
+                out.push(.PushControls)
+            }
+        }
+        "backToEpisodes" => {
+            s.streams_for = .None
+            out.push(.RefreshEpisodeStreams)
+            out.push(.ClearEpisodeStreams)
+            out.push(.PushControls)
+        }
+        "reloadEpisodeStreams" => {
+            if s.streams_for.is_some() { out.push(.ReloadStreams) }
+        }
+        _ => return .None,
+    }
+    .Some(out)
+}
+
+/// The episode rows and season tabs. `watched` holds the playback video ids that are watched or finished.
+pub fn EpisodesState.publish_panel(s: EpisodesState, mut controls: ControlFields, parent_meta_id: str,
+    current_season: Option<i32>, current_episode: Option<i32>, watched: Set<str>, blur_unwatched: bool)
+    needs { std.sys.Clock } {
+    let seasons: Vec<i32> = []
+    let items: Vec<str> = []
+    // Listed in viewing order; each item keeps its index in the list, which "selectEpisode" uses.
+    let numbered = nuvio.content.numbered_episodes_in_viewing_order(s.videos)
+    for n in 0..numbered.len() {
+        let index = numbered[n].index
+        let season_number = s.videos[index].season
+        let episode_number = s.videos[index].episode
+        let video_id = nuvio.watch.build_playback_video_id(parent_meta_id, season_number, episode_number,
+            .Some(s.videos[index].id.clone()))
+        let season = std.num.max(season_number ?? 0, 0)
+        if !seasons.contains(season) { seasons.push(season) }
+        let released: str = match s.videos[index].released {
+            .Some(raw) => if raw.trim().is_empty() { "" } else { nuvio.core.format_release_date_for_display(raw) },
+            .None => "",
+        }
+        let overview: str = s.videos[index].overview.clone() ?? ""
+        let thumbnail: str = s.videos[index].thumbnail.clone() ?? ""
+        let is_current = (season_number ?? -1) == (current_season ?? -1) && season_number.is_some() == current_season.is_some()
+            && (episode_number ?? -1) == (current_episode ?? -1) && episode_number.is_some() == current_episode.is_some()
+        let row = "{\"index\":$index,\"id\":${json_text(s.videos[index].id)},\"title\":${json_text(s.videos[index].title)}"
+        row.push(",\"code\":${json_text(episode_code(season_number, episode_number))},\"overview\":${json_text(overview)}")
+        row.push(",\"thumbnail\":${json_text(thumbnail)},\"released\":${json_text(released)},\"season\":$season")
+        row.push(",\"episode\":${episode_number ?? 0},\"isCurrent\":$is_current,\"isWatched\":${watched.contains(video_id)}}")
+        items.push(row)
+    }
+    // Specials (season 0) go last.
+    seasons.sort_by { a, b => season_rank(a).cmp(season_rank(b)) }
+    let tabs: Vec<str> = []
+    for i in 0..seasons.len() {
+        let season = seasons[i]
+        let label = if season == 0 { "Specials" } else { "Season $season" }
+        let selected = current_season is .Some(c) && c == season
+        tabs.push("{\"season\":$season,\"label\":${json_text(label)},\"isSelected\":$selected}")
+    }
+    controls.set_array("episodeItems", json_array(items))
+    controls.set_array("episodeSeasons", json_array(tabs))
+    controls.set_bool("blurUnwatchedEpisodes", blur_unwatched)
+}
+
+fn season_rank(season: i32) -> i64 { if season == 0 { 9000000000i64 } else { season.to_i64() } }
+
+/// The stream list of the picked episode; filters and items are already JSON arrays.
+pub fn EpisodesState.publish_streams(s: EpisodesState, mut controls: ControlFields, is_loading: bool,
+    filters_json: str, items_json: str) {
+    let label: str = match s.streams_for {
+        .Some(selected) => selected_episode_label(selected),
+        .None => "",
+    }
+    controls.set_bool("episodeStreamsVisible", s.streams_for.is_some())
+    controls.set_bool("episodeStreamsIsLoading", is_loading)
+    controls.set_text("selectedEpisodeLabel", label)
+    controls.set_array("episodeStreamFilters", filters_json)
+    controls.set_array("episodeStreamItems", items_json)
+}
