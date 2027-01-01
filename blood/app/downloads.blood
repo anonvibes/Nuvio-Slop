@@ -296,7 +296,7 @@ fn downloads_body(mut v: ui.View<Msg>, s: State, items: Vec<std.json.Value>, wid
 }
 
 pub fn draw_downloads(mut v: ui.View<Msg>, s: State) {
-    let wide = std.num.min(v.vp().w - 2.0 * PAGE_PAD, 860.0)
+    let wide = v.vp().w - 2.0 * PAGE_PAD
     let snapshot = s.topic("downloads")
     let items = jlist(snapshot, "items")
     let show = s.draft("downloads:show")

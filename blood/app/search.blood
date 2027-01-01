@@ -8,7 +8,6 @@ pub fn draw_search(mut v: ui.View<Msg>, s: State) {
             v.row("top", ui.Box { align: .Center }) { mut v =>
                 v.text("title", "Search", title)
                 v.space()
-                if s.query.is_empty() { small_button(mut v, "random", "Random title", 140.0, true, Msg.Extra(ExtraMsg.Random(s.draft("random:type")))) }
             }
             let field = v.style(ui.Style {
                 font: ui.Font.sized(18.0, FACE_TEXT), color: .Some(rgb(TEXT)), bg: .Some(rgb(0x1C1C1Fu32)),
@@ -17,6 +16,11 @@ pub fn draw_search(mut v: ui.View<Msg>, s: State) {
             v.field("query", "Search movies, shows", s.query, ui.FieldSpec {
                 w: .Fixed { pt: width - 32.0 }, h: .Fixed { pt: 56.0 }, style: field,
             }, { move text => Msg.SearchText(move text) })
+            if s.query.is_empty() {
+                v.row("random", ui.Box {}) { mut v =>
+                    small_button(mut v, "b", "Random title", 140.0, true, Msg.Extra(ExtraMsg.Random(s.draft("random:type"))))
+                }
+            }
         }
         let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
         if !s.results.is_empty() {

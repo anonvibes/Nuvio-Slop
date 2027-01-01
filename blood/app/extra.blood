@@ -248,7 +248,11 @@ pub fn State.extra_failed(mut s: State, id: str) {
     let _ = s.x.changes.remove(id.clone())
 }
 
-pub fn State.extra_busy(s: State) -> bool { s.x.asked.len() > 0u64 }
+pub fn State.extra_busy(s: State) -> bool {
+    // Discover answers first and fetches its titles afterwards.
+    s.x.asked.len() > 0u64 || (s.screen == .Search && json_bool(s.topic("discover"), "loading")) ||
+        (s.screen == .Library && s.x.library_tab == 2u64 && json_bool(s.topic("cloud"), "loading"))
+}
 
 fn State.change(mut s: State, method: str, params: str) {
     let id = s.call(method, params)

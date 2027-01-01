@@ -136,6 +136,8 @@ pub fn library_rows(s: State) -> Vec<Row> {
         }
         sort_pick(mut rows, extras, "library.setSort")
     } else if s.x.library_tab == 1u64 {
+        let watched = s.topic("watched")
+        if jlist(jsub(watched, "movies"), "items").is_empty() && jlist(jsub(watched, "series"), "items").is_empty() { return rows }
         sort_pick(mut rows, s.topic("watched"), "watched.setSort")
     } else {
         let providers = jlist(s.topic("cloud"), "providers")
@@ -309,7 +311,7 @@ fn watched_tab(mut v: ui.View<Msg>, s: State) {
         let more = if jbool_or(row, "hasMore", false) { wire[i].clone() } else { "" }
         paged_rail(mut v, s, i, "watched:${wire[i]}", titles[i], items, more)
     }
-    if !any { empty_state(mut v, ICON_LIBRARY, "Nothing watched yet", "Titles you finish will show up here.") }
+    if !any { empty_state(mut v, ICON_LIBRARY, "Nothing watched yet", "Movies and series you watch will show up here.") }
 }
 
 fn gigabytes(bytes: f64) -> str {
