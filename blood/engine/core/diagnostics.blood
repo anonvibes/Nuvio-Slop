@@ -21,7 +21,7 @@ pub fn record_diagnostic(storage: Storage, event: str, details: str) needs { std
     let file = "$folder/nuvio-player.log"
     try {
         std.sys.Fs.make_dir_all(folder)?
-        if std.sys.Fs.exists(file)? && std.sys.Fs.stat(file)?.size + line.len() > MAX_LOG_BYTES {
+        if std.sys.Fs.exists(file)? && std.sys.Fs.stat(file)?.len + line.len() > MAX_LOG_BYTES {
             std.sys.Fs.rename(file, "$folder/nuvio-player.previous.log")?
         }
         let fd = std.sys.Fs.open(file, std.sys.OpenHow.Append)?

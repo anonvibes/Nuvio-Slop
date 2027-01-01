@@ -40,3 +40,14 @@ test "kotlin random gives the same numbers as the Rust generator" {
     assert b.next_int() == 338280039i32
     assert b.next_int() == 1704198008i32
 }
+
+test "diagnostics appends redacted lines" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let storage = Storage.at("/d", "/c")?
+        defer Storage.close(move storage)
+        record_diagnostic(storage, "start", "token=abc123")
+        record_diagnostic(storage, "stop", "")
+        let text = std.sys.Fs.read_text("/d/logs/nuvio-player.log")?
+        assert text == "1970-01-01T00:00:00Z | thread= | start | token=[redacted]\r\n1970-01-01T00:00:00Z | thread= | stop\r\n"
+    }
+}
