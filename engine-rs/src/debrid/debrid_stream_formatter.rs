@@ -98,8 +98,8 @@ fn build_values(stream: &StreamItem, facts: &DebridStreamFacts) -> TemplateValue
         ("stream.seasons", ints(&seasons)),
         ("stream.episodes", ints(&episodes)),
         ("stream.seasonEpisode", texts(season_episode_list(season, episode, &seasons, &episodes))),
-        ("stream.formattedEpisodes", TemplateValue::Text(episodes.iter().map(|e| format!("E{}", two_digits(*e))).collect::<Vec<_>>().join(" | "))),
-        ("stream.formattedSeasons", TemplateValue::Text(seasons.iter().map(|s| format!("S{}", two_digits(*s))).collect::<Vec<_>>().join(" | "))),
+        ("stream.formattedEpisodes", TemplateValue::Text(episodes.iter().map(|e| format!("E{:02}", e)).collect::<Vec<_>>().join(" | "))),
+        ("stream.formattedSeasons", TemplateValue::Text(seasons.iter().map(|s| format!("S{:02}", s)).collect::<Vec<_>>().join(" | "))),
         ("stream.resolution", text((facts.resolution != DebridStreamResolution::UNKNOWN).then(|| facts.resolution.label()))),
         ("stream.library", TemplateValue::Bool(false)),
         ("stream.quality", text((facts.quality != DebridStreamQuality::UNKNOWN).then(|| facts.quality.label()))),
@@ -176,19 +176,15 @@ fn build_edition(parsed: Option<&StreamClientResolveParsed>) -> Option<String> {
 
 fn season_episode_list(season: Option<i32>, episode: Option<i32>, seasons: &[i32], episodes: &[i32]) -> Vec<String> {
     if let (Some(s), Some(e)) = (season, episode) {
-        return vec![format!("S{}E{}", two_digits(s), two_digits(e))];
+        return vec![format!("S{:02}E{:02}", s, e)];
     }
     if seasons.is_empty() || episodes.is_empty() {
         return Vec::new();
     }
     seasons
         .iter()
-        .flat_map(|s| episodes.iter().map(move |e| format!("S{}E{}", two_digits(*s), two_digits(*e))))
+        .flat_map(|s| episodes.iter().map(move |e| format!("S{:02}E{:02}", s, e)))
         .collect()
-}
-
-fn two_digits(value: i32) -> String {
-    format!("{:0>2}", value.to_string())
 }
 
 fn language_emoji(language: &str) -> String {

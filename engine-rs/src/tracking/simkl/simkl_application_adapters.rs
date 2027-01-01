@@ -15,12 +15,11 @@ use crate::watch::{WatchProgressEntry, WatchedItem, WatchedSyncAdapter};
 
 use super::simkl_anime_id_preference::SimklAnimeIdPreference;
 use super::simkl_api_client::{SimklApiRequest, SimklHttpMethod};
-use super::simkl_diagnostics::{log_projection, SimklRefreshOrigin};
+use super::simkl_diagnostics::log_projection;
 use super::simkl_mutation_repository::SimklMutationPort;
 use super::simkl_playback_reconciliation::SimklHiddenContentIndex;
 use super::simkl_projections::*;
 use super::simkl_sync_models::*;
-use super::simkl_sync_models::SimklSyncUiState;
 
 const SIMKL_PLAYBACK_PROGRESS_KEY_PREFIX: &str = "simkl-playback:";
 
@@ -55,7 +54,7 @@ impl SimklWatchedSyncAdapter {
             .app()
             .tracking
             .simkl_sync_repository
-            .refresh_from(TrackingRefreshIntent::Automatic, SimklRefreshOrigin::WatchedItems)
+            .refresh(TrackingRefreshIntent::Automatic)
             .await;
     }
 
@@ -95,7 +94,6 @@ fn watched_reference(
             release_info: item.release_info.as_deref(),
             season: item.season,
             episode: item.episode,
-            episode_title: None,
             video_id: item.video_id.as_deref(),
             poster_url: item.poster.as_deref(),
         },
@@ -248,7 +246,7 @@ impl SimklProgressRepository {
     }
 
     pub async fn refresh(&self, intent: TrackingRefreshIntent) {
-        self.core.app().tracking.simkl_sync_repository.refresh_from(intent, SimklRefreshOrigin::Progress).await;
+        self.core.app().tracking.simkl_sync_repository.refresh(intent).await;
         self.publish();
     }
 

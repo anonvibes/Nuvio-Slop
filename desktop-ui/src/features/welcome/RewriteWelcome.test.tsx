@@ -25,6 +25,7 @@ it('introduces the rewrite and persists acknowledgement across launches', () => 
 it('also welcomes existing users with saved app preferences', () => {
   localStorage.setItem('existing-preferences', 'saved');
   render(<WelcomeHarness />);
+  expect(screen.getByRole('dialog', { name: 'Welcome to the new Nuvio' })).toBeInTheDocument();
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(screen.getByText('Ready to browse')).toBeInTheDocument();
   expect(localStorage.getItem('existing-preferences')).toBe('saved');

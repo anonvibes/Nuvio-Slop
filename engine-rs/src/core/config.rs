@@ -1,4 +1,4 @@
-//! Runtime configuration: the values Kotlin gets from the generated SupabaseConfig / SentryConfig /
+//! Runtime configuration: the values Kotlin gets from the generated SupabaseConfig /
 //! TmdbConfig / AppVersionConfig objects, compiled in by build.rs. Never log these values.
 
 /// Kotlin `SupabaseConfig.URL` (the official server). Use only through `Core`/`SupabaseClient`.
@@ -7,7 +7,7 @@ pub const SUPABASE_ANON_KEY: &str = env!("NUVIO_CFG_NUVIO_SUPABASE_ANON_KEY");
 pub const SUPABASE_FALLBACK_URL: &str = env!("NUVIO_CFG_NUVIO_SUPABASE_FALLBACK_URL");
 /// Kotlin `TmdbConfig.API_KEY`.
 pub const TMDB_API_KEY: &str = env!("NUVIO_CFG_TMDB_API_KEY");
-/// Kotlin `AppVersionConfig.VERSION_NAME` (MARKETING_VERSION in iosApp/Configuration/Version.xcconfig).
+/// MARKETING_VERSION in version/Version.xcconfig.
 pub const VERSION_NAME: &str = env!("NUVIO_CFG_VERSION_NAME");
 
 /// Environment switches read by `Core::from_env`.

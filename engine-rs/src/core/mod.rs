@@ -1,14 +1,15 @@
 //! Shared foundation: storage, config, HTTP, the Nuvio server client, state, time, logging.
 //! Areas receive an `Arc<Core>` in `Service::new` and never build these themselves.
 
+mod bool_setting;
 pub mod build;
 pub mod config;
 pub mod diagnostics;
 pub mod format;
 pub mod http;
 pub mod log;
-pub mod mac_prefs;
 pub mod network;
+pub(crate) mod random;
 pub mod state;
 pub mod storage;
 pub mod supabase;
@@ -20,6 +21,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, Weak};
 
 use crate::bridge::Bridge;
+pub use bool_setting::BoolSetting;
 use config::ServerEndpoint;
 pub use http::{HttpClient, HttpError};
 pub use state::StateFlow;
@@ -136,7 +138,7 @@ impl Core {
             network::server_configuration::ServerConfigurationRepository::new(storage.store("server_configuration"));
         // A server picked earlier in this folder would be a server override: this mode starts on the official one.
         if test_account {
-            server_configuration.use_official();
+            anyhow::ensure!(server_configuration.use_official(), storage::SAVE_FAILED_MESSAGE);
             test_account::keep_web_view_in(storage.cache_dir());
         }
         let custom = Some(server_configuration.active.value()).filter(|c| c.is_custom);
@@ -205,26 +207,14 @@ impl Core {
 /// the plain key "session".) Checked against the auth-kt 3.4.1 and
 /// multiplatform-settings classes (the saved field is "expiresAt"); not tried against a real sign-in.
 pub const JAVA_PREFS_SESSION_NODE: &str = "";
-pub const JAVA_PREFS_LEGACY_SESSION_KEY: &str = "session";
 
 pub fn java_prefs_session_key(server_url: &str) -> String {
     let address = server_url.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
     format!("sb-{}-session", address.replace(['/', '.'], "-"))
 }
 
-#[cfg(windows)]
 fn real_session_store(_storage: &Storage, server_url: &str) -> Box<dyn supabase::SessionStore> {
     Box::new(supabase::RegistrySessionStore { node: JAVA_PREFS_SESSION_NODE.into(), key: java_prefs_session_key(server_url) })
-}
-
-#[cfg(target_os = "macos")]
-fn real_session_store(_storage: &Storage, server_url: &str) -> Box<dyn supabase::SessionStore> {
-    Box::new(mac_prefs::JavaPlistSessionStore::new(java_prefs_session_key(server_url), JAVA_PREFS_LEGACY_SESSION_KEY))
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-fn real_session_store(storage: &Storage, _server_url: &str) -> Box<dyn supabase::SessionStore> {
-    Box::new(supabase::FileSessionStore(storage.root_dir().join("engine_session.json")))
 }
 
 const TEST_FOLDER_MARKER: &str = "engine_test_folder";

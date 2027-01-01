@@ -20,7 +20,6 @@ type OnFailure = Arc<dyn Fn() + Send + Sync>;
 
 /// Kotlin `object SkipIntroRepository` (`app.player_runtime.skip_intro_repository`).
 pub struct SkipIntroRepository {
-    #[allow(dead_code)]
     core: Arc<Core>,
     cache: Mutex<SkipIntervalCache>,
     anime_skip_show_id_cache: Mutex<HashMap<String, String>>,
@@ -130,7 +129,7 @@ impl SkipIntroRepository {
         };
         let rest = async {
             // Resolve IMDB -> season-specific MAL/AniList via Simkl full_anime_seasons
-            let simkl_ids = resolver.resolve_ids_for_imdb_episode(imdb_id, season, episode, &*on_failure).await;
+            let simkl_ids = resolver.resolve_ids_for_imdb_episode(imdb_id, season, &*on_failure).await;
             let mal_id = simkl_ids.as_ref().and_then(|ids| ids.mal.clone());
             let anilist_id = simkl_ids.as_ref().and_then(|ids| ids.anilist.clone());
 
@@ -164,31 +163,8 @@ impl SkipIntroRepository {
         merge_by_priority(&[intro_db, ani_skip, anime_skip])
     }
 
-    pub async fn get_skip_intervals_for_mal(
-        &self,
-        mal_id: &str,
-        episode: i32,
-        imdb_id: Option<&str>,
-        imdb_season: Option<i32>,
-        imdb_episode: Option<i32>,
-    ) -> Vec<SkipInterval> {
-        self.get_skip_intervals_for_anime("mal", mal_id, episode, imdb_id, imdb_season, imdb_episode).await
-    }
-
-    pub async fn get_skip_intervals_for_kitsu(
-        &self,
-        kitsu_id: &str,
-        episode: i32,
-        imdb_id: Option<&str>,
-        imdb_season: Option<i32>,
-        imdb_episode: Option<i32>,
-    ) -> Vec<SkipInterval> {
-        self.get_skip_intervals_for_anime("kitsu", kitsu_id, episode, imdb_id, imdb_season, imdb_episode)
-            .await
-    }
-
     #[allow(clippy::too_many_arguments)]
-    async fn get_skip_intervals_for_anime(
+    pub(crate) async fn get_skip_intervals_for_anime(
         &self,
         source: &str,
         id: &str,

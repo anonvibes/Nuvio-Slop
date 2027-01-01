@@ -14,9 +14,9 @@ type DownloadItem = {
   id: string; title: string; poster: string | null; background?: string | null; episodeThumbnail?: string | null; customPoster?: string | null;
   parentMetaId: string; parentMetaType: string; seasonNumber: number | null; episodeNumber: number | null; episodeTitle: string | null;
   status: string; downloadedBytes: number; totalBytes: number | null; progress: number; error: string | null; playable: boolean; createdAtEpochMs?: number;
-  bytesPerSecond?: number | null; watched?: boolean; watchProgress?: number; remainingMs?: number;
+  bytesPerSecond?: number | null; watched?: boolean; watchProgress?: number;
 };
-type Downloads = { items: DownloadItem[]; hasUnseenCompleted: boolean };
+type Downloads = { items: DownloadItem[] };
 type T = ReturnType<typeof useLocale>['t'];
 
 export const DOWNLOADS_PATH = '/library/downloads';
@@ -104,7 +104,7 @@ export function DownloadsPage() {
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   };
   const refresh = async () => { try { await refreshFeature('downloads'); setError(''); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } };
-  useEffect(() => { void refresh(); void call('downloads.markSeen').catch(() => {}); }, []);
+  useEffect(() => { void refresh(); }, []);
   const run = async (method: string, id: string) => {
     setBusy(id); setError('');
     try { await call(method, id === BULK ? {} : { id }); await refresh(); setDeleting(null); }

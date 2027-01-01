@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { projectLibraryVertical } from './libraryVertical';
 
 const media = (id: string, type: string) => ({ id, type, name: id, poster: null, background: null, logo: null, description: '', releaseInfo: '', rating: null, genres: [] });
-const extra = (id: string, type: string, category: string) => ({ id, type, category, savedAt: 0, listKeys: [] as string[] });
+const extra = (id: string, type: string, category: string) => ({ id, type, category });
 const sections = [{ type: 'movies', title: 'Movies', items: ['movie|a', 'series|b'] }];
 
 it('flattens every section for the local source and ignores the list selection', () => {

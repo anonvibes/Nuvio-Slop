@@ -2,7 +2,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -16,8 +15,7 @@ use crate::core::{Core, StateFlow};
 use crate::library::{LibraryItem, LibrarySection};
 use crate::tracking::{
     extract_tracking_year, ChangeSignal, LibraryListPrivacy, TrackingLibrarySnapshot, TrackingLibrarySorter,
-    TrackingLibraryTab, TrackingLibraryTabKind, TrackingListManagementCapabilities, TrackingListManager,
-    TrackingProviderId, TrackingRefreshGate, TrackingRefreshIntent,
+    TrackingLibraryTab, TrackingLibraryTabKind, TrackingProviderId, TrackingRefreshGate, TrackingRefreshIntent,
 };
 
 pub const WATCHLIST_KEY: &str = "mdblist:watchlist";
@@ -47,7 +45,6 @@ fn tab(key: String, title: String, kind: TrackingLibraryTabKind, media_type: Opt
         title,
         provider_id: Some(TrackingProviderId::Mdblist),
         kind,
-        selection_group: None,
         supported_content_types: Some(supported_content_types(media_type)),
         is_membership_destination: true,
         description: None,
@@ -174,10 +171,11 @@ impl MdbListLibrarySnapshot {
         self.tabs().into_iter().filter(|t| !self.hidden_list_keys.contains(&t.key)).collect()
     }
     /// Items of the visible lists only.
-    pub fn visible(&self) -> MdbListLibrarySnapshot {
-        let mut out = self.clone();
-        self.hidden_list_keys.iter().for_each(|k| out.items_by_list.remove(k));
-        out
+    pub fn visible(mut self) -> MdbListLibrarySnapshot {
+        for key in &self.hidden_list_keys {
+            self.items_by_list.shift_remove(key);
+        }
+        self
     }
     /// Every list except the Watchlist can be hidden.
     pub fn list_options(&self) -> Vec<MdbListLibraryListOption> {
@@ -440,12 +438,9 @@ pub fn to_mdb_list_library_item(item: &LibraryItem) -> anyhow::Result<MdbListLib
 }
 
 pub fn membership_body(item: &MdbListLibraryItem, watchlist: bool) -> anyhow::Result<String> {
-    let source = &item.media.ids;
-    let mut ids = Map::new();
-    if let Some(v) = &source.imdb { ids.insert("imdb".into(), v.clone().into()); }
-    if let Some(v) = source.tmdb { ids.insert("tmdb".into(), v.into()); }
-    if let Some(v) = source.tvdb { ids.insert("tvdb".into(), v.into()); }
-    if let Some(v) = source.trakt { ids.insert("trakt".into(), v.into()); }
+    let mut ids = super::writes::request_ids(&item.media.ids);
+    // These endpoints are not sent MDBList's own id, and it does not count as an external one.
+    ids.remove("mdblist");
     anyhow::ensure!(!ids.is_empty(), "An external movie or show ID is required");
     let entry = if watchlist { json!({ "ids": ids }) } else { Value::Object(ids) };
     let mut body = Map::new();
@@ -641,7 +636,7 @@ impl Remote {
             })
             .collect();
         let mut added_orders = previous.map(|p| p.added_orders.clone()).unwrap_or_default();
-        added_orders.remove(WATCHLIST_KEY);
+        added_orders.shift_remove(WATCHLIST_KEY);
         let hidden = previous.map(|p| p.hidden_list_keys.clone()).unwrap_or_default();
         let owned: Vec<(String, Option<String>)> = lists.iter().map(|l| (l.key(), l.updated_at.clone()))
             .chain(dynamic_lists.iter().map(|l| (l.key(), l.updated_at.clone())))
@@ -649,11 +644,11 @@ impl Remote {
         for (key, updated) in owned {
             // Hidden lists are not shown anywhere, so skip downloading their items.
             if hidden.contains(&key) {
-                added_orders.remove(&key);
+                added_orders.shift_remove(&key);
                 continue;
             }
             let before = previous_updated.get(&key).cloned().flatten();
-            let fetched = self.cached_or_fetched(previous, &key, updated, before, reuse, &mut added_orders).await?;
+            let fetched =self.cached_or_fetched(previous, &key, updated, before, reuse, &mut added_orders).await?;
             items.insert(key, fetched);
         }
         // External and liked lists are optional extras: if MDBList cannot serve them, keep the cached copy.
@@ -667,7 +662,7 @@ impl Remote {
         let liked = self.liked_lists(account_id).await;
         let liked_lists = self.optional("Liked", previous, previous_liked, &hidden, reuse, &mut items,
             &mut added_orders, liked, |l| (l.key(), l.updated_at.clone())).await?;
-        added_orders.0.retain(|(k, _)| items.contains_key(k));
+        added_orders.retain(|k, _| items.contains_key(k));
         let mut snapshot = MdbListLibrarySnapshot {
             lists,
             items_by_list: items,
@@ -706,7 +701,7 @@ impl Remote {
             for list in &lists {
                 let (key, updated) = identify(list);
                 if hidden.contains(&key) {
-                    added_orders.remove(&key);
+                    added_orders.shift_remove(&key);
                     continue;
                 }
                 let before = previous_updated.get(&key).cloned().flatten();
@@ -737,7 +732,7 @@ impl Remote {
                 kept
             }
         };
-        fetched.into_iter().for_each(|(k, v)| items.insert(k, v));
+        items.extend(fetched);
         Ok(out)
     }
 
@@ -772,7 +767,7 @@ impl Remote {
         let cached = previous.and_then(|p| p.items_by_list.get(key));
         let unchanged = !previous.is_some_and(|p| p.invalidated) && updated_at.is_some() && previous_updated_at == updated_at;
         if !unchanged || cached.is_none() {
-            added_orders.remove(key);
+            added_orders.shift_remove(key);
         }
         match cached {
             Some(cached) if unchanged && reuse => Ok(cached.clone()),
@@ -842,7 +837,7 @@ impl LoadError {
         } else if self.decoding {
             MdbListDecodingException.into()
         } else {
-            MdbListApiException::new(self.status, None, self.retry_at).into()
+            MdbListApiException::new(self.status, self.retry_at).into()
         }
     }
     fn message(&self) -> String {
@@ -915,8 +910,9 @@ impl MdbListLibraryService {
         let Ok(scope) = self.scope() else { return TrackingLibrarySnapshot::default() };
         let library = self.library();
         let status = self.load_state_for(scope);
-        let entries = MdbListLibraryProjection::new(&library.as_ref().map(|l| l.visible()).unwrap_or_default()).entries;
         let tabs = library.as_ref().map(|l| l.visible_tabs()).unwrap_or_default();
+        let has_library = library.is_some();
+        let entries = MdbListLibraryProjection::new(&library.map(|l| l.visible()).unwrap_or_default()).entries;
         let sections = tabs.iter().filter_map(|tab| {
             let items: Vec<LibraryItem> = entries.iter().filter(|e| e.list_keys.contains(&tab.key)).cloned().collect();
             (!items.is_empty()).then(|| LibrarySection { r#type: tab.key.clone(), display_title: tab.title.clone(), items })
@@ -925,7 +921,7 @@ impl MdbListLibraryService {
             sections,
             items: entries,
             tabs,
-            has_loaded: library.is_some() || status.as_ref().is_some_and(|s| s.error.is_some()),
+            has_loaded: has_library ||status.as_ref().is_some_and(|s| s.error.is_some()),
             is_loading: status.as_ref().is_some_and(|s| s.refreshing),
             error_message: status.and_then(|s| s.error).map(|e| e.message()),
         }
@@ -1016,7 +1012,7 @@ impl MdbListLibraryService {
                     items.push(MdbListLibraryItem { listed_at: now_millis(), rank: Some(next_rank), ..target.clone() });
                 }
                 library.items_by_list.insert(key.clone(), items);
-                library.added_orders.remove(key);
+                library.added_orders.shift_remove(key);
                 Ok(library)
             })
             .await?;
@@ -1042,8 +1038,8 @@ impl MdbListLibraryService {
                 library.items_by_list.insert(key.to_string(), items);
             } else {
                 library.hidden_list_keys.insert(key.to_string());
-                library.items_by_list.remove(key);
-                library.added_orders.remove(key);
+                library.items_by_list.shift_remove(key);
+                library.added_orders.shift_remove(key);
             }
             next.library = Some(library);
             Ok((next, ()))
@@ -1149,16 +1145,6 @@ impl MdbListLibraryService {
             invalidate_library(&self.core, scope).await;
         }
         result
-    }
-
-    fn metadata_body(name: &str, description: Option<&str>, privacy: LibraryListPrivacy) -> anyhow::Result<String> {
-        anyhow::ensure!(!name.trim().is_empty(), "Enter a list name");
-        anyhow::ensure!(description.is_none_or(|d| d.trim().is_empty()), "MDBList does not support editing list descriptions");
-        anyhow::ensure!(
-            matches!(privacy, LibraryListPrivacy::Private | LibraryListPrivacy::Public),
-            "MDBList supports private and public lists"
-        );
-        Ok(json!({ "name": name.trim(), "private": privacy == LibraryListPrivacy::Private }).to_string())
     }
 
     // ---- MdbListLibrarySorter.kt ----
@@ -1297,91 +1283,5 @@ impl TrackingLibrarySorter for MdbListLibrarySorter {
     }
     fn order_failure(&self) -> Option<StateFlow<bool>> {
         Some(self.core.app().metadata.mdb_list_tracker.library.order_failed.clone())
-    }
-}
-
-/// Kotlin `library.listManager` (MdbListLibraryWriter).
-pub struct MdbListLibraryWriter {
-    pub core: Arc<Core>,
-}
-
-#[async_trait]
-impl TrackingListManager for MdbListLibraryWriter {
-    fn capabilities(&self) -> TrackingListManagementCapabilities {
-        TrackingListManagementCapabilities {
-            privacy_options: vec![LibraryListPrivacy::Private, LibraryListPrivacy::Public],
-            supports_description: false,
-            supports_reordering: false,
-        }
-    }
-
-    async fn create_list(&self, name: &str, description: Option<&str>, privacy: LibraryListPrivacy) -> anyhow::Result<()> {
-        let body = MdbListLibraryService::metadata_body(name, description, privacy)?;
-        let app = self.core.app();
-        let tracker = &app.metadata.mdb_list_tracker;
-        let scope = tracker.sync.current_scope()?;
-        tracker.library.write(scope, |mut library| async move {
-            let response = response_element(&tracker.api.post("/lists/user/add", &body, scope, &[]).await?.body)?;
-            let response = object(&response)?;
-            let id = positive_id(response)?;
-            let created = MdbListLibraryList {
-                id,
-                name: text(response, &["name"]).unwrap_or_else(|| name.trim().to_string()),
-                private: privacy == LibraryListPrivacy::Private,
-                description: None,
-                media_type: None,
-                updated_at: None,
-            };
-            library.items_by_list.insert(created.key(), Vec::new());
-            library.lists.retain(|l| l.id != id);
-            library.lists.push(created);
-            Ok(library)
-        })
-        .await
-    }
-
-    async fn update_list(&self, key: &str, name: &str, description: Option<&str>, privacy: LibraryListPrivacy) -> anyhow::Result<()> {
-        let body = MdbListLibraryService::metadata_body(name, description, privacy)?;
-        let id = personal_list_id(key)?;
-        let app = self.core.app();
-        let tracker = &app.metadata.mdb_list_tracker;
-        let scope = tracker.sync.current_scope()?;
-        tracker.library.write(scope, |mut library| async move {
-            anyhow::ensure!(library.lists.iter().any(|l| l.id == id), "This static list is no longer available");
-            let response = response_element(&tracker.api.put(&format!("/lists/{id}"), &body, scope).await?.body)?;
-            let response = object(&response)?;
-            if flag(response, "success") != Some(true) || number(response, &["id"]) != Some(id) {
-                return Err(MdbListDecodingException.into());
-            }
-            for list in library.lists.iter_mut().filter(|l| l.id == id) {
-                list.name = text(response, &["name"]).unwrap_or_else(|| name.trim().to_string());
-                list.private = flag(response, "private").unwrap_or(privacy == LibraryListPrivacy::Private);
-            }
-            Ok(library)
-        })
-        .await
-    }
-
-    async fn delete_list(&self, key: &str) -> anyhow::Result<()> {
-        let id = personal_list_id(key)?;
-        let app = self.core.app();
-        let tracker = &app.metadata.mdb_list_tracker;
-        let scope = tracker.sync.current_scope()?;
-        tracker.library.write(scope, |mut library| async move {
-            anyhow::ensure!(library.lists.iter().any(|l| l.id == id), "This static list is no longer available");
-            let response = tracker.api.delete(&format!("/lists/{id}"), scope).await?;
-            if response.status != 204 {
-                let body = response_element(&response.body)?;
-                let body = object(&body)?;
-                if flag(body, "success") != Some(true) || number(body, &["id"]) != Some(id) {
-                    return Err(MdbListDecodingException.into());
-                }
-            }
-            library.lists.retain(|l| l.id != id);
-            library.items_by_list.remove(key);
-            library.added_orders.remove(key);
-            Ok(library)
-        })
-        .await
     }
 }

@@ -130,10 +130,11 @@ pub fn addon_subtitle_requests(
 }
 
 /// Kotlin `loadAddonSubtitles`: every add-on at once, 10 s each, results in request order.
+/// `on_loaded` gets None for an add-on that could not be asked.
 pub async fn load_addon_subtitles(
     core: &Core,
     requests: &[SubtitleAddonRequest],
-    on_loaded: impl Fn(&SubtitleAddonRequest, &[AddonSubtitle]),
+    on_loaded: impl Fn(&SubtitleAddonRequest, Option<&[AddonSubtitle]>),
 ) -> Vec<AddonSubtitle> {
     let mut pending: FuturesUnordered<_> = requests
         .iter()
@@ -145,15 +146,14 @@ pub async fn load_addon_subtitles(
             })
             .await
             .ok()
-            .and_then(|result| result.ok())
-            .unwrap_or_default();
+            .and_then(|result| result.ok());
             (index, request, subtitles)
         })
         .collect();
     let mut results: Vec<Vec<AddonSubtitle>> = vec![Vec::new(); requests.len()];
     while let Some((index, request, subtitles)) = pending.next().await {
-        on_loaded(request, &subtitles);
-        results[index] = subtitles;
+        on_loaded(request, subtitles.as_deref());
+        results[index] = subtitles.unwrap_or_default();
     }
     results.into_iter().flatten().collect()
 }
@@ -336,7 +336,7 @@ impl FetchTarget {
         let ordered = load_addon_subtitles(core, &requests, |_request, subtitles| {
             self.publish(|t| {
                 t.addon_subtitles.update(|current| {
-                    let mut all: Vec<AddonSubtitle> = current.iter().chain(subtitles).cloned().collect();
+                    let mut all: Vec<AddonSubtitle> = current.iter().chain(subtitles.unwrap_or_default()).cloned().collect();
                     all.sort_by_key(|s| {
                         s.addon_name.as_ref().and_then(|n| order.get(n)).copied().unwrap_or(usize::MAX)
                     });
@@ -468,7 +468,7 @@ impl SubtitleForwarder {
                 .value()
                 .into_iter()
                 .filter(|s| targets.iter().any(|t| language_matches_preference(Some(&s.language), t)))
-                .map(|s| SubtitleInput { url: s.url, name: s.display, lang: s.language })
+                .map(|s| SubtitleInput { url: s.url, name: s.display })
                 .collect(),
         )
     }
@@ -484,7 +484,6 @@ pub fn forwarded_subtitle_languages(preferred_language: &str, secondary_language
 }
 
 /// Kotlin `DesktopSubtitleFileCache.resolve` for a web link: download once into `<cache>/subtitle-files`.
-/// DesktopSubtitleFileCache.resolve: the subtitle at `url` as a cached local file.
 pub async fn resolve_subtitle_file(
     core: &Core,
     url: &str,

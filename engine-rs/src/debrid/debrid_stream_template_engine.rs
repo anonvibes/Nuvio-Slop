@@ -153,22 +153,7 @@ fn apply_transform(value: TemplateValue, op: &str) -> TemplateValue {
 }
 
 fn find_placeholder_end(text: &[char], start: usize) -> Option<usize> {
-    let mut quote: Option<char> = None;
-    for index in start..text.len() {
-        let c = text[index];
-        if let Some(q) = quote {
-            if c == q && (index == 0 || text[index - 1] != '\\') {
-                quote = None;
-            }
-        } else {
-            match c {
-                '\'' | '"' => quote = Some(c),
-                '}' => return Some(index),
-                _ => {}
-            }
-        }
-    }
-    None
+    scan(&text[start..], |_, c, _| c == '}').map(|end| start + end)
 }
 
 /// Walks characters outside quotes; `visit(index, char, paren_depth)` returns true to stop there.
@@ -216,21 +201,10 @@ fn split_ops(text: &[char]) -> Vec<String> {
 }
 
 fn parse_branches(text: &[char]) -> (String, String) {
-    let mut quote: Option<char> = None;
-    for (index, &c) in text.iter().enumerate() {
-        if let Some(q) = quote {
-            if c == q && (index == 0 || text[index - 1] != '\\') {
-                quote = None;
-            }
-            continue;
-        }
-        match c {
-            '\'' | '"' => quote = Some(c),
-            '|' if text.get(index + 1) == Some(&'|') => return (parse_quoted(&text[..index]), parse_quoted(&text[index + 2..])),
-            _ => {}
-        }
+    match scan(text, |index, c, _| c == '|' && text.get(index + 1) == Some(&'|')) {
+        Some(index) => (parse_quoted(&text[..index]), parse_quoted(&text[index + 2..])),
+        None => (parse_quoted(text), String::new()),
     }
-    (parse_quoted(text), String::new())
 }
 
 fn parse_args(op: &str) -> Vec<String> {
@@ -240,24 +214,14 @@ fn parse_args(op: &str) -> Vec<String> {
     }
     let body: Vec<char> = op[start + 1..end].chars().collect();
     let mut args = Vec::new();
-    let mut quote: Option<char> = None;
     let mut arg_start = 0;
-    for (index, &c) in body.iter().enumerate() {
-        if let Some(q) = quote {
-            if c == q && (index == 0 || body[index - 1] != '\\') {
-                quote = None;
-            }
-            continue;
+    scan(&body, |index, c, _| {
+        if c == ',' {
+            args.push(parse_quoted(&body[arg_start..index]));
+            arg_start = index + 1;
         }
-        match c {
-            '\'' | '"' => quote = Some(c),
-            ',' => {
-                args.push(parse_quoted(&body[arg_start..index]));
-                arg_start = index + 1;
-            }
-            _ => {}
-        }
-    }
+        false
+    });
     args.push(parse_quoted(&body[arg_start..]));
     args
 }

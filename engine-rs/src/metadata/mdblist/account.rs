@@ -62,7 +62,7 @@ impl MdbListAccountController {
         let url = match pending {
             Ok(session) => {
                 self.status.set(MdbListAccountStatus { scope: Some(tracker.store.scope()), ..Default::default() });
-                self.resume_polling(None);
+                self.resume_polling();
                 Some(session.verification_uri_complete)
             }
             Err(error) => {
@@ -76,11 +76,10 @@ impl MdbListAccountController {
         url
     }
 
-    pub fn resume_polling(&self, scope: Option<MdbListAuthScope>) -> Option<String> {
+    pub fn resume_polling(&self) -> Option<String> {
         let app = self.core.app();
         let tracker = &app.metadata.mdb_list_tracker;
-        let scope = scope.unwrap_or_else(|| tracker.store.scope());
-        tracker.store.check_scope(scope).ok()?;
+        let scope = tracker.store.scope();
         let session = tracker.auth.state.with(|s| s.session.clone())?;
         let mut job = self.poll_job.lock();
         if job.as_ref().is_none_or(|j| j.is_finished()) {
@@ -116,13 +115,9 @@ impl MdbListAccountController {
         Some(session.verification_uri_complete)
     }
 
-    pub fn cancel(&self, scope: Option<MdbListAuthScope>) {
+    pub fn cancel(&self) {
         let app = self.core.app();
         let tracker = &app.metadata.mdb_list_tracker;
-        let scope = scope.unwrap_or_else(|| tracker.store.scope());
-        if tracker.store.check_scope(scope).is_err() {
-            return;
-        }
         self.stop_polling();
         tracker.auth.cancel_device_authorization();
         self.status.set(MdbListAccountStatus { scope: Some(tracker.store.scope()), ..Default::default() });

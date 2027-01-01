@@ -39,7 +39,6 @@ const audioLabel = document.getElementById("audioLabel");
 const sourcesLabel = document.getElementById("sourcesLabel");
 const episodesLabel = document.getElementById("episodesLabel");
 const submitIntroButton = document.getElementById("submitIntroButton");
-const videoSettingsButton = document.getElementById("videoSettingsButton");
 const backButton = document.getElementById("backButton");
 const openingOverlay = document.getElementById("openingOverlay");
 const openingArtwork = document.getElementById("openingArtwork");
@@ -48,16 +47,12 @@ const openingFullscreenButton = document.getElementById("openingFullscreenButton
 const openingFullscreenIcon = document.getElementById("openingFullscreenIcon");
 const openingLogoSlot = document.getElementById("openingLogoSlot");
 const openingLogoBase = document.getElementById("openingLogoBase");
-const openingLogoFillClip = document.getElementById("openingLogoFillClip");
-const openingLogoFill = document.getElementById("openingLogoFill");
 const openingTitle = document.getElementById("openingTitle");
 const openingSpinner = document.getElementById("openingSpinner");
 const openingLoadingIndicator = window.createLoadingIndicator(openingSpinner);
 const bufferingLoadingIndicator = window.createLoadingIndicator(bufferingStatus.querySelector("canvas"));
 const openingStatus = document.getElementById("openingStatus");
 const openingMessage = document.getElementById("openingMessage");
-const openingProgressTrack = document.getElementById("openingProgressTrack");
-const openingProgressBar = document.getElementById("openingProgressBar");
 const parentalGuide = document.getElementById("parentalGuide");
 const parentalGuideLine = document.getElementById("parentalGuideLine");
 const parentalGuideList = document.getElementById("parentalGuideList");
@@ -107,7 +102,6 @@ const subtitleOptionsRailTitle = document.getElementById("subtitleOptionsRailTit
 const subtitleStyleRail = document.getElementById("subtitleStyleRail");
 const subtitleStyleRailTitle = document.getElementById("subtitleStyleRailTitle");
 const addonSubtitleList = document.getElementById("addonSubtitleList");
-const subtitleStylePanel = document.getElementById("subtitleStylePanel");
 const customSubtitleStyleSection = document.getElementById("customSubtitleStyleSection");
 const customSubtitleStyleLabel = document.getElementById("customSubtitleStyleLabel");
 const customSubtitleStyleToggle = document.getElementById("customSubtitleStyleToggle");
@@ -209,12 +203,6 @@ const captureEndButton = document.getElementById("captureEndButton");
 const submitIntroStatus = document.getElementById("submitIntroStatus");
 const submitIntroCancelButton = document.getElementById("submitIntroCancelButton");
 const submitIntroSubmitButton = document.getElementById("submitIntroSubmitButton");
-const p2pConsentModal = document.getElementById("p2pConsentModal");
-const p2pConsentTitle = document.getElementById("p2pConsentTitle");
-const p2pConsentCloseButton = document.getElementById("p2pConsentCloseButton");
-const p2pConsentBody = document.getElementById("p2pConsentBody");
-const p2pConsentCancelButton = document.getElementById("p2pConsentCancelButton");
-const p2pConsentEnableButton = document.getElementById("p2pConsentEnableButton");
 const playerToast = document.getElementById("playerToast");
 const playerToastIcon = document.getElementById("playerToastIcon");
 const playerToastIconUse = document.getElementById("playerToastIconUse");
@@ -251,7 +239,6 @@ let state = {
   openingLogo: "",
   openingTitle: "",
   openingMessage: "",
-  openingProgress: null,
   skipPromptVisible: false,
   skipPromptLabel: "Skip",
   skipPromptStartMs: 0,
@@ -267,7 +254,6 @@ let state = {
   nextEpisodePlayable: false,
   nextEpisodeExitLabel: "",
   showSubmitIntro: false,
-  showVideoSettings: false,
   showSources: false,
   showEpisodes: false,
   durationMs: 0,
@@ -291,7 +277,6 @@ let state = {
   submitIntroEndTime: "00:00",
   isSubmitIntroSubmitting: false,
   submitIntroStatusMessage: "",
-  showP2pConsent: false,
   subtitleLanguageItems: [],
   subtitleOptionItems: [],
   selectedSubtitleLanguageKey: "__off__",
@@ -394,7 +379,6 @@ const timeLabelModes = ["total", "remaining", "ends"];
 let timeLabelMode = "total";
 let isPipLocked = false;
 const pipLockButton = document.getElementById("pipLockButton");
-const pipLockOverlay = document.getElementById("pipLockOverlay");
 const pipLockBadge = document.getElementById("pipLockBadge");
 const pipLockLabel = () => String(state.lockLabel || "Lock player controls").trim();
 const pipUnlockLabel = () => String(state.unlockLabel || "Unlock player controls").trim();
@@ -454,11 +438,6 @@ const chromeInteractionSelector = [
 ].join(",");
 
 const send = (type, value = 0) => {
-  const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.player;
-  if (bridge) {
-    bridge.postMessage({ type, value });
-    return;
-  }
   const webViewBridge = window.chrome && window.chrome.webview;
   if (webViewBridge) webViewBridge.postMessage({ type, value });
 };
@@ -948,12 +927,6 @@ const renderPauseMetadataOverlay = showOpening => {
   pauseMetadataOverlay.setAttribute("aria-hidden", showOverlay ? "false" : "true");
 };
 
-const normalizedOpeningProgress = () => {
-  if (state.openingProgress == null) return null;
-  const progress = Number(state.openingProgress);
-  return Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : null;
-};
-
 const playbackErrorText = () => String(state.playbackErrorMessage || "").trim();
 
 const rangePositionMs = () => {
@@ -971,7 +944,6 @@ const modalByName = {
   chapters: chaptersModal,
   streamInfo: streamInfoModal,
   submitIntro: submitIntroModal,
-  p2pConsent: p2pConsentModal,
   party: partyModal,
 };
 const modalElements = Object.values(modalByName);
@@ -1030,9 +1002,6 @@ const closePlayerModal = (notifyDismiss = false, animated = true) => {
   modalElements.forEach(modal => {
     setModalVisibility(modal, false, animated);
   });
-  if (notifyDismiss && closingModal === "p2pConsent") {
-    send("cancelP2pForPlayerControls", 0);
-  }
   if (closingModal === "episodes") onEpisodesModalClosed();
   if (closingModal === "party") onPartyModalClosed();
   if (closingModal === "streamInfo") stopStreamInfoLive();
@@ -1073,9 +1042,6 @@ const onEpisodesModalClosed = () => {
   episodeStreamFilterId = "";
   send("backToEpisodes", 0);
 };
-
-const normalizeTracks = tracks =>
-  Array.isArray(tracks) ? tracks.filter(track => track && typeof track === "object") : [];
 
 const trackIdValue = track => {
   const parsed = Number(track && track.id);
@@ -1173,7 +1139,7 @@ const renderSpeedOptionList = () => {
 const renderAudioTrackList = () => {
   audioPanelTitle.textContent = state.audioTracksPanelTitle || "Audio Tracks";
   audioTrackList.textContent = "";
-  const tracks = normalizeTracks(state.audioTracks);
+  const tracks = normalizeItems(state.audioTracks);
   if (tracks.length === 0) {
     appendEmptyTrackState(audioTrackList, state.noAudioTracksLabel || "No audio tracks available");
     return;
@@ -2154,13 +2120,9 @@ const renderEpisodeList = (modalOpened = false) => {
     items = items.filter(item => Number(item.season) === Number(selectedSeason));
   }
 
-  // window.playerControls (Kotlin -> JS state push) fires on every recomposition,
-  // including ones caused by nothing more than the mouse moving over the chrome
-  // (noteChromeActivity -> keepChromeVisible). render() unconditionally re-renders
-  // whatever modal is open, so without this guard every one of those pushes tore
-  // down and rebuilt every episode row from scratch — recreating each <img> and
-  // restarting its load/fade-in transition, which is what showed up as the
-  // thumbnails twitching while hovering between episodes.
+  // Every state push re-renders the open modal, even one caused only by the mouse moving over
+  // the chrome. Do not rebuild unchanged episode rows: new <img> elements restart their fade-in,
+  // which makes the thumbnails twitch.
   const renderKey = JSON.stringify({ selectedSeason, items });
   if (renderKey === lastRenderedEpisodeListKey) {
     if (episodeSelectionScrollPending && items.length > 0) {
@@ -2281,14 +2243,6 @@ const renderSubmitIntroModal = () => {
   setInputValue(submitIntroStartInput, submitIntroDraft.startTime);
   setInputValue(submitIntroEndInput, submitIntroDraft.endTime);
   submitIntroStatus.textContent = submitIntroDraft.status || state.submitIntroStatusMessage || "";
-};
-
-const renderP2pConsentModal = () => {
-  p2pConsentTitle.textContent = state.p2pConsentTitle || "P2P Streaming";
-  p2pConsentBody.textContent = state.p2pConsentBody || "";
-  p2pConsentCloseButton.textContent = state.p2pConsentCancelLabel || "Cancel";
-  p2pConsentCancelButton.textContent = state.p2pConsentCancelLabel || "Cancel";
-  p2pConsentEnableButton.textContent = state.p2pConsentEnableLabel || "Enable P2P";
 };
 
 const currentChapterIndex = chapters => {
@@ -2531,12 +2485,11 @@ const renderActiveModal = (modalOpened = false) => {
   if (activeModal === "chapters") renderChaptersModal(modalOpened);
   if (activeModal === "streamInfo") renderStreamInfoModal();
   if (activeModal === "submitIntro") renderSubmitIntroModal();
-  if (activeModal === "p2pConsent") renderP2pConsentModal();
   if (activeModal === "party") renderPartyModal();
 };
 
 const trackListSignature = tracks =>
-  normalizeTracks(tracks)
+  normalizeItems(tracks)
     .map(track => [
       track.id == null ? "" : String(track.id),
       track.index == null ? "" : String(track.index),
@@ -2549,16 +2502,12 @@ const trackListSignature = tracks =>
 let openingHideTimer = 0;
 
 const renderOpeningOverlay = suppress => {
-  const progress = normalizedOpeningProgress();
   const artworkUrl = setImageSource(openingArtwork, state.openingArtwork);
   const logoUrl = setImageSource(openingLogoBase, state.openingLogo);
-  setImageSource(openingLogoFill, state.openingLogo);
 
-  const hasProgress = progress !== null;
   const showOpening = !suppress && isOpeningOverlayActive();
   const titleText = String(state.openingTitle || state.title || "").trim();
   const messageText = String(state.openingMessage || "").trim();
-  const showHorizontalProgress = hasProgress && !logoUrl;
 
   window.clearTimeout(openingHideTimer);
   if (showOpening) {
@@ -2572,13 +2521,11 @@ const renderOpeningOverlay = suppress => {
   root.classList.toggle("opening-active", showOpening);
   openingOverlay.classList.toggle("visible", showOpening);
   openingOverlay.classList.toggle("has-artwork", Boolean(artworkUrl));
-  openingOverlay.classList.toggle("has-progress", hasProgress);
   openingOverlay.setAttribute("aria-hidden", showOpening ? "false" : "true");
   openingBackButton.setAttribute("aria-label", state.closeLabel || "Close player");
   syncFullscreenButtons();
 
   openingLogoSlot.hidden = !logoUrl;
-  openingLogoFillClip.style.width = `${(progress || 0) * 100}%`;
 
   openingTitle.textContent = titleText;
   openingTitle.hidden = Boolean(logoUrl || !titleText);
@@ -2586,9 +2533,7 @@ const renderOpeningOverlay = suppress => {
   openingLoadingIndicator.setActive(showOpening && !openingSpinner.hidden);
 
   openingMessage.textContent = messageText;
-  openingStatus.hidden = !(messageText || showHorizontalProgress);
-  openingProgressTrack.hidden = !showHorizontalProgress;
-  openingProgressBar.style.width = `${(progress || 0) * 100}%`;
+  openingStatus.hidden = !messageText;
 
   return showOpening;
 };
@@ -2720,11 +2665,9 @@ const isOpeningOverlayActive = () =>
 
 const isMediaActivelyPlaying = () => Boolean(state.isPlaying && !state.isLoading);
 
-// While a pause is eligible for the metadata overlay, the idle chrome has to be allowed to stay
-// hidden so the overlay can own the screen. Otherwise every native state push (the player poll
-// fires every 200-500ms, and hideChrome/keepChromeVisible round-trip through Kotlin) re-forces
-// the controls back on top of the overlay, which only ever gets to flash. This mirrors the
-// eligibility rule in syncPauseMetadataTimer() so the two never disagree about when it is coming.
+// While a pause is eligible for the metadata overlay, state pushes (several a second) must not
+// force the idle controls back over it, or the overlay only flashes. Mirrors the eligibility rule
+// in syncPauseMetadataTimer().
 const pauseOverlayOwnsChrome = () => Boolean(
   state.pauseOverlayEnabled &&
   !state.isPlaying &&
@@ -2734,7 +2677,7 @@ const pauseOverlayOwnsChrome = () => Boolean(
 );
 
 const syncChromeWithPointerPolicy = ({ renderNow = true } = {}) => {
-  if (state.isLocked || playbackErrorText()) return;
+  if (playbackErrorText()) return;
   let shouldShow;
   if (pauseOverlayOwnsChrome()) {
     // Paused with the metadata overlay in play: the chrome has to be free to stay hidden so the
@@ -2957,7 +2900,6 @@ const renderChrome = () => {
   bufferingLoadingIndicator.setActive(showBuffering);
 
   submitIntroButton.hidden = !state.showSubmitIntro;
-  videoSettingsButton.hidden = !state.showVideoSettings;
   sourcesButton.hidden = !state.showSources;
   episodesButton.hidden = !state.showEpisodes;
   const hasChapters = Array.isArray(state.chapters) && state.chapters.length > 0;
@@ -2969,8 +2911,6 @@ const renderChrome = () => {
   const sleepLabel = state.sleepTimerShortcutLabel || state.sleepTimerLabel || "Sleep timer";
   setTextContent(sleepTimerLabel, state.sleepTimerLabel || "Sleep timer");
   setActionButtonLabel("sleepTimer", sleepLabel);
-  setAttr(sleepTimerButton, "aria-label", sleepLabel);
-  setAttr(sleepTimerButton, "title", sleepLabel);
   sleepTimerButton.classList.toggle("sleep-active", Boolean(state.sleepTimerActive));
   setText(sleepRemaining, state.sleepTimerRemainingLabel || "");
   renderChapterMarks();
@@ -2989,7 +2929,6 @@ const renderChrome = () => {
   syncFullscreenButtons();
   setAttr(backButton, "aria-label", state.closeLabel || "Close player");
   setAttr(submitIntroButton, "aria-label", state.submitIntroLabel || "Submit Intro");
-  setAttr(videoSettingsButton, "aria-label", state.videoSettingsLabel || "Video settings");
   setProgress(positionMs, durationMs, bufferedPositionMs);
   seekPreview?.sync();
   if (showError) {
@@ -3235,7 +3174,7 @@ document.addEventListener("pointermove", event => {
   updateChromePointerInside(inside);
   // Fullscreen hover policy leaves idle controls hidden. Reveal them before
   // noting activity, which otherwise ignores hidden chrome entirely.
-  if (state.isFullscreen && !state.controlsVisible && !state.isLocked && !playbackErrorText()) {
+  if (state.isFullscreen && !state.controlsVisible && !playbackErrorText()) {
     state = { ...state, controlsVisible: true };
     renderChrome();
     noteChromeActivity(true);
@@ -3543,24 +3482,6 @@ submitIntroSubmitButton.addEventListener("click", event => {
   send("submitIntroCommit", 0);
 });
 
-const cancelP2pConsent = () => {
-  send("cancelP2pForPlayerControls", 0);
-  closePlayerModal();
-};
-
-p2pConsentCloseButton.addEventListener("click", event => {
-  event.stopPropagation();
-  cancelP2pConsent();
-});
-p2pConsentCancelButton.addEventListener("click", event => {
-  event.stopPropagation();
-  cancelP2pConsent();
-});
-p2pConsentEnableButton.addEventListener("click", event => {
-  event.stopPropagation();
-  send("enableP2pForPlayerControls", 0);
-});
-
 skipPrompt.addEventListener("click", event => {
   event.stopPropagation();
   send("skipInterval", 0);
@@ -3738,8 +3659,8 @@ window.playerUpdate = update => {
   const volumeLevel = acceptReportedVolume && Number.isFinite(reportedVolumeLevel)
     ? clampVolumeLevel(reportedVolumeLevel)
     : state.volumeLevel;
-  const audioTracks = normalizeTracks(update.audioTracks);
-  const subtitleTracks = normalizeTracks(update.subtitleTracks);
+  const audioTracks = normalizeItems(update.audioTracks);
+  const subtitleTracks = normalizeItems(update.subtitleTracks);
   const audioTracksChanged = trackListSignature(audioTracks) !== trackListSignature(state.audioTracks);
   const subtitleTracksChanged = trackListSignature(subtitleTracks) !== trackListSignature(state.subtitleTracks);
   const nativeIsPlaying = !Boolean(update.paused);
@@ -3870,11 +3791,7 @@ window.playerControls = nextState => {
     showPlayerToast(state.notificationMessage);
   }
   if (!replayingParty) applyPartyControls(previousParty);
-  if (state.showP2pConsent && activeModal !== "p2pConsent") {
-    openPlayerModal("p2pConsent");
-  } else if (!state.showP2pConsent && activeModal === "p2pConsent") {
-    closePlayerModal();
-  } else if (state.episodeStreamsVisible && !previousEpisodeStreamsVisible && activeModal !== "episodes") {
+  if (state.episodeStreamsVisible && !previousEpisodeStreamsVisible && activeModal !== "episodes") {
     openPlayerModal("episodes");
   }
   if (
@@ -4218,7 +4135,7 @@ root.addEventListener("dblclick", event => {
 
 root.addEventListener("wheel", event => {
   if (playbackErrorText() || activeModal) return;
-  const isProgressTarget = Boolean(event.target.closest("#seek, .time-row, .time-pill, .scrub"));
+  const isProgressTarget = Boolean(event.target.closest("#seek, .scrub"));
   const delta = event.deltaY !== 0 ? Math.sign(event.deltaY) * -1 : Math.sign(event.deltaX);
   if (delta === 0) return;
   event.preventDefault();
@@ -4309,9 +4226,8 @@ document.addEventListener("keydown", event => {
     return;
   }
   if (playbackErrorText()) return;
-  const isMacFullscreenShortcut = event.code === "KeyF" && event.metaKey && event.ctrlKey && !event.altKey;
   const isPlainKeyF = event.code === "KeyF" && !event.metaKey && !event.ctrlKey && !event.altKey;
-  if (event.code === "F11" || isMacFullscreenShortcut || (isPlainKeyF && !isTextEntryTarget(event.target))) {
+  if (event.code === "F11" || (isPlainKeyF && !isTextEntryTarget(event.target))) {
     clearSpaceHoldTimerAndStopSpeedBoost();
     event.preventDefault();
     focusShortcutRoot();
@@ -4364,8 +4280,7 @@ document.addEventListener("keydown", event => {
 
   if (activeModal === "speed" && (event.code === "ArrowUp" || event.code === "ArrowDown")) {
     event.preventDefault();
-    const currentSpeedStr = String(state.playbackSpeedLabel || "1x");
-    let currentIndex = pendingSpeedIndex !== null ? pendingSpeedIndex : speedOptions.findIndex(o => currentSpeedStr.startsWith(o.label.split(" ")[0]));
+    let currentIndex = keyboardSpeedIndex();
     if (currentIndex >= 0) {
       if (event.code === "ArrowUp") {
         currentIndex = currentIndex > 0 ? currentIndex - 1 : speedOptions.length - 1;
@@ -4476,7 +4391,7 @@ document.addEventListener("keydown", event => {
   }
   if (event.code === "KeyV") {
     event.preventDefault();
-    const isOff = !normalizeTracks(state.subtitleTracks).some(t => t.selected);
+    const isOff = !normalizeItems(state.subtitleTracks).some(t => t.selected);
     if (subtitlesHidden && !isOff) {
       showHiddenSubtitles();
     } else if (isOff) {
@@ -4511,8 +4426,7 @@ document.addEventListener("keydown", event => {
   }
   if (event.code === "KeyO") {
     event.preventDefault();
-    const style = state.subtitleStyle || {};
-    const currentOpacity = Math.round((parseArgb(style.textColor).alpha / 255) * 100);
+    const currentOpacity = textOpacityPercent((state.subtitleStyle || {}).textColor);
     if (currentOpacity > 50) {
       window.lastSubtitleOpacity = currentOpacity;
       send("subtitleTextOpacity", 50);
@@ -4528,8 +4442,7 @@ document.addEventListener("keydown", event => {
   }
   if (event.code === "KeyI") {
     event.preventDefault();
-    const style = state.subtitleStyle || {};
-    const currentOpacity = Math.round((parseArgb(style.textColor).alpha / 255) * 100);
+    const currentOpacity = textOpacityPercent((state.subtitleStyle || {}).textColor);
     send("subtitleTextOpacity", Math.max(0, currentOpacity - 10));
     return;
   }
@@ -4598,65 +4511,6 @@ document.addEventListener("keydown", event => {
   showCommandToast(command);
   send(command, 0);
 });
-
-const overlayDirtyBridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.overlayDirty;
-if (overlayDirtyBridge) {
-  let overlayDirtyQueued = false;
-  const markOverlayDirty = () => {
-    if (overlayDirtyQueued) return;
-    overlayDirtyQueued = true;
-    window.setTimeout(() => {
-      overlayDirtyQueued = false;
-      overlayDirtyBridge.postMessage(0);
-    }, 0);
-  };
-  const isOverlayMutationVisible = record => {
-    if (record.type === "attributes" &&
-        record.oldValue === record.target.getAttribute(record.attributeName)) {
-      return false;
-    }
-    if (record.type === "childList" &&
-        record.addedNodes.length === 1 &&
-        record.removedNodes.length === 1 &&
-        record.addedNodes[0].nodeType === Node.TEXT_NODE &&
-        record.removedNodes[0].nodeType === Node.TEXT_NODE &&
-        record.addedNodes[0].data === record.removedNodes[0].data) {
-      return false;
-    }
-    const node = record.type === "childList" ? record.target : record.target.parentElement;
-    if (!node || typeof node.checkVisibility !== "function") return true;
-    return node.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-  };
-  new MutationObserver(records => {
-    if (records.some(isOverlayMutationVisible)) markOverlayDirty();
-  }).observe(document.documentElement, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    attributeOldValue: true,
-    characterData: true,
-  });
-  [
-    "transitionrun",
-    "transitionend",
-    "transitioncancel",
-    "animationstart",
-    "animationiteration",
-    "animationend",
-    "animationcancel",
-    "load",
-    "error",
-    "scroll",
-    "input",
-    "focusin",
-    "focusout",
-    "pointerover",
-    "pointerout",
-    "pointerdown",
-    "pointerup",
-  ].forEach(type => document.addEventListener(type, markOverlayDirty, true));
-  if (document.fonts) document.fonts.addEventListener("loadingdone", markOverlayDirty);
-}
 
 setProgress(0, 0, 0);
 focusShortcutRoot();

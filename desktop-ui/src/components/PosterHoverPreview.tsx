@@ -5,12 +5,13 @@ import type { Media } from '../generated/contract';
 import { HoverTrailer } from './HoverTrailer';
 import { ImdbRating } from './ImdbRating';
 import { useTabActive } from '../navigation/tabActivity';
+import { useDecodedImage } from './useDecodedImage';
 
 type Props = {
   visible?: boolean;
   item: Media;
   rect: DOMRect;
-  anchorRef?: RefObject<HTMLElement | null>;
+  anchorRef: RefObject<HTMLElement | null>;
   saved: boolean;
   watched: boolean;
   onOpen: () => void;
@@ -18,7 +19,7 @@ type Props = {
   onToggleSaved: () => void;
   onMouseEnter: () => void;
   onMouseLeave: () => void;
-  trailer?: { enabled: boolean; soundEnabled: boolean; startSeconds: number } | null;
+  trailer?: { soundEnabled: boolean; startSeconds: number } | null;
 };
 
 /**
@@ -38,35 +39,6 @@ function uiScale(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : 1;
 }
 
-/**
- * Preloads an image off-DOM and resolves only once the full bitmap is
- * decoded. The caller mounts its <img> after this flips, so the first paint
- * is already complete: slow or progressively-encoded artwork (common on
- * addon/TMDB shelves) can never flash half-loaded, regardless of host,
- * encoding, or cache state. Dead URLs never mount, matching the convention
- * of dropping artwork that cannot load instead of showing broken icons.
- */
-function usePreloadedImage(src: string | null): boolean {
-  const [ready, setReady] = useState(false);
-  useEffect(() => {
-    if (!src) return;
-    let cancelled = false;
-    setReady(false);
-    const probe = new Image();
-    probe.decoding = 'async';
-    probe.onload = () => {
-      const show = () => { if (!cancelled) setReady(true); };
-      probe.decode().then(show, show);
-    };
-    probe.src = src;
-    return () => {
-      cancelled = true;
-      probe.onload = null;
-    };
-  }, [src]);
-  return ready;
-}
-
 export function PosterHoverPreview({ visible = true, item, rect, anchorRef, saved, watched, onOpen, onToggleWatched, onToggleSaved, onMouseEnter, onMouseLeave, trailer }: Props) {
   const [present, setPresent] = useState(visible);
   const [trailerDone, setTrailerDone] = useState(false);
@@ -74,8 +46,8 @@ export function PosterHoverPreview({ visible = true, item, rect, anchorRef, save
   const hideRef = useRef(onMouseLeave);
   const previewRef = useRef<HTMLDivElement>(null);
   hideRef.current = onMouseLeave;
-  const backdropReady = usePreloadedImage(item.background);
-  const logoReady = usePreloadedImage(item.logo);
+  const backdropReady = useDecodedImage(item.background).ready;
+  const logoReady = useDecodedImage(item.logo).ready;
   useEffect(() => { setTrailerDone(false); }, [item.type, item.id]);
   useEffect(() => {
     if (active) return;
@@ -91,7 +63,7 @@ export function PosterHoverPreview({ visible = true, item, rect, anchorRef, save
   }, [visible]);
   useEffect(() => {
     const preview = previewRef.current;
-    if (!preview || !anchorRef) return;
+    if (!preview) return;
     const wheel = (event: WheelEvent) => {
       const anchor = anchorRef.current;
       if (!anchor?.isConnected || event.ctrlKey) return;
@@ -129,8 +101,8 @@ export function PosterHoverPreview({ visible = true, item, rect, anchorRef, save
   const top = Math.max(HOVER_PREVIEW_EDGE_MARGIN, Math.min(rect.top - HOVER_PREVIEW_TOP_OVERLAP * scale, window.innerHeight - height - HOVER_PREVIEW_EDGE_MARGIN));
 
   if (!active || !present) return null;
-  return createPortal(<div ref={previewRef} className={`poster-preview home-preview ${visible ? '' : 'is-closing'}`} inert={!visible} aria-hidden={!visible} style={{ left, top, width }} onMouseEnter={onMouseEnter} onMouseLeave={onMouseLeave} onWheel={anchorRef ? undefined : onMouseLeave} onAnimationEnd={event => { if (!visible && event.target === event.currentTarget && event.animationName === 'poster-preview-close') setPresent(false); }} onClick={event => { event.stopPropagation(); if (!(event.target as HTMLElement).closest('button')) onOpen(); }}>
-    {item.background && <div className="home-preview-art">{backdropReady && <img className="home-preview-backdrop" src={item.background} alt="" draggable={false} decoding="async" />}{trailer?.enabled && !trailerDone && <HoverTrailer ownerId={`hover:${item.type}:${item.id}`} type={item.type} id={item.id} soundEnabled={trailer.soundEnabled} startSeconds={trailer.startSeconds} onReady={() => {}} onDone={() => setTrailerDone(true)} />}</div>}
+  return createPortal(<div ref={previewRef} className={`poster-preview home-preview ${visible ? '' : 'is-closing'}`} inert={!visible} aria-hidden={!visible} style={{ left, top, width }} onMouseEnter={onMouseEnter} onMouseLeave={onMouseLeave} onAnimationEnd={event => { if (!visible && event.target === event.currentTarget && event.animationName === 'poster-preview-close') setPresent(false); }} onClick={event => { event.stopPropagation(); if (!(event.target as HTMLElement).closest('button')) onOpen(); }}>
+    {item.background && <div className="home-preview-art">{backdropReady && <img className="home-preview-backdrop" src={item.background} alt="" draggable={false} decoding="async" />}{trailer && !trailerDone && <HoverTrailer ownerId={`hover:${item.type}:${item.id}`} type={item.type} id={item.id} soundEnabled={trailer.soundEnabled} startSeconds={trailer.startSeconds} onReady={() => {}} onDone={() => setTrailerDone(true)} />}</div>}
     {item.logo && logoReady && <img className="home-preview-logo" src={item.logo} alt={item.name} draggable={false} decoding="async" />}
     <div className="poster-preview-copy">
       {(!item.logo || !logoReady) && <h3 className="home-preview-title">{item.name}</h3>}

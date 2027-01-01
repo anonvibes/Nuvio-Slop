@@ -282,7 +282,7 @@ mod paging_tests {
 /// Kotlin `SupabaseLibrarySyncAdapterTest`.
 #[cfg(test)]
 mod adapter_tests {
-    use super::super::library_local_state::{decode_library_payload, encode_library_payload, LibraryLocalState, StoredLibraryPayload};
+    use super::super::library_local_state::{decode_library_payload, delta_state_tests::loaded, encode_library_payload};
     use super::*;
 
     const LOGO: &str = "https://example.com/logo.png";
@@ -292,12 +292,6 @@ mod adapter_tests {
     }
     fn delta_item(value: Value) -> LibraryDeltaSyncItem {
         serde_json::from_value(value).expect("delta item")
-    }
-    fn loaded(items: Vec<LibraryItem>) -> LibraryLocalState {
-        let state = LibraryLocalState::default();
-        let token = state.begin_profile_load(1).snapshot.token;
-        state.complete_profile_load(token, 1, StoredLibraryPayload { items, ..Default::default() }).expect("load");
-        state
     }
 
     #[test]
@@ -313,7 +307,7 @@ mod adapter_tests {
         let remote = sync_item(json!({"content_id": "tt123", "content_type": "movie", "logo": LOGO}));
         let state = loaded(Vec::new());
         let (synced, _) = state.apply_server_items(&state.snapshot(), vec![remote.clone()], 1).expect("apply");
-        let stored = decode_library_payload(&encode_library_payload(&synced));
+        let stored = decode_library_payload(&encode_library_payload(&synced)).expect("decode");
         let reloaded = loaded(stored.items);
         let items = reloaded.snapshot().items;
         assert_eq!(items.len(), 1);
@@ -334,7 +328,7 @@ mod adapter_tests {
                 &[LibraryDeltaEvent { event_id: event.event_id, operation: event.operation, item: to_library_item(event.item) }],
             )
             .expect("delta");
-        let stored = decode_library_payload(&encode_library_payload(&synced));
+        let stored = decode_library_payload(&encode_library_payload(&synced)).expect("decode");
         assert_eq!(stored.delta_cursor_event_id, 2);
         let reloaded = loaded(stored.items);
         let items = reloaded.snapshot().items;

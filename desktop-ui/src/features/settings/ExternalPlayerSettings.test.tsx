@@ -16,7 +16,7 @@ afterEach(cleanup);
 
 it('turns the external player on and lets another program be chosen', async () => {
   bridge.settings = {
-    externalPlayerSupported: true, externalPlayerEnabled: false, externalPlayerId: 'vlc', externalPlayers: [{ id: 'vlc', name: 'VLC', supportsPlaybackOptions: true }],
+    externalPlayerEnabled: false, externalPlayerId: 'vlc', externalPlayers: [{ id: 'vlc', name: 'VLC', supportsPlaybackOptions: true }],
     availableLanguages: [], subtitleStyle: { textColor: '#FFFFFFFF', backgroundColor: '#00000000', outlineColor: '#FF000000', outlineEnabled: false, fontSizeSp: 18, bottomOffset: 20 },
     streamAutoPlayMode: 'MANUAL', streamAutoPlaySelectedAddons: [], streamAutoPlaySelectedPlugins: [], decoderPriority: 1, nextEpisodeThresholdMode: 'PERCENTAGE',
   };

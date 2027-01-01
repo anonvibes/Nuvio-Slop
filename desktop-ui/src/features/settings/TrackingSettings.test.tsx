@@ -14,7 +14,7 @@ beforeEach(() => {
   bridge.profile = 1;
   bridge.snapshots = {
     trackingSettings: { librarySourceMode: 'LOCAL', effectiveLibrarySourceMode: 'LOCAL', watchProgressSource: 'NUVIO_SYNC', effectiveWatchProgressSource: 'NUVIO_SYNC', moreLikeThisSource: 'TMDB', effectiveMoreLikeThisSource: 'TMDB', simklAnimeIdPreference: 'IMDB', simklConnected: false, mdblistConnected: false, isRefreshingProgress: false, lastProgressRefreshSucceeded: null },
-    simkl: { mode: 'disconnected', connected: false, credentialsConfigured: true, isLoading: false, usesPinFlow: true, username: null, error: null, isSyncing: false },
+    simkl: { mode: 'disconnected', connected: false, credentialsConfigured: true, isLoading: false,username: null, error: null, isSyncing: false },
     mdblist: { account: { mode: 'disconnected', connected: false, credentialsConfigured: true, isBusy: false, username: null, error: null, isSyncing: false, revokeFailed: false } },
   };
   bridge.call.mockReset().mockResolvedValue({}); bridge.refresh.mockReset().mockResolvedValue({});

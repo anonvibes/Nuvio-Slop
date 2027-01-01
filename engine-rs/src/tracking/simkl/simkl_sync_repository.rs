@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
+use crate::core::time::now_millis;
 use crate::core::{Core, StateFlow};
 use crate::tracking::tracking_media::TrackingMediaReference;
 use crate::tracking::tracking_provider::{TrackingProfileStore, TrackingProviderId};
@@ -11,10 +12,10 @@ use crate::tracking::tracking_reads::TrackingRefreshIntent;
 use crate::tracking::tracking_refresh_gate::TrackingRefreshGate;
 
 use super::simkl_anime_id_preference::SimklAnimeIdPreference;
-use super::simkl_diagnostics::{log_snapshot, SimklRefreshOrigin};
+use super::simkl_diagnostics::log_snapshot;
 use super::simkl_mutation_receipt::SimklMutationReceipt;
 use super::simkl_mutation_reconciliation::apply_mutation_receipt;
-use super::simkl_platform::{should_run_simkl_refresh, simkl_now_epoch_ms, SimklSyncStorage};
+use super::simkl_platform::{should_run_simkl_refresh, SimklSyncStorage};
 use super::simkl_playback_reconciliation::SimklHiddenContentIndex;
 use super::simkl_ratings::with_rating;
 use super::simkl_scrobble_reconciliation::apply_scrobble_result;
@@ -73,16 +74,12 @@ impl SimklSyncRepository {
         log_snapshot("cache-load", &snapshot, self.anime_id_preference());
     }
 
-    pub fn refresh_async(&self, intent: TrackingRefreshIntent, origin: SimklRefreshOrigin) {
+    pub fn refresh_async(&self, intent: TrackingRefreshIntent) {
         let app = self.core.app();
         let task: futures::future::BoxFuture<'static, ()> = Box::pin(async move {
-            app.tracking.simkl_sync_repository.refresh_from(intent, origin).await;
+            app.tracking.simkl_sync_repository.refresh(intent).await;
         });
         tokio::spawn(task);
-    }
-
-    pub async fn refresh(&self, intent: TrackingRefreshIntent) -> bool {
-        self.refresh_from(intent, SimklRefreshOrigin::ManualSync).await
     }
 
     fn generation(&self) -> i64 { self.inner.lock().profile_generation }
@@ -91,7 +88,7 @@ impl SimklSyncRepository {
 
     fn is_authenticated(&self) -> bool { self.core.app().tracking.simkl_auth_repository.is_authenticated.value() }
 
-    pub async fn refresh_from(&self, intent: TrackingRefreshIntent, _origin: SimklRefreshOrigin) -> bool {
+    pub async fn refresh(&self, intent: TrackingRefreshIntent) -> bool {
         self.ensure_loaded();
         let requested_generation = self.generation();
         let requested_profile = self.active_profile_id();
@@ -103,7 +100,7 @@ impl SimklSyncRepository {
                         self.state.with(|s| (s.snapshot.last_checked_at_epoch_ms, s.error_message.is_some()));
                     requested_generation == self.generation()
                         && self.is_authenticated()
-                        && should_run_simkl_refresh(intent, last_checked, simkl_now_epoch_ms(), has_error)
+                        && should_run_simkl_refresh(intent, last_checked, now_millis(), has_error)
                 },
                 || self.refresh_snapshot(requested_generation),
             )
@@ -125,7 +122,7 @@ impl SimklSyncRepository {
         self.state.set(SimklSyncUiState { is_loading: true, error_message: None, ..previous.clone() });
 
         let remote = SimklApiSyncRemote(self.core.clone());
-        let engine = SimklSyncEngine { remote: &remote, now_epoch_ms: &simkl_now_epoch_ms, preference: self.anime_id_preference() };
+        let engine = SimklSyncEngine { remote: &remote, now_epoch_ms: &now_millis, preference: self.anime_id_preference() };
         let result = match engine.synchronize(&previous.snapshot).await {
             Ok(result) => result,
             Err(error) => {
@@ -186,12 +183,12 @@ impl SimklSyncRepository {
 
     pub async fn commit_scrobble(&self, result: &SimklScrobbleResult, generation: i64) {
         let preference = self.anime_id_preference();
-        self.commit_snapshot("scrobble-commit", generation, |s| apply_scrobble_result(s, result, simkl_now_epoch_ms(), preference)).await;
+        self.commit_snapshot("scrobble-commit", generation, |s| apply_scrobble_result(s, result, now_millis(), preference)).await;
     }
 
     pub async fn commit_mutation(&self, receipt: &SimklMutationReceipt, generation: i64) {
         let preference = self.anime_id_preference();
-        self.commit_snapshot("mutation-commit", generation, |s| apply_mutation_receipt(s, receipt, simkl_now_epoch_ms(), preference)).await;
+        self.commit_snapshot("mutation-commit", generation, |s| apply_mutation_receipt(s, receipt, now_millis(), preference)).await;
     }
 
     async fn commit_snapshot(&self, stage: &str, generation: i64, transform: impl FnOnce(&SimklSyncSnapshot) -> SimklSyncSnapshot) {
@@ -214,7 +211,7 @@ impl SimklSyncRepository {
 
     pub async fn commit_rating(&self, media: &TrackingMediaReference, rating: Option<i32>, generation: i64) {
         let profile_id = self.active_profile_id();
-        let rated_at = super::simkl_mutation_repository::epoch_ms_to_utc_iso(simkl_now_epoch_ms());
+        let rated_at = super::simkl_mutation_repository::epoch_ms_to_utc_iso(now_millis());
         let preference = self.anime_id_preference();
         let committed = {
             let _guard = self.snapshot_mutex.lock().await;
@@ -233,7 +230,7 @@ impl SimklSyncRepository {
             }
         };
         if !committed {
-            self.refresh_async(TrackingRefreshIntent::Invalidated, SimklRefreshOrigin::Mutation);
+            self.refresh_async(TrackingRefreshIntent::Invalidated);
         }
     }
 

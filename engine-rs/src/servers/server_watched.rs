@@ -47,7 +47,7 @@ impl ServerWatched {
         ServerItemRef::is_server_id(Some(&item.id))
     }
 
-    pub async fn apply(&self, items: &[WatchedItem], played: bool) -> anyhow::Result<()> {
+    pub async fn apply(&self, items: &[WatchedItem], played: bool) {
         let targets = targets(items);
         let count = targets.len();
         let failed = self.write(targets, played).await;
@@ -55,7 +55,7 @@ impl ServerWatched {
             if count > 0 {
                 log::line("ServerWatched", &format!("Marked {count} server items played={played}"));
             }
-            return Ok(());
+            return;
         }
         log::line("ServerWatched", &format!("Could not mark {} of {count} server items played={played}", failed.len()));
         report_failure(&self.core);
@@ -85,7 +85,6 @@ impl ServerWatched {
                 self.resync(&reference).await;
             }
         }
-        Ok(())
     }
 
     /// Kotlin returns `Job?`; here the spawned task handle, or None when nothing is mirrored.

@@ -4,14 +4,13 @@
 // (mpvApi()); it needs no export beyond the ones the player already loads.
 //
 // Included once, at the end of player_bridge.cpp, after its anonymous namespace: it uses
-// mpvApi(), jstringToUtf8() and jstringArrayToVector(),
-// headerFieldsOption() and isYouTubeHlsManifest() from there.
+// mpvApi(), headerFieldsOption() and isYouTubeHlsManifest() from there.
 //
 // It calls only mpv_create/set_option_string/initialize/command/get_property/wait_event/
 // wakeup/terminate_destroy: no render context, no video output (vo=null), no GPU, so it never
 // competes with the playing instance's renderer.
 //
-// Threading: Kotlin decodes on one background thread, but may destroy from any other thread
+// Threading: the engine decodes on one background thread, but may destroy from any other thread
 // (source change, minimise) while a grab is running. Handles are ids in a registry, never raw
 // pointers, so a stale or repeated handle is a no-op (-1) instead of a use-after-free, and
 // destroy wakes a running grab and waits for it (within ~100 ms) before freeing mpv.
@@ -50,7 +49,7 @@ std::shared_ptr<Thumbnailer> takeThumbnailer(jlong id) {
 // Returns a registry id, or 0 when the stream cannot be opened for thumbnails.
 jlong create(const std::string &url, const std::vector<std::string> &headerLines) {
     if (url.empty()) return 0;
-    MpvApi &api = mpvApi();  // throws when libmpv cannot be loaded; the JNI entry catches it
+    MpvApi &api = mpvApi();  // throws when libmpv cannot be loaded; the C interface catches it
     // libmpv requires LC_NUMERIC=C (see startMpv); a regional locale makes mpv_create fail.
     if (setlocale(LC_NUMERIC, "C") == nullptr) return 0;
     mpv_handle *mpv = api.create();
@@ -202,34 +201,3 @@ void destroy(jlong id) {
 }
 
 }  // namespace nuvio_seek_thumbs
-
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekThumbnailerCreate(
-    JNIEnv *env, jobject, jstring url, jobjectArray headerLines) {
-    std::string urlText = jstringToUtf8(env, url);
-    std::vector<std::string> headers = jstringArrayToVector(env, headerLines);
-    try {
-        return nuvio_seek_thumbs::create(urlText, headers);
-    } catch (...) {
-        return 0;  // libmpv could not be loaded
-    }
-}
-
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekThumbnailerFrame(
-    JNIEnv *env, jobject, jlong handle, jlong positionMs, jstring outputPath, jlong timeoutMs) {
-    std::string path = jstringToUtf8(env, outputPath);
-    try {
-        return (jlong)nuvio_seek_thumbs::frame(handle, (long long)positionMs, path, (long long)timeoutMs);
-    } catch (...) {
-        return -1;
-    }
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekThumbnailerDestroy(JNIEnv *, jobject, jlong handle) {
-    try {
-        nuvio_seek_thumbs::destroy(handle);
-    } catch (...) {
-    }
-}

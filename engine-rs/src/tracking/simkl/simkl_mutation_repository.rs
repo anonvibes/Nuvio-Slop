@@ -11,7 +11,6 @@ use crate::tracking::tracking_reads::TrackingRefreshIntent;
 use crate::tracking::tracking_writes::*;
 
 use super::simkl_api_client::{SimklApiClient, SimklApiRequest, SimklApiResponse, SimklHttpMethod, SimklRetryPolicy};
-use super::simkl_diagnostics::SimklRefreshOrigin;
 use super::simkl_mutation_receipt::*;
 use super::simkl_projections::{enrich_media_reference, resolve_anime_episode_for_simkl};
 use super::simkl_scrobble_result::{to_simkl_scrobble_result, SimklScrobbleResult};
@@ -19,10 +18,6 @@ use super::simkl_scrobble_result::{to_simkl_scrobble_result, SimklScrobbleResult
 fn validated(all: bool) -> anyhow::Result<()> {
     anyhow::ensure!(all, "Simkl mutation requires a media ID or title for every item");
     Ok(())
-}
-
-fn none_attempted() -> TrackingMutationResult {
-    TrackingMutationResult::default()
 }
 
 /// Kotlin `SimklMutationService`; one per write.
@@ -97,11 +92,11 @@ impl SimklMutationPort {
     }
 
     async fn commit(&self, receipt: Option<SimklMutationReceipt>, generation: i64) -> TrackingMutationResult {
-        let Some(receipt) = receipt else { return none_attempted() };
+        let Some(receipt) = receipt else { return TrackingMutationResult::default() };
         let app = self.core.app();
         app.tracking.simkl_sync_repository.commit_mutation(&receipt, generation).await;
         if receipt.requires_reconciliation {
-            app.tracking.simkl_sync_repository.refresh_async(TrackingRefreshIntent::Invalidated, SimklRefreshOrigin::Mutation);
+            app.tracking.simkl_sync_repository.refresh_async(TrackingRefreshIntent::Invalidated);
         }
         receipt.result
     }
@@ -113,7 +108,7 @@ impl SimklMutationPort {
         destination: TrackingListStatus,
     ) -> anyhow::Result<TrackingMutationResult> {
         if !self.is_active_profile(profile_id) {
-            return Ok(none_attempted());
+            return Ok(TrackingMutationResult::default());
         }
         let app = self.core.app();
         let generation = app.tracking.simkl_sync_repository.write_generation();
@@ -124,11 +119,9 @@ impl SimklMutationPort {
 
 #[async_trait]
 impl TrackingHistoryWriter for SimklMutationPort {
-    fn provider_id(&self) -> TrackingProviderId { TrackingProviderId::Simkl }
-
     async fn add_to_history(&self, profile_id: i32, items: &[TrackingHistoryItem]) -> anyhow::Result<TrackingMutationResult> {
         if !self.is_active_profile(profile_id) {
-            return Ok(none_attempted());
+            return Ok(TrackingMutationResult::default());
         }
         let app = self.core.app();
         app.tracking.simkl_sync_repository.ensure_loaded();
@@ -148,7 +141,7 @@ impl TrackingHistoryWriter for SimklMutationPort {
 
     async fn remove_from_history(&self, profile_id: i32, items: &[TrackingMediaReference]) -> anyhow::Result<TrackingMutationResult> {
         if !self.is_active_profile(profile_id) {
-            return Ok(none_attempted());
+            return Ok(TrackingMutationResult::default());
         }
         let app = self.core.app();
         let generation = app.tracking.simkl_sync_repository.write_generation();

@@ -101,7 +101,6 @@ fn parse_json(text: &str) -> Result<Value, LookupError> {
 /// Kotlin `object SimklIdResolver` (`app.player_runtime.simkl_id_resolver`).
 /// `on_failure` is called when Simkl could not answer (not on 404).
 pub struct SimklIdResolver {
-    #[allow(dead_code)]
     core: Arc<Core>,
     ids_cache: Mutex<HashMap<String, Option<ResolvedIds>>>,
     episode_cache: Mutex<HashMap<i64, Vec<EpisodeMapping>>>,
@@ -286,10 +285,8 @@ impl SimklIdResolver {
         &self,
         imdb_id: &str,
         season: i32,
-        episode: i32,
         on_failure: &(dyn Fn() + Send + Sync),
     ) -> Option<ResolvedIds> {
-        let _ = episode;
         let base = self.resolve_ids("imdb", imdb_id, None, on_failure).await?;
         if base.r#type != "anime" {
             return Some(base);

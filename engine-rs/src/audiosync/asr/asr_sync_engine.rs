@@ -432,9 +432,7 @@ impl AsrSyncEngine {
         for reference in &references {
             // Built once: the fit, the regions and the place count all start from them.
             let votes = reference.matcher.votes(&words);
-            let Some(fit) =
-                reference.matcher.fit_votes(&votes, super::word_anchor_matcher::MAX_SHIFT_SEC)
-            else {
+            let Some(fit) = reference.matcher.fit_votes(&votes) else {
                 continue;
             };
             let locals = reference.matcher.local_fits_votes(&votes, fit.scale);

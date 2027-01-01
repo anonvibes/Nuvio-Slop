@@ -1,19 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="servers_error_forbidden">இந்தப் பயனருக்கு அணுகல் இல்லை.</string>
-    <string name="servers_error_failed">சேவையகத்துடன் இணைக்க முடியவில்லை.</string>
-    <string name="servers_failure_auth">அமைப்புகளில் இந்தச் சேவையகத்தில் மீண்டும் உள்நுழைக.</string>
-    <string name="servers_failure_unreachable">சேவையகம் கிடைக்கவில்லை.</string>
-    <string name="servers_failure_not_found">இந்த உருப்படி சேவையகத்தில் இனி கிடைக்காது.</string>
-    <string name="servers_playback_failed">சேவையகத்திலிருந்து பிளேபேக்கைத் தொடங்க முடியவில்லை.</string>
-    <string name="library_server_title_unsupported">உங்கள் ஊடக சேவையகத்திலிருந்து வரும் தலைப்புகளை இந்த நூலகத்தில் சேர்க்க முடியாது. அவற்றை இங்கே சேமிக்க, சேவையகத்திற்கான துணைநிரல் மெட்டாடேட்டாவைப் பயன்படுத்தவும் என்பதை இயக்கவும்.</string>
-    <string name="servers_audio_switch_failed">ஒலிப்பாதையை மாற்ற முடியவில்லை.</string>
-    <string name="servers_subtitle_switch_failed">வசன வரிப் பாதையை மாற்ற முடியவில்லை.</string>
-    <string name="servers_play_method_direct_play">நேரடி பிளேபேக்</string>
-    <string name="servers_play_method_direct_stream">நேரடி ஸ்ட்ரீம்</string>
-    <string name="servers_play_method_transcode">மாற்றுக் குறியாக்கம்</string>
     <string name="servers_watched_failed">சேவையகத்தில் பார்த்த நிலையைப் புதுப்பிக்க முடியவில்லை.</string>
-    <string name="servers_resume_row">தொடர்ந்து பார்க்கவும்</string>
-    <string name="servers_failure_unsupported">இந்த உருப்படியைச் சேவையகம் ஆதரிக்கவில்லை.</string>
-    <string name="servers_failure_incomplete">சேவையக நூலகம் இன்னும் சரிபார்க்கப்படுகிறது. சிறிது நேரத்தில் மீண்டும் முயற்சிக்கவும்.</string>
 </resources>

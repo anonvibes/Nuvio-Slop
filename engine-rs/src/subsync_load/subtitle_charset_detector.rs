@@ -71,10 +71,7 @@ fn base_language(normalized: &str) -> &str {
 pub struct SubtitleCharsetDetector;
 
 impl SubtitleCharsetDetector {
-    /// Kotlin defaults: offset 0, length = rest of the bytes, no language hint.
-    pub fn decode(bytes: &[u8], offset: usize, length: usize, language_hint: Option<&str>) -> String {
-        let start = offset.min(bytes.len());
-        let data = &bytes[start..start + length.min(bytes.len() - start)];
+    pub fn decode(data: &[u8], language_hint: Option<&str>) -> String {
         if data.is_empty() {
             return String::new();
         }
@@ -290,10 +287,6 @@ fn detect_universal_charset(data: &[u8]) -> &'static str {
             consecutive = 0;
         }
     }
-    if non_ascii == 0 {
-        return UTF_8;
-    }
-
     // Japanese Shift_JIS check (Hiragana in 0x82 0x9F..0xF1)
     let mut hiragana = 0;
     let mut i = 0;
@@ -445,7 +438,7 @@ mod tests {
     }
 
     fn decode(bytes: &[u8], hint: Option<&str>) -> String {
-        SubtitleCharsetDetector::decode(bytes, 0, bytes.len(), hint)
+        SubtitleCharsetDetector::decode(bytes, hint)
     }
 
     fn round_trip(text: &str, charset: &'static encoding_rs::Encoding, hint: Option<&str>) {

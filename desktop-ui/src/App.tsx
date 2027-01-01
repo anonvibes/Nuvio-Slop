@@ -19,7 +19,6 @@ import { EntityPage } from './features/details/EntityPage';
 import { StreamsPage } from './features/streams/StreamsPage';
 import { playPath } from './features/party/PartyButton';
 import { PlaybackSurfacePage } from './features/player/PlaybackSurfacePage';
-import { UpdateBanner } from './features/updater/UpdateBanner';
 import { GamepadNavigation } from './gamepad/GamepadNavigation';
 import { GAMEPAD_SEARCH_EVENT } from './gamepad/mainTabEvent';
 import { ProfileEditorPage } from './features/profiles/ProfileEditorPage';
@@ -157,8 +156,7 @@ function AppContent() {
       setOfflineStartup(true);
       navigate('/library/downloads', { replace: true });
     } else if (condition !== 'Unknown' && condition !== 'Checking') {
-      // Missing condition supports older bridge snapshots. A server outage
-      // alone does not mean the device has no internet connection.
+      // A server outage alone does not mean the device has no internet connection.
       setOfflineStartup(false);
     }
   }, [offlineStartup, state.status, state.session.status, state.session.networkCondition, navigate]);
@@ -185,20 +183,19 @@ function AppContent() {
     })();
     return ()=>{active=false;};
   },[state.session.status,launchPicker,offlineDownloads]);
-  const appearance = useFeatureSnapshot<{ theme?: string; customThemeColors?: string[]; amoledEnabled?: boolean; cardStyle?: Parameters<typeof posterMetrics>[0]; appIcon?: { selected: string } }>('appearance');
+  const appearance = useFeatureSnapshot<{ theme?: string; amoledEnabled?: boolean; cardStyle?: Parameters<typeof posterMetrics>[0]; appIcon?: { selected: string } }>('appearance');
   // Remembered for the next launch, which animates before any settings have loaded.
   const appIcon = appearance?.appIcon?.selected;
   useEffect(() => { if (appIcon) localStorage.setItem(LAUNCH_ICON_KEY, appIcon); }, [appIcon]);
   useEffect(() => { void initialize(); }, []);
-  // Saved language drives translated chrome. Kotlin only answers once there is a session,
+  // Saved language drives translated chrome. The engine only answers once there is a session,
   // and a profile or account change drops the snapshot again.
   const aboutMissing = !useFeatureSnapshot('about');
   useEffect(() => { if (aboutMissing && state.session.status !== 'loading') void refreshFeature('about').catch(() => {}); }, [aboutMissing, state.session.status, state.session.activeProfile]);
   const themeId = appearance?.theme ?? state.settings.theme;
   const entry = resolveThemeEntry(state.settings.themes, themeId);
-  const customColors = appearance?.customThemeColors;
   const cardMetrics = posterMetrics(appearance?.cardStyle);
-  const style = { '--movie-card-width': `${cardMetrics.width}px`, '--movie-card-radius': `${cardMetrics.radius}px`, '--movie-card-ratio': cardMetrics.ratio, ...themeCssVars(entry, { amoled: appearance?.amoledEnabled, customColors }) } as CSSProperties;
+  const style = { '--movie-card-width': `${cardMetrics.width}px`, '--movie-card-radius': `${cardMetrics.radius}px`, '--movie-card-ratio': cardMetrics.ratio, ...themeCssVars(entry, { amoled: appearance?.amoledEnabled }) } as CSSProperties;
   useThemeRoot(style);
   const startupError = state.session.error ?? state.connectionMessage;
   const profileSetupRoute = location.pathname.startsWith('/profiles');
@@ -232,13 +229,12 @@ function AppContent() {
     {state.status === 'disconnected' && <ConnectionNotice status="disconnected" />}
     {state.status === 'starting' && import.meta.env.DEV && <ConnectionNotice status="starting" />}
     {import.meta.env.MODE !== 'test' && <LaunchAnimation ready={!startupLoading || showSavedPicker || offlineDownloads || state.status === 'disconnected'} />}
-    <UpdateBanner />
     <GamepadNavigation />
     <DownloadNotifications key={state.session.activeProfile} />
     {offlineDownloads && state.status === 'ready'
       ? <Shell offlineDownloads welcomePending={welcome.pending} />
       : state.session.status === 'loading' && state.status === 'disconnected'
-      ? <div className="boot"><InlineError message={startupError ?? 'The Kotlin backend could not start.'} onRetry={() => { void actions.restartBridge().catch(() => {}); }} /></div>
+      ? <div className="boot"><InlineError message={startupError ?? 'The backend could not start.'} onRetry={() => { void actions.restartBridge().catch(() => {}); }} /></div>
       : choosingProfile
       ? <ProfileChooser saved={savedProfiles} onSelected={() => { setLaunchPicker(false); navigate('/'); }} onBack={explicitPicker && !launchPicker && state.session.activeProfile !== null ? () => navigate(-1) : undefined} />
       : startupLoading

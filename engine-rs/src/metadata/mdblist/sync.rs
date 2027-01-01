@@ -114,7 +114,7 @@ impl MdbListHttpSyncRemote {
                 return Ok(page);
             }
             if response.status == 409 {
-                return Err(MdbListApiException::new(Some(response.status), response.error_code(), None).into());
+                return Err(MdbListApiException::new(Some(response.status), None).into());
             }
             results.append(&mut page.items);
             server_time = server_time.or(page.server_time);

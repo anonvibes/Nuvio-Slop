@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::FutureExt;
 use parking_lot::Mutex;
@@ -13,8 +13,8 @@ use tokio::sync::watch;
 
 use super::auto_sync_subtitle_cue_parser::starts_with_ignore_case;
 use super::{
-    auto_sync_http_get, auto_sync_nano_time, auto_sync_put_if_absent, AutoSyncHttpClientKind, AutoSyncHttpResponse,
-    AutoSyncLruCache, AutoSyncTrackFlags, Mp4SubtitleCodec, Mp4SubtitleSampleTable, Mp4SubtitleSampleTables,
+    auto_sync_http_get, AutoSyncHttpClientKind, AutoSyncHttpResponse, AutoSyncLruCache, AutoSyncTrackFlags,
+    Mp4SubtitleCodec, Mp4SubtitleSampleTable, Mp4SubtitleSampleTables,
 };
 use crate::core::Core;
 use crate::player_settings::SubtitleSyncCue;
@@ -102,7 +102,7 @@ pub struct IndexedEmbeddedTimeline {
 #[derive(Clone)]
 struct CachedLoadResult {
     timeline: Option<IndexedEmbeddedTimeline>,
-    created_at_ns: i64,
+    created_at: Instant,
 }
 
 /// None while the owning load runs; a dropped sender means it was cancelled.
@@ -140,23 +140,21 @@ struct RangeResponse {
 struct RangeStats {
     requests: u32,
     bytes_downloaded: i64,
-    deadline_ns: i64,
-    max_bytes: i64,
-    max_requests: u32,
+    deadline: Instant,
 }
 
 impl RangeStats {
     fn remaining_budget_ms(&self) -> i64 {
-        ((self.deadline_ns - auto_sync_nano_time()) / 1_000_000).max(0)
+        self.deadline.saturating_duration_since(Instant::now()).as_millis() as i64
     }
 
     fn remaining_byte_budget(&self) -> i64 {
-        (self.max_bytes - self.bytes_downloaded).max(0)
+        (MAX_TOTAL_DOWNLOAD_BYTES - self.bytes_downloaded).max(0)
     }
 
     fn can_request(&self, length: usize) -> bool {
         length > 0
-            && self.requests < self.max_requests
+            && self.requests < MAX_RANGE_REQUESTS
             && length as i64 <= self.remaining_byte_budget()
             && self.remaining_budget_ms() > 0
     }
@@ -250,7 +248,6 @@ impl EmbeddedSubtitleTimelineLoader {
     }
 
     /// Starts loading the index in the background so a later `load` finds it cached or joins it.
-    /// (Kotlin's `scope` parameter becomes `tokio::spawn`.)
     pub fn prefetch(&self, source_url: &str, source_headers: &HashMap<String, String>) {
         let shared = self.shared.clone();
         let url = source_url.to_string();
@@ -295,7 +292,7 @@ impl Shared {
                     if cached.timeline.is_some() {
                         return cached.timeline;
                     }
-                    let age_ms = (auto_sync_nano_time() - cached.created_at_ns).max(0) / 1_000_000;
+                    let age_ms = cached.created_at.elapsed().as_millis() as i64;
                     if age_ms < NEGATIVE_CACHE_TTL_MS {
                         return None;
                     }
@@ -327,7 +324,7 @@ impl Shared {
     }
 
     fn cache_result(&self, cache_key: &str, timeline: Option<IndexedEmbeddedTimeline>) {
-        let entry = CachedLoadResult { timeline, created_at_ns: auto_sync_nano_time() };
+        let entry = CachedLoadResult { timeline, created_at: Instant::now() };
         self.state.lock().cache.set(cache_key.to_string(), entry);
     }
 
@@ -366,9 +363,7 @@ impl Shared {
         let mut stats = RangeStats {
             requests: 0,
             bytes_downloaded: 0,
-            deadline_ns: auto_sync_nano_time() + TOTAL_TIMEOUT_MS * 1_000_000,
-            max_bytes: MAX_TOTAL_DOWNLOAD_BYTES,
-            max_requests: MAX_RANGE_REQUESTS,
+            deadline: Instant::now() + Duration::from_millis(TOTAL_TIMEOUT_MS as u64),
         };
         let Some(initial) = self.fetch_range(source, 0, INITIAL_PROBE_BYTES, &mut stats, false).await? else {
             return Ok(None);
@@ -405,7 +400,7 @@ impl Shared {
             };
             for (id, relative) in parse_seek_head(&bytes) {
                 let absolute = segment_data_start.wrapping_add(relative);
-                auto_sync_put_if_absent(&mut resolved, id, absolute);
+                resolved.entry(id).or_insert(absolute);
                 if id == ID_SEEK_HEAD {
                     queue.push_back(absolute);
                 }
@@ -495,7 +490,6 @@ impl Shared {
                 cues,
                 selection_flags,
                 role_flags,
-                generation: -1,
                 estimated_end_starts_ms: timeline.estimated_end_starts_ms.clone(),
             });
         }
@@ -648,9 +642,6 @@ impl Shared {
                 };
                 return Ok(Some(Mp4BoxLocation { position, size: header.size, prefetched_bytes: prefetched }));
             }
-            if header.size <= 0 {
-                return Ok(None);
-            }
             let Some(next) = position.checked_add(header.size) else { return Ok(None) };
             position = next;
         }
@@ -789,13 +780,8 @@ impl Shared {
         headers.insert("Accept-Encoding".to_string(), "identity".to_string());
 
         let budget_ms = stats.remaining_budget_ms();
-        if budget_ms <= 0 {
-            return Ok(None);
-        }
-
         stats.requests += 1;
         auto_sync_http_get(
-            &self.core,
             source.url,
             &headers,
             AutoSyncHttpClientKind::ContainerIndex,
@@ -907,7 +893,6 @@ fn build_mp4_reference_track(table: &Mp4SubtitleSampleTable) -> Option<Reference
         cues,
         selection_flags: 0,
         role_flags: 0,
-        generation: -1,
         estimated_end_starts_ms: HashSet::new(),
     })
 }
@@ -975,7 +960,7 @@ fn find_initial_top_level_positions(bytes: &[u8], segment: EbmlElement) -> HashM
         let Some(element) = read_element(bytes, position, bytes.len()) else { break };
         match element.id {
             ID_SEEK_HEAD | ID_INFO | ID_TRACKS | ID_CUES => {
-                auto_sync_put_if_absent(&mut result, element.id, position as i64);
+                result.entry(element.id).or_insert(position as i64);
             }
             ID_CLUSTER => break,
             _ => {}

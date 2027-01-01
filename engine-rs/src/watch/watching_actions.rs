@@ -12,7 +12,6 @@ use super::watched_models::{
 };
 use super::watching_domain::is_series_like_watching_content_type;
 
-/// Kotlin `object WatchingActions`.
 pub struct WatchingActions { core: Arc<Core> }
 impl WatchingActions {
     pub fn new(core: Arc<Core>) -> Self { Self { core } }
@@ -20,7 +19,7 @@ impl WatchingActions {
     pub async fn toggle_poster_watched(&self, preview: &crate::home::MetaPreview) {
         let app = self.core.app();
         let watched = &app.watch.watched_repository;
-        if !is_series_like_watching_content_type(Some(&preview.r#type), false) {
+        if !is_series_like_watching_content_type(Some(&preview.r#type)) {
             watched.toggle_watched(to_watched_item(preview, 0));
             return;
         }
@@ -55,29 +54,13 @@ impl WatchingActions {
         watched.update_fully_watched_series(&meta.id, &meta.type_, !is_currently_watched);
     }
 
-    pub fn toggle_episode_watched(&self, meta: &MetaDetails, episode: &MetaVideo, is_currently_watched: bool) {
-        self.toggle_episodes_watched(meta, std::slice::from_ref(episode), is_currently_watched);
-    }
-    pub fn toggle_previous_episodes_watched(&self, meta: &MetaDetails, episodes: &[MetaVideo], are_currently_watched: bool) {
-        self.toggle_episodes_watched(meta, episodes, are_currently_watched);
-    }
-    pub fn toggle_season_watched(&self, meta: &MetaDetails, episodes: &[MetaVideo], are_currently_watched: bool) {
-        self.toggle_episodes_watched(meta, episodes, are_currently_watched);
-    }
-
-    /// `today_iso_date` None = Kotlin default CurrentDateProvider.todayIsoDate().
-    pub fn reconcile_series_watched_state(&self, meta: &MetaDetails, today_iso_date: Option<&str>) {
-        if !is_series_like_watching_content_type(Some(&meta.type_), false) {
-            return;
-        }
-        let today = today_iso_date.map(str::to_string).unwrap_or_else(CurrentDateProvider::today_iso_date);
+    pub fn reconcile_series_watched_state(&self, meta: &MetaDetails) {
+        let today = CurrentDateProvider::today_iso_date();
         let app = self.core.app();
-        let app2 = app.clone();
-        let meta2 = meta.clone();
-        let is_completed = move |episode: &MetaVideo| -> bool {
-            app2.watch
+        let is_completed = |episode: &MetaVideo| -> bool {
+            app.watch
                 .watch_progress_repository
-                .progress_for_video(&episode_playback_id(&meta2, episode), Some(&meta2.id), episode.season, episode.episode)
+                .progress_for_video(&episode_playback_id(meta, episode), Some(&meta.id), episode.season, episode.episode)
                 .map(|e| e.is_completed)
                 == Some(true)
         };
@@ -110,7 +93,7 @@ impl WatchingActions {
         let (t, id) = (entry.parent_meta_type.clone(), entry.parent_meta_id.clone());
         tokio::spawn(async move {
             let Some(meta) = app.content.meta_details_repository.fetch(&t, &id, true).await else { return };
-            app.watch.watching_actions.reconcile_series_watched_state(&meta, None);
+            app.watch.watching_actions.reconcile_series_watched_state(&meta);
         });
     }
 
@@ -121,18 +104,18 @@ impl WatchingActions {
         let app = self.core.app();
         app.watch.watched_repository.mark_watched(item.to_watched_item(0));
         app.watch.watch_progress_repository.clear_progress(std::slice::from_ref(&item.video_id), Some(&item.parent_meta_id));
-        if !is_series_like_watching_content_type(Some(&item.parent_meta_type), false) {
+        if !is_series_like_watching_content_type(Some(&item.parent_meta_type)) {
             return;
         }
         let (t, id) = (item.parent_meta_type.clone(), item.parent_meta_id.clone());
         tokio::spawn(async move {
             if let Some(meta) = app.content.meta_details_repository.fetch(&t, &id, true).await {
-                app.watch.watching_actions.reconcile_series_watched_state(&meta, None);
+                app.watch.watching_actions.reconcile_series_watched_state(&meta);
             }
         });
     }
 
-    fn toggle_episodes_watched(&self, meta: &MetaDetails, episodes: &[MetaVideo], are_currently_watched: bool) {
+    pub fn toggle_episodes_watched(&self, meta: &MetaDetails, episodes: &[MetaVideo], are_currently_watched: bool) {
         if episodes.is_empty() {
             return;
         }
@@ -145,7 +128,7 @@ impl WatchingActions {
         }
         let ids: Vec<String> = episodes.iter().map(|e| episode_playback_id(meta, e)).collect();
         app.watch.watch_progress_repository.clear_progress(&ids, Some(&meta.id));
-        self.reconcile_series_watched_state(meta, None);
+        self.reconcile_series_watched_state(meta);
     }
 }
 

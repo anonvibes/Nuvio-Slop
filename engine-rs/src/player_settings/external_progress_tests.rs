@@ -27,7 +27,6 @@ impl TrackingAuthProvider for FakeAuth {
     fn descriptor(&self) -> TrackingProviderDescriptor {
         TrackingProviderDescriptor {
             id: TrackingProviderId::Simkl,
-            display_name: "Test".to_string(),
             capabilities: [TrackingCapability::Scrobble].into_iter().collect(),
         }
     }
@@ -194,7 +193,7 @@ async fn live_progress_and_early_exit() {
     tracker.update_at(sample(83_000, 200_000, true), fixture.at(18_000));
     let result = tracker.finish(sender).await.expect("result");
     assert!(result.ended_by_user);
-    record_external_playback_progress(&fixture.app, &result, None).await;
+    record_external_playback_progress(&fixture.app, &result).await;
     assert_eq!(fixture.home_position(), Some(83_000));
     assert_eq!(fixture.actions(), ["start", "pause", "start", "stop", "start", "stop"]);
     assert_eq!(fixture.percents(), [10.0, 16.0, 16.0, 40.0, 40.0, 41.5]);
@@ -213,7 +212,7 @@ async fn completion_removes_continue_watching_and_records_history() {
     assert!(fixture.home_item().is_some());
     tracker.update(ExternalPlaybackSample { ended: true, ..sample(199_000, 200_000, false) });
     let result = tracker.finish(sender).await.expect("result");
-    record_external_playback_progress(&fixture.app, &result, None).await;
+    record_external_playback_progress(&fixture.app, &result).await;
     assert!(fixture.home_item().is_none());
     let watched = &fixture.app.watch.watched_repository;
     until(|| watched.is_watched(&fixture.session.video_id, "movie", None, None)).await;
@@ -241,7 +240,7 @@ async fn episode_seek_uses_the_connected_providers_policy() {
     settle_seek(&mut tracker);
     fixture.await_push(45_000).await;
     let result = tracker.finish(sender).await.expect("result");
-    record_external_playback_progress(&fixture.app, &result, Some(&fixture.session)).await;
+    record_external_playback_progress(&fixture.app, &result).await;
     let entries = fixture.app.watch.watch_progress_repository.continue_watching();
     let item = entries.into_iter().find(|e| e.parent_meta_id == series.parent_meta_id).expect("item");
     assert_eq!(item.video_id, series.video_id);
@@ -268,7 +267,7 @@ async fn paused_seek_updates_home_even_after_a_long_pause() {
     assert_eq!(fixture.home_position(), Some(41_000));
     tracker.update_at(sample(0, 200_000, false), fixture.at(32_000));
     let result = tracker.finish(sender).await.expect("result");
-    record_external_playback_progress(&fixture.app, &result, None).await;
+    record_external_playback_progress(&fixture.app, &result).await;
     assert_eq!(fixture.actions(), ["start", "pause", "stop"]);
     assert_eq!(fixture.percents().last(), Some(&0.0));
 }
@@ -285,7 +284,7 @@ async fn final_position_is_visible_while_start_scrobble_is_pending() {
     assert!(fixture.seen.events.lock().is_empty());
     drop(closed);
     let result = finishing.await.expect("finish").expect("result");
-    record_external_playback_progress(&fixture.app, &result, None).await;
+    record_external_playback_progress(&fixture.app, &result).await;
     assert_eq!(fixture.actions(), ["start", "stop"]);
     fixture.await_push(26_000).await;
 }
@@ -303,7 +302,7 @@ async fn invalid_samples_and_other_profiles_do_not_scrobble() {
     assert!(tracker.last.is_none());
     tracker.update(sample(20_000, 182_000, true));
     let result = tracker.finish(sender).await.expect("result");
-    record_external_playback_progress(&fixture.app, &result, Some(&fixture.session)).await;
+    record_external_playback_progress(&fixture.app, &result).await;
     assert!(fixture.home_item().is_none());
     assert!(fixture.seen.events.lock().is_empty());
     fixture.await_push(20_000).await;

@@ -66,18 +66,18 @@ impl MdbListMutationTarget {
         anyhow::ensure!(
             self.r#type == MdbListItemType::Movie
                 || self.r#type == MdbListItemType::Episode && self.scrobble_coordinates_resolved,
-            "Failed requirement."
+            "Only a film, or an episode with known numbering, can be scrobbled"
         );
         let mut entry = Map::new();
         entry.insert("ids".into(), Value::Object(request_ids(&self.media.ids)));
         if self.r#type == MdbListItemType::Episode {
-            entry.insert("season".into(), self.season.ok_or_else(|| anyhow::anyhow!("Required value was null."))?.into());
-            entry.insert("episode".into(), self.episode.ok_or_else(|| anyhow::anyhow!("Required value was null."))?.into());
+            entry.insert("season".into(), self.season.ok_or_else(|| anyhow::anyhow!("The episode has no season number"))?.into());
+            entry.insert("episode".into(), self.episode.ok_or_else(|| anyhow::anyhow!("The episode has no episode number"))?.into());
         }
         let mut body = Map::new();
         body.insert(if self.r#type == MdbListItemType::Movie { "movie" } else { "show" }.into(), Value::Object(entry));
         if let Some(progress) = progress {
-            anyhow::ensure!(progress.is_finite() && (0.0..=100.0).contains(&progress), "Failed requirement.");
+            anyhow::ensure!(progress.is_finite() && (0.0..=100.0).contains(&progress), "Playback progress must be between 0 and 100");
             // Cut (not round) to two decimals.
             let value = if progress < 0.01 {
                 0.0

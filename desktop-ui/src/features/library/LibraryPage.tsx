@@ -28,8 +28,8 @@ import { mediaKey } from '../../components/keys';
 import '../../components/disintegration.css';
 import { useTabActive, useTabActivated, useTabNavigationType } from '../../navigation/tabActivity';
 
-type Extras = { sortOptions?: string[]; orderedKeys?: string[]; source: string; layout: string; sort: string; tabs: { key: string; title: string }[]; items: { id: string; type: string; savedAt: number; listKeys: string[]; category: string }[]; sections: { type: string; title: string; items: string[] }[] };
-/** Library > Watched: the shared Kotlin `buildLibraryWatchedRows` output (WatchedBridge). */
+type Extras = { sortOptions?: string[]; orderedKeys?: string[]; source: string; layout: string; sort: string; items: { id: string; type: string; category: string }[]; sections: { type: string; title: string; items: string[] }[] };
+/** Library > Watched: rows built by the engine's `build_library_watched_rows` (engine-rs/src/watch/bridge.rs). */
 type WatchedRow = { key: string; total: number; hasMore?: boolean; items: Media[] };
 type Watched = { loading: boolean; sort: string; sortOptions: string[]; movies: WatchedRow; series: WatchedRow };
 type CloudType = 'torrent' | 'usenet' | 'webdownload' | 'file';
@@ -147,7 +147,7 @@ export function LibraryPage() {
     </div>
     : null;
   const shelfSections = extras?.sections.length ? extras.sections : [{ type: 'all', title: 'Saved titles', items: flatItems.map(item => `${item.type}|${item.id}`) }];
-  return <div className={`page library-page ${mode === 'cloud' ? 'library-cloud-mode' : ''}`} data-tab-active={active ? 'true' : undefined}>
+  return <div className="page library-page" data-tab-active={active ? 'true' : undefined}>
     <FullscreenButton onError={setError} />
     <PageHeader title="Library" action={headerActions} />
     <div className="library-source-switch" role="tablist" aria-label="Library source">
@@ -187,7 +187,7 @@ export function LibraryPage() {
             onSelect={option => void run('watched.setSort', { sort: option.key }, 'watched')} />
         </div>
         {[watched.movies, watched.series].filter(row => row.items.length > 0).map(row => <Shelf
-          className="library-shelf library-watched-shelf"
+          className="library-shelf"
           key={row.key}
           source="watched"
           allWatched

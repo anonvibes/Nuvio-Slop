@@ -16,6 +16,7 @@ use crate::player_runtime::{
 };
 
 use super::session::PlaybackSession;
+use super::session_party::format_time;
 
 const SKIP_INTERVAL_RESOLVE_TIMEOUT_MS: u64 = 4_000;
 
@@ -46,16 +47,6 @@ pub(crate) struct SkipState {
 /// Button or key seeks this close together add up.
 const PENDING_SEEK_WINDOW: Duration = Duration::from_millis(1_500);
 
-fn playback_time(position_ms: i64) -> String {
-    let total = (position_ms / 1000).max(0);
-    let (hours, minutes, seconds) = (total / 3600, (total / 60) % 60, total % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes:02}:{seconds:02}")
-    }
-}
-
 /// `autoSkipNotificationMessage`
 fn auto_skip_message(interval: &SkipInterval, seek_position_ms: i64) -> Option<String> {
     let what = match AutoSkipSegmentType::from_skip_interval_type(&interval.r#type)? {
@@ -64,7 +55,7 @@ fn auto_skip_message(interval: &SkipInterval, seek_position_ms: i64) -> Option<S
         AutoSkipSegmentType::Outro => "Outro",
         AutoSkipSegmentType::MovieCredits => "Credits",
     };
-    Some(format!("{what} skipped to {}", playback_time(seek_position_ms)))
+    Some(format!("{what} skipped to {}", format_time(seek_position_ms)))
 }
 
 /// PlayerScreenRuntimeUi.kt `skipPromptLabel`.
@@ -152,12 +143,12 @@ impl PlaybackSession {
         skip.intervals = merge_skip_intervals(&skip.api_intervals, &skip.chapter_intervals, self.is_movie());
     }
 
-    /// The active-interval LaunchedEffect, run on every snapshot.
     /// The merged skip intervals (the Kotlin runtime's `skipIntervals`), for the next-episode threshold.
     pub(super) fn current_skip_intervals(&self) -> Vec<SkipInterval> {
         self.skip.lock().intervals.clone()
     }
 
+    /// The active-interval LaunchedEffect, run on every snapshot.
     pub(super) fn tick_skip_intervals(self: &Arc<Self>) {
         let Some(app) = self.app() else { return };
         let settings = app.player_settings.player_settings_repository.ui_state.value();
@@ -261,7 +252,7 @@ impl PlaybackSession {
                     player.seek_to(target);
                 }
             }
-            self.schedule_progress_sync_after_seek_now();
+            self.schedule_progress_sync_after_seek();
             if let Some(message) = message {
                 self.notify(&message);
             }
@@ -311,9 +302,9 @@ impl PlaybackSession {
                 player.seek_to(target);
             }
         }
-        self.schedule_progress_sync_after_seek_now();
+        self.schedule_progress_sync_after_seek();
         self.apply_skip_prompt_fields(snapshot.duration_ms);
-        self.push_controls_now();
+        self.push_controls();
     }
 
     /// Starts the skip interval lookup (IntroDB / AniSkip / Anime-Skip through SkipIntroRepository).
@@ -379,7 +370,8 @@ async fn load_skip_intervals(session: Weak<PlaybackSession>, generation: u64, se
                     repo.get_skip_intervals(Some(imdb_id.as_str()), season, episode).await
                 }
                 SkipIntervalLookup::Mal { mal_id, episode } => {
-                    repo.get_skip_intervals_for_mal(
+                    repo.get_skip_intervals_for_anime(
+                        "mal",
                         &mal_id,
                         episode,
                         imdb_from_content.as_deref(),
@@ -389,7 +381,8 @@ async fn load_skip_intervals(session: Weak<PlaybackSession>, generation: u64, se
                     .await
                 }
                 SkipIntervalLookup::Kitsu { kitsu_id, episode } => {
-                    repo.get_skip_intervals_for_kitsu(
+                    repo.get_skip_intervals_for_anime(
+                        "kitsu",
                         &kitsu_id,
                         episode,
                         imdb_from_content.as_deref(),

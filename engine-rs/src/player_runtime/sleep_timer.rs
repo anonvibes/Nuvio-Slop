@@ -288,7 +288,7 @@ pub fn format_sleep_timer_clock(remaining_ms: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    //! The sleep timer rules of SleepTimerTest.kt (the runtime half is in session.rs).
+    //! The sleep timer rules of SleepTimerTest.kt (the runtime half is in session_sleep.rs).
     use super::*;
 
     const DURATION: i64 = 1_000_000;

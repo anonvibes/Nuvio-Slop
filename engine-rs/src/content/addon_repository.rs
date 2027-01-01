@@ -45,6 +45,16 @@ fn session_pending(state: &AuthState) -> bool {
     matches!(state, AuthState::Authenticated { session_pending: true, .. })
 }
 
+/// Rows in saved order, with normalised addresses and no repeats.
+fn normalized_rows(mut rows: Vec<AddonRow>) -> Vec<AddonRow> {
+    rows.sort_by_key(|r| r.sort_order);
+    let mut seen = HashSet::new();
+    rows.into_iter()
+        .map(|r| AddonRow { url: ensure_manifest_suffix(&r.url), ..r })
+        .filter(|r| seen.insert(r.url.clone()))
+        .collect()
+}
+
 fn manifest_log_label(url: &str) -> &str {
     // Log-safe: configuration tokens can also sit in the path, so keep only the host.
     url.split("://").nth(1).unwrap_or(url).split(['/', '?']).next().unwrap_or("")
@@ -66,6 +76,8 @@ struct Inner {
     refresh_jobs: HashMap<String, (u64, AbortHandle)>,
     push_jobs: HashMap<i32, PushJob>,
     next_job_id: u64,
+    /// The saved list could not be read: this one is incomplete and must not replace the server's.
+    incomplete: bool,
 }
 
 impl Inner {
@@ -93,6 +105,7 @@ impl AddonRepository {
                 refresh_jobs: HashMap::new(),
                 push_jobs: HashMap::new(),
                 next_job_id: 0,
+                incomplete: false,
             })),
         }
     }
@@ -186,25 +199,13 @@ impl AddonRepository {
             }
             inner.initialized = true;
             inner.current_profile_id = profile_id;
+            inner.incomplete = AddonStorage::waits_for_server_copy(&self.core, profile_id);
         }
         let app = self.core.app();
         app.content.addon_manifest_cache.ensure_loaded();
-        let stored_enabled: HashMap<String, bool> = AddonStorage::load_addon_enabled_states(&self.core, profile_id)
-            .into_iter()
-            .map(|(url, enabled)| (ensure_manifest_suffix(&url), enabled))
-            .collect();
-        let local_rows: Vec<AddonRow> = dedupe_manifest_urls(&AddonStorage::load_installed_addon_urls(&self.core, profile_id))
-            .into_iter()
-            .enumerate()
-            .map(|(index, url)| AddonRow {
-                enabled: stored_enabled.get(&url).copied().unwrap_or(true),
-                url,
-                name: None,
-                sort_order: index as i32,
-            })
-            .collect();
+        let local_rows = self.local_rows(profile_id);
         let active_profile = app.account.profile_repository.state.value().active_profile;
-        let rows = reconcile_profile_addons(&local_rows, active_profile.as_ref());
+        let rows = reconcile_managed_profile_addons(&local_rows, active_profile.as_ref());
         let awaiting_cloud = matches!(
             self.auth_state(),
             AuthState::Loading | AuthState::Authenticated { is_anonymous: false, session_pending: false, .. }
@@ -270,6 +271,36 @@ impl AddonRepository {
     pub fn clear_local_data_for_deleted_profile(&self, profile_id: i32) {
         AddonStorage::save_installed_addon_urls(&self.core, profile_id, &[]);
         AddonStorage::save_addon_enabled_states(&self.core, profile_id, &[]);
+        AddonStorage::remove_unreadable_copies(&self.core, profile_id);
+    }
+
+    /// The add-on list saved on this computer.
+    fn local_rows(&self, profile_id: i32) -> Vec<AddonRow> {
+        let stored_enabled: HashMap<String, bool> = AddonStorage::load_addon_enabled_states(&self.core, profile_id)
+            .into_iter()
+            .map(|(url, enabled)| (ensure_manifest_suffix(&url), enabled))
+            .collect();
+        dedupe_manifest_urls(&AddonStorage::load_installed_addon_urls(&self.core, profile_id))
+            .into_iter()
+            .enumerate()
+            .map(|(index, url)| AddonRow {
+                enabled: stored_enabled.get(&url).copied().unwrap_or(true),
+                url,
+                name: None,
+                sort_order: index as i32,
+            })
+            .collect()
+    }
+
+    /// Saves the rows' addresses and on/off states for each profile, and returns the addresses.
+    fn save_rows(&self, profile_ids: &[i32], rows: &[AddonRow]) -> Vec<String> {
+        let urls: Vec<String> = rows.iter().map(|r| r.url.clone()).collect();
+        let states: Vec<(String, bool)> = rows.iter().map(|r| (r.url.clone(), r.enabled)).collect();
+        for &profile_id in profile_ids {
+            AddonStorage::save_installed_addon_urls(&self.core, profile_id, &urls);
+            AddonStorage::save_addon_enabled_states(&self.core, profile_id, &states);
+        }
+        urls
     }
 
     async fn server_rows(&self, profile_id: i32) -> anyhow::Result<Vec<AddonRow>> {
@@ -284,19 +315,19 @@ impl AddonRepository {
             .await?)
     }
 
-    pub async fn pull_from_server(&self, profile_id: i32) -> anyhow::Result<()> {
+    pub async fn pull_from_server(&self, profile_id: i32) {
         let account_at_start = self.auth_state();
         // Guests have no cloud list, and a login that is not renewed cannot read it.
         if account_at_start.is_anonymous() || session_pending(&account_at_start) {
             if self.active_profile_id() != profile_id {
-                return Ok(());
+                return;
             }
             self.on_profile_changed(profile_id);
             self.initialize();
-            return Ok(());
+            return;
         }
         if self.active_profile_id() != profile_id {
-            return Ok(());
+            return;
         }
         self.inner.lock().current_profile_id = profile_id;
         let still_current = || {
@@ -308,7 +339,7 @@ impl AddonRepository {
             Ok(rows) => {
                 let mut urls: Vec<String> = Vec::new();
                 let mut rows_by_url: HashMap<String, AddonRow> = HashMap::new();
-                for row in reconcile_profile_addons(&rows, self.profile(profile_id).as_ref()) {
+                for row in reconcile_managed_profile_addons(&rows, self.profile(profile_id).as_ref()) {
                     let url = ensure_manifest_suffix(&row.url);
                     if !rows_by_url.contains_key(&url) {
                         urls.push(url.clone());
@@ -317,7 +348,7 @@ impl AddonRepository {
                 }
                 // Discard a response for an account/profile that is no longer active.
                 if !still_current() {
-                    return Ok(());
+                    return;
                 }
                 let existing = self.existing_by_url();
                 let addons = urls
@@ -330,6 +361,8 @@ impl AddonRepository {
                     .collect();
                 self.ui_state.set(AddonsUiState { addons, ..Default::default() });
                 self.persist();
+                self.inner.lock().incomplete = false;
+                AddonStorage::server_copy_seen(&self.core, profile_id);
                 self.refresh_addons_needing_manifest();
                 self.inner.lock().initialized = true;
             }
@@ -346,7 +379,6 @@ impl AddonRepository {
                 }
             }
         }
-        Ok(())
     }
 
     /// Warms the manifest cache for other profiles. Best effort; never touches the live state.
@@ -391,19 +423,8 @@ impl AddonRepository {
         if rows.is_empty() {
             return local;
         }
-        let mut ordered = reconcile_profile_addons(&rows, self.profile(profile_id).as_ref());
-        ordered.sort_by_key(|r| r.sort_order);
-        let mut seen = HashSet::new();
-        let ordered: Vec<AddonRow> = ordered
-            .into_iter()
-            .map(|r| AddonRow { url: ensure_manifest_suffix(&r.url), ..r })
-            .filter(|r| seen.insert(r.url.clone()))
-            .collect();
-        let urls: Vec<String> = ordered.iter().map(|r| r.url.clone()).collect();
-        AddonStorage::save_installed_addon_urls(&self.core, profile_id, &urls);
-        let states: Vec<(String, bool)> = ordered.iter().map(|r| (r.url.clone(), r.enabled)).collect();
-        AddonStorage::save_addon_enabled_states(&self.core, profile_id, &states);
-        let mut all = urls;
+        let ordered = normalized_rows(reconcile_managed_profile_addons(&rows, self.profile(profile_id).as_ref()));
+        let mut all = self.save_rows(&[profile_id], &ordered);
         all.extend(local);
         let mut seen = HashSet::new();
         all.retain(|u| seen.insert(u.clone()));
@@ -412,7 +433,7 @@ impl AddonRepository {
 
     /// Installs the default add-ons for a brand-new profile, at most once per profile.
     pub async fn seed_default_addons_if_empty(&self, profile_id: i32) {
-        if OFFICIAL_NUVIO_SERVER && !self.auth_state().is_anonymous() {
+        if !self.auth_state().is_anonymous() {
             return;
         }
         if profile_id != self.current_profile_id() {
@@ -592,7 +613,7 @@ impl AddonRepository {
 
     /// On the official service a profile that uses the main profile's add-ons reads profile 1's list.
     fn addon_source_profile_id(&self, profile_id: i32) -> i32 {
-        if !OFFICIAL_NUVIO_SERVER || profile_id == 1 {
+        if profile_id == 1 {
             return profile_id;
         }
         if self.profile(profile_id).is_some_and(|p| p.uses_primary_addons) { 1 } else { profile_id }
@@ -606,6 +627,10 @@ impl AddonRepository {
 
     fn push_to_server(&self) {
         if self.uses_primary_profile_addons() || !should_push_addons_to_server(&self.auth_state()) {
+            return;
+        }
+        if self.inner.lock().incomplete {
+            crate::core::log::line("AddonRepository", "not uploaded: the saved add-on list could not be read");
             return;
         }
         let profile_id = self.current_profile_id();
@@ -692,36 +717,17 @@ impl AddonRepository {
         if !self.auth_state().is_anonymous() {
             return self.server_rows(profile_id).await;
         }
-        let enabled: HashMap<String, bool> =
-            AddonStorage::load_addon_enabled_states(&self.core, profile_id).into_iter().collect();
-        Ok(AddonStorage::load_installed_addon_urls(&self.core, profile_id)
-            .into_iter()
-            .enumerate()
-            .map(|(index, url)| AddonRow {
-                enabled: enabled.get(&url).copied().unwrap_or(true),
-                url,
-                name: None,
-                sort_order: index as i32,
-            })
-            .collect())
+        Ok(self.local_rows(profile_id))
     }
 
     pub fn apply_profile_addon_snapshot(&self, profile_ids: &[i32], rows: &[AddonRow]) {
-        let mut sorted = rows.to_vec();
-        sorted.sort_by_key(|r| r.sort_order);
-        let mut seen = HashSet::new();
-        let normalized: Vec<AddonRow> = sorted
-            .into_iter()
-            .map(|r| AddonRow { url: ensure_manifest_suffix(&r.url), ..r })
-            .filter(|r| seen.insert(r.url.clone()))
-            .collect();
-        let urls: Vec<String> = normalized.iter().map(|r| r.url.clone()).collect();
-        let states: Vec<(String, bool)> = normalized.iter().map(|r| (r.url.clone(), r.enabled)).collect();
+        let normalized = normalized_rows(rows.to_vec());
+        self.save_rows(profile_ids, &normalized);
         for &profile_id in profile_ids {
-            AddonStorage::save_installed_addon_urls(&self.core, profile_id, &urls);
-            AddonStorage::save_addon_enabled_states(&self.core, profile_id, &states);
+            AddonStorage::server_copy_seen(&self.core, profile_id);
         }
         if profile_ids.contains(&self.current_profile_id()) {
+            self.inner.lock().incomplete = false;
             self.inner.lock().cancel_active_refreshes();
             let existing = self.existing_by_url();
             let addons = normalized
@@ -848,10 +854,59 @@ mod guest_addons_tests {
         AddonStorage::save_installed_addon_urls(&app.core, profile_id, std::slice::from_ref(&url));
         app.account.auth_repository.sign_in_anonymously();
 
-        repository.pull_from_server(profile_id).await.expect("pull");
+        repository.pull_from_server(profile_id).await;
 
         let state = repository.ui_state.value();
         assert_eq!(state.addons.iter().map(|a| a.manifest_url.clone()).collect::<Vec<_>>(), [url]);
         assert_eq!(state.profile_load_error, None);
+    }
+
+    #[tokio::test]
+    async fn a_damaged_addon_list_is_not_uploaded_until_the_server_copy_is_back() {
+        let server = crate::testing::FakeServer::start(|request| {
+            if request.path.ends_with("/addons") {
+                (200, json!([{ "url": "http://127.0.0.1:1/good/manifest.json", "enabled": false }]))
+            } else {
+                (200, json!([]))
+            }
+        })
+        .await;
+        // Without `register_all`: an observer would end this pretend sign-in.
+        let app = crate::app::App::new(Core::for_tests(Some(&server.url)));
+        let profile_id = app.account.profile_repository.active_profile_id();
+        app.account.auth_repository.state.set(AuthState::Authenticated {
+            user_id: "user".into(),
+            email: None,
+            is_anonymous: false,
+            session_pending: false,
+        });
+        let repository = &app.content.addon_repository;
+        let add = |name: &str| {
+            let url = format!("http://127.0.0.1:1/{name}/manifest.json");
+            let manifest: AddonManifest = serde_json::from_value(json!({
+                "id": name, "name": name, "description": "", "version": "1.0.0",
+                "resources": [], "types": ["movie"], "transportUrl": url.clone(),
+            }))
+            .unwrap();
+            repository.install_manifest(url, manifest);
+        };
+        let uploads = || repository.inner.lock().push_jobs.len();
+
+        repository.clear_local_state();
+        app.core.storage.store("nuvio_addons").put_string(&format!("installed_addon_urls_{profile_id}"), Some("[damaged"));
+        repository.initialize();
+        add("first");
+        assert_eq!(uploads(), 0);
+        // Also after a restart, when the damaged record has been replaced by the short list.
+        repository.clear_local_state();
+        repository.initialize();
+        add("second");
+        assert_eq!(uploads(), 0);
+
+        repository.pull_from_server(profile_id).await;
+        let urls: Vec<String> = repository.ui_state.value().addons.into_iter().map(|a| a.manifest_url).collect();
+        assert_eq!(urls, ["http://127.0.0.1:1/good/manifest.json"]);
+        add("third");
+        assert_eq!(uploads(), 1);
     }
 }

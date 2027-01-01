@@ -11,7 +11,7 @@ use crate::bridge::{Bridge, BridgeError, BridgeResult, MethodOptions, Params};
 use crate::content::{enabled_addons, is_waiting_for_first_enabled_manifest};
 use crate::home::{CustomPosterScreen, CustomPosterUrlResolver};
 
-use super::appearance::{format_hex_color, AnimatedArtworkMode, CustomThemeColors, NuvioCardDepthSurface};
+use super::appearance::{format_hex_color, parse_hex_color, AnimatedArtworkMode, CustomThemeColors, NuvioCardDepthSurface};
 
 /// Kotlin `AppearanceBridge.resolvePosterPattern` (used by `posters.resolve`).
 pub fn resolve_poster_pattern(
@@ -187,7 +187,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: &Params) -> BridgeResult
             poster_snapshot(app)
         }
         "posters.clearPattern" => {
-            posters.clear_pattern();
+            posters.set_pattern("");
             poster_snapshot(app)
         }
         "posters.setScreenEnabled" => {
@@ -296,8 +296,8 @@ pub async fn synchronize_home_catalogs(app: &Arc<App>) {
     }
     let collections = app.home.collection_repository.collections.value();
     let home = &app.home.home_catalog_settings_repository;
-    home.sync_catalogs(&enabled, None).await;
-    home.sync_collections(&collections, Some(&enabled)).await;
+    home.sync_catalogs(&enabled).await;
+    home.sync_collections(&collections, &enabled).await;
 }
 
 pub fn snapshot(app: &Arc<App>) -> Value {
@@ -309,17 +309,11 @@ pub fn snapshot(app: &Arc<App>) -> Value {
     let card_style = poster_style_snapshot(app);
     let card_depth = card_depth_snapshot(app);
     app.account.app_icon_repository.ensure_loaded();
-    // A Mac cannot change its icon from here, so none is offered.
-    let options: &[&str] = if cfg!(target_os = "macos") {
-        &[]
-    } else {
-        &["original", "gold", "arctic_blue", "emerald", "rose_gold", "copper", "graphite"]
-    };
+    let options = ["original", "gold", "arctic_blue", "emerald", "rose_gold", "copper", "graphite"];
     json!({
         "theme": entry_key(&theme.selected_theme.value()),
         "customThemeColors": colors,
         "customThemeGradientEnabled": app.account.member_access_repository.access.with(|a| a.tier.is_some()),
-        "trailerPlaybackMode": "in_app",
         "amoledEnabled": theme.amoled_enabled.value(),
         "navigationLayout": theme.desktop_navigation_layout.value().name().to_lowercase(),
         "navBarStyle": entry_key(&theme.nav_bar_style.value()),
@@ -331,7 +325,6 @@ pub fn snapshot(app: &Arc<App>) -> Value {
         "cardDepth": card_depth,
         "appIcon": {
             "selected": entry_key(&app.account.app_icon_repository.selected.value()),
-            "changeFailed": false,
             "options": options,
         },
     })
@@ -365,7 +358,7 @@ pub fn home_preferences_snapshot(app: &Arc<App>) -> Value {
                 "addonName": item.addon_name, "isPinnedToTop": item.is_pinned_to_top,
                 "customTitle": item.custom_title, "enabled": item.enabled, "heroSourceEnabled": item.hero_source_enabled,
                 "order": item.order, "isCollection": item.is_collection, "collectionId": item.collection_id,
-                "canReorder": item.can_reorder, "addonKey": item.addon_key,
+                "canReorder": item.can_reorder,
             })
         })
         .collect();
@@ -512,13 +505,9 @@ fn parse_color(value: &Value) -> Result<i32, BridgeError> {
     let text = match value {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
-        _ => return Err(invalid("Color must be a hexadecimal string")),
+        _ => return Err(invalid("Color must be a six digit hexadecimal string")),
     };
-    let hex = text.strip_prefix('#').unwrap_or(&text);
-    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(invalid("Color must be a six digit hexadecimal string"));
-    }
-    i32::from_str_radix(hex, 16).map_err(|_| invalid("Color must be a six digit hexadecimal string"))
+    parse_hex_color(&text).ok_or_else(|| invalid("Color must be a six digit hexadecimal string"))
 }
 
 #[cfg(test)]

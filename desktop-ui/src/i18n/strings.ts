@@ -9,7 +9,7 @@ const loaded = new Map<string, LocaleTables>([['en', enTables as LocaleTables]])
 const pending = new Map<string, Promise<LocaleTables>>();
 let activeLocale = 'en';
 
-/** Module-level locale for non-hook call sites (migrated copy shims). */
+/** Module-level locale for code outside hooks. */
 export function setActiveLocale(code: string): void {
   activeLocale = code;
 }

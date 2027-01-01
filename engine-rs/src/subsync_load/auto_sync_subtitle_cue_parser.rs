@@ -4,7 +4,7 @@
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-use crate::player_settings::SubtitleSyncCue;
+use crate::player_settings::{parse_ttml_offset_time, SubtitleSyncCue};
 use crate::subsync_auto::auto_sync_ass_dialogue_filter::{Event, Style};
 use crate::subsync_auto::AutoSyncAssDialogueFilter;
 
@@ -18,7 +18,6 @@ static TTML_DETECT: Lazy<Regex> = Lazy::new(|| regex(r"(?i)<tt(?:[ \t\n\x0B\x0C\
 static TTML_PARAGRAPH: Lazy<Regex> = Lazy::new(|| regex(r"(?is)<p(?-u:\b)([^>]*)>(.*?)</p>"));
 static TTML_ROOT: Lazy<Regex> = Lazy::new(|| regex(r"(?is)<tt(?-u:\b)([^>]*)>"));
 static TTML_BR: Lazy<Regex> = Lazy::new(|| regex(r"(?i)<br[ \t\n\x0B\x0C\r]*/?>"));
-static TTML_OFFSET_TIME: Lazy<Regex> = Lazy::new(|| regex(r"(?i)^([0-9]+(?:\.[0-9]+)?)(ms|h|m|s)$"));
 fn attr_regex(name: &str) -> Regex {
     regex(&format!(r#"(?i)(?-u:\b){name}[ \t\n\x0B\x0C\r]*=[ \t\n\x0B\x0C\r]*["']([^"']+)["']"#))
 }
@@ -336,7 +335,7 @@ fn detect_subtitle_format(source_url: Option<&str>, text: &str) -> SubtitleForma
     }
 }
 
-fn line_end_at(text: &str, pos: usize) -> usize {
+pub(super) fn line_end_at(text: &str, pos: usize) -> usize {
     text.get(pos..).and_then(|rest| rest.find('\n')).map_or(text.len(), |i| pos + i)
 }
 
@@ -750,25 +749,13 @@ fn find_attr<'a>(attrs: &'a str, pattern: &Regex) -> Option<&'a str> {
 
 fn parse_ttml_timestamp(raw: &str, frame_rate: f64) -> Option<i64> {
     let cleaned = kotlin_trim(raw).split(' ').next().unwrap_or("");
-    if kotlin_trim(cleaned).is_empty() {
-        return None;
-    }
     if let Some(value) = parse_clock_time_with_frames(cleaned, frame_rate) {
         return Some(value);
     }
     if let Some(value) = AutoSyncSubtitleCueParser::parse_timestamp_ms_range(cleaned, 0, cleaned.len()) {
         return Some(value);
     }
-    let found = TTML_OFFSET_TIME.captures(cleaned)?;
-    let value: f64 = found.get(1)?.as_str().parse().ok()?;
-    let multiplier = match found.get(2)?.as_str().to_lowercase().as_str() {
-        "h" => 3_600_000.0,
-        "m" => 60_000.0,
-        "s" => 1_000.0,
-        "ms" => 1.0,
-        _ => return None,
-    };
-    Some(((value * multiplier) as i64).max(0))
+    parse_ttml_offset_time(cleaned)
 }
 
 fn parse_clock_time_with_frames(raw: &str, frame_rate: f64) -> Option<i64> {

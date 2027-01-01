@@ -231,7 +231,7 @@ mod tests {
         async fn start(&self, core: &Arc<Core>, _: &str) -> anyhow::Result<Option<DebridDeviceAuthorization>> {
             self.0.starts.fetch_add(1, Ordering::SeqCst);
             if self.0.switch_during_start.load(Ordering::SeqCst) {
-                core.app().account.profile_repository.switch_to_profile(2).await?;
+                core.app().account.profile_repository.switch_to_profile(2).await;
             }
             Ok(Some(authorization()))
         }
@@ -239,7 +239,7 @@ mod tests {
             assert_eq!(device_code, "private-device-code");
             self.0.polls.fetch_add(1, Ordering::SeqCst);
             if self.0.switch_during_poll.load(Ordering::SeqCst) {
-                core.app().account.profile_repository.switch_to_profile(2).await?;
+                core.app().account.profile_repository.switch_to_profile(2).await;
             }
             if self.0.offline.load(Ordering::SeqCst) {
                 anyhow::bail!("offline");
@@ -356,9 +356,9 @@ mod tests {
         setup.answer(TokenResult::Authorized { access_token: "A-token".to_string() });
         assert!(flow.poll("torbox").await.is_err());
         assert!(setup.key().unwrap_or_default().is_empty());
-        setup.app.account.profile_repository.switch_to_profile(1).await.expect("switch");
+        setup.app.account.profile_repository.switch_to_profile(1).await;
         assert_eq!(setup.stored(), original);
-        setup.app.account.profile_repository.switch_to_profile(2).await.expect("switch");
+        setup.app.account.profile_repository.switch_to_profile(2).await;
         assert_eq!(flow.next_poll("torbox"), None);
     }
 }

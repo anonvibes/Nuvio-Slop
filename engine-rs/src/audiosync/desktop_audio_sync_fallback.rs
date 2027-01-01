@@ -1,5 +1,3 @@
-//! Port of DesktopAudioSyncFallback.kt.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -13,18 +11,16 @@ use super::mpv_spot_audio_sync_fallback::{
     MpvSpotAudioSyncDependencies, MpvSpotAudioSyncFallback, MpvSpotAudioSyncHost,
 };
 use crate::app::App;
-use crate::native::NativePlayerController;
-use crate::subsync_auto::auto_sync_mpv_coordinator::AutoSyncMpvPlatform;
+use crate::native::PlayerSession;
 use crate::subsync_auto::AutoSyncMpvAudioFallback;
 
-/// Kotlin `(String) -> Map<String, String>`.
-pub type SubtitleHeadersFn = Arc<dyn Fn(&str) -> HashMap<String, String> + Send + Sync>;
+pub use crate::native::desktop_controller::SubtitleHeadersFn;
 
 static AUDIO_SYNC_URL: Lazy<Regex> = Lazy::new(|| Regex::new(r"https?://[^\s]+").expect("regex"));
 
 struct Host {
     app: Arc<App>,
-    controller: Arc<NativePlayerController>,
+    controller: Arc<PlayerSession>,
 }
 
 #[async_trait]
@@ -67,13 +63,13 @@ impl MpvSpotAudioSyncHost for Host {
 /// Kotlin `createDesktopAudioSyncFallback(scope, controller, ...)`; the Kotlin `scope` is the tokio runtime.
 /// Returns None while the fallback is switched off in the settings.
 pub fn create_desktop_audio_sync_fallback(
-    controller: Arc<NativePlayerController>,
+    app: Arc<App>,
+    controller: Arc<PlayerSession>,
     source_url: &str,
     source_headers: HashMap<String, String>,
     get_subtitle_headers: SubtitleHeadersFn,
 ) -> Option<Arc<dyn AutoSyncMpvAudioFallback>> {
-    super::ensure_audio_sync_initialized();
-    let app = super::current_app()?;
+    app.audiosync.ensure_audio_sync_initialized();
     if !app.audiosync.audio_sync_settings.fallback_enabled.value() {
         return None;
     }

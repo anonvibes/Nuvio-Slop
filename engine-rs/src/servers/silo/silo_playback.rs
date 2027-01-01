@@ -119,16 +119,13 @@ impl SubtitleEntryWire {
 /// What a Silo playback needs to keep reporting to the server after it started.
 pub(crate) struct SiloPlayState {
     pub installation_id: String,
-    /// Kept like Kotlin's SiloPlayState.itemId, which is never read either.
-    #[allow(dead_code)]
-    pub item_id: String,
     pub timeline_offset_seconds: f64,
     sequence: AtomicI64,
 }
 
 impl SiloPlayState {
-    pub fn new(installation_id: String, item_id: String, timeline_offset_seconds: f64) -> Self {
-        Self { installation_id, item_id, timeline_offset_seconds, sequence: AtomicI64::new(0) }
+    pub fn new(installation_id: String, timeline_offset_seconds: f64) -> Self {
+        Self { installation_id, timeline_offset_seconds, sequence: AtomicI64::new(0) }
     }
 
     pub fn next_sequence(&self) -> i64 {
@@ -151,13 +148,6 @@ impl SiloDirectSupport {
         video_codecs: DIRECT_VIDEO_CODECS,
         audio_codecs: DIRECT_AUDIO_CODECS,
         dolby_vision_profiles: &[4, 5, 7, 8],
-    };
-    /// ExoPlayer on a phone.
-    pub const EXOPLAYER: SiloDirectSupport = SiloDirectSupport {
-        containers: &["mp4", "m4v", "mkv", "matroska", "webm", "mov"],
-        video_codecs: &["h264", "hevc", "vp8", "vp9", "av1"],
-        audio_codecs: &["aac", "mp3", "ac3", "eac3", "flac", "opus", "vorbis"],
-        dolby_vision_profiles: &[8],
     };
 }
 

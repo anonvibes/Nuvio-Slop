@@ -136,7 +136,7 @@ async fn serve_profile_background(app: Arc<App>, Query(params): Params) -> Respo
     let mut path = id.as_deref().and_then(|id| repository.local_background_path(id));
     if let (None, Some(id)) = (&path, id.as_deref()) {
         // Not saved yet (the preload is still running, or failed): fetch what is missing.
-        repository.refresh(false).await;
+        repository.refresh().await;
         path = repository.local_background_path(id);
     }
     let bytes = match path {

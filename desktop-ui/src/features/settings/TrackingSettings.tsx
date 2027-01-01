@@ -7,7 +7,7 @@ import { Dialog } from '../../components/Dialog';
 import { BottomSheetPresence } from '../../components/BottomSheetPresence';
 import { InlineError } from '../../components/Status';
 import { PageHeader } from '../../components/ui';
-import { trackingText as t } from './trackingCopy';
+import { translateActive as t } from '../../i18n/strings';
 
 type Tracking = {
   librarySourceMode: string; effectiveLibrarySourceMode: string;
@@ -17,22 +17,12 @@ type Tracking = {
   simklAnimeIdPreference: string; simklConnected: boolean; mdblistConnected: boolean;
   isRefreshingProgress: boolean; lastProgressRefreshSucceeded: boolean | null;
 };
-type Simkl = { connected: boolean; mode: string; username: string | null; credentialsConfigured: boolean; isLoading: boolean; usesPinFlow: boolean; pendingPinUserCode: string | null; pendingPinVerificationUrl: string | null; error: string | null; isSyncing: boolean; syncErrorMessage: string | null };
+type Simkl = { connected: boolean; mode: string; username: string | null; credentialsConfigured: boolean; isLoading: boolean;pendingPinUserCode: string | null; pendingPinVerificationUrl: string | null; error: string | null; isSyncing: boolean; syncErrorMessage: string | null };
 type MdbAccount = { connected: boolean; mode: string; username: string | null; credentialsConfigured: boolean; isBusy: boolean; userCode: string | null; error: string | null; revokeFailed: boolean; isSyncing: boolean; lastSyncedAtEpochMs: number | null };
 type Option = { value: string; title: string; description: string; unavailable?: string };
 type Picker = { key: string; title: string; subtitle: string; selected: string; options: Option[] };
 const sourceLabel = (value: string) => ({ OFF: 'Off', LOCAL: 'Nuvio Library', NUVIO_SYNC: 'Nuvio Sync', SIMKL: 'Simkl', MDBLIST: 'MDBList', TMDB: 'TMDB' }[value] ?? value);
 const animeLabel = (value: string) => t('settings_tracking_anime_id_' + value.toLowerCase());
-
-// Kotlin strings_ratings.xml (not part of the generated locale catalog, which reads strings.xml only).
-const RATINGS_COPY = {
-  title: 'Ratings',
-  description: 'Where your ratings are saved and shown from',
-  pickerSubtitle: 'Rate titles from their details page. Your ratings are saved to and shown from the service you pick.',
-  off: 'Hide the rate button.',
-  simkl: "Rate movies and shows. Rating a title that isn't in your Simkl lists adds it to them.",
-  mdblist: 'Rate movies, shows and episodes.',
-};
 
 export function TrackingSettingsPage() {
   const s = useFeatureSnapshot<Tracking>('trackingSettings');
@@ -63,11 +53,11 @@ export function TrackingSettingsPage() {
     if (!s) return;
     setPicker({ key, title, subtitle, selected, options: [
       { value: local, title: sourceLabel(local), description: t('settings_tracking_nuvio_' + kind + '_description') },
-      { value: 'SIMKL', title: 'Simkl', description: t('settings_tracking_simkl_' + kind + '_description'), unavailable: s.simklConnected ? undefined : t('settings_tracking_connect_first', 'Simkl') },
-      { value: 'MDBLIST', title: 'MDBList', description: t('settings_mdblist_' + kind + '_description'), unavailable: s.mdblistConnected ? undefined : t('settings_tracking_connect_first', 'MDBList') },
+      { value: 'SIMKL', title: 'Simkl', description: t('settings_tracking_simkl_' + kind + '_description'), unavailable: s.simklConnected ? undefined : t('settings_tracking_connect_first', ['Simkl']) },
+      { value: 'MDBLIST', title: 'MDBList', description: t('settings_mdblist_' + kind + '_description'), unavailable: s.mdblistConnected ? undefined : t('settings_tracking_connect_first', ['MDBList']) },
     ] });
   }
-  const fallback = (requested: string, effective: string) => requested !== effective ? t('settings_tracking_source_fallback', sourceLabel(requested), sourceLabel(effective)) : undefined;
+  const fallback = (requested: string, effective: string) => requested !== effective ? t('settings_tracking_source_fallback', [sourceLabel(requested), sourceLabel(effective)]) : undefined;
   return <div className="page settings-page tracking-settings-page">
     <Link to="/settings?category=account" className="back-button settings-page-back" aria-label="Back to Settings"><ArrowLeft size={23} /></Link><PageHeader title="Tracking" />
     {error && <InlineError message={error} onRetry={() => void refresh()} />}
@@ -87,10 +77,10 @@ export function TrackingSettingsPage() {
         { value: 'TMDB', title: 'TMDB', description: t('settings_tracking_tmdb_recommendations_description') },
         { value: 'SIMKL', title: 'Simkl', description: t('settings_tracking_simkl_recommendations_description') },
       ] })} />}
-      {(s.simklConnected || s.mdblistConnected) && <PreferenceRow title={RATINGS_COPY.title} description={RATINGS_COPY.description} value={sourceLabel(s.effectiveRatingSource ?? 'OFF')} supporting={fallback(s.ratingSource ?? 'OFF', s.effectiveRatingSource ?? 'OFF')} onClick={() => setPicker({ key: 'ratingSource', title: RATINGS_COPY.title, subtitle: RATINGS_COPY.pickerSubtitle, selected: s.effectiveRatingSource ?? 'OFF', options: [
-        { value: 'OFF', title: 'Off', description: RATINGS_COPY.off },
-        { value: 'SIMKL', title: 'Simkl', description: RATINGS_COPY.simkl, unavailable: s.simklConnected ? undefined : t('settings_tracking_connect_first', 'Simkl') },
-        { value: 'MDBLIST', title: 'MDBList', description: RATINGS_COPY.mdblist, unavailable: s.mdblistConnected ? undefined : t('settings_tracking_connect_first', 'MDBList') },
+      {(s.simklConnected || s.mdblistConnected) && <PreferenceRow title={t('settings_tracking_ratings')} description={t('settings_tracking_ratings_description')} value={sourceLabel(s.effectiveRatingSource ?? 'OFF')} supporting={fallback(s.ratingSource ?? 'OFF', s.effectiveRatingSource ?? 'OFF')} onClick={() => setPicker({ key: 'ratingSource', title: t('settings_tracking_ratings'), subtitle: t('settings_tracking_ratings_picker_subtitle'), selected: s.effectiveRatingSource ?? 'OFF', options: [
+        { value: 'OFF', title: 'Off', description: t('settings_tracking_ratings_off_description') },
+        { value: 'SIMKL', title: 'Simkl', description: t('settings_tracking_ratings_simkl_description'), unavailable: s.simklConnected ? undefined : t('settings_tracking_connect_first', ['Simkl']) },
+        { value: 'MDBLIST', title: 'MDBList', description: t('settings_tracking_ratings_mdblist_description'), unavailable: s.mdblistConnected ? undefined : t('settings_tracking_connect_first', ['MDBList']) },
       ] })} />}
     </section>
     {s.simklConnected && <><h2 className="settings-group-title">{t('settings_tracking_anime_section')}</h2><section className="settings-section"><PreferenceRow title={t('settings_tracking_anime_id_title')} description={t('settings_tracking_anime_id_subtitle')} value={animeLabel(s.simklAnimeIdPreference)} onClick={() => setPicker({ key: 'simklAnimeIdPreference', title: t('settings_tracking_anime_id_dialog_title'), subtitle: t('settings_tracking_anime_id_dialog_subtitle'), selected: s.simklAnimeIdPreference, options: ['IMDB', 'MAL', 'KITSU', 'TVDB'].map((value) => ({ value, title: animeLabel(value), description: t('settings_tracking_anime_id_' + value.toLowerCase() + '_description') })) })} /></section></>}
@@ -158,14 +148,14 @@ function ProviderCard({ provider }: { provider: 'simkl' | 'mdblist' }) {
   return <section className={'tracking-provider-card ' + provider + (state?.connected ? ' connected' : '')} aria-label={brand + ' account'} aria-busy={!!loading || !!isSyncing}>
     <img className="tracking-provider-watermark" src={'/images/tracking/' + glyph} alt="" />
     <div className="tracking-provider-content"><img className="tracking-provider-wordmark" src={'/images/tracking/' + wordmark} alt={brand} />
-      {!state ? <LoaderCircle size={18} className="spin" aria-label={'Loading ' + brand} /> : state.connected ? <><div className="tracking-provider-identity"><strong>{t(prefix + 'connected_as', state.username ?? t(provider === 'simkl' ? 'settings_simkl_default_user' : 'settings_mdblist_account_fallback'))}</strong><p>{t(prefix + 'connected_description')}</p></div><button type="button" className="tracking-provider-primary" disabled={!!loading || !!isSyncing} onClick={() => void action('sync')}>{isSyncing ? <LoaderCircle size={18} className="spin" /> : <RefreshCw size={18} />}{t(prefix + 'sync_now')}</button></> : awaiting ? <><strong className="tracking-approval-title">{t(provider === 'simkl' && simkl?.usesPinFlow ? 'settings_simkl_pin_finish_sign_in' : prefix + 'finish_sign_in')}</strong><p>{t(provider === 'simkl' ? simkl?.usesPinFlow ? 'settings_simkl_pin_instructions' : 'settings_tracking_approval_redirect' : 'settings_mdblist_approval_description')}</p>{code && <button type="button" className="tracking-approval-code" onClick={() => void copyCode()} aria-label={'Copy ' + brand + ' code'}><strong>{code}</strong>{provider === 'simkl' && simkl?.pendingPinVerificationUrl && <small>{simkl.pendingPinVerificationUrl}</small>}</button>}<button type="button" className="tracking-provider-primary" disabled={!!loading} onClick={() => void action('resume')}>{loading && <LoaderCircle size={18} className="spin" />}{t(provider === 'simkl' && simkl?.usesPinFlow ? 'settings_simkl_open_pin' : prefix + 'open_login')}</button><button type="button" className="tracking-provider-cancel" disabled={!!loading} onClick={() => void action('cancel')}>Cancel</button></> : <><p>{t(prefix + 'sign_in_description')}</p><button type="button" className="tracking-provider-primary" disabled={!state.credentialsConfigured || !!loading} onClick={() => void action('connect')}>{loading && <LoaderCircle size={18} className="spin" />}{t(prefix + 'connect')}</button>{!state.credentialsConfigured && <div className="tracking-provider-message error">{t(prefix + 'missing_credentials')}</div>}</>}
+      {!state ? <LoaderCircle size={18} className="spin" aria-label={'Loading ' + brand} /> : state.connected ? <><div className="tracking-provider-identity"><strong>{t(prefix + 'connected_as', [state.username ?? t(provider === 'simkl' ? 'settings_simkl_default_user' : 'settings_mdblist_account_fallback')])}</strong><p>{t(prefix + 'connected_description')}</p></div><button type="button" className="tracking-provider-primary" disabled={!!loading || !!isSyncing} onClick={() => void action('sync')}>{isSyncing ? <LoaderCircle size={18} className="spin" /> : <RefreshCw size={18} />}{t(prefix + 'sync_now')}</button></> : awaiting ? <><strong className="tracking-approval-title">{t(provider === 'simkl' ? 'settings_simkl_pin_finish_sign_in' : prefix + 'finish_sign_in')}</strong><p>{t(provider === 'simkl' ? 'settings_simkl_pin_instructions' : 'settings_mdblist_approval_description')}</p>{code && <button type="button" className="tracking-approval-code" onClick={() => void copyCode()} aria-label={'Copy ' + brand + ' code'}><strong>{code}</strong>{provider === 'simkl' && simkl?.pendingPinVerificationUrl && <small>{simkl.pendingPinVerificationUrl}</small>}</button>}<button type="button" className="tracking-provider-primary" disabled={!!loading} onClick={() => void action('resume')}>{loading && <LoaderCircle size={18} className="spin" />}{t(provider === 'simkl' ? 'settings_simkl_open_pin' : prefix + 'open_login')}</button><button type="button" className="tracking-provider-cancel" disabled={!!loading} onClick={() => void action('cancel')}>Cancel</button></> : <><p>{t(prefix + 'sign_in_description')}</p><button type="button" className="tracking-provider-primary" disabled={!state.credentialsConfigured || !!loading} onClick={() => void action('connect')}>{loading && <LoaderCircle size={18} className="spin" />}{t(prefix + 'connect')}</button>{!state.credentialsConfigured && <div className="tracking-provider-message error">{t(prefix + 'missing_credentials')}</div>}</>}
       {status && <div role="status" className="tracking-provider-message">{status}</div>}
-      {provider === 'mdblist' && (isSyncing || (state?.connected && mdb?.account.lastSyncedAtEpochMs)) && <div role="status" className="tracking-provider-message">{isSyncing ? t('settings_mdblist_syncing') : t('settings_mdblist_last_synced', new Date(mdb!.account.lastSyncedAtEpochMs!).toLocaleString())}</div>}
+      {provider === 'mdblist' && (isSyncing || (state?.connected && mdb?.account.lastSyncedAtEpochMs)) && <div role="status" className="tracking-provider-message">{isSyncing ? t('settings_mdblist_syncing') : t('settings_mdblist_last_synced', [new Date(mdb!.account.lastSyncedAtEpochMs!).toLocaleString()])}</div>}
       {(error || providerErrorMessage) && <div role="alert" className="tracking-provider-message error">{error || providerErrorMessage}</div>}
       <div className="tracking-provider-footer"><button type="button" onClick={() => void open('https://' + (provider === 'simkl' ? 'simkl.com' : 'mdblist.com')).catch(() => setError(t('settings_tracking_failed_open_browser')))}>{t(prefix + 'visit')}</button>{state?.connected && <><button type="button" disabled={!!loading || !!isSyncing} onClick={() => setDisconnect(true)}>{t(prefix + 'disconnect')}</button>{provider === 'simkl' && <button type="button" onClick={() => setInfo(true)}>{t('settings_simkl_sync_info_action')}</button>}</>}</div>
     </div>
-    {disconnect && <Dialog label={t('settings_tracking_disconnect_title', brand)} onClose={() => setDisconnect(false)} className="tracking-dialog"><h2>{t('settings_tracking_disconnect_title', brand)}</h2><p>{t(prefix + 'disconnect_description')}</p><div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setDisconnect(false)}>Cancel</button><button type="button" className="button danger" onClick={() => { setDisconnect(false); void action('disconnect'); }}>Disconnect</button></div></Dialog>}
-    {info && <Dialog label={t('settings_simkl_sync_info_title')} onClose={() => setInfo(false)} className="tracking-dialog"><h2>{t('settings_simkl_sync_info_title')}</h2>{['description', 'activity', 'manual', 'library_statuses'].map((part) => <p key={part}>{t('settings_simkl_sync_info_' + part, 15)}</p>)}{error && <p role="alert">{error}</p>}<div className="dialog-actions"><button type="button" className="button secondary" onClick={() => void open('https://api.simkl.org/guides/sync').catch(() => setError(t('settings_tracking_failed_open_browser')))}>{t('settings_simkl_sync_info_docs')}</button><button type="button" className="button primary" onClick={() => setInfo(false)}>Close</button></div></Dialog>}
+    {disconnect && <Dialog label={t('settings_tracking_disconnect_title', [brand])} onClose={() => setDisconnect(false)} className="tracking-dialog"><h2>{t('settings_tracking_disconnect_title', [brand])}</h2><p>{t(prefix + 'disconnect_description')}</p><div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setDisconnect(false)}>Cancel</button><button type="button" className="button danger" onClick={() => { setDisconnect(false); void action('disconnect'); }}>Disconnect</button></div></Dialog>}
+    {info && <Dialog label={t('settings_simkl_sync_info_title')} onClose={() => setInfo(false)} className="tracking-dialog"><h2>{t('settings_simkl_sync_info_title')}</h2>{['description', 'activity', 'manual', 'library_statuses'].map((part) => <p key={part}>{t('settings_simkl_sync_info_' + part, [15])}</p>)}{error && <p role="alert">{error}</p>}<div className="dialog-actions"><button type="button" className="button secondary" onClick={() => void open('https://api.simkl.org/guides/sync').catch(() => setError(t('settings_tracking_failed_open_browser')))}>{t('settings_simkl_sync_info_docs')}</button><button type="button" className="button primary" onClick={() => setInfo(false)}>Close</button></div></Dialog>}
   </section>;
 }
 

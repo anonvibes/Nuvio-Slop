@@ -14,7 +14,7 @@ it('gates auto sync on subtitle language and shows advanced controls only when e
   expect(onChange).toHaveBeenLastCalledWith('subtitleAutoSyncEnabled', true);
 });
 
-it('sends typed mode and tolerance preferences to Kotlin and reflects profile changes', () => {
+it('sends typed mode and tolerance preferences to the engine and reflects profile changes', () => {
   const onChange = vi.fn();
   const { rerender } = render(<SubtitleAutoSyncSettings preferences={{ enabled: true, aggressiveMode: true, toleranceMs: 100 }} preferredLanguage="device" onChange={onChange} />);
   fireEvent.click(screen.getByLabelText('Thorough subtitle search'));

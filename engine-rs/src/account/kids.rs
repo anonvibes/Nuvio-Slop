@@ -70,13 +70,9 @@ struct Cache {
 static CACHE: Lazy<parking_lot::Mutex<Cache>> = Lazy::new(Default::default);
 
 /// (type, id)
-type Ref = (String, String);
+pub(crate) type Ref = (String, String);
 
-fn now() -> i64 {
-    crate::core::time::now_millis()
-}
-
-fn active(app: &App) -> Option<NuvioProfile> {
+pub(crate) fn active(app: &App) -> Option<NuvioProfile> {
     app.account.profile_repository.state.with(|s| s.active_profile.clone()).filter(|p| p.kids_enabled)
 }
 
@@ -113,7 +109,7 @@ fn restore_verdicts(app: &App, profile: &NuvioProfile) {
         .get_string(&stored_policy(profile))
         .and_then(|text| serde_json::from_str::<Map<String, Value>>(&text).ok());
     let Some(saved) = saved else { return };
-    let now = now();
+    let now = crate::core::time::now_millis();
     for (r, value) in saved {
         let allowed = value.get(0).and_then(Value::as_bool);
         let expires = value.get(1).and_then(Value::as_i64);
@@ -130,7 +126,7 @@ fn restore_verdicts(app: &App, profile: &NuvioProfile) {
 
 fn save_verdicts(app: &App, profile: &NuvioProfile) {
     let prefix = format!("{}|", policy_key(profile));
-    let now = now();
+    let now = crate::core::time::now_millis();
     let mut entries: Vec<(String, Verdict)> = CACHE
         .lock()
         .verdicts
@@ -207,7 +203,7 @@ struct CheckResult {
 /// Fails closed: only titles the service explicitly allowed are returned as allowed.
 fn check(app: &App, profile: &NuvioProfile, refs: &[Ref]) -> CheckResult {
     restore_verdicts(app, profile);
-    let started = now();
+    let started = crate::core::time::now_millis();
     let missing: Vec<Ref> = {
         let cache = CACHE.lock();
         refs.iter()
@@ -224,7 +220,7 @@ fn check(app: &App, profile: &NuvioProfile, refs: &[Ref]) -> CheckResult {
             if cache.verdicts.len() > MAX_VERDICTS {
                 cache.verdicts.clear();
             }
-            let at = now();
+            let at = crate::core::time::now_millis();
             for (batch, rows) in missing.chunks(200).zip(outcomes) {
                 for r in batch {
                     let verdict = match rows.as_ref().and_then(|rows| rows.get(r)) {
@@ -243,7 +239,7 @@ fn check(app: &App, profile: &NuvioProfile, refs: &[Ref]) -> CheckResult {
             save_verdicts(app, profile);
         }
     }
-    let current = now();
+    let current = crate::core::time::now_millis();
     let cache = CACHE.lock();
     let mut result = CheckResult { allowed: HashSet::new(), unavailable: HashSet::new() };
     for r in refs {
@@ -265,7 +261,7 @@ fn media_ref(kind: Option<&str>, id: Option<&str>) -> Option<Ref> {
     Some((kind.to_string(), id.to_string()))
 }
 
-fn reference(value: &Map<String, Value>) -> Option<Ref> {
+pub(crate) fn reference(value: &Map<String, Value>) -> Option<Ref> {
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
     if let (Some(id), Some(kind)) = (text("parentMetaId"), text("parentMetaType")) {
         return Some((kind, id));
@@ -278,7 +274,7 @@ fn reference(value: &Map<String, Value>) -> Option<Ref> {
 }
 
 /// Every title referenced anywhere in `data`, in the order found.
-fn references(data: &Value) -> Vec<Ref> {
+pub(crate) fn references(data: &Value) -> Vec<Ref> {
     fn collect(node: &Value, seen: &mut HashSet<Ref>, out: &mut Vec<Ref>) {
         match node {
             Value::Object(map) => {
@@ -314,13 +310,11 @@ fn filter(value: Value, allowed: &HashSet<Ref>) -> Option<Value> {
     }
 }
 
-fn sanitize_details(filtered: Option<Value>) -> Value {
+pub(crate) fn sanitize_details(filtered: Option<Value>) -> Value {
     let mut value = filtered.unwrap_or(Value::Null);
     if let Value::Object(map) = &mut value {
         if map.get("media").is_some_and(Value::is_null) {
-            for key in ["episodes", "cast", "related"] {
-                map.insert(key.into(), json!([]));
-            }
+            map.insert("episodes".into(), json!([]));
         }
     }
     value
@@ -336,7 +330,7 @@ fn sanitize(app: &App, profile: &NuvioProfile, value: Value) -> Value {
 fn cached_home(app: &App, profile: &NuvioProfile, data: Value) -> Value {
     restore_verdicts(app, profile);
     let refs = references(&data);
-    let now = now();
+    let now = crate::core::time::now_millis();
     let mut allowed = HashSet::new();
     let mut pending = false;
     {
@@ -943,8 +937,8 @@ mod kids_bridge_tests {
         for method in [
             "appearance.setAmoled", "appearance.setAppIcon", "posters.setPattern",
             "homePreferences.setEnabled", "continueWatching.setStyle",
-            "search.historyEnabled", "metadataSettings.set", "playbackSettings.set", "p2p.setEnabled",
-            "about.setLanguage", "advanced.setSentry", "downloads.filter.reset",
+            "search.historyEnabled", "metadataSettings.set", "playbackSettings.set",
+            "about.setLanguage", "downloads.filter.reset",
             "streams.badges.setPlacement", "streams.filter.set", "tmdb.set", "mdblist.set", "debrid.set",
             "simkl.connect", "trackingSettings.set", "plugins.addRepository", "addons.install",
             "profiles.rememberLast.set", "session.signOut", "app.openExternal",

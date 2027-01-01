@@ -93,7 +93,6 @@ impl AddonManifestCache {
         }
     }
 
-    /// Kotlin default `now = nowMs()`: pass `crate::core::time::now_millis()`.
     pub fn is_stale(&self, manifest_url: &str, now: i64) -> bool {
         let at = self.entries.lock().iter().find(|(u, _)| u == manifest_url).map(|(_, e)| e.fetched_at_ms);
         !is_addon_manifest_cache_fresh(at, now)

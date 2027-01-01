@@ -246,7 +246,7 @@ impl DebridSettingsRepository {
         self.ensure_loaded();
         {
             let mut state = self.state.lock();
-            if value && !has_resolver_provider(&state.settings) { return; }
+            if value && !state.settings.has_resolver_provider() { return; }
             if state.settings.enabled == value { return; }
             state.settings.enabled = value;
             self.storage(&self.core.app()).save_enabled(value);
@@ -263,7 +263,7 @@ impl DebridSettingsRepository {
         self.ensure_loaded();
         {
             let mut state = self.state.lock();
-            if value && !has_cloud_library_provider(&state.settings) { return; }
+            if value && !state.settings.has_cloud_library_provider() { return; }
             if state.settings.cloud_library_enabled == value { return; }
             state.settings.cloud_library_enabled = value;
             self.storage(&self.core.app()).save_cloud_library_enabled(value);
@@ -296,12 +296,12 @@ impl DebridSettingsRepository {
             state.settings.provider_api_keys.insert(provider.id.clone(), normalized.clone());
         }
         normalize_preferred_resolver_provider_id(&storage, &mut state.settings);
-        if !has_resolver_provider(&state.settings) {
+        if !state.settings.has_resolver_provider() {
             state.settings.enabled = false;
             storage.save_enabled(false);
         }
         // A key arriving after the settings were synced turns the saved switch back on.
-        state.settings.enabled = storage.load_enabled() == Some(true) && has_resolver_provider(&state.settings);
+        state.settings.enabled = storage.load_enabled() == Some(true) && state.settings.has_resolver_provider();
         storage.save_provider_api_key(&provider.id, &normalized);
         self.publish(&state);
     }
@@ -403,7 +403,7 @@ impl DebridSettingsRepository {
             })
             .collect();
         normalize_preferred_resolver_provider_id(&storage, s);
-        s.enabled = storage.load_enabled().unwrap_or(false) && has_resolver_provider(s);
+        s.enabled = storage.load_enabled().unwrap_or(false) && s.has_resolver_provider();
         s.cloud_library_enabled = storage.load_cloud_library_enabled().unwrap_or(true);
         s.instant_playback_preparation_limit = normalize_debrid_instant_playback_preparation_limit(
             storage.load_instant_playback_preparation_limit().unwrap_or(0),
@@ -440,16 +440,8 @@ impl DebridSettingsRepository {
     }
 }
 
-fn has_cloud_library_provider(settings: &DebridSettings) -> bool {
-    settings.has_cloud_library_provider()
-}
-
 fn connected_resolver_provider_ids(settings: &DebridSettings) -> Vec<String> {
     DebridProviders::configured_resolver_services(settings).into_iter().map(|c| c.provider.id).collect()
-}
-
-fn has_resolver_provider(settings: &DebridSettings) -> bool {
-    !connected_resolver_provider_ids(settings).is_empty()
 }
 
 // The fallback is never saved: the saved choice may belong to a key that has not arrived yet.
@@ -627,7 +619,7 @@ pub(crate) fn sort_criteria_for_legacy_mode(mode: DebridStreamSortMode) -> Vec<D
     use DebridStreamSortKey as K;
     let c = |key, direction| DebridStreamSortCriterion { key, direction };
     match mode {
-        DebridStreamSortMode::DEFAULT => DebridStreamSortCriterion::original_order(),
+        DebridStreamSortMode::DEFAULT => vec![], // original order
         DebridStreamSortMode::QUALITY_DESC => vec![c(K::RESOLUTION, D::DESC), c(K::QUALITY, D::DESC), c(K::SIZE, D::DESC)],
         DebridStreamSortMode::SIZE_DESC => vec![c(K::SIZE, D::DESC)],
         DebridStreamSortMode::SIZE_ASC => vec![c(K::SIZE, D::ASC)],

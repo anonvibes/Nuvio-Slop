@@ -1,5 +1,5 @@
-//! mpv error text: NativePlayerErrors.kt and the desktop-relevant half of commonMain MpvErrorLog.kt.
-//! Keep in step with those files (NuvioTV builds the same message).
+//! mpv error text: NativePlayerErrors.kt and the desktop-relevant half of commonMain MpvErrorLog.kt
+//! (NuvioTV builds the same message).
 
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;

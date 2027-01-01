@@ -1,5 +1,6 @@
 //! Ports of the Kotlin track selection, audio restore, language and subtitle parsing tests.
 
+use super::tests_panel::{addon, addon_url, strings};
 use crate::player_settings::*;
 
 fn subtitle_track(index: i32, language: Option<&str>, forced: bool) -> SubtitleTrack {
@@ -11,21 +12,6 @@ fn subtitle_track(index: i32, language: Option<&str>, forced: bool) -> SubtitleT
         is_forced: forced,
         ..Default::default()
     }
-}
-
-fn addon_url(id: &str, language: &str, url: &str) -> AddonSubtitle {
-    AddonSubtitle {
-        id: id.to_string(),
-        url: url.to_string(),
-        language: language.to_string(),
-        display: id.to_string(),
-        addon_name: Some("Addon".to_string()),
-        ..Default::default()
-    }
-}
-
-fn addon(id: &str, language: &str) -> AddonSubtitle {
-    addon_url(id, language, &format!("https://example.com/{id}.srt"))
 }
 
 fn audio(language: &str) -> AudioTrack {
@@ -46,10 +32,6 @@ fn named_audio(index: i32, id: &str, label: &str, language: Option<&str>) -> Aud
         language: language.map(str::to_string),
         is_selected: false,
     }
-}
-
-fn strings(values: &[&str]) -> Vec<String> {
-    values.iter().map(|v| v.to_string()).collect()
 }
 
 const FORCED: SubtitleAutoSelectionMode = SubtitleAutoSelectionMode::ForcedOnly;
@@ -158,7 +140,7 @@ fn saved_subtitle_choice_respects_language_and_forced() {
 #[test]
 fn forced_addons_are_recognised() {
     let regular = addon("english", "en");
-    let forced = addon_url("english-forced", "en", "https://example.com/en.forced.srt");
+    let forced = addon_url("english-forced", "en", "https://example.com/en.forced.srt", "english-forced");
     assert!(!addon_subtitle_is_forced(&regular));
     assert!(addon_subtitle_is_forced(&forced));
     assert!(addon_subtitle_matches_language(&forced, "en"));
@@ -217,8 +199,8 @@ fn saved_addon_subtitle_is_scoped_to_its_item() {
     assert_eq!(persisted_addon_subtitle_url_for_item(&legacy, "series|1|2"), None);
 
     let subtitles = [
-        addon_url("pl-first", "pol", "https://example.com/e2/a.srt"),
-        addon_url("pl-second", "pol", "https://example.com/e2/b.srt"),
+        addon_url("pl-first", "pol", "https://example.com/e2/a.srt", "pl-first"),
+        addon_url("pl-second", "pol", "https://example.com/e2/b.srt", "pl-second"),
     ];
     let preference = PersistedPlayerTrackPreference {
         subtitle_type: Some(PersistedSubtitleSelectionType::ADDON.to_string()),

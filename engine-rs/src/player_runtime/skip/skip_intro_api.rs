@@ -13,7 +13,6 @@ pub const ANISKIP_BASE: &str = "https://api.aniskip.com/v2/";
 pub const ANIMESKIP_BASE: &str = "https://api.anime-skip.com/";
 
 pub struct SkipIntroApi {
-    #[allow(dead_code)]
     core: Arc<Core>,
     pub intro_db_url: String,
 }

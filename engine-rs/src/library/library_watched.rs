@@ -21,7 +21,6 @@ pub struct LibraryWatchedEntry {
 
 impl LibraryWatchedEntry {
     pub fn is_movie(&self) -> bool { self.r#type == "movie" }
-    pub fn needs_artwork(&self) -> bool { self.poster.is_none() }
     pub fn to_meta_preview(&self) -> MetaPreview {
         MetaPreview {
             poster: self.poster.clone(),
@@ -188,8 +187,7 @@ mod tests {
         assert_eq!(rows.movies[2].logo.as_deref(), Some("logo-tt-saved"));
         assert_eq!(rows.movies[0].poster.as_deref(), Some("hist-poster-tt-unsaved"));
         assert_eq!(rows.movies[0].banner, None);
-        assert!(!rows.movies[0].needs_artwork());
-        assert!(rows.movies[1].needs_artwork());
+        assert!(rows.movies[1].poster.is_none());
     }
 
     #[test]

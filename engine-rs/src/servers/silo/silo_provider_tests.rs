@@ -149,7 +149,7 @@ fn playback_route(request: &Recorded) -> (u16, Value) {
 fn playback_request() -> ServerPlaybackRequest {
     ServerPlaybackRequest {
         target: ServerPlaybackTarget { item: reference("movie-tmdb-603"), media_source_id: Some("f1".into()) },
-        capabilities: ServerPlayerCapabilities { direct_play_all: true, allow_direct_play: true },
+        capabilities: ServerPlayerCapabilities { allow_direct_play: true },
         audio_stream_index: None,
         subtitle_stream_index: None,
     }
@@ -204,7 +204,7 @@ async fn a_code_moves_its_deadline_while_someone_has_it_open() {
     let status = s.silo.poll_code(&server, &code).await.unwrap();
 
     let started = s.single("/api/v2/auth/device/start").json();
-    assert!(["windows", "macos"].contains(&started["device_platform"].as_str().unwrap()));
+    assert_eq!(started["device_platform"], "windows");
     let SiloCodeStatus::Waiting { opened, expires_at_ms, poll_after_ms } = status else { panic!("waiting") };
     assert_eq!(expires_at_ms, s.clock() + 900_000 + 300_000);
     assert!(opened);
@@ -282,7 +282,7 @@ async fn the_saved_token_holds_the_profile() {
         user_name: "paul".into(),
         password_change_needed: false,
     };
-    let kids = SiloProfile { id: "p2".into(), name: "Kids".into(), has_pin: true, is_child: true, is_primary: false };
+    let kids = SiloProfile { id: "p2".into(), name: "Kids".into(), has_pin: true, is_child: true };
 
     let sign_in = s.silo.sign_in_with(&server, &tokens, &kids, Some("pin-token"), 2);
 
@@ -627,20 +627,5 @@ async fn asks_silo_as_a_desktop_computer() {
 
     let context = s.single("/api/v2/playback/start").json()["client_playback_context"].clone();
     assert_eq!(context["form_factor"], "desktop");
-    assert!(["windows", "macos"].contains(&context["device"]["platform"].as_str().unwrap()));
-}
-
-#[tokio::test]
-async fn exo_player_only_claims_what_it_plays() {
-    let s = silo(playback_route).await;
-    let mut request = playback_request();
-    request.capabilities = ServerPlayerCapabilities { direct_play_all: false, allow_direct_play: true };
-
-    s.silo.prepare_playback(&s.session(), &request).await.unwrap();
-
-    let start = s.single("/api/v2/playback/start").json();
-    let audio = start["client_capabilities"]["codecs_audio"].to_string();
-    assert!(audio.contains("eac3"));
-    assert!(!audio.contains("truehd"));
-    assert!(!audio.contains("dts"));
+    assert_eq!(context["device"]["platform"], "windows");
 }

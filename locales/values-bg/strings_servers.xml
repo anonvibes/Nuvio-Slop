@@ -1,18 +1,3 @@
 <resources>
-  <string name="servers_error_forbidden">Този потребител няма достъп.</string>
-  <string name="servers_error_failed">Не можа да се свърже със сървъра.</string>
-  <string name="servers_failure_auth">Влезте отново в този сървър в Настройки.</string>
-  <string name="servers_failure_unreachable">Сървърът не е наличен.</string>
-  <string name="servers_failure_not_found">Този елемент вече не е наличен на сървъра.</string>
-  <string name="servers_playback_failed">Не можа да започне възпроизвеждането от сървъра.</string>
-  <string name="library_server_title_unsupported">Заглавия от вашия медиен сървър не могат да бъдат добавени към тази библиотека. Включете „Използване на метаданни на добавката за сървъра“, за да ги запазите тук.</string>
-  <string name="servers_audio_switch_failed">Не можа да се превключи аудио записът.</string>
-  <string name="servers_subtitle_switch_failed">Не можа да се превключи записът със субтитрите.</string>
-  <string name="servers_play_method_direct_play">Директно възпроизвеждане</string>
-  <string name="servers_play_method_direct_stream">Директно поточно предаване</string>
-  <string name="servers_play_method_transcode">Транскодиране</string>
   <string name="servers_watched_failed">Не можа да се актуализира състоянието на наблюдение на сървъра.</string>
-  <string name="servers_resume_row">Продължете да гледате</string>
-  <string name="servers_failure_unsupported">Сървърът не поддържа този елемент.</string>
-  <string name="servers_failure_incomplete">Все още се проверява библиотеката на този сървър. Опитайте отново след малко.</string>
 </resources>

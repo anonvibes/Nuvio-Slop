@@ -110,7 +110,6 @@ async fn events_need_the_token_and_carry_epoch_and_revision() {
     }
     let first = next!();
     assert_eq!(first, json!({ "topic": "session", "epoch": 1, "revision": 1, "data": { "status": "signedOut" } }));
-    // Field order is part of what the Kotlin engine sends.
     bridge.emit("library", json!({ "items": [] }));
     let stale_epoch = bridge.epoch();
     bridge.bump_epoch();
@@ -165,7 +164,7 @@ async fn server_client_signs_in_and_queries_a_fake_server() {
     assert_eq!(supabase.rpc("do_thing", json!({ "a": 1 })).await.unwrap()["ok"], true);
     assert_eq!(supabase.invoke_function("hello", json!({})).await.unwrap()["hello"], "world");
     assert_eq!(supabase.refresh_session().await.unwrap().user_id(), Some("user-1b"));
-    supabase.sign_out().await;
+    supabase.sign_out().await.unwrap();
     assert!(supabase.current_session().is_none());
 
     // No server configured: a clear error, and never the official one.

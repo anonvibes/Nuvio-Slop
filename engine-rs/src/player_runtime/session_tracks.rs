@@ -1,7 +1,6 @@
 //! Audio and subtitle track selection of the headless player runtime: PlayerScreenRuntimeTrackActions.kt,
 //! PlayerScreenRuntimeAudioPreferences.kt, the automatic parts of PlayerScreenRuntimeServerTracks.kt, the track
 //! effects of PlayerScreenRuntimeEffects.kt and the track cases of `handlePlayerControlsAction`.
-//! Audio delay and night mode have no desktop player method (Kotlin's defaults do nothing).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,7 +15,6 @@ use crate::player_settings::{
     AddonSubtitle, AudioTrack, PersistedPlayerTrackPreference, PersistedSubtitleSelectionType, SubtitleStyleState,
     SubtitleTrack,
 };
-use crate::subsync_auto::AutoSyncPlayerController;
 
 use super::session::PlaybackSession;
 
@@ -420,7 +418,13 @@ impl PlaybackSession {
                     let item_id = self.subtitle_preference_item_id();
                     let stored = preference.addon_subtitle_item_id.as_deref().map(str::trim).unwrap_or_default();
                     let belongs = stored.is_empty() || stored == item_id;
-                    let url = ps::persisted_addon_subtitle_url_for_item(&preference, &item_id);
+                    let active = self.active();
+                    let local = active.url.starts_with("file:") && !active.external_subtitles.is_empty();
+                    // A download plays its saved files, and a saved file may be gone once its download is removed.
+                    let url = ps::persisted_addon_subtitle_url_for_item(&preference, &item_id).filter(|url| {
+                        !(local || ps::is_local_subtitle_uri(url))
+                            || self.addon_subtitles_merged().iter().any(|s| s.url == *url)
+                    });
                     match url {
                         Some(url) if belongs => {
                             {
@@ -434,8 +438,6 @@ impl PlaybackSession {
                             }
                         }
                         None if belongs => {
-                            let active = self.active();
-                            let local = active.url.starts_with("file:") && !active.external_subtitles.is_empty();
                             let fetch_key = self.addon_subtitle_fetch_key(app).filter(|_| !local);
                             if fetch_key.is_some() && self.tracks.lock().fetched_subtitle_key != fetch_key {
                                 return false;
@@ -725,7 +727,6 @@ impl PlaybackSession {
                 self.set_subtitle_delay(current.saturating_add(value as i32));
             }
             "subtitleDelayReset" => self.set_subtitle_delay(0),
-            "audioDelayDelta" | "audioDelayReset" | "nightMode" => {}
             _ => return self.handle_subtitle_style_control(kind, value),
         }
         true
@@ -750,7 +751,7 @@ impl PlaybackSession {
         }
         self.persist_audio_preference(tracks.iter().find(|t| t.index == index));
         engine.select_audio_track(index);
-        self.push_controls_now();
+        self.push_controls();
     }
 
     /// "selectBuiltInSubtitleTrack": a negative index turns subtitles off.
@@ -884,7 +885,7 @@ impl PlaybackSession {
         if let Some(engine) = &engine {
             engine.set_subtitle_delay_ms(clamped);
         }
-        self.push_controls_now();
+        self.push_controls();
     }
 
     /// `buildPlayerControlSubtitleSelection`
@@ -1009,7 +1010,7 @@ impl PlaybackSession {
             "isLoadingAddonSubtitles",
             json!(app.player_settings.subtitle_repository.is_loading.value()),
         );
-        self.push_controls_now();
+        self.push_controls();
     }
 
     /// `refreshServerTracks`: a burned-in server subtitle counts as the user's choice.
@@ -1265,6 +1266,27 @@ mod built_in_subtitle_selection_tests {
         assert_eq!(session.tracks.lock().selected_addon_id, Some(addon_selection_key(&french)));
         assert!(session.tracks.lock().user_explicit_subtitle);
         assert_eq!(*recorder.urls.lock(), vec![french.url.clone()]);
+    }
+
+    #[tokio::test]
+    async fn subtitles_saved_with_a_download_can_be_picked() {
+        let (_app, session, recorder) = setup(Vec::new(), Vec::new());
+        settle(&session);
+        let saved = "file:/C:/downloads/movie.mkv.subtitles/0.srt".to_string();
+        {
+            let mut active = session.active.lock();
+            active.url = "file:/C:/downloads/movie.mkv".to_string();
+            active.external_subtitles = vec![crate::streams::StreamSubtitle {
+                url: saved.clone(),
+                language: "en".to_string(),
+                name: Some("English (Test)".to_string()),
+                headers: None,
+            }];
+        }
+
+        assert_eq!(session.visible_addon_subtitles().iter().map(|s| s.url.clone()).collect::<Vec<_>>(), [saved.clone()]);
+        assert!(session.handle_track_control("selectAddonSubtitle", 0.0));
+        assert_eq!(*recorder.urls.lock(), vec![saved]);
     }
 
     #[tokio::test]

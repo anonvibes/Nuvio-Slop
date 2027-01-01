@@ -22,6 +22,7 @@ import { DetailsRatings } from './DetailsRatings';
 import { EpisodeShuffle } from './EpisodeShuffle';
 import { RatingChip, RatingSheet, useUserRating } from './UserRating';
 import { titleHint } from './titleHints';
+import { playbackRoute } from '../streams/playbackRoute';
 import './details.css';
 
 /** "42m left" / "1h 5m left"; null when there is nothing meaningful to show. */
@@ -72,7 +73,7 @@ export function DetailsPage() {
     const key = `${type}:${id}`;
     // React Strict Mode replays mount effects in development. Details loading
     // is a bridge request with global request IDs, so issuing it twice can let
-    // the Kotlin RPCs arrive out of order and make every result look stale.
+    // the engine RPCs arrive out of order and make every result look stale.
     if (requestedDetailsKey.current === key) return;
     requestedDetailsKey.current = key;
     // Following the resolved route must keep the original enrichment request
@@ -166,21 +167,18 @@ export function DetailsPage() {
       if (actionOwnerRef.current !== actionOwner) return;
       setSavedOverride(!saved);
       notify(saved ? 'Removed from library' : 'Added to library');
-      void refreshFeature('library').catch(() => {});
     } catch (cause) { if (actionOwnerRef.current === actionOwner) setActionError(cause instanceof Error ? cause.message : String(cause)); }
     finally { if (actionOwnerRef.current === actionOwner) setSavedBusy(false); }
   };
   const openStreams = (manual = false) => {
     if (!media) return;
-    const query = new URLSearchParams();
-    if (manual) query.set('manual', '1');
-    for (const [key, value] of Object.entries({
+    navigate(playbackRoute({
+      parentMetaType: media.type, parentMetaId: media.id, videoId: primaryAction?.videoId ?? media.id,
       title: media.name, background: media.background, poster: media.poster, logo: media.logo,
       seasonNumber: primaryAction?.seasonNumber, episodeNumber: primaryAction?.episodeNumber,
       episodeTitle: primaryAction?.episodeTitle, episodeThumbnail: primaryAction?.episodeThumbnail,
-      resumeMs: primaryAction?.resumePositionMs,
-    })) if (value != null && value !== '') query.set(key, String(value));
-    navigate(`/details/${encodeURIComponent(media.type)}/${encodeURIComponent(media.id)}/streams/${encodeURIComponent(primaryAction?.videoId ?? media.id)}?${query}`);
+      resumePositionMs: primaryAction?.resumePositionMs,
+    }, manual ? 'manual' : 'resume'));
   };
   const beginPlayHold = (event: ReactPointerEvent<HTMLButtonElement>) => {
     // Some embedded webviews do not populate `button` for pointerdown. Only
@@ -203,9 +201,8 @@ export function DetailsPage() {
   // artwork backdrop, DominantColor a dominant wash .
   const backgroundMode = (metadataSettings?.backgroundMode ?? 'dominant_color').toLowerCase();
   const showBackdrop = backgroundMode !== 'normal';
-  // Default on until the Kotlin snapshot says otherwise.
   const dataSaverOn = useDataSaverEnabled();
-  // Data Saver stops trailers playing on their own.
+  // The trailer setting defaults on until the engine snapshot says otherwise. Data Saver stops trailers playing on their own.
   const heroTrailerAutoplay = (metadataSettings?.heroTrailerPlayback ?? true) && !dataSaverOn;
   const [trailerUi, setTrailerUi] = useState<TrailerUiState>('shown');
   const [dominant, setDominant] = useState<string | null>(null);

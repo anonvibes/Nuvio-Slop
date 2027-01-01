@@ -48,7 +48,6 @@ html[data-person-avatar-returning] .person-avatar-return-target{visibility:hidde
   .person-facts{justify-items:center;text-align:center;gap:6px}
   .person-biography{border:0;padding:0}
   .person-biography-copy{max-height:160px}
-  .person-biography-copy.expanded{max-height:var(--biography-height,2000px)}
   .person-biography-copy p{line-height:20px}
   .person-credits{overflow:visible;padding:24px 0 32px 20px}
   .person-rail{--page-gutter:20px}

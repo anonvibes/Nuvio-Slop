@@ -16,6 +16,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
 use super::downloads_models::{DownloadItem, DownloadStatus};
+use crate::player_settings::external_player_platform::encode_illegal_url_characters;
 
 const MAX_TRANSIENT_RETRIES: u32 = 10;
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -359,21 +360,6 @@ where
     Ok(transferred)
 }
 
-/// ExternalPlayerPlatform.desktop.kt `encodeIllegalUrlCharacters`.
-pub(crate) fn encode_illegal_url_characters(url: &str) -> String {
-    let Some(scheme) = url.find("://") else { return url.to_string() };
-    let Some(path) = url[scheme + 3..].find(['/', '?', '#']).map(|p| p + scheme + 3) else { return url.to_string() };
-    let mut out = url[..path].to_string();
-    for c in url[path..].chars() {
-        if matches!(c, ' ' | '"' | '<' | '>' | '\\' | '^' | '`' | '{' | '|' | '}') {
-            out.push_str(&format!("%{:02X}", c as u32));
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 // ---- files ----
 
 const FILE_URI: &AsciiSet = &CONTROLS
@@ -413,7 +399,7 @@ pub fn to_local_file(value: &str) -> Option<PathBuf> {
     }
     let decoded = percent_decode_str(rest).decode_utf8().ok()?.into_owned();
     let bytes = decoded.as_bytes();
-    if cfg!(windows) && bytes.len() >= 3 && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+    if bytes.len() >= 3 && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
         return Some(PathBuf::from(&decoded[1..]));
     }
     Some(PathBuf::from(decoded))
@@ -454,14 +440,7 @@ pub fn open_downloads_directory(downloads_dir: &Path) -> bool {
     if std::fs::create_dir_all(downloads_dir).is_err() {
         return false;
     }
-    let command = if cfg!(target_os = "macos") {
-        "open"
-    } else if cfg!(windows) {
-        "explorer"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(command).arg(downloads_dir).spawn().is_ok()
+    std::process::Command::new("explorer").arg(downloads_dir).spawn().is_ok()
 }
 
 /// Kotlin `DesktopDownloadProgressTest` and `DesktopDownloadResumeTest`.

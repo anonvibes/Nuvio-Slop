@@ -67,7 +67,6 @@ pub struct SiloProfile {
     pub name: String,
     pub has_pin: bool,
     pub is_child: bool,
-    pub is_primary: bool,
 }
 
 /// What a Silo connection keeps as its token: the token pair and the chosen profile. `sign_in_id` names the sign-in,
@@ -145,7 +144,6 @@ wire! {
         #[serde(deserialize_with = "nd")] name: String,
         #[serde(deserialize_with = "nd")] has_pin: bool,
         #[serde(deserialize_with = "nd")] is_child: bool,
-        #[serde(deserialize_with = "nd")] is_primary: bool,
     }
     SiloPinWire { #[serde(deserialize_with = "nd")] valid: bool, profile_token: Option<String> }
     UserLibrariesWire { #[serde(deserialize_with = "nd")] items: Vec<UserLibraryWire> }

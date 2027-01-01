@@ -14,6 +14,7 @@ const KEY_LAST_ACCOUNT_USER_ID: &str = "last_account_user_id";
 /// The server that id belongs to: the same person has another id on another server.
 const KEY_LAST_ACCOUNT_SERVER: &str = "last_account_server";
 const SIGNED_OUT_NOTICE: &str = "You have been signed out of Nuvio. Please sign in again.";
+const SIGN_OUT_FAILED: &str = "Sign-out failed";
 const OTHER_ACCOUNT_NOTICE: &str = "Your other Nuvio app is signed in to a different account. Close and reopen Nuvio.";
 
 #[derive(Default)]
@@ -59,6 +60,15 @@ impl AuthRepository {
 
     fn anonymous_user_id(&self) -> Option<String> {
         self.store().get_string(KEY_ANONYMOUS_USER_ID)
+    }
+
+    /// False when the saved id is still on this computer; this run forgets it either way.
+    fn clear_anonymous_user_id(&self) -> bool {
+        let cleared = self.store().try_put_string(KEY_ANONYMOUS_USER_ID, None);
+        if !cleared {
+            self.store().remove(KEY_ANONYMOUS_USER_ID);
+        }
+        cleared
     }
 
     fn server_url(&self) -> String {
@@ -108,7 +118,7 @@ impl AuthRepository {
         }
         let Some(session) = session else {
             // Wiping needs a sign-in that this run actually had. A sign-in that was never found (wrong
-            // store, a Mac sign-in the engine cannot read, a test store) must not delete the data folder.
+            // store, a test store) must not delete the data folder.
             if self.flag(KEY_HAD_ACCOUNT_SESSION) && self.inner.lock().saw_session {
                 self.reset_after_lost_session();
             } else {
@@ -183,7 +193,7 @@ impl AuthRepository {
     pub async fn sign_up_with_email(&self, email: &str, password: &str) -> anyhow::Result<()> {
         anyhow::ensure!(!self.refuse_if_detached(), OTHER_ACCOUNT_NOTICE);
         self.error.set(None);
-        match self.core.supabase.sign_up(email, password, None).await {
+        match self.core.supabase.sign_up(email, password).await {
             Ok(_) => Ok(()),
             Err(error) => {
                 crate::core::log::line("Auth", &format!("Email sign-up failed: {error}"));
@@ -214,28 +224,31 @@ impl AuthRepository {
             self.detach();
             return Ok(());
         }
-        self.store().remove(KEY_ANONYMOUS_USER_ID);
+        let anonymous_cleared = self.clear_anonymous_user_id();
         self.save_flag(KEY_HAD_ACCOUNT_SESSION, false);
         self.save_flag(KEY_SIGNED_OUT_NOTICE, false);
         self.inner.lock().validated_remote_user_id = None;
-        if !was_anonymous {
-            self.core.supabase.sign_out().await;
-        }
+        let session_cleared = if was_anonymous { Ok(()) } else { self.core.supabase.sign_out().await };
         local_account_data_cleaner::wipe(&self.core.app());
         self.state.set(AuthState::Unauthenticated);
+        if !anonymous_cleared || session_cleared.is_err() {
+            self.error.set(Some(SIGN_OUT_FAILED.into()));
+            anyhow::bail!(SIGN_OUT_FAILED);
+        }
         Ok(())
     }
 
     pub async fn prepare_for_server_switch(&self) -> anyhow::Result<()> {
         self.error.set(None);
-        self.store().remove(KEY_ANONYMOUS_USER_ID);
+        let anonymous_cleared = self.clear_anonymous_user_id();
         self.save_flag(KEY_HAD_ACCOUNT_SESSION, false);
         // An account on another server has another id: that is not "a different person signed in",
         // so it must not wipe the saved data (Kotlin keeps it across a server switch).
         self.store().remove(KEY_LAST_ACCOUNT_USER_ID);
         self.inner.lock().validated_remote_user_id = None;
-        self.core.supabase.clear_session();
+        let session_cleared = self.core.supabase.clear_session();
         self.state.set(AuthState::Unauthenticated);
+        anyhow::ensure!(anonymous_cleared && session_cleared.is_ok(), SIGN_OUT_FAILED);
         Ok(())
     }
 
@@ -254,7 +267,6 @@ impl AuthRepository {
         self.initialize();
     }
 
-    /// Kotlin takes a Throwable; here the error's message/status text.
     pub async fn sign_out_if_session_invalid(&self, error: &anyhow::Error, source: &str) -> bool {
         let invalid = if is_jwt_expired_error(error) {
             self.refresh_rejected().await
@@ -288,7 +300,7 @@ impl AuthRepository {
             self.detach();
             return;
         }
-        self.core.supabase.clear_session();
+        let _ = self.core.supabase.clear_session();
         self.reset_after_lost_session();
     }
 
@@ -304,7 +316,7 @@ impl AuthRepository {
             inner.detached = true;
             inner.validated_remote_user_id = None;
         }
-        self.core.supabase.clear_session();
+        let _ = self.core.supabase.clear_session();
         self.error.set(Some(OTHER_ACCOUNT_NOTICE.into()));
         self.state.set(AuthState::Unauthenticated);
     }
@@ -412,8 +424,9 @@ fn is_deleted_account_error(error: &anyhow::Error) -> bool {
 mod account_switch_tests {
     use crate::account::AuthState;
     use crate::core::config::ServerEndpoint;
+    use crate::core::supabase::FileSessionStore;
     use crate::core::Session;
-    use super::OTHER_ACCOUNT_NOTICE;
+    use super::{OTHER_ACCOUNT_NOTICE, SIGN_OUT_FAILED};
 
     fn session(user: &str) -> Session {
         let text = crate::testing::fake_session_json(user, "someone@example.invalid").to_string();
@@ -431,6 +444,41 @@ mod account_switch_tests {
         // The same person has another id on the other server.
         auth.on_session(Some(session("first-on-other-server")));
         assert_eq!(kept().as_deref(), Some("first's data"));
+    }
+
+    #[tokio::test]
+    async fn a_saved_sign_in_that_cannot_be_removed_is_reported() {
+        let app = crate::testing::test_app(None);
+        let auth = &app.account.auth_repository;
+        // A folder where the file belongs cannot be removed as a file.
+        let stuck = app.core.storage.cache_dir().join("stuck_session");
+        std::fs::create_dir_all(stuck.join("in-the-way")).unwrap();
+        app.core.supabase.reset(None, Some(Box::new(FileSessionStore(stuck.clone())))).expect("reset");
+        app.core.supabase.import_session(session("first"));
+        assert!(auth.prepare_for_server_switch().await.is_err());
+        assert!(app.core.supabase.current_session().is_none());
+
+        app.core.supabase.import_session(session("first"));
+        assert!(auth.sign_out().await.is_err());
+        assert_eq!(auth.error.value().as_deref(), Some(SIGN_OUT_FAILED));
+        assert_eq!(auth.state.value(), AuthState::Unauthenticated);
+        assert!(app.core.supabase.current_session().is_none());
+
+        std::fs::remove_dir_all(&stuck).unwrap();
+        auth.sign_out().await.expect("sign out");
+        assert_eq!(auth.error.value(), None);
+    }
+
+    #[tokio::test]
+    async fn a_guest_id_that_cannot_be_removed_is_reported() {
+        let app = crate::testing::test_app(None);
+        let auth = &app.account.auth_repository;
+        auth.sign_in_anonymously();
+        let file = app.core.storage.root_dir().join("nuvio_auth.properties");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+        assert!(auth.prepare_for_server_switch().await.is_err());
+        assert_eq!(auth.state.value(), AuthState::Unauthenticated);
     }
 
     #[tokio::test]

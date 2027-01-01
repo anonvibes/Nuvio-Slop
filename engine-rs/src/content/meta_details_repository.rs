@@ -3,10 +3,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use parking_lot::{Mutex, MutexGuard};
-use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
 use crate::app::App;
@@ -21,8 +20,6 @@ use super::meta_details_helpers::MetaDetailsParser;
 use super::meta_details_models::{MetaDetails, MetaDetailsSection, MetaDetailsUiState, MoreLikeThisSource};
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
-// The screen gives a request 30 s; this covers the whole reload, lookups included.
-const RELOAD_BUDGET: Duration = Duration::from_secs(20);
 // Separate budget for TMDB enrichment in fetch(); slower enrichment keeps the add-on metadata.
 const FETCH_TMDB_ENRICH_TIMEOUT: Duration = Duration::from_secs(8);
 const METADATA_PROVIDER_READY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -50,8 +47,6 @@ impl CachedMetaEntry {
 struct Enrichment {
     token: u64,
     abort: Option<AbortHandle>,
-    /// Closes when the job ends, however it ends.
-    done: watch::Receiver<()>,
 }
 
 #[derive(Default)]
@@ -61,8 +56,6 @@ struct State {
     cache: HashMap<String, CachedMetaEntry>,
     enrichments: HashMap<String, Enrichment>,
     loading_sections: HashMap<String, BTreeSet<MetaDetailsSection>>,
-    /// Titles whose page came from TMDB because no add-on had them.
-    tmdb_built: HashSet<String>,
     next_token: u64,
 }
 
@@ -121,7 +114,6 @@ struct EnrichmentGuard {
     app: Arc<App>,
     key: String,
     token: u64,
-    _done: watch::Sender<()>,
 }
 
 impl Drop for EnrichmentGuard {
@@ -199,7 +191,6 @@ impl MetaDetailsRepository {
                 type_,
                 mdb_list,
                 fingerprint,
-                true,
             );
             let sections = state.sections(&request_key);
             self.ui_state.set(ui_loading(self.with_unreleased_filter(visible), sections));
@@ -242,12 +233,10 @@ impl MetaDetailsRepository {
         })
         .await;
         if let Some(meta) = result {
-            self.state.lock().tmdb_built.remove(&request_key);
             self.publish_loaded_meta(&request_key, meta, &lookup_id, &type_, mdb_list, fingerprint);
             return;
         }
         if let Some(meta) = self.try_fetch_tmdb_fallback_meta(&type_, &id).await {
-            self.state.lock().tmdb_built.insert(request_key.clone());
             self.publish_loaded_meta(&request_key, meta, &id, &type_, mdb_list, fingerprint);
             return;
         }
@@ -292,7 +281,6 @@ impl MetaDetailsRepository {
         }
         state.loading_sections.clear();
         state.cache.clear();
-        state.tmdb_built.clear();
         self.ui_state.set(MetaDetailsUiState::default());
     }
 
@@ -300,85 +288,6 @@ impl MetaDetailsRepository {
         Ok(self.core.app().servers.server_catalog.details(reference).await?)
     }
 
-    /// Forced reload of an open title: the same steps as `load`, with nothing taken from the caches. Returns
-    /// what is held when the work is done, or after the reload budget while it carries on, and None when no
-    /// source answered in that time. A server failure is None too (the Kotlin threw it).
-    pub async fn reload(&self, type_: &str, id: &str) -> Option<MetaDetails> {
-        let request_key = format!("{type_}:{id}");
-        let app = self.core.app();
-        if let Some(reference) = ServerItemRef::parse(Some(id)) {
-            let details = self.server_details(&reference).await.ok()?;
-            app.servers.server_user_state_projection.apply(&details);
-            let mut state = self.state.lock();
-            state.cache.insert(request_key.clone(), CachedMetaEntry::base(details.meta.clone()));
-            if state.is_active(&request_key) {
-                self.ui_state.set(ui(details.meta.clone()));
-            }
-            return Some(details.meta);
-        }
-
-        let started = Instant::now();
-        let (meta, lookup_id, from_addon) = tokio::time::timeout(RELOAD_BUDGET, async {
-            let lookup_id = self.resolve_meta_lookup_id(id, type_).await;
-            let manifests = self.find_ready_meta_manifests(type_, &lookup_id).await;
-            let addon_meta = resolve_meta_from_manifests(type_, &manifests, |manifest| {
-                let lookup_id = lookup_id.clone();
-                async move {
-                    tokio::time::timeout(FETCH_TIMEOUT, self.try_fetch_meta(&manifest, type_, &lookup_id))
-                        .await
-                        .ok()
-                        .flatten()
-                }
-            })
-            .await;
-            // An add-on that did not answer must not swap its page for TMDB's shorter version.
-            let tmdb_page = manifests.is_empty() || self.state.lock().tmdb_built.contains(&request_key);
-            let from_addon = addon_meta.is_some();
-            let meta = match addon_meta {
-                Some(meta) => Some(meta),
-                None if tmdb_page => self.try_fetch_tmdb_fallback_meta(type_, id).await,
-                None => None,
-            };
-            meta.map(|meta| (meta, lookup_id, from_addon))
-        })
-        .await
-        .ok()
-        .flatten()?;
-
-        app.metadata.tmdb_metadata_service.clear_details_caches();
-        app.metadata.mdb_list_metadata_service.clear_cache();
-        let mdb_list = app.metadata.mdb_list_settings_repository.snapshot();
-        let fingerprint = self.fingerprint(&mdb_list);
-        let done = {
-            let mut state = self.state.lock();
-            if from_addon {
-                state.tmdb_built.remove(&request_key);
-            } else {
-                state.tmdb_built.insert(request_key.clone());
-            }
-            state.cancel_enrichment(&request_key);
-            state.cache.insert(request_key.clone(), CachedMetaEntry::base(meta.clone()));
-            let fallback_id = if from_addon { lookup_id.as_str() } else { id };
-            self.start_background_enrichment(
-                &mut state,
-                &request_key,
-                meta,
-                fallback_id,
-                type_,
-                mdb_list,
-                fingerprint,
-                false,
-            );
-            state.enrichments.get(&request_key).map(|job| job.done.clone())
-        };
-        if let Some(mut done) = done {
-            let remaining = RELOAD_BUDGET.saturating_sub(started.elapsed());
-            let _ = tokio::time::timeout(remaining, done.changed()).await;
-        }
-        self.peek(type_, id)
-    }
-
-    /// Kotlin default `cache_result = true`.
     pub async fn fetch(&self, type_: &str, id: &str, cache_result: bool) -> Option<MetaDetails> {
         let request_key = format!("{type_}:{id}");
         if let Some(entry) = self.state.lock().cache.get(&request_key) {
@@ -417,13 +326,7 @@ impl MetaDetailsRepository {
                 let work = app.metadata.tmdb_metadata_service.enrich_meta(meta.clone(), &lookup_id, &settings, true, None);
                 Some(tokio::time::timeout(FETCH_TMDB_ENRICH_TIMEOUT, work).await.unwrap_or(meta))
             }
-            None => {
-                let meta = self.try_fetch_tmdb_fallback_meta(type_, id).await;
-                if meta.is_some() {
-                    self.state.lock().tmdb_built.insert(request_key.clone());
-                }
-                meta
-            }
+            None => self.try_fetch_tmdb_fallback_meta(type_, id).await,
         };
         if let Some(meta) = &result {
             remember(meta);
@@ -597,13 +500,11 @@ impl MetaDetailsRepository {
             fallback_item_type,
             mdb_list,
             fingerprint,
-            true,
         );
         let sections = state.sections(request_key);
         self.ui_state.set(ui_loading(self.with_unreleased_filter(meta), sections));
     }
 
-    /// `publish_partial` is false for a reload: only the finished details replace what is on screen.
     #[allow(clippy::too_many_arguments)]
     fn start_background_enrichment(
         &self,
@@ -614,7 +515,6 @@ impl MetaDetailsRepository {
         fallback_item_type: &str,
         mdb_list: MdbListSettings,
         fingerprint: String,
-        publish_partial: bool,
     ) {
         if state.enrichment_active(request_key) {
             return;
@@ -627,14 +527,13 @@ impl MetaDetailsRepository {
             .insert(request_key.to_string(), pending_tmdb_sections(&meta, &tmdb_settings, has_access));
         state.next_token += 1;
         let token = state.next_token;
-        let (done_sender, done) = watch::channel(());
-        state.enrichments.insert(request_key.to_string(), Enrichment { token, abort: None, done });
+        state.enrichments.insert(request_key.to_string(), Enrichment { token, abort: None });
 
         let key = request_key.to_string();
         let fallback_item_id = fallback_item_id.to_string();
         let fallback_item_type = fallback_item_type.to_string();
         let task = tokio::spawn(async move {
-            let _guard = EnrichmentGuard { app: app.clone(), key: key.clone(), token, _done: done_sender };
+            let _guard = EnrichmentGuard { app: app.clone(), key: key.clone(), token };
             app.content
                 .meta_details_repository
                 .run_enrichment(Job {
@@ -647,7 +546,6 @@ impl MetaDetailsRepository {
                     mdb_list,
                     tmdb_settings,
                     fingerprint,
-                    publish_partial,
                 })
                 .await;
         });
@@ -667,7 +565,6 @@ impl MetaDetailsRepository {
             mdb_list,
             tmdb_settings,
             fingerprint,
-            publish_partial,
         } = job;
         let latest = Arc::new(Mutex::new(meta.clone()));
         let tracker = TmdbFailureTracker::new();
@@ -689,7 +586,7 @@ impl MetaDetailsRepository {
                     .map(|(_, section)| section)
                     .collect();
                     state.loading_sections.insert(key.clone(), remaining.clone());
-                    if publish_partial && state.is_active(&key) {
+                    if state.is_active(&key) {
                         repository.ui_state.set(ui_loading(repository.with_unreleased_filter(partial), remaining));
                     }
                 }
@@ -716,7 +613,7 @@ impl MetaDetailsRepository {
             }
             state.loading_sections.remove(&key);
             state.cache.insert(key.clone(), CachedMetaEntry::base(meta.clone()));
-            if publish_partial && state.is_active(&key) {
+            if state.is_active(&key) {
                 self.ui_state.set(ui(self.with_unreleased_filter(tmdb_meta.clone())));
             }
         }
@@ -740,7 +637,7 @@ impl MetaDetailsRepository {
                     incomplete: true,
                 },
             );
-            if publish_partial && state.is_active(&key) {
+            if state.is_active(&key) {
                 self.ui_state.set(ui(self.with_unreleased_filter(enriched.clone())));
             }
         }
@@ -768,7 +665,7 @@ impl MetaDetailsRepository {
                 incomplete: !episodes_succeeded || tracker.failed() || ratings_missing,
             },
         );
-        if (!publish_partial || episode_meta != enriched) && state.is_active(&key) {
+        if episode_meta != enriched && state.is_active(&key) {
             self.ui_state.set(ui(self.with_unreleased_filter(episode_meta)));
         }
     }
@@ -797,7 +694,6 @@ impl MetaDetailsRepository {
         app.metadata.tmdb_settings_repository.ensure_loaded();
         let source = app.tracking.tracking_settings_repository.ui_state.with(|s| s.more_like_this_source);
 
-        // Simkl source
         if self.should_use_simkl_more_like_this(source)
             && (normalize_more_like_this_type(&meta.type_).is_some()
                 || normalize_more_like_this_type(fallback_item_type).is_some())
@@ -946,7 +842,6 @@ struct Job {
     mdb_list: MdbListSettings,
     tmdb_settings: TmdbSettings,
     fingerprint: String,
-    publish_partial: bool,
 }
 
 fn normalize_more_like_this_type(value: &str) -> Option<&'static str> {

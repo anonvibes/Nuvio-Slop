@@ -21,10 +21,6 @@ pub struct StreamBadgeRules { #[serde(default)] pub imports: Vec<StreamBadgeImpo
 
 impl StreamBadgeRules {
     pub fn has_import(&self) -> bool { !self.imports.is_empty() }
-    pub fn active_import(&self) -> Option<&StreamBadgeImport> {
-        self.imports.iter().find(|i| i.is_active).or_else(|| self.imports.first())
-    }
-    pub fn enabled_filter_count(&self) -> usize { self.active_import().map_or(0, StreamBadgeImport::enabled_filter_count) }
 
     pub fn normalized(&self) -> Self {
         let mut out: Vec<StreamBadgeImport> = Vec::new();
@@ -91,9 +87,6 @@ pub struct StreamBadgeImport {
     #[serde(default)] pub filters: Vec<StreamBadgeFilter>,
     #[serde(default)] pub groups: Vec<StreamBadgeGroup>,
     #[serde(default = "default_true")] pub is_active: bool,
-}
-impl StreamBadgeImport {
-    pub fn enabled_filter_count(&self) -> usize { self.filters.iter().filter(|f| f.is_enabled).count() }
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]

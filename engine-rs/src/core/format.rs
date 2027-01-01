@@ -6,21 +6,14 @@ use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use super::time::episode_release::parse_episode_release_local_date;
 
 fn us_locale() -> bool {
-    #[cfg(windows)]
-    {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GetUserDefaultLocaleName(name: *mut u16, length: i32) -> i32;
-        }
-        let mut name = [0u16; 85];
-        // SAFETY: the buffer is LOCALE_NAME_MAX_LENGTH long and its length is passed.
-        let length = unsafe { GetUserDefaultLocaleName(name.as_mut_ptr(), name.len() as i32) };
-        length > 1 && String::from_utf16_lossy(&name[..(length - 1) as usize]) == "en-US"
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultLocaleName(name: *mut u16, length: i32) -> i32;
     }
-    #[cfg(not(windows))]
-    {
-        std::env::var("LANG").is_ok_and(|v| v.starts_with("en_US"))
-    }
+    let mut name = [0u16; 85];
+    // SAFETY: the buffer is LOCALE_NAME_MAX_LENGTH long and its length is passed.
+    let length = unsafe { GetUserDefaultLocaleName(name.as_mut_ptr(), name.len() as i32) };
+    length > 1 && String::from_utf16_lossy(&name[..(length - 1) as usize]) == "en-US"
 }
 
 fn local(epoch_ms: i64) -> chrono::DateTime<Local> {

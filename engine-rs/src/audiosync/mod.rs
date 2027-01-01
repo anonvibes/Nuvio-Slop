@@ -1,12 +1,8 @@
 //! Area `audiosync`. See engine-rs/PORTING.md before adding code here.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
-use parking_lot::Mutex;
-
-use crate::app::App;
-use crate::bridge::Bridge;
 use crate::core::Core;
 
 pub mod asr;
@@ -33,8 +29,6 @@ pub mod subtitle_speech_track;
 pub mod subtitle_sync_status;
 
 #[cfg(test)]
-pub(crate) mod test_random;
-#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_asr;
@@ -43,15 +37,11 @@ mod tests_engine;
 #[cfg(test)]
 mod tests_lock;
 
-pub use audio_sync_platform::{
-    audio_sync_iso3_language, ensure_audio_sync_initialized, AUDIO_SYNC_SETTINGS_STORE,
-};
+pub use audio_sync_platform::AUDIO_SYNC_SETTINGS_STORE;
 pub use audio_sync_settings::{AudioSamplingMode, AudioSyncSettings};
 pub use audio_sync_status::AudioSyncStatus;
-pub use audio_sync_tracker::{AudioSyncTracker, SubtitleSyncModel, SubtitleSyncSegment};
 pub use desktop_asr_model::DesktopAsrModel;
-pub use desktop_audio_sync_fallback::{create_desktop_audio_sync_fallback, SubtitleHeadersFn};
-pub use mpv_spot_audio_sync_fallback::{MpvSpotAudioSyncFallback, MpvSpotAudioSyncHost, SyncModelTimeMapping};
+pub use desktop_audio_sync_fallback::create_desktop_audio_sync_fallback;
 pub use subtitle_sync_status::{SpeechModelState, SubtitleSyncStatus};
 
 pub struct Service {
@@ -93,18 +83,4 @@ impl Service {
         );
         self.desktop_asr_model.initialize();
     }
-}
-
-/// Called once at startup, inside the tokio runtime, before the bridge accepts calls.
-/// No bridge methods of its own: player_settings owns `playbackSettings.*` and reads this area's state.
-pub fn register(app: &Arc<App>, _bridge: &Bridge) {
-    *CURRENT_APP.lock() = Arc::downgrade(app);
-}
-
-/// For the Kotlin top-level functions that take no object (`ensureAudioSyncInitialized`,
-/// `createDesktopAudioSyncFallback`): the app that registered last.
-static CURRENT_APP: Mutex<Weak<App>> = Mutex::new(Weak::new());
-
-fn current_app() -> Option<Arc<App>> {
-    CURRENT_APP.lock().upgrade()
 }

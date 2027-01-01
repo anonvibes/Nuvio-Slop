@@ -1,9 +1,4 @@
 <resources>
-    <string name="rating_your_rating">A tua classificação</string>
-    <string name="rating_syncs_to">Sincroniza com %1$s</string>
-    <string name="rating_saved">Classificação guardada</string>
-    <string name="rating_removed">Classificação removida</string>
-    <string name="rating_failed">Não foi possível atualizar a tua classificação em %1$s</string>
     <string name="settings_tracking_ratings">Classificações</string>
     <string name="settings_tracking_ratings_description">Onde as tuas classificações são guardadas e apresentadas</string>
     <string name="settings_tracking_ratings_picker_subtitle">Classifica títulos a partir da página de detalhes. As tuas classificações são guardadas e mostradas a partir do serviço que escolheres.</string>

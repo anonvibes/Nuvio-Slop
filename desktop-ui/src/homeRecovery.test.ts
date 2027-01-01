@@ -11,7 +11,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async (command, args) => 
   const home = { loading: backend.loading, error: null, hero: [], shelves: [] };
   if (method === 'home.snapshot') backend.reads++;
   const results: Record<string, unknown> = {
-    'session.snapshot': { status: 'signedIn', email: null, version: 'test', activeProfile: 1, profiles: [], capabilities: [], error: null },
+    'session.snapshot': { status: 'signedIn', email: null, version: 'test', activeProfile: 1, profiles: [], error: null },
     'home.snapshot': home,
     'home.refresh': home,
     'library.snapshot': { loading: false, error: null, items: [] },

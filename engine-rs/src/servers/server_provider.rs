@@ -14,7 +14,6 @@ pub enum ServerCapability {
     ExternalIdLookup,
     UserStateRead,
     UserStateWrite,
-    Transcoding,
 }
 
 pub type ServerResult<T> = Result<T, ServerException>;
@@ -33,7 +32,6 @@ pub trait ServerProvider: Send + Sync {
             ServerCapability::ExternalIdLookup,
             ServerCapability::UserStateRead,
             ServerCapability::UserStateWrite,
-            ServerCapability::Transcoding,
         ]
     }
 
@@ -130,8 +128,7 @@ impl ServerProviders {
         Self { registered: parking_lot::RwLock::new(registered) }
     }
 
-    pub fn for_id(&self, id: Option<&str>) -> Option<Arc<dyn ServerProvider>> {
-        let id = id?;
+    pub fn for_id(&self, id: &str) -> Option<Arc<dyn ServerProvider>> {
         self.registered.read().iter().find(|p| p.id() == id).cloned()
     }
 }

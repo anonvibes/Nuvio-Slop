@@ -142,7 +142,7 @@ async fn untrusted_verification_destination_and_invalid_response_do_not_persist_
         let h = Harness::new();
         h.ok(&body);
         let error = h.auth().start_device_authorization(h.scope()).await.err().unwrap();
-        auth_error(error);
+        assert_eq!(MdbListAuthError::InvalidResponse, auth_error(error));
         assert!(h.store().state.value().session.is_none());
     }
 }
@@ -329,7 +329,7 @@ async fn disconnect_removes_local_credentials_even_when_revocation_fails() {
     let h = Harness::new();
     h.connected();
     h.reply(503, "{}");
-    assert!(!h.auth().disconnect(None).await);
+    assert!(!h.auth().try_disconnect(h.scope()).await.unwrap());
     assert!(!authed(&h));
     assert!(h.store().authorization().is_none());
     assert_eq!(1, h.engine.count());

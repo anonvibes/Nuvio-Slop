@@ -100,7 +100,6 @@ impl ActiveSource {
     }
 }
 
-/// `sourceFilenameFromUrl`
 pub fn source_filename_from_url(url: &str) -> Option<String> {
     let path = url.split('?').next()?;
     let name = path.rsplit('/').next()?;
@@ -111,7 +110,6 @@ fn non_blank(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|v| !v.is_empty())
 }
 
-/// `StreamItem.playerSourceIdentityKey`
 pub fn player_source_identity_key(stream: &StreamItem) -> Option<String> {
     if let Some(target) = &stream.server_target {
         return Some(format!("server:{}:{}", target.item.encode(), target.media_source_id.as_deref().unwrap_or_default()));
@@ -197,7 +195,21 @@ impl PlaybackSession {
         }
     }
 
-    /// Kotlin `isSeries`.
+    /// The saved-link key of the video now playing; none while there is no video.
+    pub(super) fn active_stream_cache_key(&self) -> Option<String> {
+        let active = self.active();
+        if active.video_id.trim().is_empty() {
+            return None;
+        }
+        Some(crate::streams::StreamLinkCacheRepository::content_key(
+            &self.content_type(),
+            &active.video_id,
+            Some(self.args.parent_meta_id.as_str()),
+            active.season,
+            active.episode,
+        ))
+    }
+
     pub(super) fn is_series(&self) -> bool {
         self.args.parent_meta_type == "series"
     }

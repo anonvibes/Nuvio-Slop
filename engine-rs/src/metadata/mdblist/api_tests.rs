@@ -4,7 +4,7 @@ use super::http::*;
 use super::sync::MdbListSyncError;
 use super::test_support::*;
 
-fn connected() -> Harness {
+pub(super) fn connected() -> Harness {
     let h = Harness::new();
     h.connected();
     h
@@ -20,29 +20,6 @@ fn authed(h: &Harness) -> bool {
 }
 fn username(h: &Harness) -> Option<String> {
     h.store().state.value().user.and_then(|u| u.username)
-}
-
-#[tokio::test]
-async fn list_update_and_delete_preserve_scope_and_never_retry_ambiguous_failures() {
-    for method in [MdbListHttpMethod::Put, MdbListHttpMethod::Delete] {
-        for status in [204, 500] {
-            let h = connected();
-            h.reply(status, "");
-            let result = if method == MdbListHttpMethod::Put {
-                api(&h).put("/lists/42", "list-body", h.scope()).await
-            } else {
-                api(&h).delete("/lists/42", h.scope()).await
-            };
-            if status == 204 {
-                assert_eq!(204, result.unwrap().status);
-            } else {
-                assert_eq!(Some(status), status_of(result.err().unwrap()));
-            }
-            assert_eq!(1, h.engine.count());
-            assert_eq!(method, h.engine.last().method);
-            assert!(!h.engine.last().retry_safe);
-        }
-    }
 }
 
 #[tokio::test]
@@ -202,7 +179,7 @@ async fn cancel_and_profile_change_reject_old_screen_actions() {
     let controller = &h.tracker().account;
     h.ok(DEVICE_RESPONSE);
     controller.connect(None).await;
-    controller.cancel(None);
+    controller.cancel();
     h.advance(10_000);
     for _ in 0..10 {
         tokio::task::yield_now().await;

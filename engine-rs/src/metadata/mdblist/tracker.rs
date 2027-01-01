@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use super::account::MdbListAccountController;
 use super::auth::{account_changed, MdbListAuthRepository, MdbListAuthStore, MdbListCancelled};
 use super::http::{MdbListApiClient, MdbListApiException, MdbListHttpClient};
-use super::library::{MdbListLibraryService, MdbListLibrarySorter, MdbListLibraryWriter, WATCHLIST_KEY};
+use super::library::{MdbListLibraryService, MdbListLibrarySorter, WATCHLIST_KEY};
 use super::projection::{in_addon_numbering, MdbListEpisodeMappingService, MdbListRemapCache};
 use super::sync::MdbListSyncRepository;
 use super::writes::{to_mdb_list_ids, MdbListWrites};
@@ -16,8 +16,8 @@ use crate::core::{Core, StateFlow};
 use crate::library::LibraryItem;
 use crate::tracking::{
     build_tracking_media_reference, ChangeSignal, TrackingAuthProvider, TrackingCapability, TrackingHistoryItem,
-    TrackingLibraryProvider, TrackingLibrarySnapshot, TrackingLibrarySorter, TrackingListManager,
-    TrackingMediaReference, TrackingMembershipResolution, TrackingMutationResult, TrackingProfileStore,
+    TrackingLibraryProvider, TrackingLibrarySnapshot, TrackingLibrarySorter,
+    TrackingMediaReference, TrackingMutationResult, TrackingProfileStore,
     TrackingProgressProvider, TrackingProgressSnapshot, TrackingProviderDescriptor, TrackingProviderId,
     TrackingRatingProvider, TrackingRefreshIntent, TrackingScrobbleAction, TrackingScrobbleEvent, TrackingScrobbler,
     TrackingSeekScrobblePolicy, TrackingWatchedProvider,
@@ -77,8 +77,6 @@ impl MdbListTracker {
         self.active_profile.set(id);
         id
     }
-
-    pub fn account_generation(&self) -> i64 { self.store.scope().generation }
 
     fn publish_authenticated(&self) {
         let authenticated = self.store.state.with(|s| s.is_authenticated);
@@ -214,14 +212,12 @@ impl TrackingAuthProvider for AuthAdapter {
         use TrackingCapability::*;
         TrackingProviderDescriptor {
             id: TrackingProviderId::Mdblist,
-            display_name: "MDBList".into(),
             capabilities: HashSet::from([
                 Authentication, WatchedRead, WatchedWrite, ProgressRead, ProgressWrite, Scrobble,
                 LibraryRead, LibraryWrite, Ratings,
             ]),
         }
     }
-    fn account_generation(&self) -> i64 { self.core.app().metadata.mdb_list_tracker.account_generation() }
     fn is_authenticated(&self) -> StateFlow<bool> { self.core.app().metadata.mdb_list_tracker.is_authenticated.clone() }
     fn ensure_loaded(&self) { self.core.app().metadata.mdb_list_tracker.ensure_loaded() }
 }
@@ -283,11 +279,7 @@ impl TrackingLibraryProvider for LibraryAdapter {
     fn list_sorter(&self) -> Option<Arc<dyn TrackingLibrarySorter>> {
         Some(Arc::new(MdbListLibrarySorter { core: self.core.clone() }))
     }
-    fn list_manager(&self) -> Option<Arc<dyn TrackingListManager>> {
-        Some(Arc::new(MdbListLibraryWriter { core: self.core.clone() }))
-    }
     fn changes(&self) -> ChangeSignal { self.core.app().metadata.mdb_list_tracker.library.changes.clone() }
-    fn connection_refresh_intent(&self) -> TrackingRefreshIntent { TrackingRefreshIntent::Automatic }
     fn ensure_loaded(&self) { self.core.app().metadata.mdb_list_tracker.ensure_loaded() }
     fn prepare(&self) { self.core.app().metadata.mdb_list_tracker.library.prepare() }
     async fn refresh(&self, intent: TrackingRefreshIntent) -> anyhow::Result<()> {
@@ -316,14 +308,13 @@ impl TrackingLibraryProvider for LibraryAdapter {
         item: &LibraryItem,
         desired_membership: &BTreeMap<String, bool>,
         _destructive_removal_confirmed: bool,
-    ) -> anyhow::Result<Option<TrackingMembershipResolution>> {
+    ) -> anyhow::Result<()> {
         let app = self.core.app();
         let tracker = &app.metadata.mdb_list_tracker;
         if tracker.sync.current_scope()?.profile_id != profile_id {
             return Err(MdbListCancelled("MDBList profile changed").into());
         }
-        tracker.library.apply_membership_changes(item, desired_membership).await?;
-        Ok(None)
+        tracker.library.apply_membership_changes(item, desired_membership).await
     }
 }
 
@@ -484,7 +475,7 @@ impl WatchedSyncAdapter for WatchedAdapter {
         }
         let state = tracker.sync.state.value();
         if !state.has_loaded() && state.error.is_some() {
-            return Err(MdbListApiException::code("sync_unavailable").into());
+            return Err(MdbListApiException::new(None, None).into());
         }
         let projection = tracker.sync.current_projection();
         let remapped = tracker.episode_mappings.remapped.value();

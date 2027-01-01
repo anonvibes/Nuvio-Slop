@@ -122,7 +122,7 @@ impl PlaybackSession {
     pub(super) fn open_sources_panel(&self, force_refresh: bool) {
         self.load_sources(force_refresh);
         self.refresh_sources_panel();
-        self.push_controls_now();
+        self.push_controls();
     }
 
     pub(super) fn load_sources(&self, force_refresh: bool) {
@@ -138,7 +138,6 @@ impl PlaybackSession {
             active.episode,
             force_refresh,
             Some(&self.args.title),
-            Some(&self.args.parent_meta_id),
         );
     }
 
@@ -166,7 +165,7 @@ impl PlaybackSession {
         let Some(stream) = flatten_streams(&state.groups).into_iter().nth(index as usize) else { return };
         self.switch_to_source(stream);
         self.bump_token("closeModalsToken");
-        self.push_controls_now();
+        self.push_controls();
     }
 
     /// Mirrors both stream lists of PlayerStreamsRepository into the panels while the playback lives.
@@ -190,7 +189,7 @@ async fn watch_panel<T: Send + Sync + 'static>(
         states.borrow_and_update();
         let Some(me) = session.upgrade() else { return };
         refresh(&me);
-        me.push_controls_now();
+        me.push_controls();
         drop(me);
         if states.changed().await.is_err() {
             return;

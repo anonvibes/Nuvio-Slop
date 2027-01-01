@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use super::auto_sync_subtitle_cue_parser::{is_kotlin_whitespace, starts_with_ignore_case};
+use super::auto_sync_subtitle_cue_parser::{is_kotlin_whitespace, line_end_at, starts_with_ignore_case};
 use super::AutoSyncSubtitleCueParser as Parser;
 use crate::subsync_auto::{AutoSyncTimelineRetimeResult, AutoSyncTimelineTimeMapper, SubtitleTimeMapping};
 
@@ -30,12 +30,10 @@ struct TimingEntry {
 pub struct AutoSyncSubtitleTextRetimer;
 
 impl AutoSyncSubtitleTextRetimer {
-    /// Kotlin `retime(body, timeline)`.
     pub fn retime_timeline(body: &str, timeline: &AutoSyncTimelineRetimeResult) -> Option<String> {
-        Self::retime(body, &AutoSyncTimelineTimeMapper::new(timeline.clone()))
+        Self::retime(body, &AutoSyncTimelineTimeMapper::new(timeline))
     }
 
-    /// Kotlin `retime(body, mapper)`.
     pub fn retime(body: &str, mapper: &dyn SubtitleTimeMapping) -> Option<String> {
         let text = Parser::clean_text(body);
         if Parser::is_ttml(&text) {
@@ -48,10 +46,6 @@ impl AutoSyncSubtitleTextRetimer {
             retime_timing_lines(&text, mapper)
         }
     }
-}
-
-fn line_end_at(text: &str, pos: usize) -> usize {
-    text[pos..].find('\n').map_or(text.len(), |i| pos + i)
 }
 
 /// SRT and WebVTT: every `start --> end` line, keeping cue settings after the end time.
@@ -397,7 +391,6 @@ mod tests {
         let ttml = r#"<tt frameRate="25"><p begin="00:00:01:05" end="2.5s">a<br/>b</p></tt>"#;
         let cues = Parser::parse(ttml, None, None).unwrap();
         assert_eq!((cues[0].start_time_ms, cues[0].end_time_ms, cues[0].text.as_str()), (1_200, 2_500, "a\nb"));
-        let _unused: Option<AutoSyncRetimedCue> = None;
     }
 
     #[test]

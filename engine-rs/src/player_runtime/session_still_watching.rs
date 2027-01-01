@@ -65,7 +65,7 @@ impl PlaybackSession {
                 let Some(session) = weak.upgrade() else { return };
                 session.still_watching.lock().countdown = Some(remaining);
                 session.publish_next_episode_fields();
-                session.push_controls_now();
+                session.push_controls();
             }
             let Some(session) = weak.upgrade() else { return };
             // Dropped, not aborted: this task is the one running.
@@ -82,7 +82,7 @@ impl PlaybackSession {
             previous.abort();
         }
         self.publish_next_episode_fields();
-        self.push_controls_now();
+        self.push_controls();
     }
 
     /// `onStillWatchingPlaybackChanged`: resuming playback while the prompt is open answers it.
@@ -104,7 +104,7 @@ impl PlaybackSession {
             self.still_watching.lock().consecutive_auto_play_count = 0;
             self.set_should_play(true);
             self.dismiss_next_episode_card();
-            self.push_controls_now();
+            self.push_controls();
         }
     }
 
@@ -113,7 +113,7 @@ impl PlaybackSession {
         self.still_watching.lock().consecutive_auto_play_count = 0;
         self.play_next_episode(false);
         self.publish_next_episode_fields();
-        self.push_controls_now();
+        self.push_controls();
     }
 
     pub(super) fn exit_from_still_watching(self: &Arc<Self>) {

@@ -81,7 +81,7 @@ it('honors the destination profile PIN and allows profile creation in a kids pro
   menu();
   expect(screen.getByRole('menuitem', { name: 'Add Profile' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('menuitemradio', { name: 'Michael' }));
-  expect(screen.getByText(/Michael/)).toBeInTheDocument();
+  expect(screen.getByLabelText('Profile PIN')).toBeInTheDocument();
   expect(bridge.select).not.toHaveBeenCalled();
 });
 

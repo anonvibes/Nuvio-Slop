@@ -1,6 +1,5 @@
 //! The few Win32 calls the native area makes itself, declared here so this area needs no extra
 //! `windows-sys` features.
-#![cfg(windows)]
 #![allow(non_snake_case, non_camel_case_types, clippy::upper_case_acronyms, dead_code)]
 
 use std::ffi::c_void;
@@ -72,6 +71,7 @@ pub struct CREATESTRUCTW {
     pub dwExStyle: u32,
 }
 
+pub const WM_CREATE: u32 = 0x0001;
 pub const WM_DESTROY: u32 = 0x0002;
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_SETFOCUS: u32 = 0x0007;

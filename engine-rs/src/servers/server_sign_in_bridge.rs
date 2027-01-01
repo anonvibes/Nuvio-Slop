@@ -11,6 +11,7 @@ use url::Url;
 
 use crate::app::App;
 use crate::bridge::{BridgeError, Params};
+use crate::player_runtime::session_host::{is_web_url, user_browser_open};
 
 use super::plex::{PlexReach, PLEX_PROVIDER_ID};
 use super::plex_sign_in_flow::*;
@@ -234,15 +235,13 @@ impl ServerSignInBridge {
         }
         .ok_or_else(|| BridgeError::failed("No sign-in page"))?;
         let parsed = Url::parse(&url).map_err(|_| BridgeError::failed("Expected a web URL"))?;
-        if !matches!(parsed.scheme(), "http" | "https")
-            || parsed.host_str().map_or(true, str::is_empty)
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-        {
+        if !is_web_url(&parsed) {
             return Err(BridgeError::failed("Expected a web URL"));
         }
-        // Opening the browser can block; keep it off the request.
-        tokio::task::spawn_blocking(move || open_in_browser(parsed.as_str()));
+        // Opening the browser can block; keep it off the request. Tests must never open a real one.
+        if !cfg!(test) {
+            tokio::task::spawn_blocking(move || user_browser_open(parsed.as_str()));
+        }
         Ok(())
     }
 
@@ -276,20 +275,6 @@ impl ServerSignInBridge {
     pub fn acknowledge(&self) {
         self.inner.lock().connected_name = None;
     }
-}
-
-fn open_in_browser(url: &str) {
-    // Tests must never open a real browser.
-    if cfg!(test) {
-        return;
-    }
-    #[cfg(windows)]
-    let result = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).status();
-    #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg(url).status();
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let result = std::process::Command::new("xdg-open").arg(url).status();
-    let _ = result;
 }
 
 fn plex_snapshot(state: &PlexState) -> Value {

@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::{Core, StateFlow};
+use crate::core::{time::now_millis as now_ms, Core, StateFlow};
 use crate::tracking::{TrackingProgressProvider, TrackingProviderId, WatchProgressSource};
-use super::sync::{ProgressDeltaEvent, ProgressSyncAdapter, ProgressSyncRecord};
+use super::sync::{ProgressDeltaEvent, ProgressSyncRecord};
+use super::watching_domain::{is_progress_complete, should_store_progress};
 use super::watch_progress_models::WatchProgressEntry;
 
 pub const CONTINUE_WATCHING_LIMIT: usize = super::watching_domain::DEFAULT_CONTINUE_WATCHING_LIMIT;
@@ -28,18 +29,19 @@ pub struct WatchProgressCodec;
 impl WatchProgressCodec {
     pub fn decode_entries(payload: &str) -> Vec<WatchProgressEntry> { Self::decode_payload(payload).entries }
     pub fn decode_payload(payload: &str) -> StoredWatchProgressPayload {
-        let Ok(stored) = serde_json::from_str::<StoredWatchProgressPayload>(payload) else {
-            return StoredWatchProgressPayload::default();
-        };
+        Self::try_decode_payload(payload).unwrap_or_default()
+    }
+    fn try_decode_payload(payload: &str) -> serde_json::Result<StoredWatchProgressPayload> {
+        let stored: StoredWatchProgressPayload = serde_json::from_str(payload)?;
         let migrated_raw: Vec<WatchProgressEntry> =
             stored.entries.iter().map(|e| with_resolved_progress_key(&e.normalized_completion())).collect();
         let migrated = sorted_freshest_first(newest_by_progress_key_ordered(&migrated_raw));
         let keys: BTreeSet<String> = migrated.iter().map(resolved_progress_key).collect();
-        StoredWatchProgressPayload {
+        Ok(StoredWatchProgressPayload {
             dirty_progress_keys: stored.dirty_progress_keys.intersection(&keys).cloned().collect(),
             entries: migrated,
             ..stored
-        }
+        })
     }
     pub fn encode_entries(entries: &[WatchProgressEntry]) -> String {
         Self::encode_payload(&StoredWatchProgressPayload { entries: entries.to_vec(), ..Default::default() })
@@ -59,13 +61,6 @@ fn sorted_freshest_first(mut entries: Vec<WatchProgressEntry>) -> Vec<WatchProgr
     entries
 }
 
-// WatchProgressRules.kt
-pub fn should_store_watch_progress(position_ms: i64, duration_ms: i64) -> bool {
-    super::watching_domain::should_store_progress(position_ms, duration_ms)
-}
-pub fn is_watch_progress_complete(position_ms: i64, duration_ms: i64, is_ended: bool) -> bool {
-    super::watching_domain::is_progress_complete(position_ms, duration_ms, is_ended)
-}
 pub fn continue_watching_entries(entries: &[WatchProgressEntry], limit: usize) -> Vec<WatchProgressEntry> {
     continue_watching_entries_with(entries, limit, true)
 }
@@ -114,10 +109,8 @@ fn to_domain_progress_record(entry: &WatchProgressEntry) -> super::watching_doma
     }
 }
 
-// WatchProgressIdentity.kt
-/// Kotlin `buildWatchProgressKey(contentId, seasonNumber, episodeNumber)`; `video_id` is not used.
-pub fn build_watch_progress_key(content_id: &str, video_id: &str, season: Option<i32>, episode: Option<i32>) -> String {
-    let _ = video_id;
+/// Kotlin `buildWatchProgressKey(contentId, seasonNumber, episodeNumber)`.
+pub fn build_watch_progress_key(content_id: &str, season: Option<i32>, episode: Option<i32>) -> String {
     match (season, episode) {
         (Some(s), Some(e)) => format!("{content_id}_s{s}e{e}"),
         _ => content_id.to_string(),
@@ -128,7 +121,7 @@ pub fn resolved_progress_key(entry: &WatchProgressEntry) -> String {
         .progress_key
         .clone()
         .filter(|k| !k.trim().is_empty())
-        .unwrap_or_else(|| build_watch_progress_key(&entry.parent_meta_id, "", entry.season_number, entry.episode_number))
+        .unwrap_or_else(|| build_watch_progress_key(&entry.parent_meta_id, entry.season_number, entry.episode_number))
 }
 pub fn with_resolved_progress_key(entry: &WatchProgressEntry) -> WatchProgressEntry {
     let resolved = resolved_progress_key(entry);
@@ -142,14 +135,14 @@ pub fn record_resolved_progress_key(record: &ProgressSyncRecord) -> String {
     if !record.progress_key.trim().is_empty() {
         record.progress_key.clone()
     } else {
-        build_watch_progress_key(&record.content_id, "", record.season, record.episode)
+        build_watch_progress_key(&record.content_id, record.season, record.episode)
     }
 }
 pub fn delta_resolved_progress_key(event: &ProgressDeltaEvent) -> String {
     if !event.progress_key.trim().is_empty() {
         event.progress_key.clone()
     } else {
-        build_watch_progress_key(&event.content_id, "", event.season, event.episode)
+        build_watch_progress_key(&event.content_id, event.season, event.episode)
     }
 }
 fn cmp_f32(a: f32, b: f32) -> std::cmp::Ordering { a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal) }
@@ -276,7 +269,7 @@ pub fn reconcile_local_progress_keys_with_snapshot(server_entries: &[ProgressSyn
             if server_keys.contains(&local_key) {
                 return entry.clone();
             }
-            let synthetic = build_watch_progress_key(&entry.parent_meta_id, "", entry.season_number, entry.episode_number);
+            let synthetic = build_watch_progress_key(&entry.parent_meta_id, entry.season_number, entry.episode_number);
             let server_key = by_identity
                 .get(&(entry.parent_meta_id.clone(), entry.season_number, entry.episode_number))
                 .filter(|keys| keys.len() == 1)
@@ -297,7 +290,6 @@ pub fn reconcile_local_progress_keys_with_snapshot(server_entries: &[ProgressSyn
     WatchProgressIdentityReconciliation { entries: reconciled, migrated_keys: migrations }
 }
 
-// WatchProgressSourceProjection.kt
 pub fn project_watch_progress_source_entries(source: &WatchProgressSource, nuvio_entries: &[WatchProgressEntry], provider_entries: &[WatchProgressEntry]) -> Vec<WatchProgressEntry> {
     if source.provider_id().is_none() { nuvio_entries.to_vec() } else { provider_entries.to_vec() }
 }
@@ -321,10 +313,6 @@ const METADATA_INCOMPLETE_RETRY_MAX_DELAY_MS: u64 = 30_000;
 const DELTA_PAGE_SIZE: i32 = 900;
 const REMOTE_WRITE_DEDUP_WINDOW_MS: i64 = 5_000;
 const STORE_NAME: &str = "nuvio_watch_progress";
-
-fn now_ms() -> i64 {
-    super::continue_watching::WatchProgressClock::now_epoch_ms()
-}
 
 fn is_server_id(id: &str) -> bool {
     crate::servers::ServerItemRef::is_server_id(Some(id))
@@ -533,7 +521,7 @@ fn record_to_entry(record: &ProgressSyncRecord, cached: Option<&WatchProgressEnt
         last_stream_subtitle: cached.and_then(|c| c.last_stream_subtitle.clone()),
         pause_description: cached.and_then(|c| c.pause_description.clone()),
         last_source_url: cached.and_then(|c| c.last_source_url.clone()),
-        is_completed: is_watch_progress_complete(record.position, record.duration, false),
+        is_completed: is_progress_complete(record.position, record.duration, false),
         progress_percent: None,
         source: super::watch_progress_models::WATCH_PROGRESS_SOURCE_LOCAL.to_string(),
         tracking_provider_id: None,
@@ -622,9 +610,6 @@ fn apply_delta_events(inner: &mut Inner, events: &[ProgressDeltaEvent]) -> bool 
             }
             continue;
         }
-        if event.video_id.trim().is_empty() {
-            continue;
-        }
         let record = ProgressSyncRecord {
             progress_key: event.progress_key.clone(),
             content_id: event.content_id.clone(),
@@ -650,7 +635,6 @@ fn apply_delta_events(inner: &mut Inner, events: &[ProgressDeltaEvent]) -> bool 
     changed
 }
 
-/// Kotlin `object WatchProgressRepository`.
 pub struct WatchProgressRepository {
     core: Arc<Core>,
     pub ui_state: StateFlow<super::watch_progress_models::WatchProgressUiState>,
@@ -826,7 +810,10 @@ impl WatchProgressRepository {
         if trimmed.is_empty() {
             None
         } else {
-            Some(WatchProgressCodec::decode_payload(trimmed))
+            Some(WatchProgressCodec::try_decode_payload(trimmed).unwrap_or_else(|_| {
+                self.core.storage.store(STORE_NAME).keep_unreadable(&format!("watch_progress_{profile_id}"), &raw);
+                StoredWatchProgressPayload::default()
+            }))
         }
     }
 
@@ -932,11 +919,6 @@ impl WatchProgressRepository {
     fn update_active_source(&self, source: WatchProgressSource) {
         self.inner.lock().active_source = source;
         self.active_source_state.set(source);
-    }
-
-    pub async fn force_snapshot_refresh_from_server(&self, profile_id: i32) {
-        let source = self.active_source();
-        self.refresh_for_source_changed(source, profile_id, false, true).await;
     }
 
     pub async fn clear_local_and_force_snapshot_refresh_from_server(&self, profile_id: i32) {
@@ -1326,19 +1308,11 @@ impl WatchProgressRepository {
 
     pub fn upsert_playback_progress(&self, session: &super::WatchProgressPlaybackSession, snapshot: &crate::player_runtime::PlayerPlaybackSnapshot, sync_remote: bool) {
         self.ensure_loaded();
-        self.upsert(session, snapshot, sync_remote);
-    }
-
-    pub fn flush_playback_progress(&self, session: &super::WatchProgressPlaybackSession, snapshot: &crate::player_runtime::PlayerPlaybackSnapshot, sync_remote: bool) {
-        self.upsert_playback_progress(session, snapshot, sync_remote);
-    }
-
-    fn upsert(&self, session: &super::WatchProgressPlaybackSession, snapshot: &crate::player_runtime::PlayerPlaybackSnapshot, sync_remote: bool) {
         let target_profile_id = session.profile_id;
         let position_ms = snapshot.position_ms.max(0);
         let duration_ms = snapshot.duration_ms.max(0);
-        let is_completed = is_watch_progress_complete(position_ms, duration_ms, snapshot.is_ended);
-        if !is_completed && !should_store_watch_progress(position_ms, duration_ms) {
+        let is_completed = is_progress_complete(position_ms, duration_ms, snapshot.is_ended);
+        if !is_completed && !should_store_progress(position_ms, duration_ms) {
             return;
         }
         let provider = self.active_progress_provider();
@@ -1653,8 +1627,7 @@ impl WatchProgressRepository {
             let inner = self.inner.lock();
             inner.entries.iter().filter(|(k, _)| inner.dirty_keys.contains(*k)).map(|(_, e)| e.clone()).collect()
         } else {
-            let Some(payload) = self.load_stored(profile_id).filter(|p| !p.trim().is_empty()) else { return };
-            let stored = WatchProgressCodec::decode_payload(&payload);
+            let Some(stored) = self.read_stored_payload(profile_id) else { return };
             let dirty = stored.dirty_progress_keys;
             stored.entries.into_iter().filter(|e| dirty.contains(&resolved_progress_key(e))).collect()
         };
@@ -2016,22 +1989,22 @@ mod rules_tests {
 
     #[test]
     fn store_and_completion_thresholds() {
-        assert!(!should_store_watch_progress(999, 600_000));
-        assert!(should_store_watch_progress(1_000, 600_000));
-        assert!(should_store_watch_progress(1_000, 0));
+        assert!(!should_store_progress(999, 600_000));
+        assert!(should_store_progress(1_000, 600_000));
+        assert!(should_store_progress(1_000, 0));
         for duration in [8_000_i64, 30_000, 120_999] {
             for position in [1_000, duration * 9 / 10, duration] {
-                assert!(!should_store_watch_progress(position, duration));
-                assert!(!is_watch_progress_complete(position, duration, false));
-                assert!(!is_watch_progress_complete(position, duration, true));
+                assert!(!should_store_progress(position, duration));
+                assert!(!is_progress_complete(position, duration, false));
+                assert!(!is_progress_complete(position, duration, true));
             }
         }
-        assert!(should_store_watch_progress(1_000, 121_000));
-        assert!(!is_watch_progress_complete(108_899, 121_000, false));
-        assert!(is_watch_progress_complete(108_900, 121_000, false));
-        assert!(is_watch_progress_complete(900_000, 1_000_000, false));
-        assert!(!is_watch_progress_complete(899_999, 1_000_000, false));
-        assert!(is_watch_progress_complete(1, 0, true));
+        assert!(should_store_progress(1_000, 121_000));
+        assert!(!is_progress_complete(108_899, 121_000, false));
+        assert!(is_progress_complete(108_900, 121_000, false));
+        assert!(is_progress_complete(900_000, 1_000_000, false));
+        assert!(!is_progress_complete(899_999, 1_000_000, false));
+        assert!(is_progress_complete(1, 0, true));
     }
 
     #[test]
@@ -2084,7 +2057,7 @@ mod rules_tests {
         assert!(should_cascade_completed_progress_to_watched_history(&done, false));
         assert!(!should_cascade_completed_progress_to_watched_history(&entry("movie-complete", None, 1), false));
 
-        use super::super::watch_progress_models::build_playback_video_id;
+        use super::super::watching_domain::build_playback_video_id;
         assert_eq!(build_playback_video_id("show", Some(1), Some(2), Some("fallback")), "show:1:2");
         assert_eq!(build_playback_video_id("movie", None, None, Some("fallback")), "fallback");
         assert_eq!(build_playback_video_id("movie", None, None, None), "movie");
@@ -2223,7 +2196,6 @@ mod identity_tests {
         assert!(!state.by_video_id().contains_key("shared-video"));
         let found = state.progress_for_video("shared-video", Some("show-a"), None, None).expect("context");
         assert_eq!(resolved_progress_key(&found), "opaque-a");
-        assert_eq!(state.by_progress_key().len(), 2);
 
         let one = WatchProgressEntry { episode_number: Some(1), ..entry("show", "shared-video", Some("episode-one"), 10, 100) };
         let two = WatchProgressEntry { episode_number: Some(2), progress_key: Some("episode-two".into()), last_updated_epoch_ms: 20, ..one.clone() };

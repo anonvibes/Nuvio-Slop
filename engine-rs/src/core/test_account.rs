@@ -59,18 +59,16 @@ pub(super) fn refuse_owner_folder(dir: &Path) -> anyhow::Result<()> {
 /// Where the owner's app keeps things, also when a launcher replaced APPDATA or LOCALAPPDATA.
 fn owner_folders() -> Vec<PathBuf> {
     let mut folders = vec![storage::real_data_dir(), storage::real_cache_dir()];
-    if cfg!(windows) {
-        // %LOCALAPPDATA%\Nuvio, not only its Cache: the player's web view data sits next to it.
-        folders.extend(storage::real_cache_dir().parent().map(Path::to_path_buf));
-        for (variable, below) in [
-            ("NUVIO_USER_APPDATA", "Nuvio"),
-            ("NUVIO_USER_LOCALAPPDATA", "Nuvio"),
-            ("USERPROFILE", "AppData/Roaming/Nuvio"),
-            ("USERPROFILE", "AppData/Local/Nuvio"),
-        ] {
-            let value = std::env::var_os(variable).filter(|v| !v.is_empty());
-            folders.extend(value.map(|v| PathBuf::from(v).join(below)));
-        }
+    // %LOCALAPPDATA%\Nuvio, not only its Cache: the player's web view data sits next to it.
+    folders.extend(storage::real_cache_dir().parent().map(Path::to_path_buf));
+    for (variable, below) in [
+        ("NUVIO_USER_APPDATA", "Nuvio"),
+        ("NUVIO_USER_LOCALAPPDATA", "Nuvio"),
+        ("USERPROFILE", "AppData/Roaming/Nuvio"),
+        ("USERPROFILE", "AppData/Local/Nuvio"),
+    ] {
+        let value = std::env::var_os(variable).filter(|v| !v.is_empty());
+        folders.extend(value.map(|v| PathBuf::from(v).join(below)));
     }
     folders
 }
@@ -116,9 +114,7 @@ pub(super) fn session_store(storage: &Storage, server_url: &str) -> Box<dyn Sess
 /// The player's DLL puts its web view data in %LOCALAPPDATA%\Nuvio. WebView2 lets this variable
 /// replace that folder.
 pub(super) fn keep_web_view_in(cache: &Path) {
-    if cfg!(windows) {
-        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", cache.join("webview2"));
-    }
+    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", cache.join("webview2"));
 }
 
 #[cfg(test)]
@@ -158,9 +154,7 @@ mod tests {
             assert!(refuse_owner_folder(&own.join("not-made-yet")).is_err());
             assert!(refuse_owner_folder(own.parent().unwrap()).is_err());
         }
-        if cfg!(windows) {
-            assert!(refuse_owner_folder(&storage::real_cache_dir().parent().unwrap().join("WebView2")).is_err());
-        }
+        assert!(refuse_owner_folder(&storage::real_cache_dir().parent().unwrap().join("WebView2")).is_err());
         assert!(refuse_owner_folder(&data).is_ok());
 
         std::fs::create_dir_all(&data).unwrap();
@@ -208,10 +202,8 @@ mod tests {
 
         let again = Core::new(options(&data, &cache)).unwrap();
         assert_eq!(again.supabase.current_session().unwrap().access_token(), "made-up-token");
-        again.supabase.clear_session();
+        again.supabase.clear_session().unwrap();
         assert_eq!(saved_files(), 0);
-        if cfg!(windows) {
-            assert_eq!(std::env::var_os("WEBVIEW2_USER_DATA_FOLDER"), Some(cache.join("webview2").into_os_string()));
-        }
+        assert_eq!(std::env::var_os("WEBVIEW2_USER_DATA_FOLDER"), Some(cache.join("webview2").into_os_string()));
     }
 }

@@ -1,4 +1,4 @@
-//! MetaDetailsModels.kt, PersonDetail.kt, EpisodeRatingsVisibility.kt (stage 1: types).
+//! MetaDetailsModels.kt, PersonDetail.kt, EpisodeRatingsVisibility.kt.
 
 use std::collections::{BTreeMap, BTreeSet};
 

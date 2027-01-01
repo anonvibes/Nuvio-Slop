@@ -211,7 +211,13 @@ impl AddonStorage {
     }
 
     pub fn load_installed_addon_urls(core: &Core, profile_id: i32) -> Vec<String> {
-        Self::store(core).get_json(&format!("installed_addon_urls_{profile_id}")).unwrap_or_default()
+        let store = Self::store(core);
+        let key = format!("installed_addon_urls_{profile_id}");
+        let Some(text) = store.get_string(&key) else { return Vec::new() };
+        serde_json::from_str(&text).unwrap_or_else(|_| {
+            store.keep_unreadable(&key, &text);
+            Vec::new()
+        })
     }
 
     pub fn save_installed_addon_urls(core: &Core, profile_id: i32, urls: &[String]) {
@@ -219,15 +225,48 @@ impl AddonStorage {
     }
 
     pub fn load_addon_enabled_states(core: &Core, profile_id: i32) -> Vec<(String, bool)> {
-        Self::store(core)
-            .get_json::<Map<String, Value>>(&format!("addon_enabled_states_{profile_id}"))
+        let store = Self::store(core);
+        let key = format!("addon_enabled_states_{profile_id}");
+        let Some(text) = store.get_string(&key) else { return Vec::new() };
+        serde_json::from_str::<Map<String, Value>>(&text)
+            .ok()
             .and_then(|map| map.into_iter().map(|(k, v)| v.as_bool().map(|b| (k, b))).collect::<Option<Vec<_>>>())
-            .unwrap_or_default()
+            .unwrap_or_else(|| {
+                store.keep_unreadable(&key, &text);
+                Vec::new()
+            })
     }
 
     pub fn save_addon_enabled_states(core: &Core, profile_id: i32, states: &[(String, bool)]) {
         let map: Map<String, Value> = states.iter().map(|(k, v)| (k.clone(), Value::Bool(*v))).collect();
         Self::store(core).put_json(&format!("addon_enabled_states_{profile_id}"), &map);
+    }
+
+    pub fn remove_unreadable_copies(core: &Core, profile_id: i32) {
+        let copies = ["unreadable_installed_addon_urls", "unreadable_addon_enabled_states", "addons_wait_for_server"]
+            .map(|name| format!("{name}_{profile_id}"));
+        Self::store(core).remove_all(copies.iter().map(String::as_str));
+    }
+
+    /// True when the saved list could not be read, until `server_copy_seen`, also after a restart: the
+    /// local list is incomplete and must not replace the server's. Ask before loading the list.
+    pub fn waits_for_server_copy(core: &Core, profile_id: i32) -> bool {
+        let store = Self::store(core);
+        let key = format!("addons_wait_for_server_{profile_id}");
+        if !store.is_readable() || store.get_boolean(&key) == Some(true) {
+            return true;
+        }
+        let text = |name: &str| store.get_string(&format!("{name}_{profile_id}")).filter(|t| !t.trim().is_empty());
+        let damaged = text("installed_addon_urls").is_some_and(|t| serde_json::from_str::<Vec<String>>(&t).is_err())
+            || text("addon_enabled_states").is_some_and(|t| serde_json::from_str::<BTreeMap<String, bool>>(&t).is_err());
+        if damaged {
+            crate::core::storage::quietly(|| store.put_boolean(&key, true));
+        }
+        damaged
+    }
+
+    pub fn server_copy_seen(core: &Core, profile_id: i32) {
+        Self::store(core).remove(&format!("addons_wait_for_server_{profile_id}"));
     }
 
     pub fn load_cached_manifests(core: &Core) -> Option<String> {

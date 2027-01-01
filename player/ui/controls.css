@@ -91,7 +91,7 @@ body,
   overscroll-behavior: none !important;
   background: transparent;
   color: var(--theme-control-foreground);
-  font-family: "Nuvio JetBrains Sans", "JetBrains Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: "Nuvio JetBrains Sans", "JetBrains Sans", "Segoe UI", sans-serif;
   letter-spacing: 0;
   user-select: none;
 }
@@ -1415,24 +1415,6 @@ button:disabled {
   opacity: 0;
 }
 
-.opening-overlay.has-progress .opening-logo-base.image-loaded {
-  opacity: .25;
-}
-
-.opening-logo-fill-clip {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 0%;
-  overflow: hidden;
-}
-
-.opening-logo-fill {
-  width: 300px;
-  max-width: min(78vw, 300px);
-  height: 180px;
-  object-fit: contain;
-}
-
 .opening-title {
   max-width: min(84vw, 680px);
   margin: 0;
@@ -1477,23 +1459,6 @@ button:disabled {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-}
-
-.opening-progress-track {
-  width: 240px;
-  height: 4px;
-  margin-top: 10px;
-  overflow: hidden;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, .2);
-}
-
-.opening-progress-bar {
-  width: 0%;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--theme-accent-gradient, var(--theme-timeline-fill));
-  transition: width 900ms cubic-bezier(.4, 0, .2, 1);
 }
 
 @keyframes opening-logo-pulse {
@@ -1717,14 +1682,6 @@ button:disabled {
   color: var(--theme-text-muted);
 }
 
-.time-row {
-  display: none;
-}
-
-.time-pill {
-  display: none;
-}
-
 .action-row {
   margin-top: 16px;
   display: flex;
@@ -1863,8 +1820,7 @@ button:disabled {
   display: none;
 }
 
-.action.sleep-active,
-.action.focused.sleep-active {
+.action.sleep-active {
   color: var(--theme-accent);
 }
 
@@ -3403,19 +3359,6 @@ button:focus-visible,
   line-height: 1.35;
 }
 
-.consent-body {
-  overflow: auto;
-  padding: 0 20px 20px;
-  color: rgba(255, 255, 255, .74);
-  font-size: 13px;
-  line-height: 1.45;
-  white-space: pre-line;
-}
-
-.consent-body + .modal-actions {
-  padding: 0 20px 20px;
-}
-
 .modal-actions {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
@@ -3707,7 +3650,6 @@ button:focus-visible,
   .skip-progress-fill,
   .progress,
   .opening-overlay,
-  .opening-progress-bar,
   .opening-artwork,
   .opening-logo,
   .pause-logo,

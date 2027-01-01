@@ -47,9 +47,6 @@ const LEAVES_TTL_MS: i64 = 60_000;
 const MAX_CACHED: usize = 32;
 const TITLE_LOOKUP_LIMIT: i32 = 50;
 const TEXT_SUBTITLES: [&str; 6] = ["srt", "ass", "ssa", "vtt", "webvtt", "smi"];
-const DIRECT_CONTAINERS: [&str; 5] = ["mp4", "m4v", "mkv", "webm", "mov"];
-const DIRECT_VIDEO_CODECS: [&str; 5] = ["h264", "hevc", "vp8", "vp9", "av1"];
-const DIRECT_AUDIO_CODECS: [&str; 7] = ["aac", "mp3", "ac3", "eac3", "flac", "opus", "vorbis"];
 const LEAVES_EXCLUDED: &str = "Media,Genre,Country,Director,Writer,Role,Producer,Similar,Collection,Field,Mood,Style,Rating";
 
 type Query = Vec<(&'static str, Option<String>)>;
@@ -104,20 +101,6 @@ fn mapper(session: &ServerSession) -> PlexMapper<'_> {
 
 fn container(body: &str) -> Option<MediaContainerWire> {
     parse::<ContainerReply>(body).ok().map(|r| r.container.unwrap_or_default())
-}
-
-/// The player only takes some formats itself; desktop plays everything (`direct_play_all`).
-fn can_direct_play(media: &MediaWire, capabilities: &ServerPlayerCapabilities) -> bool {
-    if capabilities.direct_play_all {
-        return true;
-    }
-    let fits = |value: &Option<String>, supported: &[&str]| match value {
-        Some(v) if !v.trim().is_empty() => v.split(',').all(|p| supported.contains(&p.trim().to_lowercase().as_str())),
-        _ => true,
-    };
-    fits(&media.container, &DIRECT_CONTAINERS)
-        && fits(&media.video_codec, &DIRECT_VIDEO_CODECS)
-        && fits(&media.audio_codec, &DIRECT_AUDIO_CODECS)
 }
 
 fn transcode_query(item: &MetadataWire, media_index: usize, play_session: &str, burn_subtitles: bool) -> Query {
@@ -316,13 +299,12 @@ impl PlexProvider {
             if stream.stream_type != STREAM_SUBTITLE || !text_codec {
                 continue;
             }
-            let value = serde_json::json!({
-                "url": build_url(&session.connection.address, key, &[])?,
-                "language": stream.language_code.clone().filter(|l| !l.trim().is_empty()).unwrap_or_else(|| "und".into()),
-                "name": label(stream),
-                "headers": { TOKEN_HEADER: session.token },
+            result.push(StreamSubtitle {
+                url: build_url(&session.connection.address, key, &[])?,
+                language: stream.language_code.clone().filter(|l| !l.trim().is_empty()).unwrap_or_else(|| "und".into()),
+                name: Some(label(stream)),
+                headers: Some([(TOKEN_HEADER.to_string(), session.token.clone())].into()),
             });
-            result.extend(serde_json::from_value::<StreamSubtitle>(value).ok());
         }
         Ok(result)
     }
@@ -561,7 +543,7 @@ impl ServerProvider for PlexProvider {
             })
             .collect();
         let target = ServerPlaybackTarget { item: request.target.item.clone(), media_source_id: Some(part.id.to_string()) };
-        let playback = if request.capabilities.allow_direct_play && can_direct_play(media, &request.capabilities) {
+        let playback = if request.capabilities.allow_direct_play {
             let path = if part.key.starts_with('/') { part.key.clone() } else { format!("{PARTS_PATH}/{}/file", part.id) };
             self.check_readable(session, &path).await?;
             let url = build_url(&session.connection.address, &path, &[(SESSION_HEADER, Some(play_session.clone()))])?;

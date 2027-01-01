@@ -36,7 +36,6 @@ pub struct PlexAccountClient {
     client: PlexClient,
     pub base_url: String,
     pub clients_url: String,
-    pub auth_url: String,
     probes: tokio::sync::Semaphore,
     /// Tests set the time here; None is the real clock.
     #[cfg(test)]
@@ -81,7 +80,6 @@ impl PlexAccountClient {
             client: PlexClient::new(core),
             base_url: PLEX_TV_URL.to_string(),
             clients_url: PLEX_CLIENTS_URL.to_string(),
-            auth_url: PLEX_APP_URL.to_string(),
             probes: tokio::sync::Semaphore::new(MAX_PROBES),
             #[cfg(test)]
             test_now: Default::default(),
@@ -104,7 +102,7 @@ impl PlexAccountClient {
             return Err(failed());
         }
         let expires_at_ms = started_at + reply.expires_in.max(MIN_PIN_SECONDS) * 1_000;
-        Ok(PlexPin { id: reply.id, code: reply.code, expires_at_ms, strong })
+        Ok(PlexPin { id: reply.id, code: reply.code, expires_at_ms })
     }
 
     /// Plex's own sign-in page with `pin` filled in; approving there links the pin to the account.
@@ -118,7 +116,7 @@ impl PlexAccountClient {
         .map(|(name, value)| format!("{}={}", encode_parameter(name), encode_parameter(value)))
         .collect::<Vec<_>>()
         .join("&");
-        format!("{}/auth#?{query}", self.auth_url)
+        format!("{PLEX_APP_URL}/auth#?{query}")
     }
 
     /// plex.tv can answer a fresh code with 404 for a moment; that counts as waiting until the code runs out.

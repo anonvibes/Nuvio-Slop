@@ -1,15 +1,12 @@
-//! AddonModels.kt, AddonCatalogRequirements.kt, AddonTransportUrls.kt, ManagedProfileAddons.kt (stage 1: signatures).
+//! AddonModels.kt, AddonCatalogRequirements.kt, AddonTransportUrls.kt, ManagedProfileAddons.kt.
 
 use serde::{Deserialize, Serialize};
+
+pub(crate) use crate::servers::http_util::encode_parameter as encode_addon_path_segment;
 
 pub const ADDON_PLAYER_RESOURCE: &str = "player";
 pub const ADDON_LIBRARY_RESOURCE: &str = "library";
 pub const RECOMMENDED_SUBTITLES_URL: &str = "https://opensubtitlesv3-pro.dexter21767.com/eyJsYW5ncyI6WyJlbmdsaXNoIl0sInNvdXJjZSI6ImFsbCIsImFpVHJhbnNsYXRlZCI6ZmFsc2UsImF1dG9BZGp1c3RtZW50IjpmYWxzZX0=/manifest.json";
-
-/// Kotlin `OfficialServerMode.OFFICIAL_NUVIO_SERVER`: this build signs in to the official Nuvio service,
-/// so the fork-only writes (shared TMDB settings bucket, copying settings or home layout to another
-/// profile, managed subtitles add-on, default add-on for an empty profile) stay switched off.
-pub const OFFICIAL_NUVIO_SERVER: bool = true;
 
 const OPENSUBTITLES_PRO_BASE: &str = "https://opensubtitlesv3-pro.dexter21767.com/";
 
@@ -203,13 +200,12 @@ pub struct AddonRow {
     pub name: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(rename = "sort_order", default)]
+    #[serde(default)]
     pub sort_order: i32,
 }
 
 fn default_true() -> bool { true }
 
-// List<ManagedAddon> extension functions.
 pub fn enabled_addons(addons: &[ManagedAddon]) -> Vec<ManagedAddon> {
     addons.iter().filter(|a| a.enabled).cloned().collect()
 }
@@ -244,17 +240,6 @@ pub fn build_addon_resource_url(manifest_url: &str, resource: &str, type_: &str,
         _ => format!("{base}/{resource}/{type_}/{encoded_id}.json"),
     };
     encode_unsafe_http_url_characters(&(url + &query))
-}
-pub fn encode_addon_path_segment(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 pub fn encode_unsafe_http_url_characters(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -303,32 +288,9 @@ pub fn reconcile_managed_profile_addons(rows: &[AddonRow], profile: Option<&crat
 pub fn is_managed_subtitles_url(url: &str) -> bool {
     is_configured_open_subtitles_pro_url(url) || is_legacy_subtitles_url(url)
 }
-pub fn with_recommended_subtitles(rows: &[AddonRow]) -> Vec<AddonRow> {
-    if OFFICIAL_NUVIO_SERVER {
-        return rows.to_vec();
-    }
-    let mut has_pro = rows.iter().any(|r| is_configured_open_subtitles_pro_url(&r.url));
-    let mut migrated: Vec<AddonRow> = Vec::new();
-    for row in rows {
-        if !is_legacy_subtitles_url(&row.url) {
-            migrated.push(row.clone());
-        } else if !has_pro {
-            has_pro = true;
-            migrated.push(AddonRow { url: RECOMMENDED_SUBTITLES_URL.into(), name: Some("OpenSubtitles Pro".into()), ..row.clone() });
-        }
-    }
-    if !has_pro {
-        let sort_order = migrated.iter().map(|r| r.sort_order).max().unwrap_or(-1) + 1;
-        migrated.push(AddonRow { url: RECOMMENDED_SUBTITLES_URL.into(), name: Some("OpenSubtitles Pro".into()), enabled: true, sort_order });
-    }
-    migrated
-}
 pub fn is_kids_conflicting_addon(row: &AddonRow) -> bool {
     let identity = format!("{} {}", row.name.as_deref().unwrap_or(""), row.url).to_lowercase();
     identity.contains("cinemeta") || identity.contains("aiometadata") || identity.contains("catalog.nuvio.tv")
-}
-pub fn reconcile_profile_addons(rows: &[AddonRow], profile: Option<&crate::account::NuvioProfile>) -> Vec<AddonRow> {
-    with_recommended_subtitles(&reconcile_managed_profile_addons(rows, profile))
 }
 
 /// Kotlin `AddonTransportUrlsTest`.

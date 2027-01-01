@@ -70,6 +70,13 @@ pub struct DownloadItem {
     pub updated_at_epoch_ms: i64,
 }
 
+pub(crate) fn logical_content_key(id: &str, season: Option<i32>, episode: Option<i32>) -> String {
+    match (season, episode) {
+        (Some(s), Some(e)) => format!("{}|{s}|{e}", id.trim()),
+        _ => format!("{}|movie", id.trim()),
+    }
+}
+
 impl DownloadItem {
     pub fn is_episode(&self) -> bool { self.season_number.is_some() && self.episode_number.is_some() }
     pub fn is_playable(&self) -> bool {
@@ -80,11 +87,7 @@ impl DownloadItem {
         ((self.downloaded_bytes as f64 / total as f64) as f32).clamp(0.0, 1.0)
     }
     pub fn logical_content_key(&self) -> String {
-        if self.is_episode() {
-            format!("{}|{}|{}", self.parent_meta_id.trim(), self.season_number.unwrap_or(-1), self.episode_number.unwrap_or(-1))
-        } else {
-            format!("{}|movie", self.parent_meta_id.trim())
-        }
+        logical_content_key(&self.parent_meta_id, self.season_number, self.episode_number)
     }
     /// DownloadDisplay.kt `posterArtwork()`.
     pub fn poster_artwork(&self) -> Option<String> {
@@ -94,8 +97,7 @@ impl DownloadItem {
     pub fn watch_status(&self, progress_state: &WatchProgressUiState, is_marked_watched: impl FnOnce() -> bool) -> DownloadWatchStatus {
         let entry = progress_state.progress_for_video(&self.video_id, Some(&self.parent_meta_id), self.season_number, self.episode_number);
         if let Some(entry) = entry.as_ref().filter(|e| !e.is_effectively_completed() && e.progress_fraction() > 0.0) {
-            let remaining_ms = if entry.duration_ms > 0 { (entry.duration_ms - entry.last_position_ms).max(0) } else { 0 };
-            return DownloadWatchStatus { is_watched: false, progress: entry.progress_fraction(), remaining_ms };
+            return DownloadWatchStatus { is_watched: false, progress: entry.progress_fraction() };
         }
         let is_watched = entry.is_some_and(|e| e.is_effectively_completed()) || is_marked_watched();
         DownloadWatchStatus { is_watched, ..Default::default() }
@@ -120,5 +122,4 @@ pub enum DownloadEnqueueResult {
 pub struct DownloadWatchStatus {
     pub is_watched: bool,
     pub progress: f32,
-    pub remaining_ms: i64,
 }

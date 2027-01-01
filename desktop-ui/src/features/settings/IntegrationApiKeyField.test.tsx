@@ -10,7 +10,7 @@ const props = { title: 'Personal API key', description: 'A profile-specific key.
 
 it('recognizes the setup key stored by KidsScreen and replaces it through the profile editor', () => {
   state.profile = 2;
-  state.tmdb = { enabled: true, hasApiKey: false, hasEffectiveApiKey: true, proxyAccess: true, language: 'en', useTrailers: false, useArtwork: true, useBasicInfo: true, useDetails: true, useCredits: false, useProductions: false, useNetworks: false, useEpisodes: true, useSeasonPosters: true, useMoreLikeThis: true, useCollections: true };
+  state.tmdb = { enabled: true, hasApiKey: false, proxyAccess: true, language: 'en', useTrailers: false, useArtwork: true, useBasicInfo: true, useDetails: true, useCredits: false, useProductions: false, useNetworks: false, useEpisodes: true, useSeasonPosters: true, useMoreLikeThis: true, useCollections: true };
   render(<MemoryRouter initialEntries={['/settings/integrations/tmdb']}><Routes><Route path="/settings/integrations/tmdb" element={<TmdbSettingsPage />} /><Route path="/profiles/2/edit" element={<h1>Edit kids profile</h1>} /></Routes></MemoryRouter>);
   expect(screen.getByRole('status')).toHaveTextContent('Key saved');
   expect(screen.queryByLabelText('API key')).not.toBeInTheDocument();

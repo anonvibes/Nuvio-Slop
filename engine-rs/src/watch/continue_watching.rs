@@ -1,5 +1,6 @@
-//! Port of watchprogress/ContinueWatchingPreferences*, ResumePrompt*, ContinueWatchingEnrichment*,
-//! AirDateUtils, CurrentDateProvider, WatchProgressClock, TrackingProviderRefreshCoordinator.
+//! Continue Watching preferences, the resume prompt, the enrichment cache, release alerts and today's date.
+//! Kotlin sources: watchprogress/ContinueWatchingPreferences*, ResumePrompt*, ContinueWatchingEnrichment*,
+//! AirDateUtils, CurrentDateProvider.
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -13,21 +14,6 @@ const ALL_SOURCES: [WatchProgressSource; 3] =
     [WatchProgressSource::Simkl, WatchProgressSource::NuvioSync, WatchProgressSource::Mdblist];
 
 // ContinueWatchingPreferencesRepository.kt
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StoredContinueWatchingPreferences {
-    #[serde(default = "yes")] is_visible: bool,
-    #[serde(default)] style: ContinueWatchingSectionStyle,
-    #[serde(default = "yes")] up_next_from_furthest_episode: bool,
-    #[serde(rename = "use_episode_thumbnails_in_cw", default = "yes")] use_episode_thumbnails: bool,
-    #[serde(rename = "show_unaired_next_up", default = "yes")] show_unaired_next_up: bool,
-    #[serde(rename = "blur_continue_watching_next_up", default)] blur_next_up: bool,
-    #[serde(default)] dismissed_next_up_keys: Vec<String>,
-    #[serde(default = "yes")] show_resume_prompt_on_launch: bool,
-    #[serde(rename = "sort_mode", default)] sort_mode: ContinueWatchingSortMode,
-    #[serde(rename = "click_action", default)] click_action: ContinueWatchingClickAction,
-}
-
 /// Kotlin `object ContinueWatchingPreferencesRepository`.
 pub struct ContinueWatchingPreferencesRepository {
     core: Arc<Core>,
@@ -58,22 +44,7 @@ impl ContinueWatchingPreferencesRepository {
             self.ui_state.set(ContinueWatchingPreferencesUiState::default());
             return;
         }
-        let stored = serde_json::from_str::<StoredContinueWatchingPreferences>(&payload).ok();
-        self.ui_state.set(match stored {
-            Some(s) => ContinueWatchingPreferencesUiState {
-                is_visible: s.is_visible,
-                style: s.style,
-                up_next_from_furthest_episode: s.up_next_from_furthest_episode,
-                use_episode_thumbnails: s.use_episode_thumbnails,
-                show_unaired_next_up: s.show_unaired_next_up,
-                blur_next_up: s.blur_next_up,
-                dismissed_next_up_keys: normalize_dismissed_next_up_keys(&s.dismissed_next_up_keys),
-                show_resume_prompt_on_launch: s.show_resume_prompt_on_launch,
-                sort_mode: s.sort_mode,
-                click_action: s.click_action,
-            },
-            None => ContinueWatchingPreferencesUiState::default(),
-        });
+        self.ui_state.set(parse_preferences(&payload));
     }
     pub fn set_visible(&self, is_visible: bool) { self.update(|s| s.is_visible = is_visible) }
     pub fn set_style(&self, style: ContinueWatchingSectionStyle) { self.update(|s| s.style = style) }
@@ -120,20 +91,7 @@ impl ContinueWatchingPreferencesRepository {
         self.persist();
     }
     fn persist(&self) {
-        let s = self.ui_state.value();
-        let stored = StoredContinueWatchingPreferences {
-            is_visible: s.is_visible,
-            style: s.style,
-            up_next_from_furthest_episode: s.up_next_from_furthest_episode,
-            use_episode_thumbnails: s.use_episode_thumbnails,
-            show_unaired_next_up: s.show_unaired_next_up,
-            blur_next_up: s.blur_next_up,
-            dismissed_next_up_keys: s.dismissed_next_up_keys.iter().cloned().collect(),
-            show_resume_prompt_on_launch: s.show_resume_prompt_on_launch,
-            sort_mode: s.sort_mode,
-            click_action: s.click_action,
-        };
-        if let Ok(json) = serde_json::to_string(&stored) {
+        if let Ok(json) = serde_json::to_string(&self.ui_state.value()) {
             self.store().put_string(&self.storage_key(), Some(&json));
         }
     }
@@ -141,7 +99,16 @@ impl ContinueWatchingPreferencesRepository {
 
 fn substring_before_pipe(value: &str) -> String { value.split('|').next().unwrap_or("").to_string() }
 
-fn normalize_dismissed_next_up_keys(keys: &[String]) -> BTreeSet<String> {
+/// Unreadable saved data falls back to the defaults.
+fn parse_preferences(payload: &str) -> ContinueWatchingPreferencesUiState {
+    let Ok(mut state) = serde_json::from_str::<ContinueWatchingPreferencesUiState>(payload) else {
+        return ContinueWatchingPreferencesUiState::default();
+    };
+    state.dismissed_next_up_keys = normalize_dismissed_next_up_keys(&state.dismissed_next_up_keys);
+    state
+}
+
+fn normalize_dismissed_next_up_keys(keys: &BTreeSet<String>) -> BTreeSet<String> {
     keys.iter().map(|k| substring_before_pipe(k.trim())).filter(|k| !k.trim().is_empty()).collect()
 }
 
@@ -267,17 +234,11 @@ impl ContinueWatchingEnrichmentCache {
     pub fn get_next_up_snapshot(&self, profile_id: i32, source: &WatchProgressSource) -> Vec<CachedNextUpItem> {
         self.load_payload(profile_id, source).map(|p| p.next_up).unwrap_or_default()
     }
-    pub fn invalidate(&self, profile_id: i32, source: Option<&WatchProgressSource>) {
+    pub fn invalidate(&self, profile_id: i32, source: &WatchProgressSource) {
         let mut st = self.state.lock();
-        // Kotlin takes a non-null source; None here means every source (same as clearAll without the legacy order).
-        let sources: Vec<WatchProgressSource> = match source { Some(s) => vec![*s], None => ALL_SOURCES.to_vec() };
-        for s in &sources {
-            self.remove_raw(&Self::continue_watching_enrichment_storage_key(profile_id, s));
-        }
+        self.remove_raw(&Self::continue_watching_enrichment_storage_key(profile_id, source));
         self.remove_legacy_payload_once(&mut st, profile_id);
-        for s in &sources {
-            st.cached_payloads.remove(&(profile_id, *s));
-        }
+        st.cached_payloads.remove(&(profile_id, *source));
     }
     pub fn clear_all(&self, profile_id: i32) {
         let mut st = self.state.lock();
@@ -337,10 +298,7 @@ impl ContinueWatchingEnrichmentCache {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct ReleaseAlertState { pub is_release_alert: bool, pub is_new_season_release: bool }
 const RELEASE_ALERT_WINDOW_MS: i64 = 60 * 24 * 60 * 60 * 1000;
-pub fn parse_release_date_to_epoch_ms(raw: Option<&str>) -> Option<i64> { super::release_date::parse_episode_release_epoch_ms(raw) }
-/// Kotlin defaults: release_epoch_ms = parse(released_iso), now_epoch_ms = WatchProgressClock.now.
-pub fn calculate_release_alert_state(seed_last_updated_epoch_ms: i64, seed_season_number: Option<i32>, next_season_number: Option<i32>, released_iso: Option<&str>, release_epoch_ms: Option<i64>, now_epoch_ms: i64) -> ReleaseAlertState {
-    let _ = released_iso;
+pub fn calculate_release_alert_state(seed_last_updated_epoch_ms: i64, seed_season_number: Option<i32>, next_season_number: Option<i32>, release_epoch_ms: Option<i64>, now_epoch_ms: i64) -> ReleaseAlertState {
     let Some(release) = release_epoch_ms else { return ReleaseAlertState::default() };
     if now_epoch_ms < release || release <= seed_last_updated_epoch_ms || now_epoch_ms - release >= RELEASE_ALERT_WINDOW_MS {
         return ReleaseAlertState::default();
@@ -348,10 +306,6 @@ pub fn calculate_release_alert_state(seed_last_updated_epoch_ms: i64, seed_seaso
     let is_new_season_release = matches!((seed_season_number, next_season_number), (Some(a), Some(b)) if a != b);
     ReleaseAlertState { is_release_alert: true, is_new_season_release }
 }
-
-/// Kotlin `object WatchProgressClock`.
-pub struct WatchProgressClock;
-impl WatchProgressClock { pub fn now_epoch_ms() -> i64 { crate::core::time::now_millis() } }
 
 /// Kotlin `expect object CurrentDateProvider` (desktop: LocalDate.now(), ISO yyyy-MM-dd).
 pub struct CurrentDateProvider;
@@ -371,5 +325,27 @@ mod cache_tests {
         assert_eq!(nuvio, "cw_enrichment_cache_nuvio_sync_2");
         assert_ne!(simkl, nuvio);
         assert_eq!(ContinueWatchingEnrichmentCache::legacy_storage_key(2), "cw_enrichment_cache_2");
+    }
+
+    #[test]
+    fn saved_preferences_load_and_keep_their_names() {
+        let old = r#"{"isVisible":false,"style":"Poster","upNextFromFurthestEpisode":false,"use_episode_thumbnails_in_cw":false,"show_unaired_next_up":false,"blur_continue_watching_next_up":true,"dismissedNextUpKeys":["tt1|old"," tt2 "],"showResumePromptOnLaunch":false,"sort_mode":"STREAMING_STYLE","click_action":"DETAILS"}"#;
+        let loaded = parse_preferences(old);
+        assert_eq!(loaded, ContinueWatchingPreferencesUiState {
+            is_visible: false,
+            style: ContinueWatchingSectionStyle::Poster,
+            up_next_from_furthest_episode: false,
+            use_episode_thumbnails: false,
+            show_unaired_next_up: false,
+            blur_next_up: true,
+            dismissed_next_up_keys: ["tt1".to_string(), "tt2".to_string()].into_iter().collect(),
+            show_resume_prompt_on_launch: false,
+            sort_mode: ContinueWatchingSortMode::STREAMING_STYLE,
+            click_action: ContinueWatchingClickAction::DETAILS,
+        });
+        let saved = serde_json::to_string(&loaded).unwrap();
+        assert_eq!(saved, old.replace("tt1|old", "tt1").replace(" tt2 ", "tt2"));
+        assert_eq!(parse_preferences("{}"), ContinueWatchingPreferencesUiState::default());
+        assert_eq!(parse_preferences("not json"), ContinueWatchingPreferencesUiState::default());
     }
 }

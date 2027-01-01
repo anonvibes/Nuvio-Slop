@@ -1,4 +1,4 @@
-//! Nuvio engine: the Rust replacement for composeApp/ + desktop-bridge/. Read PORTING.md first.
+//! Nuvio engine: sign-in, sync, storage, stream lookup and playback control. Read PORTING.md first.
 
 pub mod app;
 pub mod bridge;

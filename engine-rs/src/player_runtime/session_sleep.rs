@@ -39,14 +39,13 @@ impl PlaybackSession {
                 }
                 self.cancel_blocked_next_episode();
                 self.publish_sleep_timer_fields(None);
-                self.push_controls_now();
+                self.push_controls();
             }
             _ => return false,
         }
         true
     }
 
-    /// `noteSleepTimerEpisode`
     pub(super) fn note_sleep_timer_episode(&self) {
         let episode = self.active().video_id.clone();
         let changed = {
@@ -84,7 +83,6 @@ impl PlaybackSession {
         }
     }
 
-    /// `advanceSleepTimer`
     pub(super) fn advance_sleep_timer(self: &Arc<Self>, now_epoch_ms: i64) {
         let snapshot = self.snapshot();
         let should_play = self.should_play_now();
@@ -95,7 +93,6 @@ impl PlaybackSession {
         self.apply_sleep_timer_step(step);
     }
 
-    /// `applySleepTimerStep`
     fn apply_sleep_timer_step(self: &Arc<Self>, step: SleepTimerStep) {
         let player = self.player();
         let was_fading = {

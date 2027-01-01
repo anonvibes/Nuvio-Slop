@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::app::App;
 use crate::bridge::Bridge;
-use crate::core::Core;
+use crate::core::{BoolSetting, Core};
 
 pub(crate) use bridge::authorize_selection;
 pub mod auth_models;
@@ -34,8 +34,6 @@ pub use settings::*;
 pub use sync::*;
 
 pub struct Service {
-    #[allow(dead_code)]
-    core: Arc<Core>,
     pub auth_repository: AuthRepository,
     pub device_link_auth_repository: DeviceLinkAuthRepository,
     pub device_session_registration: DeviceSessionRegistration,
@@ -53,8 +51,7 @@ pub struct Service {
     pub member_asset_storage: MemberAssetStorage,
     pub theme_settings_repository: ThemeSettingsRepository,
     pub app_icon_repository: AppIconRepository,
-    pub discord_rich_presence_repository: DiscordRichPresenceRepository,
-    pub sentry_settings_repository: SentrySettingsRepository,
+    pub discord_rich_presence_repository: BoolSetting,
     pub supporters_contributors_repository: SupportersContributorsRepository,
     pub server_connection_controller: ServerConnectionController,
     pub(crate) verified_pin: parking_lot::Mutex<Option<bridge::VerifiedPin>>,
@@ -80,12 +77,10 @@ impl Service {
             member_asset_storage: MemberAssetStorage::new(core.clone()),
             theme_settings_repository: ThemeSettingsRepository::new(core.clone()),
             app_icon_repository: AppIconRepository::new(core.clone()),
-            discord_rich_presence_repository: DiscordRichPresenceRepository::new(core.clone()),
-            sentry_settings_repository: SentrySettingsRepository::new(core.clone()),
+            discord_rich_presence_repository: BoolSetting::new(core.clone(), "nuvio_discord_rich_presence", false),
             supporters_contributors_repository: SupportersContributorsRepository::new(core.clone()),
             server_connection_controller: ServerConnectionController::new(core.clone()),
             verified_pin: Default::default(),
-            core,
         }
     }
 }

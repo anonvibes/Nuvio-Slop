@@ -521,7 +521,7 @@ async fn rpc(State(bridge): State<Bridge>, headers: HeaderMap, body: Bytes) -> R
         }
         let params = filtered(params)?;
         let before = match &filters {
-            Some(filters) => filters.before_call(&method_name, &Params(params.0.clone())).await,
+            Some(filters) => filters.before_call(&method_name, &params).await,
             None => None,
         };
         let result = handler(params, context).await?;

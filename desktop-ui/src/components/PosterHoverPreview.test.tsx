@@ -46,6 +46,7 @@ describe('PosterHoverPreview', () => {
     vi.useFakeTimers();
     vi.stubGlobal('matchMedia', () => ({ matches: false }));
     const props = {
+      anchorRef: { current: null },
       item: { id: 'movie', type: 'movie', name: 'Movie', poster: null, background: null, logo: null, description: '', releaseInfo: '2026', rating: null, genres: [] },
       rect: { left: 100, top: 80 } as DOMRect, saved: false, watched: false,
       onOpen: vi.fn(), onToggleWatched: vi.fn(), onToggleSaved: vi.fn(), onMouseEnter: vi.fn(), onMouseLeave: vi.fn(),
@@ -67,6 +68,7 @@ describe('PosterHoverPreview', () => {
     const onOpen = vi.fn();
     const onCardClick = vi.fn();
     render(<div onClick={onCardClick}><PosterHoverPreview
+      anchorRef={{ current: null }}
       item={{ id: 'love', type: 'movie', name: 'The Love Hypothesis', poster: null, background: 'https://example.test/backdrop.jpg', logo: null, description: 'A romance.', releaseInfo: '2026', rating: '7.1', genres: ['Comedy', 'Romance'] }}
       rect={{ left: 100, top: 80 } as DOMRect}
       saved={false}
@@ -105,7 +107,8 @@ describe('PosterHoverPreview', () => {
     }
     vi.stubGlobal('Image', FakeImage);
     const props = {
-      item: { id: 'art', type: 'movie', name: 'Art Movie', poster: null, background: 'https://example.test/backdrop.jpg', logo: 'https://example.test/logo.png', description: '', releaseInfo: '2026', rating: null, genres: [] },
+      anchorRef: { current: null },
+      item: { id: 'art',type: 'movie', name: 'Art Movie', poster: null, background: 'https://example.test/backdrop.jpg', logo: 'https://example.test/logo.png', description: '', releaseInfo: '2026', rating: null, genres: [] },
       rect: { left: 100, top: 80 } as DOMRect, saved: false, watched: false,
       onOpen: vi.fn(), onToggleWatched: vi.fn(), onToggleSaved: vi.fn(), onMouseEnter: vi.fn(), onMouseLeave: vi.fn(),
     };

@@ -39,7 +39,6 @@ async fn parity_settings_round_trip_through_the_repository() {
     repository.ensure_loaded();
     let before = repository.ui_state.value();
     set(&app, "chapterTitleEnabled", json!(!before.chapter_title_enabled)).await.unwrap();
-    set(&app, "rememberAudioDelayPerDevice", json!(!before.remember_audio_delay_per_device)).await.unwrap();
     set(&app, "streamAutoPlayFallbackOnFailure", json!(!before.stream_auto_play_fallback_on_failure)).await.unwrap();
     set(&app, "streamAutoPlayFallbackMaxSources", json!(7)).await.unwrap();
     set(&app, "streamAutoPlayFallbackStartupTimeoutSeconds", json!(25)).await.unwrap();
@@ -47,7 +46,6 @@ async fn parity_settings_round_trip_through_the_repository() {
 
     let state = repository.ui_state.value();
     assert_eq!(state.chapter_title_enabled, !before.chapter_title_enabled);
-    assert_eq!(state.remember_audio_delay_per_device, !before.remember_audio_delay_per_device);
     assert_eq!(state.stream_auto_play_fallback_on_failure, !before.stream_auto_play_fallback_on_failure);
     assert_eq!(state.stream_auto_play_fallback_max_sources, 7);
     assert_eq!(state.stream_auto_play_fallback_startup_timeout_seconds, 25);

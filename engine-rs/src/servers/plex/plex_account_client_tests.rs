@@ -109,7 +109,6 @@ async fn the_browser_sign_in_page_carries_the_code_and_this_device() {
     let requests = p.http.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(params(&requests[0].query).get("strong").map(String::as_str), Some("true"));
-    assert!(pin.strong);
     assert!(page.starts_with("https://app.plex.tv/auth#?"), "{page}");
     let fragment = params(page.split_once("#?").unwrap().1);
     assert_eq!(fragment["clientID"], p.app.account.sync_client_identity.current_client_id());
@@ -120,7 +119,7 @@ async fn the_browser_sign_in_page_carries_the_code_and_this_device() {
 #[tokio::test]
 async fn a_missing_code_counts_as_waiting_until_it_runs_out() {
     let p = account(|_| (404, Value::Null)).await;
-    let pin = PlexPin { id: 42, code: "ABCD".into(), expires_at_ms: START + 1_000, strong: false };
+    let pin = PlexPin { id: 42, code: "ABCD".into(), expires_at_ms: START + 1_000 };
 
     assert_eq!(p.plex.check_pin(&pin).await.unwrap(), PlexPinStatus::Waiting);
     *p.plex.test_now.lock() = Some(START + 2_000);

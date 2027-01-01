@@ -8,24 +8,20 @@ use super::server_models::{default_true, ServerConnection, ServerLibrary, Server
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct SyncedServer {
     pub id: String,
-    #[serde(rename = "provider_id")]
     pub provider_id: String,
     pub name: String,
     pub address: String,
-    #[serde(rename = "remote_server_id")]
     pub remote_server_id: String,
-    #[serde(rename = "remote_user_id")]
     pub remote_user_id: String,
-    #[serde(rename = "user_name")]
     pub user_name: String,
     pub token: String,
     #[serde(default)]
     pub libraries: Vec<SyncedLibrary>,
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(rename = "use_catalog_metadata", default)]
+    #[serde(default)]
     pub use_catalog_metadata: bool,
-    #[serde(rename = "import_watch_state", default)]
+    #[serde(default)]
     pub import_watch_state: Option<bool>,
 }
 
@@ -132,7 +128,6 @@ fn refused_provider(error: &anyhow::Error) -> Option<String> {
     })
 }
 
-/// Kotlin `List<SyncedServer>.toSyncPayload()`.
 pub fn to_sync_payload(servers: &[SyncedServer]) -> Value {
     serde_json::to_value(servers).unwrap_or_else(|_| Value::Array(Vec::new()))
 }
@@ -171,7 +166,6 @@ pub fn merge_synced_servers(
     result
 }
 
-/// Kotlin `ServerConnection.toSynced(token)`.
 pub fn to_synced(connection: &ServerConnection, token: &str) -> SyncedServer {
     SyncedServer {
         id: connection.id.clone(),
@@ -198,7 +192,6 @@ pub fn to_synced(connection: &ServerConnection, token: &str) -> SyncedServer {
     }
 }
 
-/// Kotlin `SyncedServer.toConnection(id, credentialRef)`.
 pub fn to_connection(server: &SyncedServer, id: &str, credential_ref: &str) -> ServerConnection {
     const KINDS: [ServerMediaKind; 4] =
         [ServerMediaKind::Movie, ServerMediaKind::Series, ServerMediaKind::Collection, ServerMediaKind::Mixed];

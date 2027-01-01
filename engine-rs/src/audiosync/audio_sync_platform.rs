@@ -1,17 +1,6 @@
-//! Port of AudioSyncPlatform.kt + AudioSyncPlatform.desktop.kt + AudioSyncCompat.kt.
-
 use once_cell::sync::Lazy;
 
-/// Store name from AudioSyncPlatform.desktop.kt.
 pub const AUDIO_SYNC_SETTINGS_STORE: &str = "audio_sync_settings";
-
-/// Kotlin top-level `ensureAudioSyncInitialized()`: loads the settings from the store and initializes
-/// the speech model once. Does nothing before `audiosync::register` has run.
-pub fn ensure_audio_sync_initialized() {
-    if let Some(app) = super::current_app() {
-        app.audiosync.ensure_audio_sync_initialized();
-    }
-}
 
 /// ISO 639-1 code, ISO 639-2/T code, English name (as Java's Locale gives them).
 const LANGUAGES: &str = "aa aar Afar,ab abk Abkhazian,ae ave Avestan,af afr Afrikaans,ak aka Akan,am amh Amharic,\
@@ -83,7 +72,4 @@ pub fn audio_sync_nano_time() -> i64 {
     ORIGIN.elapsed().as_nanos() as i64
 }
 
-/// Kotlin `roundToLong` (halves round up).
-pub fn kround(value: f64) -> i64 {
-    (value + 0.5).floor() as i64
-}
+pub(crate) use crate::subsync_auto::auto_sync_timeline_time_mapper::round_to_long as kround;

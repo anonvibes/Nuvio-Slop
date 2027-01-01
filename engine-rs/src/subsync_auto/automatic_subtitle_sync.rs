@@ -28,6 +28,7 @@ use super::auto_sync_delay_preflight::{
     Evidence as PreflightEvidenceEntry, Match as PreflightMatch, Result as PreflightResult,
 };
 use super::auto_sync_reference_consistency::Reference as ConsistencyReference;
+use super::auto_sync_timeline_time_mapper::round_to_long;
 use super::{
     prefer_tighter_fit_on_disagreement, AutoSyncDelayPreflight, AutoSyncNoFitTracker, AutoSyncReferenceConsistency,
     AutoSyncSdhCueFilter, AutoSyncSubtitleCandidate, AutoSyncTimelineRetimeResult, AutoSyncTimelineRetimer,
@@ -98,7 +99,6 @@ pub struct AutoSyncResolvedTimeline {
     pub timeline: AutoSyncTimelineRetimeResult,
 }
 
-/// Kotlin defaults: label None, selection_flags 0, role_flags 0, generation 0, estimated_end_starts_ms empty.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReferenceTrack {
     pub key: String,
@@ -107,7 +107,6 @@ pub struct ReferenceTrack {
     pub label: Option<String>,
     pub selection_flags: i32,
     pub role_flags: i32,
-    pub generation: i64,
     pub estimated_end_starts_ms: HashSet<i64>,
 }
 
@@ -805,10 +804,6 @@ fn evenly_sample_cue_starts(cues: &[SubtitleSyncCue], max_samples: usize) -> Vec
         .collect()
 }
 
-fn round_half_up(v: f64) -> i64 {
-    (v + 0.5).floor() as i64
-}
-
 fn cheap_reference_affinity(reference: &[SubtitleSyncCue], target: &[SubtitleSyncCue]) -> f64 {
     if reference.len() < 4 || target.len() < 4 {
         return 0.0;
@@ -836,7 +831,7 @@ fn cheap_reference_affinity(reference: &[SubtitleSyncCue], target: &[SubtitleSyn
             let reference_index = anchor * ref_sample_last / (CHEAP_REFERENCE_OFFSET_CANDIDATES - 1);
             let target_index = anchor * tgt_sample_last / (CHEAP_REFERENCE_OFFSET_CANDIDATES - 1);
             let offset =
-                reference_sample[reference_index] - round_half_up(target_sample[target_index] as f64 * scale);
+                reference_sample[reference_index] - round_to_long(target_sample[target_index] as f64 * scale);
             if !offsets.contains(&offset) {
                 offsets.push(offset);
             }
@@ -845,7 +840,7 @@ fn cheap_reference_affinity(reference: &[SubtitleSyncCue], target: &[SubtitleSyn
             let mut hits = 0usize;
             let mut residual_total = 0i64;
             for &start in &target_sample {
-                let shifted = round_half_up(start as f64 * scale) + offset_ms;
+                let shifted = round_to_long(start as f64 * scale) + offset_ms;
                 let insertion = reference.partition_point(|c| c.start_time_ms < shifted);
                 let mut nearest = i64::MAX;
                 if insertion < reference.len() {
@@ -1437,7 +1432,6 @@ impl AutomaticSubtitleSync {
         self.inner.prepare_indexed_references(indexed_timeline).await;
     }
 
-    /// Kotlin defaults: alternative_subtitles empty, provider None, on_analysis_outcome None, source_headers empty.
     #[allow(clippy::too_many_arguments)]
     pub async fn find_timeline_retime(
         &self,

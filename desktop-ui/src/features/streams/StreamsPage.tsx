@@ -52,7 +52,7 @@ export function streamAddonNames(addons: Addons | undefined, type: string) {
     .map(addon => addon.name))];
 }
 
-/** Kotlin runs the pattern, so it also says whether the pattern is usable. */
+/** The engine says whether the pattern is usable, so the screen does not judge it. */
 export function isAutomaticStreamSelectionEnabled(mode: string | undefined, regexUsable: boolean | undefined) {
   return mode === 'FIRST_STREAM' || (mode === 'REGEX_MATCH' && !!regexUsable);
 }
@@ -119,7 +119,7 @@ export function StreamsPage() {
   const seasonNumber = episode?.season ?? routeSeason;
   const episodeNumber = episode?.episode ?? routeEpisode;
 
-  // Fork change: use the route's season/episode until the details arrive, so resuming an episode
+  // Use the route's season/episode until the details arrive, so resuming an episode
   // (e.g. from Continue Watching) does not start a second search a few milliseconds later.
   const routeNumber = (value: string | null) => {
     const parsed = value ? Number(value) : NaN;
@@ -144,8 +144,7 @@ export function StreamsPage() {
     const selectedPresentation = selectedStream?.presentation as Presentation | undefined;
     setPlaybackStarting({ resolvingDebrid: selectedPresentation?.resolvingDebrid === true });
     try {
-      if (cancelStartingPlayback.current) return;
-      const result = await actions.playback(streamId, type, id, episodeTitle ?? title, { videoId, startFromBeginning });
+      const result = await actions.playback(streamId, { startFromBeginning });
       if (cancelStartingPlayback.current) {
         startingStreamId.current = null;
         if (result.started) await call('playback.stop').catch(() => {});
@@ -163,21 +162,19 @@ export function StreamsPage() {
       if (cancelStartingPlayback.current) { startingStreamId.current = null; return; }
       startingStreamId.current = null;
       setPlaybackStarting(null);
-      {
-        setError(cause instanceof Error ? cause.message : String(cause));
-        // Only move auto-play to the next stream when this stream is the problem.
-        // Title- or account-level failures would fail every candidate the same way.
-        // Those end auto-play so the list (and this error) is shown instead of the
-        // auto-play overlay.
-        const notStreamSpecific = cause instanceof BridgeError && TITLE_LEVEL_PLAYBACK_ERRORS.has(cause.code);
-        const sharedByHost = streams.groups.some(group => group.id === 'party-shared' && group.streams.some(item => item.id === streamId));
-        // The host's link stays selected after auto-play ends, so stop waiting for it.
-        if (automatic && sharedByHost) setFailedSharedId(streamId);
-        if (automatic && (notStreamSpecific || sharedByHost)) {
-          await call('streams.autoplay.consume').catch(() => {});
-          await refreshFeature('streamSelection', 'streams.snapshot').catch(() => {});
-        } else if (automatic) await call('streams.autoplay.skip', { streamId }).catch(() => {});
-      }
+      setError(cause instanceof Error ? cause.message : String(cause));
+      // Only move auto-play to the next stream when this stream is the problem.
+      // Title- or account-level failures would fail every candidate the same way.
+      // Those end auto-play so the list (and this error) is shown instead of the
+      // auto-play overlay.
+      const notStreamSpecific = cause instanceof BridgeError && TITLE_LEVEL_PLAYBACK_ERRORS.has(cause.code);
+      const sharedByHost = streams.groups.some(group => group.id === 'party-shared' && group.streams.some(item => item.id === streamId));
+      // The host's link stays selected after auto-play ends, so stop waiting for it.
+      if (automatic && sharedByHost) setFailedSharedId(streamId);
+      if (automatic && (notStreamSpecific || sharedByHost)) {
+        await call('streams.autoplay.consume').catch(() => {});
+        await refreshFeature('streamSelection', 'streams.snapshot').catch(() => {});
+      } else if (automatic) await call('streams.autoplay.skip', { streamId }).catch(() => {});
     } finally { pendingPlayback.current = false; setBusy(''); }
   };
   useEffect(() => { void refreshFeature('streamSelection', 'streams.snapshot').catch(() => {}); }, [streams.requestId]);

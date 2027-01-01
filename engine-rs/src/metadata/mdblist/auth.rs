@@ -8,6 +8,7 @@ use super::http::{MdbListApiException, MdbListHttpMethod, MdbListHttpRequest, Md
 use crate::account::MAX_PROFILES;
 use crate::core::time::now_millis;
 use crate::core::{Core, StateFlow};
+use crate::watch::watch_progress_models::non_blank;
 
 pub const AUTH_STORE: &str = "nuvio_mdblist_auth";
 
@@ -71,15 +72,11 @@ impl std::fmt::Debug for MdbListDeviceSession {
 pub struct MdbListUser {
     #[serde(rename = "user_id", default)]
     pub id: Option<i64>,
-    #[serde(default)]
     pub username: Option<String>,
-    #[serde(rename = "is_supporter", default)]
+    #[serde(default)]
     pub is_supporter: bool,
-    #[serde(rename = "rate_limit", default)]
     pub rate_limit: Option<i32>,
-    #[serde(rename = "rate_limit_remaining", default)]
     pub rate_limit_remaining: Option<i32>,
-    #[serde(rename = "rate_limit_reset", default)]
     pub rate_limit_reset: Option<i64>,
 }
 
@@ -315,9 +312,6 @@ struct TokenResponse {
 fn invalid_response() -> anyhow::Error {
     MdbListAuthException(MdbListAuthError::InvalidResponse).into()
 }
-fn non_blank(value: Option<String>) -> Option<String> {
-    value.filter(|v| !v.trim().is_empty())
-}
 fn verification_url(value: Option<&str>) -> anyhow::Result<url::Url> {
     value.and_then(|v| url::Url::parse(v).ok())
         .filter(|u| {
@@ -383,7 +377,7 @@ impl MdbListAuthRepository {
         anyhow::ensure!(!self.state.with(|s| s.is_authenticated), "Check failed.");
         let response = self.oauth("/oauth/device-authorization/", vec![("scope".into(), "write".into())], scope).await?;
         if !(200..300).contains(&response.status) {
-            return Err(MdbListApiException::new(Some(response.status), response.error_code(), None).into());
+            return Err(MdbListApiException::new(Some(response.status), None).into());
         }
         let payload: DeviceResponse = serde_json::from_str(&response.body).map_err(|_| invalid_response())?;
         let device_code = non_blank(payload.device_code).ok_or_else(invalid_response)?;
@@ -465,7 +459,7 @@ impl MdbListAuthRepository {
                 store.cancel_session(Some(MdbListAuthError::CodeExpired), scope);
                 MdbListDevicePollResult::Expired
             }
-            _ => return Err(MdbListApiException::new(Some(response.status), response.error_code(), None).into()),
+            _ => return Err(MdbListApiException::new(Some(response.status), None).into()),
         })
     }
 
@@ -496,7 +490,7 @@ impl MdbListAuthRepository {
                 store.clear_auth(scope, Some(MdbListAuthError::AuthorizationRevoked), Some(&current.tokens.access_token));
                 return Err(MdbListAuthException(MdbListAuthError::AuthorizationRevoked).into());
             }
-            return Err(MdbListApiException::new(Some(response.status), response.error_code(), None).into());
+            return Err(MdbListApiException::new(Some(response.status), None).into());
         }
         let tokens = self.tokens_from(&response, Some(&current.tokens.refresh_token))?;
         if !store.refresh_tokens(tokens.clone(), &current) {
@@ -505,7 +499,7 @@ impl MdbListAuthRepository {
         Ok(MdbListAuthorization { scope, tokens })
     }
 
-    /// Kotlin `disconnect`, throwing when the account changed.
+    /// Kotlin `disconnect`; an error when the account changed.
     pub async fn try_disconnect(&self, scope: MdbListAuthScope) -> anyhow::Result<bool> {
         let app = self.core.app();
         let tracker = &app.metadata.mdb_list_tracker;
@@ -526,10 +520,5 @@ impl MdbListAuthRepository {
             Err(error) if error.is::<MdbListApiException>() => Ok(false),
             Err(error) => Err(error),
         }
-    }
-
-    pub async fn disconnect(&self, scope: Option<MdbListAuthScope>) -> bool {
-        let scope = scope.unwrap_or_else(|| self.core.app().metadata.mdb_list_tracker.store.scope());
-        self.try_disconnect(scope).await.unwrap_or(false)
     }
 }

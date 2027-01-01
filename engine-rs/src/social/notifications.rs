@@ -21,15 +21,6 @@ pub struct EpisodeReleaseNotificationsUiState {
 #[serde(rename_all = "camelCase", default)]
 pub struct StoredEpisodeReleaseNotificationsPayload {
     pub enabled: bool,
-    pub followed_shows: Vec<TrackedFollowedShow>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TrackedFollowedShow {
-    pub content_id: String,
-    pub content_type: String,
-    pub followed_on_iso_date: String,
 }
 
 pub struct EpisodeReleaseNotificationsRepository {
@@ -62,7 +53,6 @@ impl EpisodeReleaseNotificationsRepository {
         self.ui_state.set(EpisodeReleaseNotificationsUiState::default());
     }
 
-    /// Kotlin `applyFromSyncEnabled`.
     pub fn apply_from_sync_enabled(&self, enabled: bool) {
         self.ensure_loaded();
         if self.ui_state.value().is_enabled == enabled {
@@ -88,7 +78,6 @@ impl EpisodeReleaseNotificationsRepository {
     fn persist(&self) {
         let payload = StoredEpisodeReleaseNotificationsPayload {
             enabled: self.ui_state.value().is_enabled,
-            followed_shows: Vec::new(),
         };
         self.core.storage.store(EPISODE_RELEASE_NOTIFICATIONS_STORE).put_json(&self.key(), &payload);
     }

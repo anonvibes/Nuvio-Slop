@@ -263,7 +263,6 @@ pub fn normalize_debrid_instant_playback_preparation_limit(value: i32) -> i32 { 
 pub fn normalize_debrid_stream_max_results(value: i32) -> i32 { if value <= 0 { 0 } else { value.clamp(1, 100) } }
 
 impl DebridStreamSortCriterion {
-    pub fn original_order() -> Vec<Self> { Vec::new() }
     pub fn default_order() -> Vec<Self> {
         use DebridStreamSortKey as K;
         [K::RESOLUTION, K::QUALITY, K::VISUAL_TAG, K::AUDIO_TAG, K::AUDIO_CHANNEL, K::ENCODE, K::SIZE]

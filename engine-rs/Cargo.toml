@@ -16,16 +16,16 @@ test = false
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
-tokio-util = { version = "0.7", features = ["io", "codec"] }
+tokio-util = "0.7"
 futures = "0.3"
 async-trait = "0.1"
-axum = { version = "0.7", features = ["ws", "macros"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "charset", "json", "gzip", "brotli", "deflate", "stream", "cookies", "multipart", "socks"] }
+axum = { version = "0.7", features = ["ws"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "charset", "json", "gzip", "brotli", "deflate", "stream", "socks"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-chrono = { version = "0.4", features = ["serde"] }
+chrono = "0.4"
 regex = "1"
 url = "2"
 percent-encoding = "2"
@@ -45,7 +45,8 @@ anyhow = "1"
 thiserror = "1"
 tracing = "0.1"
 scraper = "0.20"
-quick-xml = "0.36"
+ego-tree = "0.6"
+indexmap = { version = "2", features = ["serde"] }
 encoding_rs = "0.8"
 rquickjs = { version = "0.15.0", features = ["futures"] }
 libloading = "0.8"

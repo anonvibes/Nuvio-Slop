@@ -42,7 +42,10 @@ describe('pointer settings reordering', () => {
     fireEvent.pointerDown(handle, { button: 0, clientY: 250 });
     fireEvent.pointerMove(handle, { clientY: 10 });
     expect(order()).toEqual(['A', 'B', 'C']);
+    fireEvent.pointerMove(handle, { clientY: 120 });
+    expect(order()).toEqual(['A', 'C', 'B']);
     fireEvent.pointerCancel(handle);
+    expect(order()).toEqual(['A', 'B', 'C']);
     expect(commit).not.toHaveBeenCalled();
   });
   it('keeps dragging across several rows after the DOM move drops pointer capture', async () => {

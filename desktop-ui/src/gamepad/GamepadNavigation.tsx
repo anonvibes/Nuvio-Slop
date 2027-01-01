@@ -257,7 +257,7 @@ export function GamepadNavigation() {
       if (scope === document.body) return;
       const current = focused();
       if (current && scope.contains(current) && isFocusable(current) && !current.matches(GAMEPAD_SKIP)) return;
-      const first = initialTarget(scope, null);
+      const first = initialTarget(scope);
       if (first) focusElement(first);
     };
     const observer = new MutationObserver(() => { if (!frame) frame = requestAnimationFrame(check); });

@@ -14,6 +14,7 @@ pub enum TrackingListStatus {
     #[serde(rename = "dropped")] Dropped,
 }
 impl TrackingListStatus {
+    pub const ENTRIES: [TrackingListStatus; 5] = [Self::Watching, Self::PlanToWatch, Self::OnHold, Self::Completed, Self::Dropped];
     pub fn wire_value(&self) -> &'static str {
         match self {
             Self::Watching => "watching",
@@ -74,7 +75,6 @@ impl TrackingMutationResult {
 
 #[async_trait]
 pub trait TrackingHistoryWriter: Send + Sync {
-    fn provider_id(&self) -> TrackingProviderId;
     async fn add_to_history(&self, profile_id: i32, items: &[TrackingHistoryItem]) -> anyhow::Result<TrackingMutationResult>;
     async fn remove_from_history(&self, profile_id: i32, items: &[TrackingMediaReference]) -> anyhow::Result<TrackingMutationResult>;
 }

@@ -68,7 +68,6 @@ function RetainedTab({ tab, active, children }: { tab: RootTab; active: boolean;
   return <div
     ref={element}
     data-retained-tab={tab}
-    data-retained-active={active ? 'true' : undefined}
     aria-hidden={active ? undefined : true}
     style={{ display: active ? 'contents' : 'none' }}
   >

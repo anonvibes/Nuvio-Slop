@@ -17,11 +17,12 @@ describe('flipDeltas', () => {
 });
 
 describe('useDisintegratingRemoval', () => {
-  function List({ fail = false }: { fail?: boolean }) {
+  function List({ fail = false, onOperation }: { fail?: boolean; onOperation?: () => void }) {
     const [items, setItems] = useState([{ id: 'a' }, { id: 'b' }]);
     const { visible, bursting, remove } = useDisintegratingRemoval(items, (item) => item.id);
     return <>{visible.map((item) => <button key={item.id} className={bursting.has(item.id) ? 'is-disintegrating' : ''} onClick={() => {
       void remove(item, async () => {
+        onOperation?.();
         if (fail) throw new Error('Repository unavailable');
         setItems((current) => current.filter((entry) => entry.id !== item.id));
       }).catch(() => {});
@@ -53,11 +54,12 @@ describe('useDisintegratingRemoval', () => {
   it('ignores a second removal while bursting', () => {
     vi.useFakeTimers();
     try {
-      render(<List />);
+      const operation = vi.fn();
+      render(<List onOperation={operation} />);
       const card = screen.getByText('a');
       fireEvent.click(card);
       fireEvent.click(card);
-      expect(screen.getAllByText('a')).toHaveLength(1);
+      expect(operation).toHaveBeenCalledTimes(1);
       act(() => vi.advanceTimersByTime(550));
     } finally { vi.useRealTimers(); }
   });

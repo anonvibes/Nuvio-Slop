@@ -19,9 +19,6 @@ pub fn tmdb_image_languages(language: &str) -> String {
 pub(crate) struct TmdbImagesResponse {
     #[serde(default)]
     pub logos: Vec<TmdbImage>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub backdrops: Vec<TmdbImage>,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]

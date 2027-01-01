@@ -16,8 +16,8 @@ use super::speech_timeline::{SpeechTimeline, DEFAULT_JOIN_GAP_FRAMES, FRAME_DURA
 use super::subtitle_audio_aligner::{self, CANDIDATE_SCALES, DETECTOR_BIAS_MS};
 use super::subtitle_candidate_pool::{language_key, SubtitleCandidatePool, Winner};
 use super::subtitle_speech_track::{Cue, SubtitleSpeechTrack};
-use super::test_random::KotlinRandom;
 use super::tests_asr::{frame_of as frames_of, hear, script_with as script, track_of, vocabulary};
+use crate::core::random::KotlinRandom;
 
 /// Dialogue-like cues: 0.8-4.5 s lines separated by 0.2-9 s gaps, from `from_ms` up to `to_ms`.
 fn lines_between(random: &mut KotlinRandom, mut t: i64, to_ms: i64) -> Vec<Cue> {

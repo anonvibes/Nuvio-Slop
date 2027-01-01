@@ -249,14 +249,7 @@ impl AvatarRepository {
                 return None;
             }
         };
-        // Same folder and file name rule as `MemberAssetStorage::load_profile_avatar`.
-        let safe: String = key
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' })
-            .collect();
-        let folder = self.core.storage.cache_dir().join("member_profile_avatars");
-        std::fs::create_dir_all(&folder).ok()?;
-        std::fs::write(folder.join(safe), &bytes).ok()?;
+        app.account.member_asset_storage.save_profile_avatar(&key, &bytes).ok()?;
         let url = app.account.member_asset_storage.load_profile_avatar(&key)?;
         Some(to_catalog_item(item, url))
     }

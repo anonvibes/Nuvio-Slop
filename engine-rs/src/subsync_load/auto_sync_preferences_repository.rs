@@ -43,10 +43,6 @@ impl AutoSyncPreferencesRepository {
         }
     }
 
-    pub fn sync_tolerance_options_ms(&self) -> Vec<i32> {
-        SYNC_TOLERANCE_OPTIONS_MS.to_vec()
-    }
-
     /// Kotlin `AutoSyncPreferencesDesktop.initialize`: resets so the next read reloads from the store.
     pub fn initialize(&self) {
         self.state.lock().loaded_profile_id = None;

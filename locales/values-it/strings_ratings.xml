@@ -1,10 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="rating_your_rating">La tua valutazione</string>
-    <string name="rating_syncs_to">Sincronizzata con %1$s</string>
-    <string name="rating_saved">Valutazione salvata</string>
-    <string name="rating_removed">Valutazione rimossa</string>
-    <string name="rating_failed">Impossibile aggiornare la tua valutazione su %1$s</string>
     <string name="settings_tracking_ratings">Valutazioni</string>
     <string name="settings_tracking_ratings_description">Dove vengono salvate e da dove vengono mostrate le tue valutazioni</string>
     <string name="settings_tracking_ratings_picker_subtitle">Valuta i titoli dalla loro pagina dei dettagli. Le tue valutazioni vengono salvate e mostrate dal servizio che scegli.</string>

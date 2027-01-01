@@ -52,19 +52,8 @@ fn main() {
     std::process::exit(0);
 }
 
-/// Returns when the process is asked to end: Ctrl+C, or SIGTERM on macOS.
+/// Returns when the process is asked to end: Ctrl+C.
 async fn terminated() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{signal, SignalKind};
-        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = terminate.recv() => {}
-            }
-            return;
-        }
-    }
     if tokio::signal::ctrl_c().await.is_err() {
         std::future::pending::<()>().await;
     }

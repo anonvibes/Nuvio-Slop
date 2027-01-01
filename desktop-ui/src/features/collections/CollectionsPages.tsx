@@ -69,7 +69,7 @@ export const HomeCollections = memo(function HomeCollections({ shelves }: { shel
   const rowHeight = Math.ceil(metrics.width / ratio + (cardStyle?.hideLabelsEnabled ? 0 : 44) + 103);
   const rows = [...items.filter(collection => !preferences.some(p => p.collectionId === collection.id && !p.enabled)).map(collection => {
     const setting = preferences.find(p => p.collectionId === collection.id);
-    return { key: `collection:${collection.id}`, order: collection.pinToTop ? -1 : setting?.order ?? Number.MAX_SAFE_INTEGER, content: <section className="shelf home-collection" key={collection.id}><div className="shelf-heading"><h2>{setting?.title ?? collection.title}</h2>{/* Temporarily hidden: <Link className="text-button" to={`/collections/${collection.id}/edit`}>Edit collection</Link> */}</div><HorizontalRail label={collection.title}>{collection.folders.map(folder => <HomeFolderTile key={folder.id} collectionId={collection.id} folder={folder} />)}</HorizontalRail></section> };
+    return { key: `collection:${collection.id}`, order: collection.pinToTop ? -1 : setting?.order ?? Number.MAX_SAFE_INTEGER, content: <section className="shelf home-collection" key={collection.id}><div className="shelf-heading"><h2>{setting?.title ?? collection.title}</h2></div><HorizontalRail label={collection.title}>{collection.folders.map(folder => <HomeFolderTile key={folder.id} collectionId={collection.id} folder={folder} />)}</HorizontalRail></section> };
   }), ...shelves.map((shelf,index) => ({ key: `shelf:${shelf.key}`, order: preferences.find(p => p.key === shelf.key)?.order ?? index, content: <Shelf key={shelf.key} shelf={shelf} showPosterRating={showRatings} /> }))];
   return <>{rows.sort((a,b) => a.order-b.order).map(row => <HomeRow key={row.key} estimatedHeight={rowHeight}>{row.content}</HomeRow>)}</>;
 });
@@ -217,7 +217,7 @@ function FolderEditor({ editor, act }: { editor: Editor; act: (method: string, p
   const draftField = (name: string, value: string) => commitEditorDraft('collections.editor.updateFolder', { field: name, value });
   const bool = (name: string, enabled: boolean) => act('collections.editor.updateFolder', { field: name, enabled });
   const sources = resolvedSources(folder);
-  return <section className="collection-editor-card folder-editor"><div className="collection-editor-heading"><div><h2>Edit folder</h2><p>Folder settings and real source pickers.</p></div><button className="button secondary" onClick={() => void act('collections.editor.cancelFolder')}><X size={14} /> Close</button></div>
+  return <section className="collection-editor-card folder-editor"><div className="collection-editor-heading"><div><h2>Edit folder</h2></div><button className="button secondary" onClick={() => void act('collections.editor.cancelFolder')}><X size={14} /> Close</button></div>
     <div className="collection-editor-grid"><label className="collection-field">Folder name<DraftInput value={folder.title} onCommit={(title) => draftField('title', title)} aria-label="Folder name" /></label><label className="collection-field">Cover image URL<DraftInput value={folder.coverImageUrl || ''} onCommit={(coverImageUrl) => draftField('coverImageUrl', coverImageUrl)} placeholder="https://…" aria-label="Cover image URL" /></label><label className="collection-field">Focus GIF URL<DraftInput value={folder.focusGifUrl || ''} onCommit={(focusGifUrl) => draftField('focusGifUrl', focusGifUrl)} placeholder="https://…" aria-label="Focus GIF URL" /></label><label className="collection-field">Cover emoji<DraftInput value={folder.coverEmoji || ''} onCommit={(coverEmoji) => draftField('coverEmoji', coverEmoji)} placeholder="Optional" aria-label="Cover emoji" /></label>
       <label className="collection-field">Tile shape<select value={folderShape(folder.tileShape, false)} onChange={(e) => field('tileShape', e.target.value)}><option value="poster">Poster</option><option value="landscape">Landscape</option><option value="square">Square</option></select></label>
     </div>
@@ -263,9 +263,9 @@ export function CollectionFolderPage() {
   const profileId = useActiveProfileId();
   const { t } = useLocale();
   const snapshot = useFeatureSnapshot<FolderDetail>('folderDetail'); const [error, setError] = useState('');
-  const key = `${collectionId}/${folderId}`; const active = useRef('');
+  const key = `${collectionId}/${folderId}`;
   useListScrollRestore(scrollKey(profileId, `/collections/${collectionId}/folders/${folderId}`, String(snapshot?.selectedTabIndex ?? 0)), navigationType, !!snapshot?.tabs.length);
-  useEffect(() => { if (active.current === key) return; active.current = key; void featureAction('collections.folder.open', { collectionId, folderId }, 'folderDetail').catch((e)=>setError(e instanceof Error ? e.message : String(e))); return ()=>{active.current='';}; }, [key]);
+  useEffect(() => { void featureAction('collections.folder.open', { collectionId, folderId }, 'folderDetail').catch((e)=>setError(e instanceof Error ? e.message : String(e))); }, [key]);
   const run = async (method: string, params: Record<string, unknown> = {}) => { setError(''); try { await featureAction(method, params, 'folderDetail'); } catch(e) { setError(e instanceof Error ? e.message : String(e)); } };
   const selected = snapshot?.tabs[snapshot.selectedTabIndex];
   const selectedCanLoadMore = selected?.isAllTab ? !!snapshot?.tabs.some(tab => !tab.isAllTab && tab.canLoadMore) : !!selected?.canLoadMore;

@@ -49,7 +49,6 @@ impl DebridProviders {
         let normalized = id.map(str::trim).filter(|s| !s.is_empty())?;
         Self::all().into_iter().find(|p| p.id.eq_ignore_ascii_case(normalized))
     }
-    pub fn is_visible(id: Option<&str>) -> bool { Self::by_id(id).is_some_and(|p| p.visible_in_ui) }
     pub fn display_name(id: Option<&str>) -> String {
         Self::by_id(id).map(|p| p.display_name).unwrap_or_else(|| fallback_display_name(id))
     }

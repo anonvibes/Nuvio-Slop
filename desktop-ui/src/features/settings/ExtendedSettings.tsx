@@ -1,12 +1,13 @@
 import type { SubtitleAutoSyncPreferences } from '../../generated/contract';
 import { SubtitleAutoSyncSettings } from './SubtitleAutoSyncSettings';
 import { AudioSyncSettings, type AudioSyncPreferences } from './AudioSyncSettings';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { ArrowLeft, Check, ChevronRight, Film, Gauge, LoaderCircle, Subtitles, Volume2 } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Check, ChevronRight, Film, Gauge, Subtitles, Volume2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { call, refreshFeature, useFeatureSnapshot, useSelector } from '../../bridge';
-import { Dialog } from '../../components/Dialog';
+import { useFeatureSnapshot, useSelector } from '../../bridge';
 import { InlineError } from '../../components/Status';
+import { SwitchRow as Toggle } from '../downloads/FilterSettingsShared';
+import { ChoiceDialog, LoadingPage, Select, SettingsSubPage as SubPage, useSettingsDomain } from './settingsShared';
 import { ReorderableSettingsRow } from './ReorderableSettingsRow';
 import { usePointerSettingsReorder } from './usePointerSettingsReorder';
 import { SteppedSlider } from './SteppedSlider';
@@ -16,58 +17,21 @@ import './choiceDialog.css';
 
 type PlaybackSnapshot = {
   showLoadingOverlay: boolean; showPlayerLoadingStatus: boolean; pauseOverlayEnabled: boolean; seekPreviewEnabled?: boolean; seekrApiKeyConfigured?: boolean; showParentalGuide: boolean;
-  decoderPriority: number; chaptersEnabled: boolean; chapterTitleEnabled: boolean; rememberAudioDelayPerDevice: boolean;
+  decoderPriority: number; chaptersEnabled: boolean; chapterTitleEnabled: boolean;
   streamAutoPlayFallbackOnFailure: boolean; streamAutoPlayFallbackMaxSources: number; streamAutoPlayFallbackStartupTimeoutSeconds: number; subtitleAutoSync: SubtitleAutoSyncPreferences; audioSync?: AudioSyncPreferences;
   availableLanguages: string[];
   preferredAudioLanguage: string; secondaryPreferredAudioLanguage: string | null; preferredSubtitleLanguage: string; secondaryPreferredSubtitleLanguage: string | null;
   subtitleStyle: { textColor: string; backgroundColor: string; outlineColor: string; outlineEnabled: boolean; outlineWidth: number; bold: boolean; fontSizeSp: number; bottomOffset: number; stripSdh: boolean; useForcedSubtitles: boolean; showOnlyPreferredLanguages: boolean; fontId?: string; backgroundRadius?: number; shadowEnabled?: boolean; shadowOpacity?: number; shadowSize?: number };
   streamReuseLastLinkEnabled: boolean; streamReuseLastLinkCacheHours: number; streamAutoPlayMode: 'MANUAL' | 'FIRST_STREAM' | 'REGEX_MATCH'; streamAutoPlaySource: 'ALL_SOURCES' | 'INSTALLED_ADDONS_ONLY' | 'ENABLED_PLUGINS_ONLY'; streamAutoPlaySelectedAddons: string[]; streamAutoPlaySelectedPlugins: string[]; streamAutoPlayRegex: string; streamAutoPlayTimeoutSeconds: number;
   holdToSpeedEnabled: boolean; holdToSpeedValue: number;
-  skipIntroEnabled: boolean; autoSkipSegmentTypes: string[]; animeSkipEnabled: boolean; animeSkipClientIdConfigured: boolean; introDbApiKeyConfigured: boolean; introSubmitEnabled: boolean;
+  skipIntroEnabled: boolean; autoSkipSegmentTypes: string[]; animeSkipEnabled: boolean; introSubmitEnabled: boolean;
   animeSkipClientId: string; introDbApiKey: string;
   streamAutoPlayNextEpisodeEnabled: boolean; streamAutoPlayNextEpisodeFallbackEnabled: boolean; stillWatchingEnabled?: boolean; stillWatchingEpisodeThreshold?: number; streamAutoPlayPreferBingeGroup: boolean; streamAutoPlayReuseBingeGroup: boolean; nextEpisodeThresholdMode: 'PERCENTAGE' | 'MINUTES_BEFORE_END'; nextEpisodeThresholdPercent: number; nextEpisodeThresholdMinutesBeforeEnd: number; preloadNextEpisodeSources: boolean; useLibass: boolean;
-  externalPlayerSupported?: boolean; externalPlayerEnabled?: boolean; externalPlayerForwardSubtitles?: boolean; externalPlayerId?: string | null; externalPlayers?: Array<{ id: string; name: string; supportsPlaybackOptions: boolean }>;
+  externalPlayerEnabled?: boolean; externalPlayerForwardSubtitles?: boolean; externalPlayerId?: string | null; externalPlayers?: Array<{ id: string; name: string; supportsPlaybackOptions: boolean }>;
 };
-type MetadataSnapshot = { items: Array<{ key: string; title: string; description: string; enabled: boolean; order: number; tabGroup: number | null; canBeTabbed: boolean }>; backgroundMode: 'normal' | 'cinematic' | 'dominant_color'; heroTrailerPlayback: boolean; heroTrailerPlaybackSupported?: boolean; tabLayout: boolean; episodeCardStyle: 'horizontal' | 'list'; blurUnwatchedEpisodes: boolean; showOverallRatings: boolean; episodeRatingsVisibility: 'show_all' | 'hide_episodes' | 'hide_unwatched_episodes'; episodeShuffleAvailable: boolean };
+type MetadataSnapshot = { items: Array<{ key: string; title: string; description: string; enabled: boolean; order: number; tabGroup: number | null; canBeTabbed: boolean }>; backgroundMode: 'normal' | 'cinematic' | 'dominant_color'; heroTrailerPlayback: boolean; tabLayout: boolean; episodeCardStyle: 'horizontal' | 'list'; blurUnwatchedEpisodes: boolean; showOverallRatings: boolean; episodeRatingsVisibility: 'show_all' | 'hide_episodes' | 'hide_unwatched_episodes'; episodeShuffleAvailable: boolean };
 type PluginSourceSnapshot = { scrapers: Array<{ id: string; name: string; enabled: boolean }> };
 
-function useSettingsDomain<T>(topic: 'playbackSettings' | 'metadataSettings') {
-  const snapshot = useFeatureSnapshot<T>(topic);
-  const [loading, setLoading] = useState(!snapshot);
-  const [error, setError] = useState('');
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    try { await refreshFeature<T>(topic); setError(''); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load these settings.'); }
-    finally { setLoading(false); }
-  }, [topic]);
-  // Also on a return visit: a video player may have been installed meanwhile.
-  useEffect(() => { void refresh(); }, [refresh]);
-  const run = useCallback(async (method: string, params: Record<string, unknown> = {}) => {
-    setError('');
-    try { await call(method, params); await refreshFeature<T>(topic); }
-    catch (cause) { const message = cause instanceof Error ? cause.message : 'Could not save this setting.'; setError(message); throw cause; }
-  }, [topic]);
-  return { snapshot, loading, error, refresh, run };
-}
-
-function SubPage({ title, back, children }: { title: string; back: string; children: ReactNode }) {
-  return <div className="page settings-page"><Link to={back} className="back-button settings-page-back" aria-label="Settings"><ArrowLeft size={15} /></Link><div className="page-header"><div><h1>{title}</h1></div></div>{children}</div>;
-}
-
-function LoadingPage({ title, back }: { title: string; back: string }) { return <SubPage title={title} back={back}><div className="loading-block"><LoaderCircle size={17} className="spin" /> Loading settings…</div></SubPage>; }
-
-function Toggle({ title, description, checked, onChange, disabled = false }: { title: string; description?: string; checked: boolean; onChange: (value: boolean) => void; disabled?: boolean }) {
-  return <div className="settings-control-row"><span className="settings-control-copy"><strong>{title}</strong>{description && <span>{description}</span>}</span><label className="switch" aria-label={title}><input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /><span /></label></div>;
-}
-function Select({ title, value, values, labels, onChange, description }: { title: string; value: string; values: string[]; labels: string[]; onChange: (value: string) => void; description?: string }) {
-  const [open, setOpen] = useState(false);
-  const selectedLabel = labels[values.indexOf(value)] ?? value;
-  return <>
-    <button type="button" className="settings-choice-row" onClick={() => setOpen(true)}><span><strong>{title}</strong>{description && <small>{description}</small>}<span>{selectedLabel}</span></span><ChevronRight size={17} /></button>
-    {open && <Dialog label={title} onClose={() => setOpen(false)} className="settings-choice-dialog"><h2>{title}</h2><div className="settings-dialog-options">{values.map((item, index) => <button type="button" role="radio" aria-checked={item === value} className={`settings-dialog-option${item === value ? ' selected' : ''}`} key={item} onClick={() => { onChange(item); setOpen(false); }}><span>{labels[index] ?? item}</span>{item === value && <Check size={20} aria-hidden="true" />}</button>)}</div><div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setOpen(false)}>Done</button></div></Dialog>}
-  </>;
-}
 function LanguageField({ title, value, choices, onSave }: { title: string; value: string | null; choices: Array<string | null>; onSave: (value: string | null) => void }) {
   const [open, setOpen] = useState(false);
   const displayName = (code: string) => {
@@ -81,24 +45,24 @@ function LanguageField({ title, value, choices, onSave }: { title: string; value
   const label = displayName(value ?? '');
   return <>
     <button type="button" className="settings-choice-row" onClick={() => setOpen(true)}><span><strong>{title}</strong><span>{label}</span></span><ChevronRight size={17} /></button>
-    {open && <Dialog label={title} onClose={() => setOpen(false)} className="settings-choice-dialog"><h2>{title}</h2><div className="settings-dialog-options">{choices.map((choice, index) => <button type="button" role="radio" aria-checked={choice === value} className={`settings-dialog-option${choice === value ? ' selected' : ''}`} key={choice ?? `none-${index}`} onClick={() => { onSave(choice); setOpen(false); }}><span>{displayName(choice ?? '')}</span>{choice === value && <Check size={20} aria-hidden="true" />}</button>)}</div><div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setOpen(false)}>Done</button></div></Dialog>}
+    {open && <ChoiceDialog title={title} options={choices.map((choice) => ({ value: choice, label: displayName(choice ?? '') }))} selected={value} onSelect={onSave} onClose={() => setOpen(false)} />}
   </>;
 }
-function SettingCard({ icon: Icon, title, description, children, action }: { icon: typeof Film; title: string; description?: string; children: ReactNode; action?: ReactNode }) {
-  return <section className="settings-section"><div className="settings-section-heading"><span className="settings-icon"><Icon size={18} /></span><div><h2>{title}</h2>{description && <p>{description}</p>}</div>{action}</div>{children}</section>;
+function SettingCard({ icon: Icon, title, description, children }: { icon: typeof Film; title: string; description?: string; children: ReactNode }) {
+  return <section className="settings-section"><div className="settings-section-heading"><span className="settings-icon"><Icon size={18} /></span><div><h2>{title}</h2>{description && <p>{description}</p>}</div></div>{children}</section>;
 }
 
 export function PlaybackSettingsPage() {
-  const { snapshot: s, loading, error, refresh, run } = useSettingsDomain<PlaybackSnapshot>('playbackSettings');
+  const { snapshot: s, loading, error, refresh, run } = useSettingsDomain<PlaybackSnapshot>('playbackSettings', true); // Also on a return visit: a video player may have been installed meanwhile.
   const addons = useSelector((state) => state.addons);
   const plugins = useFeatureSnapshot<PluginSourceSnapshot>('plugins');
   const set = (key: string, value: unknown) => void run('playbackSettings.set', { key, value }).catch(() => {});
-  if (loading && !s) return <LoadingPage title="Playback" back="/settings" />;
-  if (!s) return <SubPage title="Playback" back="/settings">{error && <InlineError message={error} onRetry={() => { void refresh(); }} />}</SubPage>;
+  if (loading && !s) return <LoadingPage title="Playback" />;
+  if (!s) return <SubPage title="Playback">{error && <InlineError message={error} onRetry={() => { void refresh(); }} />}</SubPage>;
   const style = s.subtitleStyle;
   function updateSubtitle(changes: Partial<typeof style>) { set('subtitleStyle', { ...style, ...changes }); }
   const timeoutValues = [0, ...Array.from({ length: 10 }, (_, index) => index + 1), 15, 20, 25, 30, 2147483647];
-  return <SubPage title="Playback" back="/settings">{error && <InlineError message={error} onRetry={() => { void refresh(); }} />}
+  return <SubPage title="Playback">{error && <InlineError message={error} onRetry={() => { void refresh(); }} />}
     <SettingCard icon={Film} title="Player">
       <Toggle title="Hold to speed" description="Hold the player speed gesture to temporarily speed up playback." checked={s.holdToSpeedEnabled ?? true} onChange={(value) => set('holdToSpeedEnabled', value)} />
       {(s.holdToSpeedEnabled ?? true) && <SteppedSlider title="Hold playback speed" value={s.holdToSpeedValue ?? 2} min={1} max={4} step={0.25} suffix="×" onSave={(value) => set('holdToSpeedValue', value)} />}
@@ -109,7 +73,7 @@ export function PlaybackSettingsPage() {
       <IntegrationApiKeyField title="Seekr API key" description="Optional, for faster previews: get a free key at seekr.tv. Seekr sees which title you are watching." inputLabel="Seekr API key" configured={s.seekrApiKeyConfigured ?? false} onSave={(value) => run('playbackSettings.set', { key: 'seekrApiKey', value })} />
       <Toggle title="Content Warnings" description="Show parental guidance overlay when playback starts." checked={s.showParentalGuide} onChange={(value) => set('showParentalGuide', value)} />
     </SettingCard>
-    {s.externalPlayerSupported && <ExternalPlayerSettings settings={s} set={set} run={run} />}
+    <ExternalPlayerSettings settings={s} set={set} run={run} />
     <SettingCard icon={Volume2} title="Subtitle and audio">
       <LanguageField title="Preferred Audio Language" value={s.preferredAudioLanguage} choices={['default', 'device', 'original', ...s.availableLanguages]} onSave={(value) => set('preferredAudioLanguage', value)} />
       <LanguageField title="Secondary Audio Language" value={s.secondaryPreferredAudioLanguage} choices={[null, 'original', ...s.availableLanguages]} onSave={(value) => set('secondaryPreferredAudioLanguage', value)} />
@@ -202,7 +166,7 @@ function TextSetting({ title, value, placeholder, onSave }: { title: string; val
   return <div className="settings-text-row"><label>{title}<input value={draft} placeholder={placeholder} onChange={(event) => setDraft(event.target.value)} onBlur={() => { if (draft !== value) onSave(draft); }} /></label></div>;
 }
 export function MetadataSettingsPage() {
-  const { snapshot: s, loading, error, refresh, run } = useSettingsDomain<MetadataSnapshot>('metadataSettings');
+  const { snapshot: s, loading, error, refresh, run } = useSettingsDomain<MetadataSnapshot>('metadataSettings', true);
   const [sectionBusy, setSectionBusy] = useState(false);
   const reorder = usePointerSettingsReorder([...(s?.items ?? [])].sort((a, b) => a.order - b.order), async (fromSection, toSection) => {
     setSectionBusy(true);
@@ -210,8 +174,8 @@ export function MetadataSettingsPage() {
     finally { setSectionBusy(false); }
   }, sectionBusy);
   const set = (key: string, value: unknown) => void run('metadataSettings.set', { key, value }).catch(() => {});
-  if (loading && !s) return <LoadingPage title="Details page" back="/settings" />;
-  if (!s) return <SubPage title="Details page" back="/settings">{error && <InlineError message={error} onRetry={() => { void refresh(); }} />}</SubPage>;
+  if (loading && !s) return <LoadingPage title="Details page" />;
+  if (!s) return <SubPage title="Details page">{error && <InlineError message={error} onRetry={() => { void refresh(); }} />}</SubPage>;
   const items = reorder.items;
   const groupCounts = items.reduce<Record<number, number>>((counts, item) => { if (item.tabGroup !== null) counts[item.tabGroup] = (counts[item.tabGroup] ?? 0) + 1; return counts; }, {});
   const backgroundModes = [
@@ -228,7 +192,7 @@ export function MetadataSettingsPage() {
   const moveSection = (fromSection: string, toSection?: string) => {
     if (fromSection && toSection && fromSection !== toSection) void saveSection('metadataSettings.move', { fromSection, toSection });
   };
-  return <SubPage title="Details page" back="/settings">{error && <InlineError message={error} onRetry={() => { void refresh(); }} />}
+  return <SubPage title="Details page">{error && <InlineError message={error} onRetry={() => { void refresh(); }} />}
     <SettingCard icon={Film} title="Appearance">
       <div className="metadata-settings-chip-row">
         <div className="metadata-settings-copy"><strong>Background mode</strong><span>Choose how artwork appears behind metadata pages.</span></div>
@@ -237,7 +201,7 @@ export function MetadataSettingsPage() {
         </div>
         <small className="metadata-settings-hint">{backgroundModes.find((mode) => mode.value === s.backgroundMode)?.description}</small>
       </div>
-      <Toggle title="Hero trailer playback" description={s.heroTrailerPlaybackSupported ? 'Play the trailer behind the artwork on title details as soon as it loads. It pauses while you scroll down the page.' : 'Hero trailer previews are not available in the desktop rewrite yet. Open trailers from the Trailers section on title details.'} disabled={!s.heroTrailerPlaybackSupported} checked={!!s.heroTrailerPlaybackSupported && s.heroTrailerPlayback} onChange={(value) => { if (s.heroTrailerPlaybackSupported) set('heroTrailerPlayback', value); }} />
+      <Toggle title="Hero trailer playback" description="Play the trailer behind the artwork on title details as soon as it loads. It pauses while you scroll down the page." checked={s.heroTrailerPlayback} onChange={(value) => set('heroTrailerPlayback', value)} />
       <Toggle title="Tab layout" description="Group sections into tabs like the TV app. Assign up to 3 sections per tab group." checked={s.tabLayout} onChange={(value) => set('tabLayout', value)} />
       <Toggle title="Show overall ratings" description={s.showOverallRatings ? 'Standard and TMDB ratings are shown.' : 'Standard and TMDB ratings are Hidden. MDBList provider settings take priority on detail pages.'} checked={s.showOverallRatings} onChange={(value) => set('showOverallRatings', value)} />
       <div className="metadata-settings-chip-row">

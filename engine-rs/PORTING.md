@@ -10,8 +10,9 @@ player_settings, player_runtime, native, subsync_auto, subsync_load, audiosync, 
 ## 1. Kotlin object -> Service
 
 Each area has `src/<area>/mod.rs` with `pub struct Service` and `pub fn register(app, bridge)`.
-Exception: `native` is a library area (the player DLL and window calls) with no bridge methods and no `register`;
-`app.native` is an `Arc<native::Service>` and `player_runtime` registers the playback methods that use it.
+`native` is a library area (the player DLL and window calls) with no bridge methods: its `register` only warms up
+the player at start (real app only). `app.native` is an `Arc<native::Service>` and `player_runtime` registers the
+playback methods that use it. Exception: `audiosync` and `subsync_load` have no bridge methods and no `register`.
 
 | Kotlin | Rust |
 | --- | --- |
@@ -103,14 +104,13 @@ Signatures (`use crate::bridge::{Bridge, BridgeError, BridgeResult, CallContext,
 - `playback.stop` and `app.shutdown` MUST be registered `CONCURRENT` (Kotlin runs them outside `rpcMutex` so they can
   interrupt a `playback.start` that is still running).
 - `bridge.add_routes(axum::Router)`: extra plain HTTP routes on the same port (`/plex-art`, `/silo-art`, `/profile-background`); `bridge.port()` after start.
-- `Params`: `str(key)?`, `opt_str`, `bool(key)?`, `opt_bool`, `i64(key)?`, `opt_i64`, `opt_f64`, `opt_object`, `opt_array`, `get`, `decode::<T>()?`, `.0` (raw map).
+- `Params`: `str(key)?`, `opt_str`, `bool(key)?`, `opt_bool`, `i64(key)?`, `opt_i64`, `opt_f64`, `opt_object`, `opt_array`, `get`, `.0` (raw map).
 - `CallContext { id, method, epoch }`.
 
 Method names, topic names and every JSON shape must equal `contract/schema.json`, the Kotlin
 `*Bridge.kt` that builds them, and what `desktop-ui/src` reads. Port the Kotlin `dispatch` branch for your methods
-literally. Not done by the foundation (the owning area must do it inside its handlers/emitters): Kids
-filtering (`KidsBridge.authorize/sanitizeReply/sanitizeTopic`), the Plex art proxy rewriting of results/events, the Home event coalescing, and cancelling a
-running `playback.start` from `playback.stop`.
+literally. Kids filtering and the Plex art proxy rewriting are applied centrally, around every call and event,
+by `BridgeFilters` (`RuntimeFilters` in the runtime area); Home events are coalesced by the runtime.
 
 ## 4. Errors
 
@@ -141,9 +141,14 @@ Same files as the Kotlin app: `<root>/<name>.properties` in java.util.Properties
 - `Store`: `get_string(key) -> Option<String>`, `put_string(key, Option<&str>)` (None removes),
   `put_strings(&[(key, Option<&str>)])`, `get_boolean/put_boolean`, `get_int/put_int` (i32), `get_long/put_long`,
   `get_float/put_float` (f32), `get_string_set(key) -> Option<Vec<String>>`, `put_string_set(key, &[String])`,
-  `get_json::<T>(key) -> Option<T>`, `put_json(key, &T)`, `contains`, `keys`, `remove`, `remove_all`,
+  `put_json(key, &T)`, `contains`, `remove`, `remove_all`,
   `remove_profile_keys(suffix)`, `update(|edit| { edit.put_string(..); Ok::<_, E>(()) })` (one file write; Err rolls back).
 - A failed write during a bridge call turns its answer into "Could not save on this computer". `try_put_string` returns whether it saved; `quietly` marks writes whose failure stays silent.
+- Personal data that cannot be parsed: call `keep_unreadable(key, text)` before starting empty. It keeps the text as
+  `unreadable_<key>`, which goes when the profile's data goes.
+- A file that exists but cannot be read (locked) reads as empty, refuses every write and is tried again at each use;
+  `is_readable()` tells the difference. A file with damaged bytes is first copied to `<file>.unreadable`.
+  A list that could not be read must not be uploaded over the server's.
 - Profile scoping: Kotlin keys ending in `_<profileId>` -> `core::storage::profile_key("items", profile_id)` gives `"items_3"`.
   Where Kotlin builds the key differently, copy Kotlin. `core.storage.clear_profile_data(profile_id)`, `core.storage.wipe()`.
 - `core.storage.root_dir()`, `core.storage.cache_dir()` for files Kotlin keeps outside the stores
@@ -156,24 +161,21 @@ Redirects are NOT followed, 30 s request / 15 s connect timeout, as in `ApiHttpC
 
 - `core.http.get(url, &[(header, value)]).await -> Result<HttpResponse, HttpError>` (any status is Ok)
 - `core.http.get_text(url, headers).await -> Result<String, HttpError>` (non-2xx = `HttpError::Status`)
-- `core.http.get_json(url, headers).await -> Result<Value, HttpError>`
 - `core.http.post_json(url, headers, &body).await -> Result<HttpResponse, HttpError>`
 - `core.http.send(core.http.raw().request(..)...).await` for anything else; `core.http.raw()` is the `reqwest::Client`
   (streaming, per-request `.timeout(..)`); `core.http.raw_following()` follows redirects.
-- `HttpResponse { status, headers, body }` with `.is_success()`, `.text()`, `.json()`, `.header(name)`.
+- `HttpResponse { status, headers, body }` with `.is_success()`, `.text()`, `.header(name)`.
 - Set the same request headers (User-Agent etc.) the Kotlin call site sets; the client adds none.
 
 ### Nuvio server (`core.supabase`) = supabase-kt (`SupabaseProvider.client`)
 
 - Session: `session() -> &StateFlow<Option<Session>>`, `current_session()`, `current_user_id()`,
-  `sign_in_with_password(email, password).await`, `sign_up(email, password, data).await -> Option<Session>`,
-  `sign_in_anonymously().await`, `refresh_session().await`, `sign_out().await`, `retrieve_user().await`,
+  `sign_in_with_password(email, password).await`, `sign_up(email, password).await -> Option<Session>`,
+  `refresh_session().await`, `sign_out().await`, `retrieve_user().await`,
   `import_session(Session)`, `clear_session()`, `access_token().await -> Option<String>` (refreshes when near expiry).
-  `Session`: `access_token()`, `refresh_token()`, `user()`, `user_id()`, `email()`, `is_anonymous()`, `expires_at_millis()`.
-- Tables: `core.supabase.from("table").select("a,b").eq("col", v).order("col", true).limit(n).execute().await -> Result<Value, SupabaseError>`;
-  also `.insert(json)`, `.upsert(json, Some("a,b"))`, `.update(json)`, `.delete()`, `.neq/.gt/.gte/.lt/.lte/.is/.filter(col, op, value)`,
-  `.offset`, `.param`, `.header`, `.decode_list::<T>().await`.
-  After `insert/upsert/update/delete`, chain `.select("*")` to get the rows back.
+  `Session`: `access_token()`, `refresh_token()`, `user()`, `user_id()`, `email()`, `expires_at_millis()`.
+- Tables (read only; writes go through `rpc`): `core.supabase.from("table").select("a,b").eq("col", v).order("col", true).limit(n).execute().await -> Result<Value, SupabaseError>`;
+  also `.filter(col, op, value)` and `.decode_list::<T>().await`.
 - `rpc("name", json!({..})).await -> Value`, `invoke_function("name", body).await -> Value`,
   `storage_download(bucket, path).await -> Bytes`,
   `raw_request(method, path, &query, body, &headers).await`.
@@ -185,7 +187,7 @@ Redirects are NOT followed, 30 s request / 15 s connect timeout, as in `ApiHttpC
 ### Other
 
 - `core::time`: `now_millis()`, `now_seconds()`, `now_iso()`, `millis_to_iso(ms)`, `iso_to_millis(&str) -> Option<i64>`.
-- `core::config`: compiled-in `TMDB_API_KEY`, `VERSION_NAME`, `VERSION_CODE`, `backend_user_agent()`. Never log them.
+- `core::config`: compiled-in `TMDB_API_KEY`, `VERSION_NAME`, `backend_user_agent()`. Never log them.
 - There is no i18n module: user-visible strings the engine produces are copied from the Kotlin English text
   into the area that needs them.
 
@@ -232,15 +234,14 @@ The crate checks clean with every interface in place. Signatures are now shared:
 with all its callers.
 
 - **Player controller.** Kotlin `PlayerEngineController` is the trait `crate::native::PlayerEngineController`
-  (`native/engine.rs`, async-trait, `Send + Sync`, Kotlin default bodies kept). The desktop controller and
-  auto sync's wrapper (`AutoSyncMpvCoordinator::wrap_auto_sync`) implement it. `NativePlayerController` is still
-  `PlayerSession`.
-- **Playback snapshot.** Kotlin `PlayerPlaybackSnapshot` has one home: `crate::player_runtime::PlayerPlaybackSnapshot`
-  (`crate::native::PlayerPlaybackSnapshot` re-exports it). The native session's own `PlaybackSnapshot` is the raw
-  player reading; turn it into the Kotlin type with `.into()` (`is_opening = is_loading`, as Kotlin's default).
+  (`native/engine.rs`, async-trait, `Send + Sync`), cut down to the track, subtitle and media info calls used here.
+  The desktop controller and auto sync's wrapper (`AutoSyncMpvCoordinator::wrap_auto_sync`) implement it. Kotlin
+  `NativePlayerController` is `crate::native::PlayerSession`.
+- **Playback snapshot.** Kotlin `PlayerPlaybackSnapshot` has one home: `crate::player_runtime::PlayerPlaybackSnapshot`.
+  `PlayerSession::snapshot()` returns it (`is_opening = is_loading`, as Kotlin's default).
 - **mpv error log.** `MpvErrorLog`, `mpv_http_status_code` and `remember_mpv_error_log` exist once, already working,
-  in `native/errors.rs`; `crate::player_settings` re-exports them. `MpvErrorLog::on_log` takes `&self`.
-- **Player models** (`AudioTrack`, `SubtitleTrack`, `SubtitleStyleState`, `NightMode`, `SubtitleSyncCue`,
+  in `native/errors.rs`. `MpvErrorLog::on_log` takes `&self`.
+- **Player models** (`AudioTrack`, `SubtitleTrack`, `SubtitleStyleState`, `SubtitleSyncCue`,
   `PlayerMediaInfo`, `PlayerLiveStats`) live in `crate::player_settings`; `PlayerChapter`, `PlayerLaunch`,
   `PlayerResizeMode` and the skip types in `crate::player_runtime`.
 - **Auto-sync audio fallback.** `AutoSyncMpvAudioFallback` (subsync_auto) takes `Option<&str>` in `set_content`

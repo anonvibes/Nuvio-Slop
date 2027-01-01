@@ -1,4 +1,4 @@
-//! Port of StreamModels.kt (interfaces; bodies in stage 2).
+//! Port of StreamModels.kt.
 use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +11,7 @@ pub struct StreamSubtitle {
     #[serde(default)] pub headers: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamItem {
     #[serde(default)] pub name: Option<String>,
@@ -36,11 +36,8 @@ pub struct StreamItem {
     #[serde(default)] pub server_target: Option<crate::servers::ServerPlaybackTarget>,
     #[serde(default)] pub debrid_resolved: bool,
     #[serde(default)] pub nzb_url: Option<String>,
-    #[serde(default)] pub nzb_servers: Vec<String>,
     #[serde(default)] pub file_must_include: Option<String>,
     #[serde(default)] pub published_at: Option<i64>,
-    #[serde(default)] pub usenet_season: Option<i32>,
-    #[serde(default)] pub usenet_episode: Option<i32>,
 }
 
 /// Kotlin computed properties of StreamItem.
@@ -127,9 +124,6 @@ impl StreamItem {
             || (debrid_enabled && self.is_addon_debrid_candidate())
     }
 }
-
-/// Kotlin AppFeaturePolicy (desktop values).
-pub const PLUGINS_ENABLED: bool = true;
 
 pub(crate) fn is_blank(value: &Option<String>) -> bool { value.as_deref().map_or(true, |v| v.trim().is_empty()) }
 
@@ -311,9 +305,7 @@ pub enum StreamsEmptyStateReason { NoAddonsInstalled, NoCompatibleAddons, NoStre
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct StreamsUiState {
     pub request_token: Option<String>,
-    pub auto_play_decided: bool,
     pub groups: Vec<AddonStreamGroup>,
-    pub active_addon_ids: std::collections::BTreeSet<String>,
     pub selected_filter: Option<String>,
     pub download_filter_mode: crate::library::DownloadStreamFilterMode,
     pub is_any_loading: bool,
@@ -322,16 +314,12 @@ pub struct StreamsUiState {
     pub auto_play_candidates: Vec<StreamItem>,
     pub is_direct_auto_play_flow: bool,
     pub show_direct_auto_play_overlay: bool,
-    pub overlay_message: Option<String>,
-    pub content_video_id: Option<String>,
 }
 
-/// Kotlin top-level helpers other areas import.
 /// Kotlin `ManagedAddon.streamAddonInstanceId(manifestId)`.
 pub fn stream_addon_instance_id(addon: &crate::content::ManagedAddon, manifest_id: &str) -> String {
     format!("addon:{manifest_id}:{}", addon.manifest_url)
 }
-pub fn epoch_ms() -> i64 { crate::core::time::now_millis() }
 
 /// Kotlin `StreamModelsTest`.
 #[cfg(test)]

@@ -11,7 +11,7 @@ use crate::bridge::{Bridge, BridgeError, CallContext, MethodOptions, Params};
 use super::plugin_models::{PluginScraper, PluginsUiState};
 use super::plugin_runtime::PluginRuntime;
 use super::stream_badges::{StreamBackgroundMode, StreamBadgeImportResult, StreamBadgePlacement, StreamBadgeSettingsUiState};
-use super::stream_models::{StreamItem, PLUGINS_ENABLED};
+use super::stream_models::StreamItem;
 
 const MAX_SETTINGS_LAYOUT_CHARS: usize = 256 * 1024;
 const MAX_SCRAPER_SETTINGS_CHARS: usize = 64 * 1024;
@@ -46,7 +46,6 @@ fn choice<T: Copy>(value: &str, options: &[(&str, T)]) -> Result<T, BridgeError>
 /// PluginsBridge.snapshot().
 pub fn plugins_snapshot(state: &PluginsUiState) -> Value {
     json!({
-        "available": PLUGINS_ENABLED,
         "enabled": state.plugins_enabled,
         "grouped": state.group_streams_by_repository,
         "repositories": state.repositories.iter().map(|r| json!({
@@ -68,8 +67,6 @@ pub fn plugins_snapshot(state: &PluginsUiState) -> Value {
             "manifestEnabled": s.manifest_enabled,
             "hasSettings": s.has_settings,
             "logo": s.logo.clone().unwrap_or_default(),
-            "contentLanguage": s.content_language,
-            "formats": s.formats.clone().unwrap_or_default(),
             "types": s.supported_types,
         })).collect::<Vec<_>>(),
     })
@@ -87,9 +84,6 @@ fn configurable_scraper(app: &App, id: &str) -> Result<PluginScraper, BridgeErro
 }
 
 async fn plugins_dispatch(app: Arc<App>, method: &'static str, params: Params) -> Result<Value, BridgeError> {
-    if !PLUGINS_ENABLED {
-        return Err(BridgeError::new("CAPABILITY_UNAVAILABLE", "Plugins are unavailable in this build"));
-    }
     let repository = &app.streams.plugin_repository;
     match method {
         "plugins.addRepository" => {
@@ -100,8 +94,7 @@ async fn plugins_dispatch(app: Arc<App>, method: &'static str, params: Params) -
             }
         }
         "plugins.removeRepository" => repository.remove_repository(&text(&params, "url")?),
-        "plugins.refresh" => repository.refresh_all(),
-        "plugins.refreshRepository" => repository.refresh_repository(&text(&params, "url")?, false),
+        "plugins.refreshRepository" => repository.refresh_repository(&text(&params, "url")?),
         "plugins.setEnabled" => repository.set_plugins_enabled(boolean(&params, "enabled")?),
         "plugins.setGrouped" => repository.set_group_streams_by_repository(boolean(&params, "enabled")?),
         "plugins.toggleScraper" => {
@@ -140,7 +133,7 @@ async fn plugins_dispatch(app: Arc<App>, method: &'static str, params: Params) -
         "plugins.testScraper" => {
             let results = repository.test_scraper(&text(&params, "id")?).await?;
             let shown: Vec<Value> = results.iter().take(8).map(|item| {
-                let mut out = json!({
+                json!({
                     "title": item.title,
                     "name": item.name.clone().unwrap_or_default(),
                     "url": item.url,
@@ -149,10 +142,7 @@ async fn plugins_dispatch(app: Arc<App>, method: &'static str, params: Params) -
                     "language": item.language.clone().unwrap_or_default(),
                     "provider": item.provider.clone().unwrap_or_default(),
                     "type": item.type_.clone().unwrap_or_default(),
-                });
-                if let Some(seeders) = item.seeders { out["seeders"] = json!(seeders); }
-                if let Some(peers) = item.peers { out["peers"] = json!(peers); }
-                out
+                })
             }).collect();
             return Ok(json!({"resultCount": results.len(), "results": shown}));
         }
@@ -316,8 +306,8 @@ async fn selection_dispatch(app: Arc<App>, method: &'static str, params: Params)
     Ok(selection_snapshot(&app))
 }
 
-const PLUGIN_METHODS: [&str; 11] = [
-    "plugins.snapshot", "plugins.addRepository", "plugins.removeRepository", "plugins.refresh",
+const PLUGIN_METHODS: [&str; 10] = [
+    "plugins.snapshot", "plugins.addRepository", "plugins.removeRepository",
     "plugins.refreshRepository", "plugins.setEnabled", "plugins.setGrouped", "plugins.toggleScraper",
     "plugins.scraperSettings", "plugins.saveScraperSettings", "plugins.testScraper",
 ];
@@ -364,13 +354,11 @@ pub fn register_bridges(app: &Arc<App>, bridge: &Bridge) {
         let app = a.clone();
         async move { Some(plugins_snapshot(&app.streams.plugin_repository.ui_state.value())) }
     });
-    if PLUGINS_ENABLED {
-        let a = app.clone();
-        app.streams.plugin_repository.ui_state.collect(move |state| {
-            let app = a.clone();
-            async move { app.core.bridge.emit("plugins", plugins_snapshot(&state)) }
-        });
-    }
+    let a = app.clone();
+    app.streams.plugin_repository.ui_state.collect(move |state| {
+        let app = a.clone();
+        async move { app.core.bridge.emit("plugins", plugins_snapshot(&state)) }
+    });
 }
 
 /// StreamSelectionBridgeTest.kt and StreamUnicodeProjectionTest.kt

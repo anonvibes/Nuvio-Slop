@@ -19,7 +19,6 @@ use crate::watch::CurrentDateProvider;
 pub const CATALOG_PAGE_SIZE: i32 = 100;
 const DUPLICATE_CATALOG_PAGE_ADVANCE_LIMIT: i32 = 3;
 
-/// Kotlin `sealed interface CatalogTarget`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CatalogTarget {
     Addon {
@@ -167,7 +166,6 @@ fn to_fetch_error(error: anyhow::Error) -> FetchError {
     let (status, network) = match error.downcast_ref::<HttpError>() {
         Some(HttpError::Status { status, .. }) => (Some(*status), false),
         Some(HttpError::Network(_)) => (None, true),
-        Some(HttpError::Decode(_)) => (None, false),
         None => (None, error.downcast_ref::<std::io::Error>().is_some() || error.downcast_ref::<reqwest::Error>().is_some()),
     };
     FetchError { message: error.to_string(), status, network }
@@ -231,7 +229,6 @@ impl CatalogJobs {
     }
 }
 
-/// Kotlin `object CatalogRepository`.
 pub struct CatalogRepository {
     core: Arc<Core>,
     jobs: Mutex<CatalogJobs>,

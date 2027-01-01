@@ -20,7 +20,6 @@
 .library-page .library-shelf .shelf-title-button{cursor:default}
 /* Keep the resting row aligned while reserving space above the hover scale. */
 .library-page .library-shelf .shelf-track{gap:9px;padding-top:calc(16px / var(--poster-page-zoom,1));margin-top:calc(-16px / var(--poster-page-zoom,1));padding-bottom:10px;scrollbar-width:none;scroll-snap-type:x proximity}
-.library-page .poster-menu-button{display:none}
 /* Same hover-reveal shelf arrows as Home (Kotlin NuvioShelfSection). The library's own
    --page-gutter above keeps the rail edge-to-edge like Home so the arrows stay on screen. */
 .library-page .horizontal-rail .rail-arrow{width:calc(60px / var(--content-scale,1.22));height:calc(60px / var(--content-scale,1.22));top:50%;border:0;border-radius:50%;background:#202020f5;opacity:0;transition:opacity 180ms,transform 180ms;transform:translateY(-50%) scale(.72);pointer-events:none}
@@ -52,4 +51,4 @@
 .cloud-file{display:flex;gap:14px;align-items:center;width:100%;padding:16px;text-align:left;background:transparent;border:0;color:inherit}
 .cloud-file span:first-of-type{flex:1}
 .cloud-file:hover{background:#ffffff0a}
-@media(max-width:720px){.library-page .page-heading h1{font-size:28px}.library-icon-button{width:34px;height:34px}.library-cloud-toolbar{flex-wrap:wrap}.library-cloud-toolbar input{flex-basis:100%}}
+@media(max-width:720px){.library-page .page-heading h1{font-size:28px}.library-icon-button{width:34px;height:34px}.library-cloud-toolbar{flex-wrap:wrap}}

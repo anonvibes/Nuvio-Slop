@@ -1,14 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="collections_folder_count">%1$d கோப்புறைகள்</string>
     <string name="collections_folder_empty_items">உருப்படிகள் எதுவும் இல்லை</string>
     <string name="collections_folder_not_found">கோப்புறை கிடைக்கவில்லை</string>
     <string name="collections_tab_all">அனைத்தும்</string>
-    <string name="compose_action_off">முடக்கு</string>
-    <string name="compose_action_on">இயக்கு</string>
     <string name="compose_action_pause">இடைநிறுத்து</string>
-    <string name="player_seek_position">பிளேபேக் நிலை</string>
-    <string name="compose_action_reload">மீண்டும் ஏற்று</string>
     <string name="compose_auth_already_have_account">ஏற்கனவே கணக்கு உள்ளதா? </string>
     <string name="compose_auth_continue_without_account">கணக்கு இல்லாமல் தொடரவும்</string>
     <string name="compose_auth_create_account">கணக்கை உருவாக்கு</string>

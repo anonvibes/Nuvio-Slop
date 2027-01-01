@@ -21,6 +21,7 @@ use crate::player_settings::{
     STREAM_INFO_LIVE_POLL_INTERVAL,
 };
 use crate::streams::{StreamBadgeMatcher, StreamBadgeSettingsUiState};
+use crate::watch::watch_progress_models::non_blank;
 
 use super::session::PlaybackSession;
 
@@ -75,17 +76,12 @@ fn format_seconds(seconds: f64) -> String {
     format!("{:02}:{:02}", total / 60, total % 60)
 }
 
-fn non_blank(value: Option<String>) -> Option<String> {
-    value.filter(|v| !v.trim().is_empty())
-}
-
 impl PlaybackSession {
     /// Returns true when `kind` belongs to the parental guide, the intro form or the Stream info panel.
     pub(super) fn handle_info_control(self: &Arc<Self>, kind: &str, value: f64) -> bool {
         let seconds = if value.is_finite() && value >= 0.0 { value } else { 0.0 };
         match kind {
             "parentalGuideComplete" => self.set_control_scalar("showParentalGuide", json!(false)),
-            "submitIntro" => self.set_control_scalar("submitIntroStatusMessage", json!("")),
             "submitIntroSegment" => {
                 let segment = match value as i64 {
                     1 => "recap",
@@ -115,7 +111,7 @@ impl PlaybackSession {
             "streamInfoClosed" => self.info.lock().lease.end(),
             _ => return false,
         }
-        self.push_controls_now();
+        self.push_controls();
         true
     }
 
@@ -216,7 +212,7 @@ impl PlaybackSession {
             } else {
                 me.set_control_scalar("submitIntroStatusMessage", json!("Unable to submit timestamps."));
             }
-            me.push_controls_now();
+            me.push_controls();
         });
     }
 
@@ -307,11 +303,10 @@ impl PlaybackSession {
             let active = me.active();
             let badges = player_badges(&settings, &media, &languages, &[active.filename, active.stream_title]);
             me.set_control_array("badges", json!(badges));
-            me.push_controls_now();
+            me.push_controls();
         });
     }
 
-    /// `refreshStreamInfo`
     fn refresh_stream_info(self: &Arc<Self>) {
         self.refresh_tracks();
         self.publish_stream_info();
@@ -326,7 +321,7 @@ impl PlaybackSession {
             }
             me.info.lock().media_info = media_info;
             me.publish_stream_info();
-            me.push_controls_now();
+            me.push_controls();
         });
     }
 
@@ -515,7 +510,7 @@ async fn poll_live_stats(session: Weak<PlaybackSession>) {
                         info.live_stats = Some(stats);
                     }
                     me.publish_stream_info();
-                    me.push_controls_now();
+                    me.push_controls();
                 }
             }
         }
@@ -565,7 +560,7 @@ async fn load_parental_guide(
     me.info.lock().warnings = warnings;
     let is_playing = me.snapshot().is_playing;
     me.tick_info(is_playing);
-    me.push_controls_now();
+    me.push_controls();
 }
 
 fn format_resolution(width: i32, height: i32) -> String {

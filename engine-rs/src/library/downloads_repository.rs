@@ -8,13 +8,15 @@ use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
+use tokio::task::AbortHandle;
 
 use crate::app::App;
-use crate::core::{storage::profile_key, Core, StateFlow};
-use crate::player_settings::SubtitleRequestExtras;
+use crate::core::{storage::profile_key, time::now_millis as now, Core, StateFlow};
+use crate::player_settings::{addon_subtitle_requests, SubtitleRequestExtras};
 use crate::streams::StreamItem;
 
-use super::download_subtitles::{addon_subtitle_requests, remove_download_subtitles, sanitize_download_headers};
+use super::download_subtitles::{needs_preparation, prepare, remove_download_subtitles, sanitize_download_headers};
 use super::downloads_models::{DownloadEnqueueResult, DownloadItem, DownloadStatus, DownloadsUiState};
 use super::downloads_platform_downloader as platform;
 
@@ -28,6 +30,9 @@ struct Inner {
     // The profile the list in memory belongs to; the active one changes before the list is reloaded.
     loaded_profile_id: i32,
     next_download_ordinal: i64,
+    /// Running subtitle saves by download id. One that is no longer listed here writes nothing more.
+    subtitle_jobs: HashMap<String, (u64, AbortHandle)>,
+    next_subtitle_job: u64,
 }
 
 impl Inner {
@@ -35,14 +40,18 @@ impl Inner {
         for (_, handle) in self.active_handles.drain() {
             handle.cancel();
         }
+        for (_, (_, job)) in self.subtitle_jobs.drain() {
+            job.abort();
+        }
     }
 }
 
 pub struct DownloadsRepository {
     core: Arc<Core>,
     pub ui_state: StateFlow<DownloadsUiState>,
-    pub has_unseen_completed: StateFlow<bool>,
     inner: Mutex<Inner>,
+    /// How many downloads save their subtitles at the same time.
+    subtitle_turns: Semaphore,
 }
 
 impl DownloadsRepository {
@@ -50,8 +59,8 @@ impl DownloadsRepository {
         Self {
             core,
             ui_state: StateFlow::new(DownloadsUiState::default()),
-            has_unseen_completed: StateFlow::new(false),
             inner: Mutex::new(Inner::default()),
+            subtitle_turns: Semaphore::new(2),
         }
     }
 
@@ -83,15 +92,10 @@ impl DownloadsRepository {
         self.load_from_disk();
     }
 
-    pub fn mark_completed_seen(&self) {
-        self.has_unseen_completed.set(false);
-    }
-
     pub fn clear_local_state(&self) {
         let mut inner = self.inner.lock();
         inner.cancel_all();
         inner.has_loaded = false;
-        self.has_unseen_completed.set(false);
         self.ui_state.set(DownloadsUiState::default());
     }
 
@@ -204,7 +208,7 @@ impl DownloadsRepository {
             provider_addon_id: Some(stream.addon_id.clone()),
             source_headers: sanitize_download_headers(stream.behavior_hints.proxy_headers.as_ref().and_then(|h| h.request.as_ref())),
             source_response_headers: Default::default(),
-            subtitle_requests: addon_subtitle_requests(&app, content_type, video_id, extras.as_ref()),
+            subtitle_requests: addon_subtitle_requests(&app.core, content_type, video_id, extras.as_ref()),
             source_subtitles: stream.external_subtitles.clone(),
             source_url,
             local_file_uri: None,
@@ -294,10 +298,6 @@ impl DownloadsRepository {
         self.start_download(&reset, 1);
     }
 
-    pub fn retry_download(&self, download_id: &str) {
-        self.resume_download(download_id);
-    }
-
     pub fn cancel_download(&self, download_id: &str) {
         self.ensure_loaded();
         let Some(item) = self.item(download_id) else { return };
@@ -310,12 +310,59 @@ impl DownloadsRepository {
         self.persist(&mut inner);
     }
 
-    /// Removes the handle and stops its transfer (cancelling a finished one does nothing).
+    /// Removes the handle and stops its transfer (cancelling a finished one does nothing) and its subtitle save.
     fn take_handle(&self, download_id: &str) {
-        let handle = self.inner.lock().active_handles.remove(download_id);
+        let (handle, subtitles) = {
+            let mut inner = self.inner.lock();
+            (inner.active_handles.remove(download_id), inner.subtitle_jobs.remove(download_id))
+        };
         if let Some(handle) = handle {
             handle.cancel();
         }
+        if let Some((_, job)) = subtitles {
+            job.abort();
+        }
+    }
+
+    /// Saves a finished download's subtitles in the background, unless that is done or already running.
+    fn start_subtitles(&self, item: &DownloadItem) {
+        let Some(uri) = item.local_file_uri.clone().filter(|_| item.status == DownloadStatus::Completed) else { return };
+        if !needs_preparation(item, &uri) {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let app = self.app();
+        let item = item.clone();
+        // Held across the start so the job finds itself listed.
+        let mut inner = self.inner.lock();
+        if self.item(&item.id).is_none() || inner.subtitle_jobs.contains_key(&item.id) {
+            return;
+        }
+        inner.next_subtitle_job += 1;
+        let job = inner.next_subtitle_job;
+        let id = item.id.clone();
+        let task = runtime.spawn(async move {
+            let repo = &app.library.downloads_repository;
+            let _turn = repo.subtitle_turns.acquire().await;
+            prepare(&app, &item, &uri, job).await;
+            let mut inner = repo.inner.lock();
+            if inner.subtitle_jobs.get(&item.id).is_some_and(|(running, _)| *running == job) {
+                inner.subtitle_jobs.remove(&item.id);
+            }
+        });
+        inner.subtitle_jobs.insert(id, (job, task.abort_handle()));
+    }
+
+    /// Runs `write` if the subtitle save `job` is still wanted. Removing the download waits for it, so nothing
+    /// is written after its files were deleted.
+    pub(super) fn while_saving_subtitles(&self, download_id: &str, job: u64, write: impl FnOnce()) -> bool {
+        let inner = self.inner.lock();
+        let wanted = inner.subtitle_jobs.get(download_id).is_some_and(|(running, _)| *running == job)
+            && self.item(download_id).is_some();
+        if wanted {
+            write();
+        }
+        wanted
     }
 
     /// A transfer reporting its own end: drop the handle without cancelling the running callback's task.
@@ -324,11 +371,12 @@ impl DownloadsRepository {
     }
 
     fn load_from_disk(&self) {
-        self.has_unseen_completed.set(false);
         let profile_id = self.app().account.profile_repository.active_profile_id();
         self.inner.lock().has_loaded = true;
-        let payload = self.core.storage.store(STORE).get_string(&profile_key("downloads", profile_id)).unwrap_or_default();
-        let payload = payload.trim();
+        let store = self.core.storage.store(STORE);
+        let key = profile_key("downloads", profile_id);
+        let saved = store.get_string(&key).unwrap_or_default();
+        let payload = saved.trim();
         if payload.is_empty() {
             let mut inner = self.inner.lock();
             inner.cancel_all();
@@ -338,7 +386,10 @@ impl DownloadsRepository {
         }
 
         let mut should_persist = false;
-        let stored = self.decode_items(payload);
+        let stored = self.decode_items(payload).unwrap_or_else(|_| {
+            store.keep_unreadable(&key, &saved);
+            Vec::new()
+        });
         // Another profile's transfers stop here: its list is no longer loaded to receive them.
         let stored_ids: BTreeSet<&str> = stored.iter().map(|i| i.id.as_str()).collect();
         let running: BTreeSet<String> = {
@@ -347,6 +398,13 @@ impl DownloadsRepository {
                 let keep = stored_ids.contains(id.as_str());
                 if !keep {
                     handle.cancel();
+                }
+                keep
+            });
+            inner.subtitle_jobs.retain(|id, (_, job)| {
+                let keep = stored_ids.contains(id.as_str());
+                if !keep {
+                    job.abort();
                 }
                 keep
             });
@@ -372,13 +430,14 @@ impl DownloadsRepository {
         {
             let mut inner = self.inner.lock();
             inner.loaded_profile_id = profile_id;
-            self.ui_state.set(DownloadsUiState { items: normalized.clone() });
+            self.ui_state.set(DownloadsUiState { items: normalized });
             if should_persist {
                 self.persist(&mut inner);
             }
         }
-        for item in normalized.iter().filter(|i| i.status == DownloadStatus::Downloading && !running.contains(&i.id)) {
-            self.start_download(item, 1);
+        // One more try for subtitles that could not all be saved before.
+        for item in self.items() {
+            self.start_subtitles(&item);
         }
     }
 
@@ -406,15 +465,6 @@ impl DownloadsRepository {
     }
 
     fn publish(&self, items: Vec<DownloadItem>) {
-        let newly_completed = self.ui_state.with(|previous| {
-            items.iter().any(|i| {
-                i.status == DownloadStatus::Completed
-                    && previous.items.iter().any(|p| p.id == i.id && p.status != DownloadStatus::Completed)
-            })
-        });
-        if newly_completed {
-            self.has_unseen_completed.set(true);
-        }
         self.ui_state.set(DownloadsUiState { items });
     }
 
@@ -428,8 +478,8 @@ impl DownloadsRepository {
             && platform::resolve_local_file_uri(&self.downloads_dir(), item.local_file_uri.as_deref(), &item.file_name).is_some()
     }
 
-    pub fn decode_items(&self, payload: &str) -> Vec<DownloadItem> {
-        serde_json::from_str::<StoredDownloadsPayload>(payload).map(|p| p.items).unwrap_or_default()
+    pub fn decode_items(&self, payload: &str) -> serde_json::Result<Vec<DownloadItem>> {
+        serde_json::from_str::<StoredDownloadsPayload>(payload).map(|p| p.items)
     }
 
     pub fn encode_items(&self, items: &[DownloadItem]) -> String {
@@ -490,6 +540,9 @@ impl platform::DownloadCallbacks for Callbacks {
                 current.updated_at_epoch_ms = now();
             }
         });
+        if let Some(item) = repo.item(&self.id) {
+            repo.start_subtitles(&item);
+        }
     }
 
     fn on_failure(&self, message: String) {
@@ -516,10 +569,6 @@ impl platform::DownloadCallbacks for Callbacks {
 struct StoredDownloadsPayload {
     #[serde(default)]
     items: Vec<DownloadItem>,
-}
-
-fn now() -> i64 {
-    crate::core::time::now_millis()
 }
 
 fn base36(mut value: i64) -> String {
@@ -573,9 +622,6 @@ fn file_extension_from_url(url: &str) -> String {
 
 fn is_supported_download_url(url: &str) -> bool {
     let n = url.trim().to_lowercase();
-    if n.starts_with("magnet:") {
-        return false;
-    }
     if [".m3u8", ".mpd", ".torrent"].iter().any(|e| n.ends_with(e) || n.contains(&format!("{e}?"))) {
         return false;
     }
@@ -590,6 +636,152 @@ pub fn is_placeholder_download(finished_bytes: i64, expected_bytes: Option<i64>)
         return false;
     }
     finished_bytes < 20 * 1024 * 1024 && finished_bytes * 100 < expected
+}
+
+#[cfg(test)]
+mod subtitle_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use serde_json::{json, Value};
+
+    use super::platform::DownloadCallbacks;
+    use super::*;
+    use crate::library::download_subtitles::local_subtitles;
+    use crate::testing::{test_app, FakeServer};
+
+    const ID: &str = "download-1";
+    const SRT: &str = "1\n00:00:01,000 --> 00:00:02,000\nHello\n";
+
+    /// An add-on with one English subtitle and plain files under `/files`; everything else is a 404.
+    async fn server(addon_up: Arc<AtomicBool>) -> FakeServer {
+        FakeServer::start(move |request| {
+            if request.path.starts_with("/subtitles/") {
+                if !addon_up.load(Ordering::SeqCst) {
+                    return (503, Value::Null);
+                }
+                let host = request.header("host").unwrap_or_default();
+                return (200, json!({ "subtitles": [{ "id": "1", "lang": "en", "url": format!("http://{host}/files/addon.srt") }] }));
+            }
+            if request.path.starts_with("/files/") {
+                return (200, json!(SRT));
+            }
+            (404, Value::Null)
+        })
+        .await
+    }
+
+    fn source(url: String) -> Value {
+        json!({ "url": url, "language": "en", "name": "Source" })
+    }
+
+    /// Lists a running download whose video file is already there, then reports it finished. Returns the file's URI.
+    fn finish_download(app: &Arc<App>, subtitle_requests: Value, source_subtitles: Vec<Value>) -> String {
+        let repo = &app.library.downloads_repository;
+        let video = repo.downloads_dir().join("movie.mkv");
+        std::fs::write(&video, b"video").expect("video");
+        let payload = json!({ "items": [{
+            "id": ID, "contentType": "movie", "parentMetaId": "tt1", "parentMetaType": "movie", "videoId": "tt1",
+            "title": "Movie", "streamTitle": "Movie", "providerName": "Test", "sourceUrl": "http://127.0.0.1:1/movie.mkv",
+            "fileName": "movie.mkv", "status": "Paused", "createdAtEpochMs": 1, "updatedAtEpochMs": 1,
+            "subtitleRequests": subtitle_requests, "sourceSubtitles": source_subtitles,
+        }] });
+        let profile_id = app.account.profile_repository.active_profile_id();
+        app.core.storage.store(STORE).put_string(&profile_key("downloads", profile_id), Some(&payload.to_string()));
+        repo.on_profile_changed();
+        repo.mutate_item(ID, |item| item.status = DownloadStatus::Downloading);
+        let uri = platform::to_file_uri(&video);
+        Callbacks { app: app.clone(), id: ID.to_string(), attempt: 1 }.on_success(uri.clone(), Some(5));
+        assert_eq!(repo.item(ID).map(|i| i.status), Some(DownloadStatus::Completed));
+        uri
+    }
+
+    async fn wait_until(condition: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if condition() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("timed out");
+    }
+
+    async fn subtitles_settled(repo: &DownloadsRepository) {
+        wait_until(|| repo.inner.lock().subtitle_jobs.is_empty()).await;
+    }
+
+    fn still_needed(repo: &DownloadsRepository, uri: &str) -> bool {
+        needs_preparation(&repo.item(ID).expect("item"), uri)
+    }
+
+    fn addon_request(server: &FakeServer) -> Value {
+        json!([{ "url": format!("{}/subtitles/movie/tt1.json", server.url), "addonId": "test", "addonName": "Test" }])
+    }
+
+    #[tokio::test]
+    async fn a_finished_download_saves_its_subtitles() {
+        let server = server(Arc::new(AtomicBool::new(true))).await;
+        let app = test_app(None);
+        let repo = &app.library.downloads_repository;
+        // A file that no longer exists does not keep the rest from being complete.
+        let sources = vec![source(format!("{}/files/source.srt", server.url)), source(format!("{}/gone.srt", server.url))];
+        let uri = finish_download(&app, addon_request(&server), sources);
+        subtitles_settled(repo).await;
+
+        let saved = local_subtitles(&uri);
+        assert_eq!(saved.iter().map(|s| s.name.as_deref()).collect::<Vec<_>>(), [Some("Source"), Some("English (Test)")]);
+        for subtitle in &saved {
+            let file = platform::to_local_file(&subtitle.url).expect("file");
+            assert_eq!(std::fs::read_to_string(file).expect("read"), SRT);
+        }
+        assert!(!still_needed(repo, &uri));
+
+        let asked = server.requests().len();
+        repo.on_profile_changed();
+        subtitles_settled(repo).await;
+        assert_eq!(server.requests().len(), asked);
+    }
+
+    #[tokio::test]
+    async fn removing_a_download_while_its_subtitles_are_saved_leaves_no_folder() {
+        let server = server(Arc::new(AtomicBool::new(true))).await;
+        // Takes connections and never answers, so the fifth file keeps the save running.
+        let silent = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        let app = test_app(None);
+        let repo = &app.library.downloads_repository;
+        let mut sources: Vec<Value> = (0..4).map(|i| source(format!("{}/files/{i}.srt", server.url))).collect();
+        sources.push(source(format!("http://127.0.0.1:{}/slow.srt", silent.local_addr().expect("address").port())));
+        let uri = finish_download(&app, json!([]), sources);
+        wait_until(|| local_subtitles(&uri).len() == 4).await;
+        let job = repo.inner.lock().subtitle_jobs.get(ID).map(|(job, _)| *job).expect("running");
+
+        repo.cancel_download(ID);
+
+        let folder = repo.downloads_dir().join("movie.mkv.subtitles");
+        assert!(!folder.exists());
+        assert!(!repo.while_saving_subtitles(ID, job, || panic!("wrote after the removal")));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!folder.exists());
+    }
+
+    #[tokio::test]
+    async fn subtitles_that_could_not_be_fetched_are_tried_again_on_the_next_load() {
+        let addon_up = Arc::new(AtomicBool::new(false));
+        let server = server(addon_up.clone()).await;
+        let app = test_app(None);
+        let repo = &app.library.downloads_repository;
+        let uri = finish_download(&app, addon_request(&server), vec![source(format!("{}/files/source.srt", server.url))]);
+        subtitles_settled(repo).await;
+        assert_eq!(local_subtitles(&uri).len(), 1);
+        assert!(still_needed(repo, &uri));
+
+        addon_up.store(true, Ordering::SeqCst);
+        repo.on_profile_changed();
+        subtitles_settled(repo).await;
+        assert_eq!(local_subtitles(&uri).len(), 2);
+        assert!(!still_needed(repo, &uri));
+        assert_eq!(server.requests().iter().filter(|r| r.path == "/files/source.srt").count(), 1);
+    }
 }
 
 /// Kotlin `PlaceholderDownloadTest`.

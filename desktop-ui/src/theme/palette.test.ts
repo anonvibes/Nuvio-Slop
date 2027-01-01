@@ -9,13 +9,8 @@ const white: ThemeEntry = {
   accent: '#F5F5F5',
   surface: '#222222',
   settingsSurface: '#1A1A1A',
-  accentVariant: '#E0E0E0',
   onAccent: '#111111',
-  onAccentVariant: '#111111',
   focusRing: '#FFFFFF',
-  focusBackground: '#303030',
-  accentGradient: ['#F5F5F5'],
-  nativeAccent: '#F5F5F5',
 };
 
 const graphite: ThemeEntry = {
@@ -25,13 +20,8 @@ const graphite: ThemeEntry = {
   accent: '#AAB2BE',
   surface: '#20242A',
   settingsSurface: '#17191D',
-  accentVariant: '#687381',
   onAccent: '#111111',
-  onAccentVariant: '#FFFFFF',
   focusRing: '#F3F5F7',
-  focusBackground: '#30343A',
-  accentGradient: ['#F3F5F7', '#AAB2BE', '#687381'],
-  nativeAccent: '#F3F5F7',
 };
 
 describe('theme palette mapping', () => {
@@ -61,7 +51,7 @@ describe('theme palette mapping', () => {
       surface: '#241C26',
       settingsSurface: '#1D1620',
     };
-    const vars = themeCssVars(customEntry, { amoled: false, customColors: ['#B75AFF', '#EC70A9', '#FFB37A'] }) as Record<string, string>;
+    const vars = themeCssVars(customEntry, { amoled: false }) as Record<string, string>;
     // Must not map raw slots directly (old bug: bg=#B75AFF, accent=#EC70A9, surface=#FFB37A).
     expect(vars['--app-bg']).toBe('#0E0C10');
     expect(vars['--app-accent']).toBe('#AAB2BE');

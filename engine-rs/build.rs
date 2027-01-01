@@ -27,8 +27,6 @@ fn main() {
         "NUVIO_SUPABASE_URL",
         "NUVIO_SUPABASE_ANON_KEY",
         "NUVIO_SUPABASE_FALLBACK_URL",
-        "SENTRY_DSN",
-        "SENTRY_DESKTOP_DSN",
         "TMDB_API_KEY",
     ] {
         println!("cargo:rerun-if-env-changed={key}");
@@ -44,17 +42,13 @@ fn main() {
     // environment. Passed on only when present, so option_env! falls back to the Kotlin default when absent.
     for key in [
         "SIMKL_CLIENT_ID",
-        "SIMKL_REDIRECT_URI",
         "SIMKL_APP_NAME",
         "NUVIO_DISCORD_CLIENT_ID",
         "MDBLIST_CLIENT_ID",
         "INTRODB_API_URL",
-        "IMDB_RATINGS_API_BASE_URL",
-        "IMDB_TAPFRAME_API_BASE_URL",
         "PREMIUMIZE_CLIENT_ID",
         "CONTRIBUTIONS_URL",
         "SUPPORTERS_WALL_URL",
-        "DONATIONS_BASE_URL",
         "DONATIONS_DONATE_URL",
     ] {
         if let Some(value) = props.get(key) {
@@ -79,5 +73,4 @@ fn main() {
     println!("cargo:rerun-if-changed={}", version.display());
     let version = fs::read_to_string(&version).map(|t| parse(&t)).unwrap_or_default();
     println!("cargo:rustc-env=NUVIO_CFG_VERSION_NAME={}", version.get("MARKETING_VERSION").cloned().unwrap_or_default());
-    println!("cargo:rustc-env=NUVIO_CFG_VERSION_CODE={}", version.get("CURRENT_PROJECT_VERSION").cloned().unwrap_or_default());
 }

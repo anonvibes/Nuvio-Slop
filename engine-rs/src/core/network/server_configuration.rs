@@ -96,23 +96,35 @@ impl ServerConfigurationRepository {
         Self { store, active: StateFlow::new(initial) }
     }
 
+    /// False when it could not be saved: the old server stays active.
+    #[must_use]
     pub fn save_custom(&self, configuration: ServerConfiguration) -> bool {
-        let store = &self.store;
-        store.put_boolean(CUSTOM_ENABLED, true);
-        store.put_string(BACKEND_URL, Some(&configuration.backend_url));
-        store.put_string(PUBLISHABLE_KEY, Some(&configuration.publishable_key));
-        store.put_boolean(EMAIL_PASSWORD_AUTH, configuration.capabilities.email_password_auth);
-        store.put_boolean(TV_LOGIN, configuration.capabilities.tv_login);
-        store.put_boolean(WATCH_PARTY, configuration.capabilities.watch_party);
-        store.put_string(DISCOVERY_URL, configuration.discovery_url.as_deref());
-        self.active.set(configuration);
-        true
+        let flag = |value: bool| Some(if value { "true" } else { "false" });
+        let saved = self.store.try_put_strings(&[
+            (CUSTOM_ENABLED, flag(true)),
+            (BACKEND_URL, Some(&configuration.backend_url)),
+            (PUBLISHABLE_KEY, Some(&configuration.publishable_key)),
+            (EMAIL_PASSWORD_AUTH, flag(configuration.capabilities.email_password_auth)),
+            (TV_LOGIN, flag(configuration.capabilities.tv_login)),
+            (WATCH_PARTY, flag(configuration.capabilities.watch_party)),
+            (DISCOVERY_URL, configuration.discovery_url.as_deref()),
+        ]);
+        if saved {
+            self.active.set(configuration);
+        }
+        saved
     }
 
+    /// False when it could not be saved: the old server stays active.
+    #[must_use]
     pub fn use_official(&self) -> bool {
-        self.store.remove_all([CUSTOM_ENABLED, BACKEND_URL, PUBLISHABLE_KEY, EMAIL_PASSWORD_AUTH, TV_LOGIN, WATCH_PARTY, DISCOVERY_URL]);
-        self.active.set(official_configuration());
-        true
+        let saved = self.store.try_put_strings(
+            &[CUSTOM_ENABLED, BACKEND_URL, PUBLISHABLE_KEY, EMAIL_PASSWORD_AUTH, TV_LOGIN, WATCH_PARTY, DISCOVERY_URL].map(|key| (key, None)),
+        );
+        if saved {
+            self.active.set(official_configuration());
+        }
+        saved
     }
 }
 
@@ -130,5 +142,37 @@ mod tests {
         assert!(official.watch_party);
         assert!(!official.media_server_sync);
         assert!(!official.tv_login);
+    }
+
+    #[test]
+    fn a_server_that_could_not_be_saved_leaves_the_old_one_active() {
+        let storage = crate::core::storage::Storage::temporary().unwrap();
+        let file = storage.root_dir().join("server_configuration.properties");
+        let block_saves = || std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+        let custom = ServerConfiguration {
+            backend_url: "https://example.invalid".into(),
+            publishable_key: "key".into(),
+            is_custom: true,
+            ..official_configuration()
+        };
+        let repository = ServerConfigurationRepository::new(storage.store("server_configuration"));
+        let official = repository.active.value();
+
+        block_saves();
+        assert!(!repository.save_custom(custom.clone()));
+        assert_eq!(repository.active.value(), official);
+
+        std::fs::remove_dir_all(&file).unwrap();
+        assert!(repository.save_custom(custom.clone()));
+        assert_eq!(repository.active.value(), custom);
+
+        std::fs::remove_file(&file).unwrap();
+        block_saves();
+        assert!(!repository.use_official());
+        assert_eq!(repository.active.value(), custom);
+
+        std::fs::remove_dir_all(&file).unwrap();
+        assert!(repository.use_official());
+        assert_eq!(repository.active.value(), official);
     }
 }

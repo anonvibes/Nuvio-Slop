@@ -92,12 +92,8 @@ impl MdbListSettingsStorage {
     }
     pub fn load_boolean(&self, key: &str) -> Option<bool> { self.store().get_boolean(&self.scoped(key)) }
     pub fn save_boolean(&self, key: &str, value: bool) { self.store().put_boolean(&self.scoped(key), value) }
-    pub fn load_enabled(&self) -> Option<bool> { self.load_boolean(ENABLED) }
-    pub fn save_enabled(&self, enabled: bool) { self.save_boolean(ENABLED, enabled) }
     pub fn load_api_key(&self) -> Option<String> { self.store().get_string(&self.scoped(API_KEY)) }
     pub fn save_api_key(&self, api_key: &str) { self.store().put_string(&self.scoped(API_KEY), Some(api_key)) }
-    pub fn load_show_on_hero(&self) -> Option<bool> { self.load_boolean(SHOW_ON_HERO) }
-    pub fn save_show_on_hero(&self, enabled: bool) { self.save_boolean(SHOW_ON_HERO, enabled) }
 
     pub fn export_to_sync_payload(&self) -> Value {
         let store = self.store();
@@ -211,7 +207,7 @@ impl MdbListSettingsRepository {
         if current.enabled == value {
             return;
         }
-        self.core.app().metadata.mdb_list_settings_storage.save_enabled(value);
+        self.core.app().metadata.mdb_list_settings_storage.save_boolean(ENABLED, value);
         self.mark_changed();
         self.set(MdbListSettings { enabled: value, ..current });
     }
@@ -234,7 +230,7 @@ impl MdbListSettingsRepository {
         if current.show_on_hero == value {
             return;
         }
-        self.core.app().metadata.mdb_list_settings_storage.save_show_on_hero(value);
+        self.core.app().metadata.mdb_list_settings_storage.save_boolean(SHOW_ON_HERO, value);
         self.mark_changed();
         self.set(MdbListSettings { show_on_hero: value, ..current });
     }
@@ -267,7 +263,7 @@ impl MdbListSettingsRepository {
         let storage = &app.metadata.mdb_list_settings_storage;
         let on = |name: &str| storage.load_boolean(name).unwrap_or(true);
         let settings = MdbListSettings {
-            enabled: storage.load_enabled().unwrap_or(false),
+            enabled: storage.load_boolean(ENABLED).unwrap_or(false),
             api_key: storage.load_api_key().unwrap_or_default().trim().to_string(),
             use_imdb: on("mdblist_use_imdb"),
             use_tmdb: on("mdblist_use_tmdb"),
@@ -277,7 +273,7 @@ impl MdbListSettingsRepository {
             use_letterboxd: on("mdblist_use_letterboxd"),
             use_audience: on("mdblist_use_audience"),
             use_mal: on("mdblist_use_mal"),
-            show_on_hero: storage.load_show_on_hero().unwrap_or(false),
+            show_on_hero: storage.load_boolean(SHOW_ON_HERO).unwrap_or(false),
             account_scope: None,
         };
         if !settings.api_key.is_empty() {

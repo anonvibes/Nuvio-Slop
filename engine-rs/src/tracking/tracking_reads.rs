@@ -9,8 +9,8 @@ use crate::core::StateFlow;
 use crate::library::{LibraryItem, LibrarySection};
 use crate::watch::{WatchProgressEntry, WatchedSyncAdapter};
 
-use super::tracking_library_membership::{TrackingMembershipRemovalConfirmation, TrackingMembershipResolution};
-use super::tracking_list_manager::{LibraryListPrivacy, TrackingListManager};
+use super::tracking_library_membership::TrackingMembershipRemovalConfirmation;
+use super::tracking_list_manager::LibraryListPrivacy;
 use super::tracking_library_sorter::TrackingLibrarySorter;
 use super::tracking_provider::TrackingProviderId;
 
@@ -25,7 +25,6 @@ pub struct TrackingLibraryTab {
     pub title: String,
     pub provider_id: Option<TrackingProviderId>,
     pub kind: TrackingLibraryTabKind,
-    #[serde(default)] pub selection_group: Option<String>,
     #[serde(default)] pub supported_content_types: Option<Vec<String>>,
     #[serde(default = "yes")] pub is_membership_destination: bool,
     #[serde(default)] pub description: Option<String>,
@@ -62,9 +61,7 @@ pub type ChangeSignal = StateFlow<u64>;
 pub trait TrackingLibraryProvider: Send + Sync {
     fn provider_id(&self) -> TrackingProviderId;
     fn list_sorter(&self) -> Option<Arc<dyn TrackingLibrarySorter>> { None }
-    fn list_manager(&self) -> Option<Arc<dyn TrackingListManager>>;
     fn changes(&self) -> ChangeSignal;
-    fn connection_refresh_intent(&self) -> TrackingRefreshIntent;
     fn ensure_loaded(&self);
     fn prepare(&self) {}
     fn on_profile_changed(&self) {}
@@ -86,7 +83,7 @@ pub trait TrackingLibraryProvider: Send + Sync {
         item: &LibraryItem,
         desired_membership: &BTreeMap<String, bool>,
         destructive_removal_confirmed: bool,
-    ) -> anyhow::Result<Option<TrackingMembershipResolution>>;
+    ) -> anyhow::Result<()>;
 }
 
 pub trait TrackingWatchedProvider: WatchedSyncAdapter + Send + Sync {

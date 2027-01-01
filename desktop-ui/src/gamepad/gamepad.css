@@ -32,7 +32,7 @@ html[data-input="gamepad"] :is(
 ) { outline: 3px solid var(--app-accent, #f5f5f5) !important; outline-offset: -3px !important; }
 
 /* Rows in sheets and pickers: inset ring plus a hover-like fill. */
-html[data-input="gamepad"] :is(.quality-download-options, .episode-actions-sheet, .settings-choice-list, .tracking-picker-options) :focus {
+html[data-input="gamepad"] :is(.quality-download-options, .episode-actions-sheet, .tracking-picker-options) :focus {
   outline-offset: -3px !important; background-color: rgba(255, 255, 255, .08) !important;
 }
 /* Settings rows fill rounded, clipped groups (17px corners, no padding): ring inside with corners that fit. */

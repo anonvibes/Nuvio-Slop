@@ -9,7 +9,7 @@ import './aboutSettings.css';
 
 type AboutSnapshot = {
   membership: { loading: boolean; refreshing: boolean; error: string | null; status?: string; tier?: string | null; active?: boolean; providerConnected?: boolean; subscriptionActive?: boolean; supporterSince?: string | null; hasActiveGrant?: boolean; grantKind?: string | null; grantTier?: string | null };
-  community: { supportersEnabled: boolean; donationActionsEnabled: boolean; donateUrl: string; membershipUrl: string; donationsConfigured: boolean; contributorsConfigured?: boolean };
+  community: { donateUrl: string; membershipUrl: string; contributorsConfigured?: boolean };
 };
 type CommunityItem = { login?: string; name?: string; key?: string; avatarUrl?: string | null; profileUrl?: string | null; totalContributions?: number; membershipLevel?: string; supporterSince?: string | null };
 
@@ -49,7 +49,7 @@ export function CommunitySettingsPage() {
       setErrors((value) => ({ ...value, [kind]: cause instanceof Error ? cause.message : `Could not load ${kind}.` }));
     } finally { setLoadingKinds((value) => ({ ...value, [kind]: false })); }
   }, [loadingKinds, loaded]);
-  useEffect(() => { if (snapshot?.community.supportersEnabled && !initialLoadsStarted.current) { initialLoadsStarted.current = true; if (hasContributors) void load('contributors'); void load('supporters'); } }, [snapshot?.community.supportersEnabled, load]);
+  useEffect(() => { if (snapshot && !initialLoadsStarted.current) { initialLoadsStarted.current = true; if (hasContributors) void load('contributors'); void load('supporters'); } }, [snapshot, load]);
   const membership = snapshot?.membership;
   const community = snapshot?.community;
   const membershipActionUrl = membership?.subscriptionActive ? community?.membershipUrl : community?.donateUrl;
@@ -58,7 +58,7 @@ export function CommunitySettingsPage() {
   const error = errors[tab] ?? '';
   if (aboutLoading && !snapshot) return <SubPage title="Supporters & Contributors"><div className="loading-block"><span className="spin" /> Loading…</div></SubPage>;
   return <SubPage title="Supporters & Contributors">{aboutError && <InlineError message={aboutError} onRetry={() => void refreshAbout()} />}
-    {community?.supportersEnabled && <>
+    {community && <>
       <section className="supporter-membership-card">
         <div className="supporter-membership-main">
           {membership?.loading ? <><h2>Nuvio Supporter Membership</h2><p>Loading membership status…</p></> : membership?.error && !membership.status ? <><h2>Nuvio Supporter Membership</h2><p>Unable to load membership status. Please try again.</p></> : membership?.subscriptionActive || membership?.hasActiveGrant || membership?.active ? <><h2>You’re a {formatMembershipTier(membership.grantTier ?? membership.tier ?? membership.grantKind)}. Thank you.</h2>{membership.supporterSince && <p>Supporter since {formatCommunityDate(membership.supporterSince)}.</p>}</> : membership?.providerConnected ? <><h2>Patreon is connected</h2><p>No active Nuvio tier was found on this Patreon account. View the available options or refresh after changing your Patreon membership.</p></> : <><h2>Nuvio Supporter Membership</h2><p>Supporting Nuvio helps cover infrastructure and ongoing development while keeping the core experience free for everyone.</p></>}
@@ -66,7 +66,7 @@ export function CommunitySettingsPage() {
         {(membership?.error || membershipActionError) && <p className="supporter-membership-error">Unable to load membership status. Please try again.</p>}
         <div className="supporter-membership-actions">
           {(membership?.subscriptionActive || membership?.hasActiveGrant || membership?.active || membership?.providerConnected || Boolean(membership?.error) || Boolean(membershipActionError)) && <button className="button secondary" disabled={membership?.refreshing} onClick={() => void call('about.refreshMembership').then(() => refreshFeature<AboutSnapshot>('about')).then(() => setMembershipActionError('')).catch((cause) => setMembershipActionError(cause instanceof Error ? cause.message : 'Unable to load membership status. Please try again.'))}><RefreshCw size={14} className={membership?.refreshing ? 'spin' : ''} />{membership?.refreshing ? 'Refreshing' : 'Refresh'}</button>}
-          {community?.donationActionsEnabled && membershipActionUrl && <button className="button primary" onClick={() => void call('app.openExternal', { url: membershipActionUrl }).catch(() => {})}>{membership?.subscriptionActive ? 'Manage membership' : 'View supporter membership'} <ExternalLink size={14} /></button>}
+          {membershipActionUrl &&<button className="button primary" onClick={() => void call('app.openExternal', { url: membershipActionUrl }).catch(() => {})}>{membership?.subscriptionActive ? 'Manage membership' : 'View supporter membership'} <ExternalLink size={14} /></button>}
         </div>
       </section>
       <section className="community-tabs-card"><div className="community-tabs">{hasContributors && <button className={tab === 'contributors' ? 'selected' : ''} onClick={() => setTab('contributors')}>Contributors</button>}<button className={tab === 'supporters' ? 'selected' : ''} onClick={() => setTab('supporters')}>Supporters</button></div></section>
@@ -74,19 +74,19 @@ export function CommunitySettingsPage() {
         {loading ? <div className="loading-block"><span className="spin" /> Loading {tab}...</div> : error ? <div className="community-load-error"><h2>{tab === 'contributors' ? 'Couldn’t load contributors' : 'Couldn’t load supporters'}</h2><InlineError message={error} onRetry={() => void load(tab, true)} /></div> : !items.length ? <p className="community-empty">{tab === 'contributors' ? 'No contributors found.' : 'No supporters found.'}</p> : <div className="community-list">{items.map((item) => { const title = item.login ?? item.name ?? 'Community member'; return <button className="community-row" key={item.key ?? item.login ?? title} onClick={() => { setSelectedItem(item); setSelectedKind(tab); }}><span className="community-avatar" style={{ width: 54, height: 54 }}>{item.avatarUrl ? <img src={item.avatarUrl} alt="" /> : title.slice(0, 1).toUpperCase()}</span><span><strong>{title}</strong>{tab === 'supporters' && <><small>{formatMembershipTier(item.membershipLevel)}</small>{item.supporterSince && <small>{formatCommunityDate(item.supporterSince)}</small>}</>}</span><ExternalLink size={14} /></button>; })}</div>}
       </section>
     </>}
-    {selectedItem && <CommunityMemberDialog item={selectedItem} kind={selectedKind} donationActionsEnabled={community?.donationActionsEnabled ?? false} onClose={() => setSelectedItem(null)} />}
+    {selectedItem && <CommunityMemberDialog item={selectedItem} kind={selectedKind} onClose={() => setSelectedItem(null)} />}
   </SubPage>;
 }
 
-function CommunityMemberDialog({ item, kind, donationActionsEnabled, onClose }: { item: CommunityItem; kind: 'contributors' | 'supporters'; donationActionsEnabled: boolean; onClose: () => void }) {
+function CommunityMemberDialog({ item, kind, onClose }: { item: CommunityItem; kind: 'contributors' | 'supporters'; onClose: () => void }) {
   const name = item.login ?? item.name ?? 'Community member';
   const profileUrl = item.profileUrl;
   const supportUrl = kind === 'contributors' ? ({ skoruppa: 'https://ko-fi.com/skoruppa', whitegiso: 'https://ko-fi.com/whitegiso', edoedac0: 'https://ko-fi.com/edoedac', crisszollo: 'https://ko-fi.com/crisszollo', xrissozollo: 'https://ko-fi.com/crisszollo' }[name.toLowerCase()] ?? null) : null;
   return <Dialog label={name} onClose={onClose}>
     <h2>{name}</h2>
     {kind === 'supporters' && item.supporterSince && <p>{formatCommunityDate(item.supporterSince)}</p>}
-    <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBlock: 16 }}><span className="community-avatar" style={{ width: 72, height: 72 }}>{item.avatarUrl ? <img src={item.avatarUrl} alt="" /> : name.slice(0, 1).toUpperCase()}</span><span>{kind === 'contributors' ? item.profileUrl ?? 'GitHub profile unavailable' : item.membershipLevel?.split('_').filter(Boolean).map(part => part[0].toUpperCase() + part.slice(1).toLowerCase()).join(' ')}</span></div>
-    <div className="dialog-actions">{kind === 'contributors' && profileUrl && <CommunityExternalAction label="Open GitHub" url={profileUrl} primary />}{donationActionsEnabled && supportUrl && <CommunityExternalAction label="Donate" url={supportUrl} />}<button className="button secondary" onClick={onClose}>Close</button></div>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBlock: 16 }}><span className="community-avatar" style={{ width: 72, height: 72 }}>{item.avatarUrl ? <img src={item.avatarUrl} alt="" /> : name.slice(0, 1).toUpperCase()}</span><span>{kind === 'contributors' ? item.profileUrl ?? 'GitHub profile unavailable' : formatMembershipTier(item.membershipLevel)}</span></div>
+    <div className="dialog-actions">{kind === 'contributors' && profileUrl && <CommunityExternalAction label="Open GitHub" url={profileUrl} primary />}{supportUrl &&<CommunityExternalAction label="Donate" url={supportUrl} />}<button className="button secondary" onClick={onClose}>Close</button></div>
   </Dialog>;
 }
 
@@ -116,7 +116,6 @@ export function LicensesSettingsPage() {
     { group: 'DATA & SERVICES', title: 'IntroDB', body: 'Nuvio uses the IntroDB API for community-provided intro, recap, credits, and preview timestamps used by skip controls. Nuvio is not affiliated with or endorsed by IntroDB.', logo: '/images/attributions/introdb.png', url: 'https://introdb.app/' },
     { group: 'DATA & SERVICES', title: 'IMDb Non-Commercial Datasets', body: 'Nuvio uses IMDb Non-Commercial Datasets, including title.ratings.tsv.gz, for IMDb ratings and vote counts. Information courtesy of IMDb (https://www.imdb.com). Used with permission. IMDb data is for personal and non-commercial use under IMDb terms.', url: 'https://developer.imdb.com/non-commercial-datasets/' },
     { group: 'PLAYBACK LICENSE', title: 'mpv / libmpv', body: 'Used for playback on desktop builds.\nSource code and license terms are available in the mpv repository.', url: 'https://github.com/mpv-player/mpv' },
-    { group: 'UI LIBRARIES', title: 'Haze 1.7.2', body: 'Used for background blur effects. Created by Chris Banes.\nLicensed under the Apache License, Version 2.0.', url: 'https://github.com/chrisbanes/haze/blob/1.7.2/LICENSE' },
   ];
-  return <SubPage title="Licenses & Attribution" className="licenses-page">{['APP LICENSE', 'DATA & SERVICES', 'PLAYBACK LICENSE', 'UI LIBRARIES'].map((group) => <section className="license-group" key={group}><h2 className="license-group-heading">{group}</h2>{links.filter((item) => item.group === group).map((item) => <button className="license-attribution-row" key={item.title} onClick={() => void call('app.openExternal', { url: item.url }).catch(() => {})}>{'logo' in item && item.logo && <img src={item.logo} alt="" width="52" height="52" />}<span><strong>{item.title}</strong><small>{item.body}</small><small className="license-attribution-url">{item.url}</small></span><ExternalLink size={15} /></button>)}</section>)}</SubPage>;
+  return <SubPage title="Licenses & Attribution" className="licenses-page">{['APP LICENSE', 'DATA & SERVICES', 'PLAYBACK LICENSE'].map((group) => <section className="license-group" key={group}><h2 className="license-group-heading">{group}</h2>{links.filter((item) => item.group === group).map((item) => <button className="license-attribution-row" key={item.title} onClick={() => void call('app.openExternal', { url: item.url }).catch(() => {})}>{'logo' in item && item.logo && <img src={item.logo} alt="" width="52" height="52" />}<span><strong>{item.title}</strong><small>{item.body}</small><small className="license-attribution-url">{item.url}</small></span><ExternalLink size={15} /></button>)}</section>)}</SubPage>;
 }

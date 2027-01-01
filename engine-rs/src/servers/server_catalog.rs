@@ -207,7 +207,6 @@ impl ServerCatalog {
         key.starts_with(HOME_KEY_PREFIX)
     }
 
-    /// `limit` defaults to SERVER_CATALOG_PAGE_SIZE in Kotlin.
     pub async fn page(&self, target: &CatalogTarget, skip: i32, limit: i32) -> ServerResult<CatalogPage> {
         let not_found = || ServerException::new(ServerFailure::NotFound, None);
         let CatalogTarget::Server { connection_id, library_id, collection_id, .. } = target else {

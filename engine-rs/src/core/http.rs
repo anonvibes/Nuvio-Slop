@@ -16,8 +16,6 @@ pub enum HttpError {
     Status { status: u16, body: String },
     #[error("network error: {0}")]
     Network(String),
-    #[error("invalid response: {0}")]
-    Decode(String),
 }
 
 impl From<reqwest::Error> for HttpError {
@@ -48,9 +46,6 @@ impl HttpResponse {
     }
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
-    }
-    pub fn json(&self) -> Result<Value, HttpError> {
-        serde_json::from_slice(&self.body).map_err(|e| HttpError::Decode(e.to_string()))
     }
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|v| v.to_str().ok())
@@ -113,15 +108,6 @@ impl HttpClient {
             return Err(HttpError::Status { status: response.status, body: response.text() });
         }
         Ok(response.text())
-    }
-
-    /// GET expecting 2xx, body as JSON.
-    pub async fn get_json(&self, url: &str, headers: &[(&str, &str)]) -> Result<Value, HttpError> {
-        let response = self.get(url, headers).await?;
-        if !response.is_success() {
-            return Err(HttpError::Status { status: response.status, body: response.text() });
-        }
-        response.json()
     }
 
     /// POST a JSON body; any status is Ok.

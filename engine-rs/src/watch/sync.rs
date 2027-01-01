@@ -1,61 +1,53 @@
-//! Port of watching/sync/*.kt (interfaces). Kotlin interfaces -> async traits; the Supabase
-//! implementations are plain structs held by the repositories.
+//! Watch progress and watched sync with the account (Kotlin source: watching/sync/*.kt).
+//! The Supabase adapters are plain structs held by the repositories.
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 
 use crate::core::Core;
 use super::watch_progress_models::WatchProgressEntry;
 use super::watched_models::WatchedItem;
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct ProgressSyncRecord {
     pub content_id: String,
     pub content_type: String,
     pub video_id: String,
-    pub season: Option<i32>,
-    pub episode: Option<i32>,
-    pub position: i64,
-    pub duration: i64,
-    pub last_watched: i64,
-    pub progress_key: String,
+    #[serde(default)] pub season: Option<i32>,
+    #[serde(default)] pub episode: Option<i32>,
+    #[serde(default)] pub position: i64,
+    #[serde(default)] pub duration: i64,
+    #[serde(default)] pub last_watched: i64,
+    #[serde(default)] pub progress_key: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, Deserialize)]
 pub struct ProgressDeltaEvent {
     pub event_id: i64,
     pub operation: String,
     pub progress_key: String,
-    pub content_id: String,
-    pub content_type: String,
-    pub video_id: String,
-    pub season: Option<i32>,
-    pub episode: Option<i32>,
-    pub position: i64,
-    pub duration: i64,
-    pub last_watched: i64,
+    #[serde(default)] pub content_id: String,
+    #[serde(default)] pub content_type: String,
+    #[serde(default)] pub video_id: String,
+    #[serde(default)] pub season: Option<i32>,
+    #[serde(default)] pub episode: Option<i32>,
+    #[serde(default)] pub position: i64,
+    #[serde(default)] pub duration: i64,
+    #[serde(default)] pub last_watched: i64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct WatchedDeltaEvent {
     pub event_id: i64,
     pub operation: String,
     pub content_id: String,
     pub content_type: String,
-    pub title: String,
-    pub season: Option<i32>,
-    pub episode: Option<i32>,
-    pub watched_at: i64,
-}
-
-#[async_trait]
-pub trait ProgressSyncAdapter: Send + Sync {
-    async fn pull(&self, profile_id: i32, since_last_watched: Option<i64>, limit: Option<i32>) -> anyhow::Result<Vec<ProgressSyncRecord>>;
-    async fn get_delta_cursor(&self, _profile_id: i32) -> anyhow::Result<Option<i64>> { Ok(None) }
-    async fn pull_delta(&self, _profile_id: i32, _since_event_id: i64, _limit: i32) -> anyhow::Result<Vec<ProgressDeltaEvent>> { Ok(Vec::new()) }
-    async fn push(&self, profile_id: i32, entries: &[WatchProgressEntry]) -> anyhow::Result<()>;
-    async fn delete(&self, profile_id: i32, entries: &[WatchProgressEntry]) -> anyhow::Result<()>;
+    #[serde(default)] pub title: String,
+    #[serde(default)] pub season: Option<i32>,
+    #[serde(default)] pub episode: Option<i32>,
+    #[serde(default)] pub watched_at: i64,
 }
 
 #[async_trait]
@@ -71,51 +63,10 @@ pub trait WatchedSyncAdapter: Send + Sync {
     async fn delete(&self, profile_id: i32, items: &[WatchedItem]) -> anyhow::Result<()>;
 }
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct WatchProgressSyncEntry {
-    content_id: String,
-    content_type: String,
-    video_id: String,
-    #[serde(default)] season: Option<i32>,
-    #[serde(default)] episode: Option<i32>,
-    #[serde(default)] position: i64,
-    #[serde(default)] duration: i64,
-    #[serde(default)] last_watched: i64,
-    #[serde(default)] progress_key: String,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct WatchProgressDeltaSyncEntry {
-    event_id: i64,
-    operation: String,
-    progress_key: String,
-    #[serde(default)] content_id: String,
-    #[serde(default)] content_type: String,
-    #[serde(default)] video_id: String,
-    #[serde(default)] season: Option<i32>,
-    #[serde(default)] episode: Option<i32>,
-    #[serde(default)] position: i64,
-    #[serde(default)] duration: i64,
-    #[serde(default)] last_watched: i64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
 struct WatchedSyncItem {
-    content_id: String,
-    content_type: String,
-    #[serde(default)] title: String,
-    #[serde(default)] season: Option<i32>,
-    #[serde(default)] episode: Option<i32>,
-    #[serde(default)] watched_at: i64,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct WatchedDeltaSyncItem {
-    event_id: i64,
-    operation: String,
     content_id: String,
     content_type: String,
     #[serde(default)] title: String,
@@ -146,37 +97,21 @@ fn with_origin(core: &Core, mut params: Map<String, Value>) -> Value {
 }
 
 pub struct SupabaseProgressSyncAdapter { core: Arc<Core> }
-impl SupabaseProgressSyncAdapter { pub fn new(core: Arc<Core>) -> Self { Self { core } } }
-#[async_trait]
-impl ProgressSyncAdapter for SupabaseProgressSyncAdapter {
-    async fn get_delta_cursor(&self, profile_id: i32) -> anyhow::Result<Option<i64>> {
+impl SupabaseProgressSyncAdapter {
+    pub fn new(core: Arc<Core>) -> Self { Self { core } }
+    pub async fn get_delta_cursor(&self, profile_id: i32) -> anyhow::Result<Option<i64>> {
         let result = self.core.supabase.rpc("sync_get_watch_progress_delta_cursor", json!({ "p_profile_id": profile_id })).await?;
         Ok(Some(decode_long(&result)?))
     }
-    async fn pull_delta(&self, profile_id: i32, since_event_id: i64, limit: i32) -> anyhow::Result<Vec<ProgressDeltaEvent>> {
+    pub async fn pull_delta(&self, profile_id: i32, since_event_id: i64, limit: i32) -> anyhow::Result<Vec<ProgressDeltaEvent>> {
         let result = self
             .core
             .supabase
             .rpc("sync_pull_watch_progress_delta", json!({ "p_profile_id": profile_id, "p_since_event_id": since_event_id, "p_limit": limit }))
             .await?;
-        Ok(decode_list::<WatchProgressDeltaSyncEntry>(result)?
-            .into_iter()
-            .map(|e| ProgressDeltaEvent {
-                event_id: e.event_id,
-                operation: e.operation,
-                progress_key: e.progress_key,
-                content_id: e.content_id,
-                content_type: e.content_type,
-                video_id: e.video_id,
-                season: e.season,
-                episode: e.episode,
-                position: e.position,
-                duration: e.duration,
-                last_watched: e.last_watched,
-            })
-            .collect())
+        decode_list(result)
     }
-    async fn pull(&self, profile_id: i32, since_last_watched: Option<i64>, limit: Option<i32>) -> anyhow::Result<Vec<ProgressSyncRecord>> {
+    pub async fn pull(&self, profile_id: i32, since_last_watched: Option<i64>, limit: Option<i32>) -> anyhow::Result<Vec<ProgressSyncRecord>> {
         let mut params = Map::new();
         params.insert("p_profile_id".into(), json!(profile_id));
         if let Some(s) = since_last_watched {
@@ -186,25 +121,12 @@ impl ProgressSyncAdapter for SupabaseProgressSyncAdapter {
             params.insert("p_limit".into(), json!(l));
         }
         let result = self.core.supabase.rpc("sync_pull_watch_progress", Value::Object(params)).await?;
-        Ok(decode_list::<WatchProgressSyncEntry>(result)?
-            .into_iter()
-            .map(|e| ProgressSyncRecord {
-                progress_key: e.progress_key,
-                content_id: e.content_id,
-                content_type: e.content_type,
-                video_id: e.video_id,
-                season: e.season,
-                episode: e.episode,
-                position: e.position,
-                duration: e.duration,
-                last_watched: e.last_watched,
-            })
-            .collect())
+        decode_list(result)
     }
-    async fn push(&self, profile_id: i32, entries: &[WatchProgressEntry]) -> anyhow::Result<()> {
-        let sync_entries: Vec<WatchProgressSyncEntry> = entries
+    pub async fn push(&self, profile_id: i32, entries: &[WatchProgressEntry]) -> anyhow::Result<()> {
+        let sync_entries: Vec<ProgressSyncRecord> = entries
             .iter()
-            .map(|e| WatchProgressSyncEntry {
+            .map(|e| ProgressSyncRecord {
                 content_id: e.parent_meta_id.clone(),
                 content_type: e.content_type.clone(),
                 video_id: e.video_id.clone(),
@@ -223,7 +145,7 @@ impl ProgressSyncAdapter for SupabaseProgressSyncAdapter {
         self.core.supabase.rpc("sync_push_watch_progress", params).await?;
         Ok(())
     }
-    async fn delete(&self, profile_id: i32, entries: &[WatchProgressEntry]) -> anyhow::Result<()> {
+    pub async fn delete(&self, profile_id: i32, entries: &[WatchProgressEntry]) -> anyhow::Result<()> {
         let keys: Vec<String> = entries.iter().map(super::watch_progress_repository::resolved_progress_key).collect();
         let mut params = Map::new();
         params.insert("p_profile_id".into(), json!(profile_id));
@@ -248,19 +170,7 @@ impl WatchedSyncAdapter for SupabaseWatchedSyncAdapter {
             .supabase
             .rpc("sync_pull_watched_items_delta", json!({ "p_profile_id": profile_id, "p_since_event_id": since_event_id, "p_limit": limit }))
             .await?;
-        Ok(decode_list::<WatchedDeltaSyncItem>(result)?
-            .into_iter()
-            .map(|e| WatchedDeltaEvent {
-                event_id: e.event_id,
-                operation: e.operation,
-                content_id: e.content_id,
-                content_type: e.content_type,
-                title: e.title,
-                season: e.season,
-                episode: e.episode,
-                watched_at: e.watched_at,
-            })
-            .collect())
+        decode_list(result)
     }
     async fn pull(&self, profile_id: i32, page_size: i32) -> anyhow::Result<Vec<WatchedItem>> {
         let mut server_items: Vec<WatchedSyncItem> = Vec::new();

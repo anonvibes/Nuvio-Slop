@@ -31,7 +31,6 @@ pub trait CloudLibraryProviderApi: Send + Sync {
 
 pub type CredentialsProvider = Box<dyn Fn() -> BoxFuture<'static, Vec<DebridServiceCredential>> + Send + Sync>;
 
-/// Kotlin `class CloudLibraryStore`.
 pub struct CloudLibraryStore {
     credentials_provider: CredentialsProvider,
     provider_apis: Vec<Arc<dyn CloudLibraryProviderApi>>,
@@ -59,7 +58,7 @@ impl CloudLibraryStore {
                     Err(error) => (Vec::new(), Some(error)),
                 },
             };
-            providers.push(CloudLibraryProviderState { provider: credential.provider, is_loading: false, error_message, items });
+            providers.push(CloudLibraryProviderState { provider: credential.provider, error_message, items });
         }
         CloudLibraryUiState { is_loaded: true, is_enabled: true, is_refreshing: false, providers }
     }
@@ -238,7 +237,7 @@ fn best_cloud_file_name(dto: &TorboxCloudFileDto, parent_name: Option<&str>) -> 
         .or_else(|| candidates.iter().find_map(|c| trimmed(c)))
 }
 
-fn path_basename(path: &str) -> &str {
+pub(crate) fn path_basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path).rsplit('\\').next().unwrap_or(path)
 }
 
@@ -340,7 +339,6 @@ impl CloudLibraryProviderApi for PremiumizeCloudLibraryProviderApi {
     }
 }
 
-/// Kotlin `premiumizeCloudItemsFromFiles`.
 pub fn premiumize_cloud_items_from_files(
     files: Vec<PremiumizeCloudFileDto>,
     provider_id: &str,
@@ -461,7 +459,6 @@ impl CloudLibraryRepository {
             next.is_enabled = true;
             next.is_refreshing = true;
             for provider in &mut next.providers {
-                provider.is_loading = true;
                 provider.error_message = None;
             }
             next
@@ -577,7 +574,6 @@ impl CloudLibraryRepository {
     }
 }
 
-/// Kotlin `CloudLibraryUiState.findPlaybackTargetForProgress`.
 pub fn find_playback_target_for_progress(
     state: &CloudLibraryUiState,
     content_id: &str,
@@ -600,7 +596,6 @@ pub fn find_playback_target_for_progress(
     Some(CloudLibraryPlaybackTarget { item: item.clone(), file: file.clone() })
 }
 
-/// Kotlin `CloudLibraryUiState.withResolvedPlaybackUrl`.
 pub fn with_resolved_playback_url(
     state: &CloudLibraryUiState,
     item: &CloudLibraryItem,
@@ -795,7 +790,6 @@ mod cloud_tests {
             is_loaded: true,
             providers: vec![CloudLibraryProviderState {
                 provider: provider.clone(),
-                is_loading: false,
                 error_message: None,
                 items: vec![item.clone()],
             }],

@@ -8,17 +8,8 @@ use regex::Regex;
 use serde_json::{Map, Value};
 
 use super::stream_models::*;
+pub(crate) use crate::content::content as primitive_content;
 use crate::content::string_list;
-
-/// Kotlin `JsonPrimitive.contentOrNull`: the text of any primitive, None for null/objects/arrays.
-pub(crate) fn primitive_content(value: &Value) -> Option<String> {
-    match value {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
-}
 
 fn string(obj: &Map<String, Value>, key: &str) -> Option<String> { obj.get(key).and_then(primitive_content) }
 fn object<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a Map<String, Value>> { obj.get(key).and_then(Value::as_object) }
@@ -71,7 +62,6 @@ impl StreamParser {
                 external_url,
                 yt_id,
                 sources: string_list(obj, "sources"),
-                source_name: None,
                 addon_name: addon_name.to_string(),
                 addon_id: addon_id.to_string(),
                 addon_logo: addon_logo.map(str::to_string),
@@ -86,17 +76,10 @@ impl StreamParser {
                     clear_keys: to_stream_clear_keys(hints.and_then(|h| h.get("clearKeys"))),
                 },
                 client_resolve,
-                debrid_cache_status: None,
                 external_subtitles: subtitles(obj),
-                badges: Vec::new(),
-                server_target: None,
-                debrid_resolved: false,
                 nzb_url,
-                nzb_servers: string_list(obj, "servers"),
                 file_must_include: string(obj, "fileMustInclude"),
-                published_at: None,
-                usenet_season: None,
-                usenet_episode: None,
+                ..Default::default()
             })
         }).collect())
     }

@@ -1,8 +1,7 @@
 //! Port of the controls payload: PlayerControlsState defaults (PlayerEngine.kt), PlayerControlsState.toControlsJson
 //! (NativePlayerController.kt), PlayerControlParty.kt and the parts of PlayerScreenRuntimeUi.kt that fill it from
 //! the playback the engine knows. Key set and order follow toControlsJson: scalar fields, then the arrays, then
-//! "party". Fields the screen runtime fills from parts not ported yet (sources, episodes, subtitles panels, skip
-//! prompts, chapters, stream info) keep the Kotlin defaults.
+//! "party".
 
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -200,7 +199,6 @@ pub fn controls_defaults() -> Map<String, Value> {
     m.insert("timeEndsAtTemplate".into(), json!("Ends {time}"));
     m.insert("volumeLevelLabelFormat".into(), json!("Volume %s"));
     m.insert("submitIntroLabel".into(), json!("Submit Intro"));
-    m.insert("videoSettingsLabel".into(), json!("Video settings"));
     m.insert("playbackErrorTitle".into(), json!("Playback error"));
     m.insert("playbackErrorMessage".into(), json!(""));
     m.insert("playbackErrorActionLabel".into(), json!("Go back"));
@@ -224,10 +222,6 @@ pub fn controls_defaults() -> Map<String, Value> {
     m.insert("submitIntroEndTimeLabel".into(), json!("END TIME (MM:SS)"));
     m.insert("submitIntroCaptureLabel".into(), json!("Capture"));
     m.insert("submitIntroSubmitLabel".into(), json!("Submit"));
-    m.insert("p2pConsentTitle".into(), json!("P2P Streaming"));
-    m.insert("p2pConsentBody".into(), json!(""));
-    m.insert("p2pConsentEnableLabel".into(), json!("Enable P2P"));
-    m.insert("p2pConsentCancelLabel".into(), json!("Cancel"));
     m.insert("speedPanelTitle".into(), json!("Playback speed"));
     m.insert("audioTracksPanelTitle".into(), json!("Audio Tracks"));
     m.insert("noAudioTracksLabel".into(), json!("No audio tracks available"));
@@ -298,7 +292,6 @@ pub fn controls_defaults() -> Map<String, Value> {
     m.insert("openingLogo".into(), json!(""));
     m.insert("openingTitle".into(), json!(""));
     m.insert("openingMessage".into(), json!(""));
-    m.insert("openingProgress".into(), Value::Null);
     m.insert("skipPromptVisible".into(), json!(false));
     m.insert("skipPromptLabel".into(), json!("Skip"));
     m.insert("skipPromptStartMs".into(), json!(0i64));
@@ -314,7 +307,6 @@ pub fn controls_defaults() -> Map<String, Value> {
     m.insert("nextEpisodePlayable".into(), json!(false));
     m.insert("nextEpisodeExitLabel".into(), json!(""));
     m.insert("showSubmitIntro".into(), json!(false));
-    m.insert("showVideoSettings".into(), json!(false));
     m.insert("showSources".into(), json!(false));
     m.insert("showEpisodes".into(), json!(false));
     m.insert("durationMs".into(), json!(0i64));
@@ -331,7 +323,6 @@ pub fn controls_defaults() -> Map<String, Value> {
     m.insert("submitIntroEndTime".into(), json!("00:00"));
     m.insert("isSubmitIntroSubmitting".into(), json!(false));
     m.insert("submitIntroStatusMessage".into(), json!(""));
-    m.insert("showP2pConsent".into(), json!(false));
     m.insert("selectedSubtitleLanguageKey".into(), json!("__off__"));
     m.insert("selectedSubtitleOptionId".into(), json!(""));
     m.insert("isLoadingAddonSubtitles".into(), json!(false));

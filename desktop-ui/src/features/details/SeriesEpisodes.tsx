@@ -53,7 +53,7 @@ export function SeriesEpisodes({ rememberKey, videos, preferredSeason, poster, b
       .sort(([a], [b]) => (a === 0 ? Number.MAX_SAFE_INTEGER : a) - (b === 0 ? Number.MAX_SAFE_INTEGER : b));
   }, [videos]);
   const seasons = grouped.map(([season]) => season);
-  // Follow Kotlin's resolved playback episode until the user chooses a season.
+  // Follow the resolved playback episode until the user chooses a season.
   // Progress can arrive after episode metadata without overriding manual browsing.
   const defaultSeason = preferredSeason != null && seasons.includes(preferredSeason)
     ? preferredSeason : seasons.find((season) => season > 0) ?? seasons[0] ?? 0;

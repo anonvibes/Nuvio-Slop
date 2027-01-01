@@ -15,7 +15,7 @@ use crate::core::{Core, StateFlow};
 use crate::servers::ServerItemRef;
 use crate::tracking::{
     effective_library_source_mode, ensure_tracking_providers_registered, library_source_mode_provider_id, TrackingLibraryProvider,
-    TrackingLibraryTab, TrackingLibraryTabKind, TrackingMembershipApplyResult, TrackingProviderId, TrackingRefreshIntent,
+    TrackingMembershipApplyResult, TrackingProviderId, TrackingRefreshIntent,
 };
 
 use super::library_local_state::*;
@@ -81,8 +81,7 @@ impl LibraryRepository {
                         provider.prepare();
                     }
                     if let Some(provider) = repo.active_library_provider() {
-                        let intent = provider.connection_refresh_intent();
-                        repo.refresh_library_provider(&provider, "connection state change", intent).await;
+                        repo.refresh_library_provider(&provider, "connection state change", TrackingRefreshIntent::Automatic).await;
                     }
                     repo.publish();
                 }));
@@ -209,9 +208,13 @@ impl LibraryRepository {
     }
 
     fn complete_load_from_disk(&self, token: LibraryProfileToken) -> bool {
-        let payload = self.core.storage.store(STORE).get_string(&format!("library_{}", token.profile_id)).unwrap_or_default();
-        let payload = payload.trim();
-        let stored = if payload.is_empty() { StoredLibraryPayload::default() } else { decode_library_payload(payload) };
+        let store = self.core.storage.store(STORE);
+        let key = format!("library_{}", token.profile_id);
+        let payload = store.get_string(&key).unwrap_or_default();
+        let stored = decode_library_payload(payload.trim()).unwrap_or_else(|_| {
+            store.keep_unreadable(&key, &payload);
+            StoredLibraryPayload::default()
+        });
         self.local_state.complete_profile_load(token, self.active_profile_id(), stored).is_some()
     }
 
@@ -266,7 +269,6 @@ impl LibraryRepository {
             initial.delta_cursor_event_id,
             LIBRARY_DELTA_PAGE_SIZE,
             |cursor, limit| {
-                let adapter = adapter.clone();
                 let active = self.is_active_operation(token);
                 async move {
                     if active {
@@ -327,7 +329,7 @@ impl LibraryRepository {
             let membership = provider.membership(&item).await?;
             let desired = provider.toggled_default_membership(&membership);
             let target: BTreeSet<TrackingProviderId> = [provider.provider_id()].into_iter().collect();
-            return self.apply_changes(item, desired, confirmed_removal_providers, Some(target), false).await;
+            return self.apply_changes(item, desired, confirmed_removal_providers, target).await;
         }
         let mut saved = item;
         saved.saved_at_epoch_ms = crate::core::time::now_millis();
@@ -335,16 +337,7 @@ impl LibraryRepository {
         self.persist(&snapshot);
         self.publish();
         self.push_to_server(&snapshot, PUSH_DEBOUNCE_MS);
-        Ok(TrackingMembershipApplyResult { resolutions: Vec::new(), required_removal_confirmations: Vec::new() })
-    }
-
-    pub fn save(&self, mut item: LibraryItem) {
-        self.ensure_loaded();
-        item.saved_at_epoch_ms = crate::core::time::now_millis();
-        let snapshot = self.local_state.upsert(item);
-        self.persist(&snapshot);
-        self.publish();
-        self.push_to_server(&snapshot, PUSH_DEBOUNCE_MS);
+        Ok(TrackingMembershipApplyResult::default())
     }
 
     pub fn remove(&self, id: &str) {
@@ -366,26 +359,12 @@ impl LibraryRepository {
         }
     }
 
-    fn remove_typed(&self, id: &str, r#type: &str) {
-        self.ensure_loaded();
-        let (snapshot, affected) = self.local_state.remove(id, r#type);
-        if affected > 0 {
-            self.persist(&snapshot);
-            self.publish();
-            self.push_to_server(&snapshot, PUSH_DEBOUNCE_MS);
-        }
-    }
-
-    /// Kotlin `isSaved(id, type = null)`.
-    pub fn is_saved(&self, id: &str, r#type: Option<&str>) -> bool {
+    pub fn is_saved(&self, id: &str, r#type: &str) -> bool {
         self.ensure_loaded();
         if let Some(provider) = self.active_library_provider() {
-            return provider.contains(id, r#type);
+            return provider.contains(id, Some(r#type));
         }
-        match r#type {
-            Some(t) => self.local_state.contains(id, t),
-            None => self.local_state.contains_id(id),
-        }
+        self.local_state.contains(id, r#type)
     }
 
     pub fn saved_item(&self, id: &str) -> Option<LibraryItem> {
@@ -396,52 +375,18 @@ impl LibraryRepository {
         self.local_state.find_by_id(id)
     }
 
-    /// Kotlin `libraryListTabs(item = null)`.
-    pub fn library_list_tabs(&self, item: Option<&LibraryItem>) -> Vec<TrackingLibraryTab> {
-        let provider_tabs = self
-            .app()
-            .tracking
-            .tracking_provider_registry
-            .connected_library_providers()
-            .iter()
-            .flat_map(|p| p.snapshot().tabs)
-            .collect();
-        library_tabs_with_local(provider_tabs)
-            .into_iter()
-            .filter(|tab| {
-                item.map_or(true, |item| {
-                    tab.supports_content_type(&item.r#type)
-                        && (!ServerItemRef::is_server_id(Some(&item.id)) || tab.key == LOCAL_LIBRARY_LIST_KEY)
-                })
-            })
-            .collect()
-    }
-
-    pub async fn apply_membership_changes(
-        &self,
-        item: LibraryItem,
-        desired_membership: BTreeMap<String, bool>,
-        confirmed_removal_providers: BTreeSet<TrackingProviderId>,
-    ) -> anyhow::Result<TrackingMembershipApplyResult> {
-        let before = self.addon_event_before(&item.id, &item.r#type);
-        let (id, r#type) = (item.id.clone(), item.r#type.clone());
-        let result = self.apply_changes(item, desired_membership, confirmed_removal_providers, None, true).await?;
-        self.addon_event_after(before, &id, &r#type);
-        Ok(result)
-    }
-
     /// Kotlin `withAddonLibraryEvent`, first half: Some(wasSaved) when an add-on wants library events.
     fn addon_event_before(&self, id: &str, r#type: &str) -> Option<bool> {
         self.app()
             .content
             .addon_event_dispatcher
             .has_enabled_addon_for(ADDON_LIBRARY_RESOURCE)
-            .then(|| self.is_saved(id, Some(r#type)))
+            .then(|| self.is_saved(id, r#type))
     }
 
     fn addon_event_after(&self, was_saved: Option<bool>, id: &str, r#type: &str) {
         let Some(was_saved) = was_saved else { return };
-        let saved_now = self.is_saved(id, Some(r#type));
+        let saved_now = self.is_saved(id, r#type);
         if was_saved != saved_now {
             let action = if saved_now { AddonLibraryAction::LibraryAdd } else { AddonLibraryAction::LibraryRemove };
             self.app().content.addon_event_dispatcher.library(r#type, id, action);
@@ -453,12 +398,9 @@ impl LibraryRepository {
         item: LibraryItem,
         desired_membership: BTreeMap<String, bool>,
         confirmed_removal_providers: BTreeSet<TrackingProviderId>,
-        target_provider_ids: Option<BTreeSet<TrackingProviderId>>,
-        update_local: bool,
+        target_provider_ids: BTreeSet<TrackingProviderId>,
     ) -> anyhow::Result<TrackingMembershipApplyResult> {
         self.ensure_loaded();
-        let local_desired = desired_membership.get(LOCAL_LIBRARY_LIST_KEY) == Some(&true);
-        let currently_in_local = self.local_state.contains(&item.id, &item.r#type);
         let profile_id = self.local_state.snapshot().token.profile_id;
         let requested: Vec<(Provider, BTreeMap<String, bool>)> = self
             .app()
@@ -466,7 +408,7 @@ impl LibraryRepository {
             .tracking_provider_registry
             .connected_library_providers()
             .into_iter()
-            .filter(|p| target_provider_ids.as_ref().map_or(true, |t| t.contains(&p.provider_id())))
+            .filter(|p| target_provider_ids.contains(&p.provider_id()))
             .filter_map(|p| {
                 let keys: BTreeSet<String> = p.snapshot().tabs.into_iter().map(|t| t.key).collect();
                 let membership: BTreeMap<String, bool> =
@@ -486,33 +428,21 @@ impl LibraryRepository {
             })
             .collect();
         if !required.is_empty() {
-            return Ok(TrackingMembershipApplyResult { resolutions: Vec::new(), required_removal_confirmations: required });
+            return Ok(TrackingMembershipApplyResult { required_removal_confirmations: required });
         }
-        if update_local && local_desired != currently_in_local {
-            if local_desired {
-                self.save(item.clone());
-            } else {
-                self.remove_typed(&item.id, &item.r#type);
-            }
-        }
-
         let mut first_failure = None;
-        let mut resolutions = Vec::new();
         for (provider, membership) in changes {
             let confirmed = confirmed_removal_providers.contains(&provider.provider_id());
-            match provider.apply_membership(profile_id, &item, &membership, confirmed).await {
-                Ok(resolution) => resolutions.extend(resolution),
-                Err(error) => {
-                    log::line("LibraryRepository", &format!("Failed to update library membership: {error}"));
-                    first_failure.get_or_insert(error);
-                }
+            if let Err(error) = provider.apply_membership(profile_id, &item, &membership, confirmed).await {
+                log::line("LibraryRepository", &format!("Failed to update library membership: {error}"));
+                first_failure.get_or_insert(error);
             }
         }
         self.publish();
         if let Some(error) = first_failure {
             return Err(error);
         }
-        Ok(TrackingMembershipApplyResult { resolutions, required_removal_confirmations: Vec::new() })
+        Ok(TrackingMembershipApplyResult::default())
     }
 
     /// The signed-in, non-anonymous case Kotlin uploads in.
@@ -597,7 +527,6 @@ impl LibraryRepository {
                 source_mode,
                 items: s.items,
                 sections: s.sections,
-                is_loaded: s.has_loaded,
                 is_loading: s.is_loading,
                 error_message: s.error_message,
             };
@@ -623,7 +552,6 @@ impl LibraryRepository {
             source_mode: LibrarySourceMode::Local,
             items,
             sections,
-            is_loaded: local.has_loaded,
             is_loading: local.is_loading,
             error_message: None,
         };
@@ -675,13 +603,6 @@ impl LibraryRepository {
     }
 }
 
-/// Kotlin `libraryMembershipWithLocal`.
-pub fn library_membership_with_local(in_local: bool, provider_membership: BTreeMap<String, bool>) -> BTreeMap<String, bool> {
-    let mut all = BTreeMap::from([(LOCAL_LIBRARY_LIST_KEY.to_string(), in_local)]);
-    all.extend(provider_membership);
-    all
-}
-
 pub fn to_library_display_title(value: &str) -> String {
     let title = value
         .trim()
@@ -701,40 +622,15 @@ pub fn to_library_display_title(value: &str) -> String {
     }
 }
 
-pub fn local_library_list_tab() -> TrackingLibraryTab {
-    TrackingLibraryTab {
-        key: LOCAL_LIBRARY_LIST_KEY.to_string(),
-        title: "Nuvio Library".to_string(),
-        provider_id: None,
-        kind: TrackingLibraryTabKind::Watchlist,
-        selection_group: None,
-        supported_content_types: None,
-        is_membership_destination: true,
-        description: None,
-        privacy: None,
-    }
-}
-
-pub fn library_tabs_with_local(provider_tabs: Vec<TrackingLibraryTab>) -> Vec<TrackingLibraryTab> {
-    let mut tabs = vec![local_library_list_tab()];
-    tabs.extend(provider_tabs);
-    tabs
-}
-
 /// Kotlin `LibraryRepositoryTest`.
 #[cfg(test)]
 mod repository_tests {
+    use super::super::library_local_state::delta_state_tests::loaded;
     use super::*;
     use serde_json::json;
 
     fn item(id: &str, saved_at: i64) -> LibraryItem {
         blank_library_item(id, "movie", id, saved_at)
-    }
-    fn loaded(items: Vec<LibraryItem>) -> LibraryLocalState {
-        let state = LibraryLocalState::default();
-        let token = state.begin_profile_load(1).snapshot.token;
-        state.complete_profile_load(token, 1, StoredLibraryPayload { items, ..Default::default() }).expect("load");
-        state
     }
     fn ids(items: &[LibraryItem]) -> Vec<&str> {
         items.iter().map(|i| i.id.as_str()).collect()
@@ -769,28 +665,6 @@ mod repository_tests {
         };
         assert_eq!(meta_details_to_library_item(&details("tt7654321"), 2).imdb_id.as_deref(), Some("tt7654321"));
         assert_eq!(meta_details_to_library_item(&details("tmdb:42"), 3).imdb_id, None);
-    }
-
-    #[test]
-    fn library_tabs_include_the_local_library_before_provider_tabs() {
-        let provider_tab = TrackingLibraryTab {
-            key: "trakt:watchlist".to_string(),
-            title: "Watchlist".to_string(),
-            provider_id: Some(TrackingProviderId::Simkl),
-            ..local_library_list_tab()
-        };
-        let tabs = library_tabs_with_local(vec![provider_tab]);
-        assert_eq!(tabs.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(), ["local", "trakt:watchlist"]);
-        assert_eq!(tabs[0].title, "Nuvio Library");
-    }
-
-    #[test]
-    fn library_membership_always_includes_local_state_before_provider_membership() {
-        let membership = library_membership_with_local(true, BTreeMap::from([("trakt:watchlist".to_string(), false)]));
-        assert_eq!(
-            membership,
-            BTreeMap::from([("local".to_string(), true), ("trakt:watchlist".to_string(), false)])
-        );
     }
 
     #[test]

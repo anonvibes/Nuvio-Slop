@@ -27,7 +27,6 @@ pub struct ExternalPlaybackSample {
     pub ended: bool,
 }
 
-/// Kotlin `sendExternalPlaybackEvent`.
 pub async fn send_external_playback_event(
     app: &Arc<App>,
     session: &WatchProgressPlaybackSession,
@@ -88,13 +87,8 @@ fn upsert(app: &Arc<App>, session: &WatchProgressPlaybackSession, position_ms: i
     app.watch.watch_progress_repository.upsert_playback_progress(session, &snapshot, sync_remote);
 }
 
-/// Kotlin `recordExternalPlaybackProgress`.
-pub async fn record_external_playback_progress(
-    app: &Arc<App>,
-    result: &ExternalPlaybackResult,
-    fallback_session: Option<&WatchProgressPlaybackSession>,
-) {
-    let Some(session) = result.playback_session.as_ref().or(fallback_session) else { return };
+pub async fn record_external_playback_progress(app: &Arc<App>, result: &ExternalPlaybackResult) {
+    let Some(session) = result.playback_session.as_ref() else { return };
     // A completed playback may carry no position at all, so only drop position-less results that were
     // not reported as played to the end.
     if result.position_ms <= 0 && result.ended_by_user {
@@ -228,7 +222,6 @@ impl Tracker {
             duration_ms: Some(sample.duration_ms),
             ended_by_user: !sample.ended,
             playback_session: Some(session),
-            callback_id: None,
         })
     }
 }
@@ -249,7 +242,7 @@ async fn track(app: Arc<App>, session: WatchProgressPlaybackSession, mut samples
         }
     }
     if let Some(result) = tracker.finish(sender).await {
-        record_external_playback_progress(&app, &result, None).await;
+        record_external_playback_progress(&app, &result).await;
     }
 }
 
@@ -499,8 +492,8 @@ impl VlcEvents {
 }
 
 enum Monitor {
-    Mpv { endpoint: String, iina: bool },
-    Vlc { port: Option<u16>, password: String },
+    Mpv { endpoint: String },
+    Vlc { port: u16, password: String },
 }
 
 impl Monitor {
@@ -508,33 +501,16 @@ impl Monitor {
     fn configure(protocol: &str, command: &mut Vec<String>) -> Option<Self> {
         let at = 1.min(command.len());
         match protocol {
-            "mpv" | "iina" => {
-                let iina = protocol == "iina";
+            "mpv" => {
                 let id = uuid::Uuid::new_v4();
-                let endpoint = if cfg!(windows) {
-                    format!("\\\\.\\pipe\\mpv-{id}")
-                } else {
-                    let directory = std::path::Path::new("/tmp").join(format!("mpv-{id}"));
-                    std::fs::create_dir(&directory).ok()?;
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700));
-                    }
-                    directory.join("ipc").to_string_lossy().into_owned()
-                };
-                let prefix = if iina { "--mpv-" } else { "--" };
-                command.insert(at, format!("{prefix}input-ipc-server={endpoint}"));
-                Some(Self::Mpv { endpoint, iina })
+                let endpoint = format!("\\\\.\\pipe\\mpv-{id}");
+                command.insert(at, format!("--input-ipc-server={endpoint}"));
+                Some(Self::Mpv { endpoint })
             }
             "vlc" => {
                 let password = uuid::Uuid::new_v4().to_string();
-                let (port, config) = if cfg!(windows) {
-                    let port = std::net::TcpListener::bind("127.0.0.1:0").ok()?.local_addr().ok()?.port();
-                    (Some(port), format!("cli={{host='telnet://127.0.0.1:{port}',password='{password}'}}"))
-                } else {
-                    (None, "cli={host='*console'}".to_string())
-                };
+                let port = std::net::TcpListener::bind("127.0.0.1:0").ok()?.local_addr().ok()?.port();
+                let config = format!("cli={{host='telnet://127.0.0.1:{port}',password='{password}'}}");
                 command.insert(at, "--extraintf=luacli".to_string());
                 command.insert(at + 1, format!("--lua-config={config}"));
                 Some(Self::Vlc { port, password })
@@ -546,7 +522,7 @@ impl Monitor {
     /// Blocks until the followed playback ends.
     fn observe(self, child: &mut Child, request: &ExternalPlayerPlaybackRequest, out: UnboundedSender<ExternalPlaybackSample>) {
         match self {
-            Self::Mpv { endpoint, iina } => observe_mpv(&endpoint, iina, child, MpvEvents::new(request, out)),
+            Self::Mpv { endpoint } => observe_mpv(&endpoint, child, MpvEvents::new(request, out)),
             Self::Vlc { port, password } => observe_vlc(port, &password, child, VlcEvents::new(request, out)),
         }
     }
@@ -565,15 +541,12 @@ fn alive(child: &mut Child) -> bool {
     matches!(child.try_wait(), Ok(None))
 }
 
-/// The IPC pipe (Windows) or socket (macOS) is opened once it exists, then read line by line; the read
+/// The IPC pipe is opened once it exists, then read line by line; the read
 /// ends when the player closes it.
-fn observe_mpv(endpoint: &str, iina: bool, child: &mut Child, events: MpvEvents) {
+fn observe_mpv(endpoint: &str, child: &mut Child, events: MpvEvents) {
     let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline && (iina || alive(child)) {
-        #[cfg(windows)]
+    while Instant::now() < deadline && alive(child) {
         let stream = std::fs::OpenOptions::new().read(true).write(true).open(endpoint);
-        #[cfg(unix)]
-        let stream = std::os::unix::net::UnixStream::connect(endpoint);
         if let Ok(mut stream) = stream {
             if stream.write_all(&mpv_observations()).is_ok() {
                 read_mpv(stream, events);
@@ -581,13 +554,6 @@ fn observe_mpv(endpoint: &str, iina: bool, child: &mut Child, events: MpvEvents)
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
-    }
-    #[cfg(unix)]
-    {
-        let _ = std::fs::remove_file(endpoint);
-        if let Some(parent) = std::path::Path::new(endpoint).parent() {
-            let _ = std::fs::remove_dir(parent);
-        }
     }
 }
 
@@ -638,32 +604,26 @@ fn line_channel(stream: impl Read + Send + 'static) -> std::sync::mpsc::Receiver
     receiver
 }
 
-fn observe_vlc(port: Option<u16>, password: &str, child: &mut Child, mut events: VlcEvents) {
+fn observe_vlc(port: u16, password: &str, child: &mut Child, mut events: VlcEvents) {
     let Some(log) = child.stderr.take().map(line_channel) else { return };
-    let (replies, mut output): (std::sync::mpsc::Receiver<String>, Box<dyn Write>) = match port {
-        Some(port) => {
-            let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-            let socket = loop {
-                if !alive(child) {
-                    return;
+    let (replies, mut output): (std::sync::mpsc::Receiver<String>, Box<dyn Write>) = {
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let socket = loop {
+            if !alive(child) {
+                return;
+            }
+            while let Ok(line) = log.try_recv() {
+                events.log(&line);
+            }
+            if let Ok(mut socket) = std::net::TcpStream::connect_timeout(&address, Duration::from_millis(250)) {
+                if socket.write_all(format!("{password}\n").as_bytes()).is_ok() {
+                    break socket;
                 }
-                while let Ok(line) = log.try_recv() {
-                    events.log(&line);
-                }
-                if let Ok(mut socket) = std::net::TcpStream::connect_timeout(&address, Duration::from_millis(250)) {
-                    if socket.write_all(format!("{password}\n").as_bytes()).is_ok() {
-                        break socket;
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(150));
-            };
-            let Ok(reader) = socket.try_clone() else { return };
-            (line_channel(reader), Box::new(socket))
-        }
-        None => {
-            let (Some(stdout), Some(stdin)) = (child.stdout.take(), child.stdin.take()) else { return };
-            (line_channel(stdout), Box::new(stdin))
-        }
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        };
+        let Ok(reader) = socket.try_clone() else { return };
+        (line_channel(reader), Box::new(socket))
     };
     let mut pending = false;
     loop {
@@ -715,13 +675,9 @@ pub(crate) fn launch_external_player(
     let Some((program, arguments)) = command.split_first() else { return false };
     let mut process = Command::new(program);
     process.args(arguments).stdout(Stdio::null()).stderr(Stdio::null());
-    if let Some(Monitor::Vlc { port, .. }) = &monitor {
+    if matches!(monitor, Some(Monitor::Vlc { .. })) {
         process.stderr(Stdio::piped());
-        if port.is_none() {
-            process.stdout(Stdio::piped()).stdin(Stdio::piped());
-        }
     }
-    #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW

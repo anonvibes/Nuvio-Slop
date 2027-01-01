@@ -46,7 +46,7 @@ let partyCopiedUntil = 0;
 let partyCopiedTimer = 0;
 let partyConfirmHandler = null;
 let partyTab = "party";
-// null until this page has told Kotlin: a new episode gets a new page while Kotlin keeps the old value.
+// null until this page has told the engine: a new episode gets a new page while the engine keeps the old value.
 let partyChatSentVisible = null;
 let partyChatReady = false;
 let partyChatNewestKey = "";

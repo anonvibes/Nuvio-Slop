@@ -2,12 +2,13 @@
 //! TMDB, MDBList, debrid, Simkl and the tracking sources, plus the observers that publish them.
 use std::sync::Arc;
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use crate::app::App;
 use crate::bridge::{Bridge, BridgeError, BridgeResult, MethodOptions, Params};
+use crate::content::content;
 use crate::core::StateFlow;
-use crate::debrid::{DebridDeviceAuthorization, DebridProvider, DebridProviderApis, DebridProviderAuthMethod, DebridProviderCapability, DebridProviders, DebridStreamPreferences};
+use crate::debrid::{DebridDeviceAuthorization, DebridProvider, DebridProviderApis, DebridProviderAuthMethod, DebridProviders, DebridStreamPreferences};
 use crate::library::LibrarySourceMode;
 
 use super::simkl::*;
@@ -25,7 +26,7 @@ pub fn reset(app: &App) {
     app.debrid.debrid_device_auth_flow.reset();
     let tracker = &app.metadata.mdb_list_tracker;
     if tracker.auth.state.with(|s| s.session.is_some()) {
-        tracker.account.cancel(None);
+        tracker.account.cancel();
     }
     // Simkl's disconnect also clears a pending PIN flow; a connected account is preserved.
     if app.tracking.simkl_auth_repository.snapshot().mode == SimklConnectionMode::AwaitingApproval {
@@ -125,23 +126,19 @@ pub fn debrid_snapshot(app: &App) -> Value {
             json!({
                 "id": provider.id, "displayName": provider.display_name, "shortName": provider.short_name,
                 "authMethod": provider.auth_method, "hasApiKey": configured, "configured": configured,
-                "supportsCloudLibrary": provider.capabilities.contains(&DebridProviderCapability::CloudLibrary),
             })
         })
         .collect();
     json!({
         "enabled": settings.enabled, "cloudLibraryEnabled": settings.cloud_library_enabled,
-        "hasAnyApiKey": settings.has_any_api_key(), "hasResolverProvider": settings.has_resolver_provider(),
+        "hasResolverProvider": settings.has_resolver_provider(),
         "canResolvePlayableLinks": settings.can_resolve_playable_links(), "hasCloudLibraryProvider": settings.has_cloud_library_provider(),
         "preferredResolverProviderId": settings.preferred_resolver_provider_id,
         "instantPlaybackPreparationLimit": settings.instant_playback_preparation_limit,
         "streamNameTemplate": settings.stream_name_template, "streamDescriptionTemplate": settings.stream_description_template,
         "providers": providers,
         "streamPreferences": settings.stream_preferences,
-        "limits": {
-            "instantPlaybackMin": 0, "instantPlaybackMax": 5,
-            "streamMaxResultsMin": 0, "streamMaxResultsMax": 100,
-        },
+        "limits": { "instantPlaybackMax": 5 },
     })
 }
 
@@ -156,8 +153,8 @@ pub fn simkl_snapshot(app: &App) -> Value {
     };
     json!({
         "mode": mode, "connected": state.mode == SimklConnectionMode::Connected,
-        "credentialsConfigured": state.credentials_configured, "isLoading": state.is_loading, "usesPinFlow": state.uses_pin_flow,
-        "username": state.username, "accountId": state.account_id.map(|id| id.to_string()),
+        "credentialsConfigured": state.credentials_configured, "isLoading": state.is_loading,
+        "username": state.username,
         "pendingPinUserCode": state.pending_pin_user_code, "pendingPinVerificationUrl": state.pending_pin_verification_url,
         "error": state.error,
         "isSyncing": sync.is_loading,
@@ -219,15 +216,6 @@ fn argument(message: impl Into<String>) -> BridgeError {
 
 fn invalid(key: &str) -> BridgeError {
     argument(format!("Invalid value for {key}"))
-}
-
-fn content(value: &Value) -> Option<String> {
-    match value {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
 }
 
 fn as_bool(value: &Value) -> Option<bool> {
@@ -364,11 +352,11 @@ async fn mdblist(app: &App, method: &str, params: &Params) -> BridgeResult {
             Ok(json!({ "snapshot": mdb_snapshot(app), "verificationUrl": verification_url }))
         }
         "mdblist.resume" => {
-            let url = tracker.account.resume_polling(None);
+            let url = tracker.account.resume_polling();
             Ok(json!({ "verificationUrl": url, "snapshot": mdb_snapshot(app) }))
         }
         "mdblist.cancel" => {
-            tracker.account.cancel(None);
+            tracker.account.cancel();
             Ok(mdb_snapshot(app))
         }
         "mdblist.disconnect" => {
@@ -589,10 +577,8 @@ async fn set_tracking(app: &App, params: &Params) -> BridgeResult {
     settings.ensure_loaded();
     let key = text(params, "key")?;
     let value = value_of(params)?;
-    let connected = Connected {
-        simkl: app.tracking.simkl_auth_repository.snapshot().mode == SimklConnectionMode::Connected,
-        mdblist: app.metadata.mdb_list_tracker.is_authenticated.value(),
-    };
+    app.tracking.simkl_auth_repository.ensure_loaded();
+    let connected = Connected::read(app);
     let account_required = |message: &str| BridgeError::new("ACCOUNT_REQUIRED", message);
     let require_provider = |provider: Option<TrackingProviderId>| match provider {
         Some(TrackingProviderId::Simkl) if !connected.simkl => {
@@ -672,10 +658,6 @@ async fn set_tracking(app: &App, params: &Params) -> BridgeResult {
 async fn dispatch(app: Arc<App>, method: &'static str, params: Params) -> BridgeResult {
     let app = app.as_ref();
     match method {
-        "integrations.snapshot" => {
-            app.metadata.mdb_list_tracker.ensure_loaded();
-            Ok(snapshot(app))
-        }
         "tmdb.snapshot" => Ok(tmdb_snapshot(app)),
         "tmdb.set" => set_tmdb(app, &params),
         "debrid.snapshot" => Ok(debrid_snapshot(app)),
@@ -698,8 +680,8 @@ async fn dispatch(app: Arc<App>, method: &'static str, params: Params) -> Bridge
     }
 }
 
-const METHODS: [&str; 26] = [
-    "integrations.snapshot", "tmdb.snapshot", "tmdb.set", "mdblist.snapshot", "mdblist.set", "mdblist.setListVisible",
+const METHODS: [&str; 25] = [
+    "tmdb.snapshot", "tmdb.set", "mdblist.snapshot", "mdblist.set", "mdblist.setListVisible",
     "mdblist.setProviderEnabled", "mdblist.connect", "mdblist.cancel", "mdblist.disconnect", "mdblist.resume", "mdblist.sync",
     "debrid.snapshot", "debrid.set", "debrid.device.start", "debrid.device.poll", "debrid.validateKey", "simkl.snapshot",
     "simkl.connect", "simkl.disconnect", "simkl.resume", "simkl.cancel", "simkl.sync", "trackingSettings.snapshot",
@@ -708,9 +690,7 @@ const METHODS: [&str; 26] = [
 
 async fn emit_integrations(app: &App, bridge: &Bridge) {
     app.metadata.mdb_list_tracker.ensure_loaded();
-    let whole = snapshot(app);
-    let parts: Map<String, Value> = whole.as_object().cloned().unwrap_or_default();
-    bridge.emit("integrations", whole);
+    let parts = snapshot(app);
     for (topic, key) in TOPICS {
         if let Some(part) = parts.get(key) {
             bridge.emit(topic, part.clone());

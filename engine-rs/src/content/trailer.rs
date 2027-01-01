@@ -21,7 +21,6 @@ const EXTRACTOR_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const PROBE_RACE_TIMEOUT: Duration = Duration::from_secs(4);
-const PREFERRED_SEPARATE_CLIENT: &str = "visionos";
 const WEB_PLAYABLE_MAX_HEIGHT: i32 = 1080;
 const PLAYBACK_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 // A degraded source still plays, but is retried soon so quality recovers once YouTube relaxes.
@@ -260,7 +259,7 @@ fn build_http_client(core: &Core) -> reqwest::Client {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let dns = PlayerAlignedDns {
         inner: core.dns_settings.resolver(),
-        ipv6_first: cfg!(windows) && has_global_ipv6_address(),
+        ipv6_first: has_global_ipv6_address(),
     };
     reqwest::Client::builder()
         .connect_timeout(REQUEST_TIMEOUT)
@@ -374,7 +373,6 @@ fn client_context(key: &str) -> Value {
 
 #[derive(Clone)]
 struct StreamCandidate {
-    client: &'static str,
     priority: i32,
     url: String,
     score: f64,
@@ -505,7 +503,6 @@ fn video_candidate(format: &Value, client: &YouTubeClient, url: String, mime_typ
     let fps = number_value(format, "fps").unwrap_or(0.0) as i32;
     let bitrate = number_value(format, "bitrate").or_else(|| number_value(format, "averageBitrate")).unwrap_or(0.0);
     StreamCandidate {
-        client: client.key,
         priority: client.priority,
         has_n: has_n_param(&url),
         url,
@@ -538,12 +535,6 @@ fn sort_candidates(mut items: Vec<&StreamCandidate>) -> Vec<&StreamCandidate> {
     items
 }
 
-fn pick_best_for_client<'a>(items: &[&'a StreamCandidate], client_key: &str) -> Option<&'a StreamCandidate> {
-    let same: Vec<&StreamCandidate> = items.iter().copied().filter(|c| c.client == client_key).collect();
-    let pool = if same.is_empty() { items.to_vec() } else { same };
-    sort_candidates(pool).first().copied()
-}
-
 /// fullCommonMain InAppYouTubeExtractor.kt + TrailerExtractionPlatform.desktop.kt.
 pub struct InAppYouTubeExtractor {
     core: Arc<Core>,
@@ -558,21 +549,21 @@ impl InAppYouTubeExtractor {
     }
 
     pub async fn extract_single_url(&self, youtube_url: &str) -> Option<String> {
-        self.extract(youtube_url, true, false).await.map(|s| s.video_url)
+        self.extract(youtube_url, false).await.map(|s| s.video_url)
     }
 
     /// Sources a Chromium `<video>` element can play: no HLS manifests and no AV1; H.264 video up to 1080p plus
     /// AAC audio, falling back to the combined progressive stream.
     pub async fn extract_web_playable_source(&self, youtube_url: &str) -> Option<TrailerPlaybackSource> {
-        self.extract(youtube_url, false, true).await
+        self.extract(youtube_url, true).await
     }
 
-    async fn extract(&self, youtube_url: &str, single_url: bool, web_playable: bool) -> Option<TrailerPlaybackSource> {
+    async fn extract(&self, youtube_url: &str, web_playable: bool) -> Option<TrailerPlaybackSource> {
         if youtube_url.trim().is_empty() {
             diagnostic("blocked stage=input reason=blank_url");
             return None;
         }
-        let work = self.extract_internal(youtube_url, single_url, web_playable);
+        let work = self.extract_internal(youtube_url, web_playable);
         match tokio::time::timeout(EXTRACTOR_TIMEOUT, work).await {
             Ok(Ok(source)) => source,
             Ok(Err(_)) => {
@@ -677,7 +668,6 @@ impl InAppYouTubeExtractor {
     async fn extract_internal(
         &self,
         youtube_url: &str,
-        single_url: bool,
         web_playable: bool,
     ) -> anyhow::Result<Option<TrailerPlaybackSource>> {
         static API_KEY: LazyLock<Regex> =
@@ -743,7 +733,6 @@ impl InAppYouTubeExtractor {
                         .and_then(|v| v.parse::<bool>().ok())
                         .unwrap_or(true);
                     adaptive_audio.push(StreamCandidate {
-                        client: client.key,
                         priority: client.priority,
                         has_n: has_n_param(&url),
                         url,
@@ -793,41 +782,25 @@ impl InAppYouTubeExtractor {
                 .collect();
             videos.sort_by(|a, b| b.height.cmp(&a.height).then_with(|| b.bitrate.cmp(&a.bitrate)));
             let audio = sort_candidates(adaptive_audio.iter().filter(|c| c.ext == "m4a").collect()).first().copied();
-            return Ok(self.build_playback_source(None, best_progressive, videos.first().copied(), audio).await);
+            return Ok(self.build_playback_source(best_progressive, videos.first().copied(), audio).await);
         }
-        if single_url {
-            if let Some(manifest) = best_manifest.as_ref() {
-                let playable = single_url_manifest(&self.core, &manifest.manifest_url, &manifest.master_text);
-                return Ok(Some(TrailerPlaybackSource { video_url: playable, audio_url: None }));
-            }
-            return Ok(self.build_playback_source(None, best_progressive, None, None).await);
+        if let Some(manifest) = best_manifest.as_ref() {
+            let playable = single_url_manifest(&self.core, &manifest.manifest_url, &manifest.master_text);
+            return Ok(Some(TrailerPlaybackSource { video_url: playable, audio_url: None }));
         }
-        let videos: Vec<&StreamCandidate> =
-            adaptive_video.iter().filter(|c| cfg!(windows) || c.ext == "mp4").collect();
-        let audios: Vec<&StreamCandidate> =
-            adaptive_audio.iter().filter(|c| cfg!(windows) || c.ext == "m4a").collect();
-        let video = pick_best_for_client(&videos, PREFERRED_SEPARATE_CLIENT);
-        let audio = pick_best_for_client(&audios, PREFERRED_SEPARATE_CLIENT);
-        Ok(self.build_playback_source(best_manifest.as_ref(), best_progressive, video, audio).await)
+        Ok(self.build_playback_source(best_progressive, None, None).await)
     }
 
     async fn build_playback_source(
         &self,
-        manifest: Option<&ManifestCandidate>,
         progressive: Option<&StreamCandidate>,
         video: Option<&StreamCandidate>,
         audio: Option<&StreamCandidate>,
     ) -> Option<TrailerPlaybackSource> {
-        let combined_manifest = manifest.filter(|m| progressive.map_or(true, |p| m.height > p.height));
-        let prefer_manifest =
-            manifest.is_some_and(|m| video.map_or(true, |v| m.height >= v.height && !cfg!(windows)));
-        let combined_url = match combined_manifest {
-            Some(m) => Some(m.manifest_url.as_str()),
-            None => progressive.map(|p| p.url.as_str()),
-        };
+        let combined_url = progressive.map(|p| p.url.as_str());
 
         let separated_video = match video {
-            Some(v) if !prefer_manifest => self.resolve_reachable(&v.url).await,
+            Some(v) => self.resolve_reachable(&v.url).await,
             _ => None,
         };
         let separated_audio = match audio {

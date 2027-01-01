@@ -1,8 +1,9 @@
 //! SeriesSeasonSupportTest.kt
 
 use nuvio_engine::content::{
-    normalize_season_number, numbered_episodes_in_viewing_order, MetaDetails, MetaVideo, SPECIALS_SEASON_NUMBER,
+    numbered_episodes_in_viewing_order, MetaDetails, MetaVideo, SPECIALS_SEASON_NUMBER,
 };
+use nuvio_engine::watch::watching_domain::normalize_season_number;
 use serde_json::{json, Value};
 
 fn video(id: &str, title: &str, season: Option<i32>, episode: Option<i32>) -> Value {

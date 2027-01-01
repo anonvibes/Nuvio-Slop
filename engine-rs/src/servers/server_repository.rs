@@ -1,6 +1,6 @@
 //! Port of ServerRepository.kt.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -20,7 +20,6 @@ const MAX_ACCOUNT_TOKEN_LENGTH: usize = 1024;
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ServersUiState {
     pub connections: Vec<ServerConnection>,
-    pub failures: BTreeMap<String, ServerFailure>,
     pub revision: i32,
 }
 
@@ -142,7 +141,7 @@ impl ServerRepository {
     }
 
     pub fn provider(&self, connection: &ServerConnection) -> Option<Arc<dyn ServerProvider>> {
-        self.core.app().servers.server_providers.for_id(Some(&connection.provider_id))
+        self.core.app().servers.server_providers.for_id(&connection.provider_id)
     }
 
     pub fn source_label(&self, connection: &ServerConnection) -> String {
@@ -181,17 +180,9 @@ impl ServerRepository {
                     // Kotlin CancellationException: the answer belongs to another server list.
                     return Err(scope_changed());
                 }
-                self.set_failure(connection_id, None);
                 Ok(value)
             }
-            Err(error) => {
-                if started_generation == self.generation.load(Ordering::SeqCst)
-                    && matches!(error.failure, ServerFailure::AuthRequired | ServerFailure::Unreachable)
-                {
-                    self.set_failure(connection_id, Some(error.failure));
-                }
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 
@@ -292,7 +283,6 @@ impl ServerRepository {
         true
     }
 
-    /// Kotlin `connect(provider, address, username, password)`.
     pub async fn connect_with_password(
         &self,
         provider: Arc<dyn ServerProvider>,
@@ -304,7 +294,6 @@ impl ServerRepository {
         self.connect(provider, move || async move { signer.sign_in(address, username, password).await }).await
     }
 
-    /// Kotlin `connect(provider, signIn)`.
     pub async fn connect<F, Fut>(&self, provider: Arc<dyn ServerProvider>, sign_in: F) -> ServerResult<ServerConnection>
     where
         F: FnOnce() -> Fut + Send,
@@ -354,12 +343,10 @@ impl ServerRepository {
     pub(crate) fn store(&self, connection: ServerConnection, token: &str) {
         self.ensure_loaded();
         self.write_credential(&connection.credential_ref, token);
-        let id = connection.id.clone();
         let mut connections = self.ui_state.value().connections;
-        connections.retain(|c| c.id != id);
+        connections.retain(|c| c.id != connection.id);
         connections.push(connection);
         self.save_connections(connections, true);
-        self.set_failure(&id, None);
     }
 
     pub async fn refresh_libraries(&self, connection_id: &str) -> ServerResult<()> {
@@ -399,7 +386,6 @@ impl ServerRepository {
         connections.retain(|c| c.id != connection_id);
         self.save_connections(connections, true);
         self.delete_credential(&connection.credential_ref);
-        self.set_failure(connection_id, None);
         if let (Some(session), Some(provider)) = (session, self.provider(&connection)) {
             tokio::spawn(async move {
                 let _ = tokio::time::timeout(Duration::from_secs(5), provider.sign_out(&session)).await;
@@ -463,9 +449,6 @@ impl ServerRepository {
                 .unwrap_or_else(|| server.token.clone());
             if self.token(&credential_ref).as_deref() != Some(chosen.as_str()) {
                 self.write_credential(&credential_ref, &chosen);
-                if let Some(local) = local {
-                    self.set_failure(&local.id, None);
-                }
                 changed = true;
             }
             connections.push(to_connection(server, &id, &credential_ref));
@@ -483,7 +466,6 @@ impl ServerRepository {
         connections.extend(device_only);
         for removed in current.iter().filter(|c| !used_ids.contains(&c.id)) {
             self.delete_credential(&removed.credential_ref);
-            self.set_failure(&removed.id, None);
         }
         self.inner.lock().sync_state =
             ServerSyncState { pending_push: false, synced_keys: Some(keys.iter().cloned().collect()) };
@@ -520,7 +502,7 @@ impl ServerRepository {
         self.core.app().servers.server_matcher.clear();
         let connections = self.read_connections(profile_id);
         let revision = self.next_revision();
-        self.ui_state.set(ServersUiState { connections, revision, failures: BTreeMap::new() });
+        self.ui_state.set(ServersUiState { connections, revision });
     }
 
     fn update_connection(&self, connection_id: &str, transform: impl Fn(&mut ServerConnection)) {
@@ -590,20 +572,6 @@ impl ServerRepository {
         Some(token)
     }
 
-    fn set_failure(&self, connection_id: &str, failure: Option<ServerFailure>) {
-        if self.ui_state.with(|s| s.failures.get(connection_id).copied()) == failure {
-            return;
-        }
-        self.ui_state.modify(|s| match failure {
-            Some(failure) => {
-                s.failures.insert(connection_id.to_string(), failure);
-            }
-            None => {
-                s.failures.remove(connection_id);
-            }
-        });
-    }
-
     fn read_connections(&self, profile_id: i32) -> Vec<ServerConnection> {
         self.read_key(&connections_key(profile_id)).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     }
@@ -615,7 +583,7 @@ impl ServerRepository {
     fn write_credential(&self, reference: &str, token: &str) {
         log::add_secret(token);
         // Unlike the rest, a sign-in that cannot save its key is reported to the screen.
-        self.core.app().servers.server_storage.write(&credential_key(reference), Some(token));
+        self.core.app().servers.server_storage.write(&credential_key(reference), token);
         self.inner.lock().tokens.insert(reference.to_string(), token.to_string());
     }
 

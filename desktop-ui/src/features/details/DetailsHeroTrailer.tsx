@@ -13,7 +13,7 @@ const MUTE_KEY = 'nuvio.details.trailerMuted';
 const CACHE_TTL_MS = 20 * 60_000;
 // The trailer pauses once the season picker (or, for titles without one, the
 // first section below the hero) has scrolled up to this share of the viewport.
-export const PAUSE_VIEWPORT_FRACTION = 0.6;
+const PAUSE_VIEWPORT_FRACTION = 0.6;
 // Slightly longer than the layer's 600ms opacity transition, so it unmounts only once invisible.
 const END_FADE_MS = 700;
 
@@ -200,10 +200,8 @@ export function DetailsHeroTrailer({ type, id, enabled, visible = true, onUiStat
         onDone={() => setEnding(true)}
       />
     </div>
-    {ready && !paused && !ending && <>
-      <button type="button" className="detail-trailer-mute" aria-label={muted ? 'Unmute trailer' : 'Mute trailer'} aria-pressed={muted} title={muted ? 'Unmute trailer' : 'Mute trailer'} onClick={toggleMuted}>
-        {muted ? <VolumeX size={22} /> : <Volume2 size={22} />}
-      </button>
-    </>}
+    {ready && !paused && !ending && <button type="button" className="detail-trailer-mute" aria-label={muted ? 'Unmute trailer' : 'Mute trailer'} aria-pressed={muted} title={muted ? 'Unmute trailer' : 'Mute trailer'} onClick={toggleMuted}>
+      {muted ? <VolumeX size={22} /> : <Volume2 size={22} />}
+    </button>}
   </>, document.body);
 }

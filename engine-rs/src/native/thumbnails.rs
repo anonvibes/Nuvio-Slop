@@ -56,7 +56,7 @@ impl Thumbnail {
 
 pub const UNAVAILABLE_SCRIPT: &str = "window.seekPreviewUnavailable&&window.seekPreviewUnavailable()";
 
-/// Local files and remote streams may have thumbnails; a loopback HTTP URL (torrent/Usenet engine) may not.
+/// Local files and remote streams may have thumbnails; a loopback HTTP URL (Usenet engine) may not.
 pub fn seek_preview_source_allowed(url: &str) -> bool {
     if url.trim().is_empty() {
         return false;
@@ -239,13 +239,11 @@ fn close_source(shared: &Shared) {
 }
 
 /// The bridge's second mpv (seek_thumbnailer.h).
-#[cfg(windows)]
 pub struct NativeFrameSource {
     library: Arc<super::ffi::Library>,
     handle: AtomicI64,
 }
 
-#[cfg(windows)]
 impl NativeFrameSource {
     /// None when the bridge cannot open `url` for thumbnails.
     pub fn open(library: Arc<super::ffi::Library>, url: &str, header_lines: &[String]) -> Option<Self> {
@@ -256,7 +254,6 @@ impl NativeFrameSource {
     }
 }
 
-#[cfg(windows)]
 impl FrameSource for NativeFrameSource {
     fn frame(&self, position_ms: i64, output: &Path, timeout_ms: i64) -> i64 {
         let current = self.handle.load(Ordering::Acquire);
@@ -281,7 +278,6 @@ impl FrameSource for NativeFrameSource {
     }
 }
 
-#[cfg(windows)]
 impl Drop for NativeFrameSource {
     fn drop(&mut self) {
         self.close();

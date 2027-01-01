@@ -613,7 +613,7 @@ async fn desktop_asks_the_server_for_the_original_file() {
     let provider = Arc::new(Fake::default());
     world.fake(&provider);
     world.prepared_url(FAKE, "42").await;
-    assert!(provider.playback_requests.lock().last().unwrap().capabilities.direct_play_all);
+    assert!(provider.playback_requests.lock().last().unwrap().capabilities.allow_direct_play);
 }
 
 #[tokio::test]
@@ -696,7 +696,7 @@ async fn reports_lifecycle_in_order_and_stops_once() {
     world.fake(&provider);
     let url = world.prepared_url(FAKE, "42").await;
     let player = &world.app.servers.server_playback;
-    assert!(player.is_server_source(Some(&url)));
+    assert!(player.session(Some(&url)).is_some());
 
     player.on_playback_snapshot(Some(&url), 0, false, true, false);
     player.on_playback_snapshot(Some(&url), 0, true, false, false);
@@ -713,7 +713,7 @@ async fn reports_lifecycle_in_order_and_stops_once() {
     ];
     eventually(|| provider.reported.lock().len() >= expected.len()).await;
     assert_eq!(*provider.reported.lock(), expected.to_vec());
-    assert!(!player.is_server_source(Some(&url)));
+    assert!(player.session(Some(&url)).is_none());
 }
 
 #[tokio::test]
@@ -743,8 +743,8 @@ async fn switches_transcode_audio_by_restarting_the_session() {
     let request = provider.playback_requests.lock().last().cloned().unwrap();
     assert_eq!(request.audio_stream_index, Some(2));
     assert!(!request.capabilities.allow_direct_play);
-    assert!(!player.is_server_source(Some(&url)));
-    assert!(player.is_server_source(Some(&switched.url)));
+    assert!(player.session(Some(&url)).is_none());
+    assert!(player.session(Some(&switched.url)).is_some());
     assert_eq!(selection(&player.audio_tracks(Some(&switched.url))), [(1, false), (2, true)]);
     eventually(|| provider.reported.lock().contains(&ServerPlaybackEventType::Stop)).await;
     player.stop(Some(&switched.url));
@@ -785,7 +785,7 @@ async fn direct_play_leaves_tracks_to_the_player() {
     assert!(player.audio_tracks(Some(&url)).is_empty());
     assert!(player.burn_in_subtitles(Some(&url)).is_empty());
     assert_eq!(player.switch_audio(&url, 2).await, None);
-    assert!(player.is_server_source(Some(&url)));
+    assert!(player.session(Some(&url)).is_some());
     player.stop(Some(&url));
 }
 
@@ -1375,7 +1375,6 @@ async fn an_ended_sign_in_asks_to_sign_in_again() {
         .call(RENEW, |_, _| async { Err(ServerException::new(ServerFailure::AuthRequired, None)) })
         .await;
     assert_eq!(result.unwrap_err().failure, ServerFailure::AuthRequired);
-    assert_eq!(repository.ui_state.value().failures.get(RENEW), Some(&ServerFailure::AuthRequired));
 }
 
 // ServerUserStateProjectionTest

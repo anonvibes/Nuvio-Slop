@@ -12,7 +12,6 @@ pub struct PlexPin {
     pub id: i64,
     pub code: String,
     pub expires_at_ms: i64,
-    pub strong: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

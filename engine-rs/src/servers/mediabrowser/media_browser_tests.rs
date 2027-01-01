@@ -57,8 +57,8 @@ fn entry(item_id: &str, ids: TrackingExternalIds, year: i32) -> ServerIndexEntry
     ServerIndexEntry { item_id: item_id.into(), ids, year: Some(year) }
 }
 
-fn capabilities(direct_play_all: bool, allow_direct_play: bool) -> ServerPlayerCapabilities {
-    ServerPlayerCapabilities { direct_play_all, allow_direct_play }
+fn capabilities(allow_direct_play: bool) -> ServerPlayerCapabilities {
+    ServerPlayerCapabilities { allow_direct_play }
 }
 
 fn playback_request(item_id: &str, capabilities: ServerPlayerCapabilities) -> ServerPlaybackRequest {
@@ -411,20 +411,19 @@ async fn offers_every_format_only_to_players_that_decode_everything() {
     let app = test_app(None);
     let provider = jellyfin(&app);
     let session = session("jellyfin", format!("{}/jellyfin", server.url));
-    for caps in [capabilities(true, true), capabilities(true, false), capabilities(false, true)] {
+    for caps in [capabilities(true), capabilities(false)] {
         provider.prepare_playback(&session, &playback_request("i1", caps)).await.unwrap();
     }
 
     let requests = server.requests();
-    assert_eq!(requests.len(), 3);
-    let (direct, fallback, limited) = (&requests[0], &requests[1], &requests[2]);
+    assert_eq!(requests.len(), 2);
+    let (direct, fallback) = (&requests[0], &requests[1]);
     let every_format = "\"DirectPlayProfiles\":[{\"Type\":\"Video\"}]";
     assert_eq!(param(direct, "maxStreamingBitrate").as_deref(), Some("1000000000"));
     assert!(text(direct).contains("\"MaxStreamingBitrate\":1000000000"));
     assert!(text(direct).contains(every_format));
     assert!(!text(fallback).contains(every_format));
-    assert!(!text(limited).contains(every_format));
-    assert!(text(limited).contains("\"AudioCodec\":\"aac,mp3,ac3,eac3,flac,opus,vorbis\""));
+    assert!(text(fallback).contains("\"AudioCodec\":\"aac,mp3,ac3,eac3,flac,opus,vorbis\""));
 }
 
 #[tokio::test]
@@ -436,7 +435,7 @@ async fn transcodes_hevc_and_burns_in_image_subtitles() {
     .await;
     let app = test_app(None);
     let session = session("jellyfin", format!("{}/jellyfin", server.url));
-    let mut wanted = playback_request("i1", capabilities(true, false));
+    let mut wanted = playback_request("i1", capabilities(false));
     wanted.subtitle_stream_index = Some(3);
     jellyfin(&app).prepare_playback(&session, &wanted).await.unwrap();
 
@@ -464,7 +463,7 @@ async fn emby_prepares_and_reports_playback_through_api_root() {
     let app = test_app(None);
     let provider = emby(&app);
     let session = session("emby", server.url.clone());
-    let mut wanted = playback_request("i1", capabilities(true, true));
+    let mut wanted = playback_request("i1", capabilities(true));
     wanted.audio_stream_index = Some(2);
     let playback = provider.prepare_playback(&session, &wanted).await.unwrap();
     let progress =
@@ -507,11 +506,11 @@ fn emby_session() -> ServerSession {
 }
 
 fn request() -> ServerPlaybackRequest {
-    playback_request("item1", capabilities(true, true))
+    playback_request("item1", capabilities(true))
 }
 
-fn transcode_only(direct_play_all: bool) -> ServerPlaybackRequest {
-    playback_request("item1", capabilities(direct_play_all, false))
+fn transcode_only() -> ServerPlaybackRequest {
+    playback_request("item1", capabilities(false))
 }
 
 fn info(source: &str) -> PlaybackInfoResult {
@@ -553,7 +552,7 @@ fn direct_play_uses_static_stream_on_owning_server() {
 #[test]
 fn falls_back_to_server_transcode_without_duplicating_key() {
     let (jellyfin, _) = providers();
-    let playback = played(&jellyfin, &jellyfin_session(), &transcode_only(false), r#"{"Id": "ms1", "SupportsDirectPlay": true,
+    let playback = played(&jellyfin, &jellyfin_session(), &transcode_only(), r#"{"Id": "ms1", "SupportsDirectPlay": true,
         "TranscodingUrl": "/videos/item1/master.m3u8?MediaSourceId=ms1&ApiKey=secret"}"#);
     assert_eq!(playback.play_method, ServerPlayMethod::Transcode);
     assert_eq!(playback.url, "https://media.example.com/jellyfin/videos/item1/master.m3u8?MediaSourceId=ms1&ApiKey=secret");
@@ -599,11 +598,11 @@ fn emby_streams_through_api_root() {
 #[test]
 fn emby_resolves_relative_transcode_urls_once() {
     let (_, emby) = providers();
-    let relative = played(&emby, &emby_session(), &transcode_only(false), r#"{"Id": "ms1",
+    let relative = played(&emby, &emby_session(), &transcode_only(), r#"{"Id": "ms1",
         "TranscodingUrl": "/videos/item1/master.m3u8?MediaSourceId=ms1&api_key=secret"}"#);
     let expected = "https://media.example.com/emby/videos/item1/master.m3u8?MediaSourceId=ms1&api_key=secret";
     assert_eq!(relative.url, expected);
-    let prefixed = played(&emby, &emby_session(), &transcode_only(false), r#"{"Id": "ms1",
+    let prefixed = played(&emby, &emby_session(), &transcode_only(), r#"{"Id": "ms1",
         "TranscodingUrl": "/emby/videos/item1/master.m3u8?MediaSourceId=ms1"}"#);
     assert_eq!(prefixed.url, expected);
 }
@@ -620,7 +619,7 @@ fn lists_source_audio_and_marks_the_one_in_the_stream() {
     let chosen = played(
         &jellyfin,
         &jellyfin_session(),
-        &transcode_only(false),
+        &transcode_only(),
         &source("/videos/item1/master.m3u8?MediaSourceId=ms1&AudioStreamIndex=2"),
     );
     assert_eq!(
@@ -629,7 +628,7 @@ fn lists_source_audio_and_marks_the_one_in_the_stream() {
     );
     assert_eq!(chosen.audio_tracks.last().unwrap().label, "Japanese - AAC - Stereo");
     let default =
-        played(&jellyfin, &jellyfin_session(), &transcode_only(false), &source("/videos/item1/master.m3u8"));
+        played(&jellyfin, &jellyfin_session(), &transcode_only(), &source("/videos/item1/master.m3u8"));
     let selected: Vec<i32> = default.audio_tracks.iter().filter(|t| t.selected).map(|t| t.index).collect();
     assert_eq!(selected, [1]);
 }
@@ -637,7 +636,7 @@ fn lists_source_audio_and_marks_the_one_in_the_stream() {
 #[test]
 fn lists_burn_in_subtitles_and_transcode_reasons() {
     let (jellyfin, _) = providers();
-    let playback = played(&jellyfin, &jellyfin_session(), &transcode_only(true), r#"{"Id": "ms1",
+    let playback = played(&jellyfin, &jellyfin_session(), &transcode_only(), r#"{"Id": "ms1",
         "MediaStreams": [
           {"Type": "Subtitle", "Index": 3, "Codec": "PGSSUB", "Language": "eng", "DisplayTitle": "English - PGSSUB", "DeliveryMethod": "Encode"},
           {"Type": "Subtitle", "Index": 4, "Codec": "subrip", "Language": "spa", "DeliveryMethod": "External",

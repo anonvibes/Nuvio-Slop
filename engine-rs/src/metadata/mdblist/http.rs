@@ -13,7 +13,7 @@ use crate::core::Core;
 const BASE_URL: &str = "https://api.mdblist.com";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MdbListHttpMethod { Get, Post, Put, Delete }
+pub enum MdbListHttpMethod { Get, Post }
 
 #[derive(Clone)]
 pub struct MdbListHttpRequest {
@@ -62,14 +62,12 @@ impl MdbListHttpResponse {
 #[error("MDBList request failed{}", .status.map(|s| format!(" (HTTP {s})")).unwrap_or_default())]
 pub struct MdbListApiException {
     pub status: Option<u16>,
-    pub code: Option<String>,
     pub retry_at_epoch_ms: Option<i64>,
 }
 impl MdbListApiException {
-    pub fn new(status: Option<u16>, code: Option<String>, retry_at_epoch_ms: Option<i64>) -> Self {
-        Self { status, code, retry_at_epoch_ms }
+    pub fn new(status: Option<u16>, retry_at_epoch_ms: Option<i64>) -> Self {
+        Self { status, retry_at_epoch_ms }
     }
-    pub fn code(code: &str) -> Self { Self::new(None, Some(code.into()), None) }
 }
 pub fn retry_at_of(error: &anyhow::Error) -> Option<i64> {
     error.downcast_ref::<MdbListApiException>().and_then(|e| e.retry_at_epoch_ms)
@@ -115,10 +113,8 @@ impl MdbListHttpEngine for MdbListNetworkEngine {
         let method = match request.method {
             MdbListHttpMethod::Get => reqwest::Method::GET,
             MdbListHttpMethod::Post => reqwest::Method::POST,
-            MdbListHttpMethod::Put => reqwest::Method::PUT,
-            MdbListHttpMethod::Delete => reqwest::Method::DELETE,
         };
-        let has_body = matches!(request.method, MdbListHttpMethod::Post | MdbListHttpMethod::Put);
+        let has_body = request.method == MdbListHttpMethod::Post;
         let mut builder = self.core.http.raw().request(method, url)
             .header("Accept", "application/json")
             .header("User-Agent", format!("Nuvio/{VERSION_NAME}"));
@@ -205,14 +201,14 @@ impl MdbListHttpClient {
             let now = now_millis();
             blocked.retain(|_, until| *until > now);
             if let Some(reset) = blocked.get(&request.limit_key) {
-                return Err(MdbListApiException::new(Some(429), Some("rate_limited".into()), Some(*reset)).into());
+                return Err(MdbListApiException::new(Some(429), Some(*reset)).into());
             }
             let response = match self.engine.execute(request).await {
                 Ok(response) => response,
                 Err(_) => {
                     check_scope()?;
                     if attempt == attempts - 1 {
-                        return Err(MdbListApiException::code("transport_failure").into());
+                        return Err(MdbListApiException::new(None, None).into());
                     }
                     pause(1000 << attempt).await;
                     continue;
@@ -232,19 +228,19 @@ impl MdbListHttpClient {
             }
             if response.status == 429 {
                 let until = blocked.get(&request.limit_key).copied();
-                return Err(MdbListApiException::new(Some(429), Some("rate_limited".into()), until).into());
+                return Err(MdbListApiException::new(Some(429), until).into());
             }
             if request.retry_safe && matches!(response.status, 500 | 502 | 503 | 504) && attempt < attempts - 1 {
                 let wait = (1000i64 << attempt).max(retry_at.unwrap_or(0) - now_millis());
                 if wait > 5000 {
-                    return Err(MdbListApiException::new(Some(response.status), None, retry_at).into());
+                    return Err(MdbListApiException::new(Some(response.status), retry_at).into());
                 }
                 pause(wait as u64).await;
             } else {
                 return Ok(response);
             }
         }
-        Err(MdbListApiException::code("request_failed").into())
+        Err(MdbListApiException::new(None, None).into())
     }
 }
 
@@ -269,12 +265,6 @@ impl MdbListApiClient {
     }
     pub async fn post(&self, path: &str, body: &str, scope: MdbListAuthScope, query: &[(String, String)]) -> anyhow::Result<MdbListHttpResponse> {
         self.execute(MdbListHttpMethod::Post, path, query, body, scope, &[]).await
-    }
-    pub async fn put(&self, path: &str, body: &str, scope: MdbListAuthScope) -> anyhow::Result<MdbListHttpResponse> {
-        self.execute(MdbListHttpMethod::Put, path, &[], body, scope, &[]).await
-    }
-    pub async fn delete(&self, path: &str, scope: MdbListAuthScope) -> anyhow::Result<MdbListHttpResponse> {
-        self.execute(MdbListHttpMethod::Delete, path, &[], "", scope, &[]).await
     }
 
     fn limit_key(&self, scope: MdbListAuthScope) -> String {
@@ -330,7 +320,7 @@ impl MdbListApiClient {
                 authorization = tracker.auth.authorization(scope, Some(&authorization.tokens.access_token)).await?;
             } else {
                 if !(200..300).contains(&response.status) && !accepted.contains(&response.status) {
-                    return Err(MdbListApiException::new(Some(response.status), response.error_code(), None).into());
+                    return Err(MdbListApiException::new(Some(response.status), None).into());
                 }
                 return Ok(response);
             }

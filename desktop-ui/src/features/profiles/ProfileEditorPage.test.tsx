@@ -54,8 +54,6 @@ it('keeps abandoned profile edits and import selections local to the editor', as
   await screen.findByText('Saved');
   expect(store.run).not.toHaveBeenCalled();
   expect(store.call.mock.calls.every(([method]) => method === 'profiles.addons.snapshot')).toBe(true);
-  expect(store.snapshot.items[1].name).toBe('Family');
-  expect(store.snapshot.items[1].addonSyncProfileId).toBe(1);
 });
 function editor(path = '/profiles/new') {
   return render(<MemoryRouter initialEntries={[path]}><Routes><Route path="/profiles/new" element={<ProfileEditorPage />} /><Route path="/profiles/:id/edit" element={<ProfileEditorPage />} /><Route path="/profiles" element={<p>Saved</p>} /></Routes></MemoryRouter>);

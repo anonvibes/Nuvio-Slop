@@ -11,7 +11,7 @@ import './downloads.css';
 
 export type DownloadFilter = {
   maxResolution: string; maxSizeBytes: number; showUnknownSizeStreams: boolean; allowedSources: string[]; minMaxSizeBytes: number; maxMaxSizeBytes: number;
-  bitrateLimitEnabled: boolean; maxBitrateKbps: number; scaleBitrateByCodec: boolean; minMaxBitrateKbps: number; maxMaxBitrateKbps: number;
+  bitrateLimitEnabled: boolean; maxBitrateKbps: number; scaleBitrateByCodec: boolean;
   dataUse?: DataUse; resolutions?: string[]; tierLimitsKbps?: Record<string, number>; levelKbps?: Record<string, number>; choicesKbps?: Record<string, number[]>;
   previewLevelKbps?: Record<string, Record<string, number>>; releaseBandsKbps?: Record<string, number[]>; hevcBitrateFactor?: number;
 };
@@ -19,7 +19,6 @@ type Snapshot = { filter: DownloadFilter };
 
 /** The resolutions the Data use card previews. Display only: the toggle never changes a setting. */
 const PREVIEW_TIERS = ['fhd_1080', 'uhd_4k'];
-const DEFAULT_BANDS: Record<string, number[]> = { fhd_1080: [4_000, 10_000, 20_000, 40_000], uhd_4k: [10_000, 30_000, 50_000, 90_000] };
 
 /** Pages that open the filter (Downloads) pass `{ returnTo }` so Back leads there instead of Settings. */
 export type DownloadFiltersLocationState = { returnTo?: string };
@@ -42,7 +41,7 @@ export function DownloadFiltersPage() {
   const describesHevc = !!filter?.scaleBitrateByCodec && previewTier === 'uhd_4k';
   const typical = (kbps: number) => describesHevc ? kbps * hevcFactor : kbps;
   const previewLimit = limits[previewTier] ?? (previewTier === 'fhd_1080' ? filter?.maxBitrateKbps ?? 0 : 0);
-  const bands = filter?.releaseBandsKbps?.[previewTier] ?? DEFAULT_BANDS[previewTier];
+  const bands = filter?.releaseBandsKbps?.[previewTier] ?? [];
   const previewLevels = Object.fromEntries(Object.entries(filter?.previewLevelKbps?.[previewTier] ?? filter?.levelKbps ?? {}).map(([level, kbps]) => [level, typical(kbps)]));
   return <div className="page settings-page download-filter-page">
     <Link to={returnTo ?? '/settings'} className="back-button settings-page-back" aria-label={returnTo ? 'Back' : 'Back to Settings'}><ArrowLeft /></Link>

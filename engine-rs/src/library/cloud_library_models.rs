@@ -58,10 +58,7 @@ pub enum CloudLibraryPlaybackTargetLookupResult {
     NotFound,
 }
 
-/// Kotlin `const val CloudLibraryContentType = "cloud"`.
-#[allow(non_upper_case_globals)]
-pub const CloudLibraryContentType: &str = "cloud";
-pub const CLOUD_LIBRARY_CONTENT_TYPE: &str = CloudLibraryContentType;
+pub const CLOUD_LIBRARY_CONTENT_TYPE: &str = "cloud";
 #[allow(non_upper_case_globals)]
 pub const TorboxCloudLibraryPosterUrl: &str = "https://torbox.app/assets/logo-bb7a9579.svg";
 #[allow(non_upper_case_globals)]
@@ -83,7 +80,6 @@ pub fn cloud_library_provider_id(provider_id_or_content_id: Option<&str>) -> Str
 #[derive(Clone, Debug, PartialEq)]
 pub struct CloudLibraryProviderState {
     pub provider: DebridProvider,
-    pub is_loading: bool,
     pub error_message: Option<String>,
     pub items: Vec<CloudLibraryItem>,
 }

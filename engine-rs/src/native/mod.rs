@@ -3,14 +3,12 @@
 //! Ports NativePlayerBridge.kt, NativePlayerController.kt, NativePlayerHost.kt, EmbeddedTauriPlayerHost.kt,
 //! EmbeddedPlaybackWindow.kt and the native half of NativePlayback.kt / PlayerEngine.desktop.kt.
 //!
-//! Windows only for now; on macOS every entry point answers `NativeError::Unsupported`.
+//! Windows only.
 //!
 //! Threading: `attach` and `release` block for up to a few seconds (the native player waits on its own
 //! UI thread); call them from `spawn_blocking`. Never call them on the thread that pumps the host
 //! window's messages (the Tauri main thread for an embedded player).
 
-#[cfg(not(windows))]
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -21,7 +19,6 @@ pub mod controls_page;
 pub mod desktop_controller;
 pub mod engine;
 pub mod errors;
-#[cfg(windows)]
 pub mod ffi;
 pub mod host_window;
 pub mod player;
@@ -30,7 +27,6 @@ pub mod session;
 pub mod stream_startup_warmup;
 pub mod thumbnails;
 pub mod user_agent;
-#[cfg(windows)]
 mod win32;
 
 pub use desktop_controller::DesktopEngineController;
@@ -38,27 +34,13 @@ pub use engine::PlayerEngineController;
 pub use host_window::{HostWindow, HostWindowEvent, HostWindowOptions};
 pub use player::{MpvSubtitleStyle, MpvTrack, ResizeMode};
 pub use session::{
-    AttachRequest, Chapter, PlaybackSnapshot, PlayerEvent, PlayerEventSink, PlayerSession, SeekPreview, Track,
+    AttachRequest, PlayerControlsAction, PlayerEvent, PlayerEventSink, PlayerSession, SeekPreview, Track,
 };
 
-#[cfg(windows)]
 pub use ffi::Library;
-
-/// Stand-in for the loaded player_bridge library where there is none.
-#[cfg(not(windows))]
-pub struct Library;
-
-#[cfg(not(windows))]
-impl Library {
-    pub fn load(_extra_directories: &[PathBuf]) -> Result<Self, NativeError> {
-        Err(NativeError::Unsupported)
-    }
-}
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum NativeError {
-    #[error("The built-in player is not supported on this system yet.")]
-    Unsupported,
     #[error("Native player failed to load: {0}")]
     LoadFailed(String),
     #[error("{0}")]
@@ -119,11 +101,6 @@ impl Service {
         }
     }
 
-    /// True where the built-in player exists at all (Windows).
-    pub fn is_supported() -> bool {
-        cfg!(windows)
-    }
-
     /// Loads player_bridge.dll once; later calls return the same result (NativePlayerBridge.ensureLoaded).
     pub fn library(&self) -> Result<Arc<Library>, NativeError> {
         let mut slot = self.library.lock();
@@ -135,10 +112,6 @@ impl Service {
             *slot = Some(loaded);
         }
         slot.clone().expect("set above")
-    }
-
-    pub fn ensure_loaded(&self) -> Result<(), NativeError> {
-        self.library().map(|_| ())
     }
 
     /// The controls page URL, exporting the page into the cache on first use.
@@ -163,7 +136,6 @@ impl Service {
         let service = self.clone();
         let _ = std::thread::Builder::new().name("nuvio-native-player-bridge-preload".into()).spawn(move || {
             let Ok(page) = service.controls_page_url() else { return };
-            #[cfg(windows)]
             if let Ok(library) = service.library() {
                 let page = ffi::c_string(&page);
                 unsafe {
@@ -171,8 +143,6 @@ impl Service {
                     (library.fns.shutdown_webview2_warmup)();
                 }
             }
-            #[cfg(not(windows))]
-            let _ = page;
         });
     }
 
@@ -223,9 +193,6 @@ impl Service {
     /// Starts a player: inside the Tauri window when one was given (`begin_embedded_host`), otherwise in a
     /// window of its own titled `title`. Replaces any running player. Blocking.
     pub fn attach(&self, title: &str, request: AttachRequest, events: PlayerEventSink) -> Result<PlayerSession, NativeError> {
-        if !Self::is_supported() {
-            return Err(NativeError::Unsupported);
-        }
         let library = self.library()?;
         let controls_page_url = self.controls_page_url()?;
         self.release();
@@ -238,9 +205,11 @@ impl Service {
                 let session_slot: Arc<Mutex<Option<PlayerSession>>> = Arc::new(Mutex::new(None));
                 let slot = session_slot.clone();
                 let window_events = events.clone();
+                let window_library = library.clone();
                 let window = HostWindow::open(
                     HostWindowOptions { title: title.to_string(), ..Default::default() },
                     Arc::new(move |event| match event {
+                        HostWindowEvent::Created(hwnd) => apply_window_chrome(&window_library, hwnd),
                         HostWindowEvent::Resized(..) => {
                             if let Some(session) = slot.lock().clone() {
                                 session.refresh_layout();
@@ -259,7 +228,16 @@ impl Service {
                                 session.request_focus();
                             }
                         }
-                        HostWindowEvent::ToggleFullscreen | HostWindowEvent::CursorActivity => {}
+                        HostWindowEvent::ToggleFullscreen => {
+                            if let Some(session) = slot.lock().clone() {
+                                session.post_page_event("toggleFullscreen");
+                            }
+                        }
+                        HostWindowEvent::CursorActivity => {
+                            if let Some(session) = slot.lock().clone() {
+                                session.post_page_event("cursorActivity");
+                            }
+                        }
                     }),
                 )?;
                 let hwnd = window.hwnd();
@@ -315,14 +293,11 @@ impl Service {
         if let Some(current) = current {
             current.session.release();
             if let Host::Own { window, fullscreen } = current.host {
-                #[cfg(windows)]
                 if *fullscreen.lock() {
                     if let Ok(library) = self.library() {
                         set_borderless_fullscreen(&library, window.hwnd(), false);
                     }
                 }
-                #[cfg(not(windows))]
-                let _ = fullscreen;
                 window.close();
             }
         }
@@ -361,27 +336,20 @@ impl Service {
 
     /// Keeps the display awake during playback.
     pub fn set_display_sleep_inhibited(&self, inhibited: bool) -> Result<bool, NativeError> {
-        #[cfg(windows)]
-        {
-            let library = self.library()?;
-            Ok(unsafe { (library.fns.set_windows_display_sleep_inhibited)(inhibited as i32) } != 0)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = inhibited;
-            Err(NativeError::Unsupported)
-        }
+        let library = self.library()?;
+        Ok(unsafe { (library.fns.set_windows_display_sleep_inhibited)(inhibited as i32) } != 0)
     }
 }
 
-#[cfg(windows)]
 fn set_borderless_fullscreen(library: &Library, hwnd: isize, fullscreen: bool) -> bool {
-    unsafe { (library.fns.set_window_borderless_fullscreen)(hwnd as i64, fullscreen as i32, 0, 0, 0, 0) != 0 }
+    unsafe { (library.fns.set_window_borderless_fullscreen)(hwnd as i64, fullscreen as i32) != 0 }
 }
 
-#[cfg(not(windows))]
-fn set_borderless_fullscreen(_: &Library, _: isize, _: bool) -> bool {
-    false
+/// The dark title bar of the player's own window (Kotlin `applyNativeDesktopWindowChrome`).
+fn apply_window_chrome(library: &Library, hwnd: isize) {
+    const BACKGROUND_RGB: i32 = 0x0D0D0D;
+    const TEXT_RGB: i32 = 0xF5F7F8;
+    unsafe { (library.fns.apply_window_chrome)(hwnd as i64, 1, BACKGROUND_RGB, BACKGROUND_RGB, TEXT_RGB) }
 }
 
 /// Called once at startup. The native area registers no bridge methods of its own: the player runtime
@@ -389,13 +357,7 @@ fn set_borderless_fullscreen(_: &Library, _: isize, _: bool) -> bool {
 /// (real app only; tests never load the DLL from here).
 pub fn register(app: &Arc<crate::app::App>, _bridge: &crate::bridge::Bridge) {
     // Only for the real app: the warm-up starts WebView2, whose data folder is under %LOCALAPPDATA%\\Nuvio.
-    if Service::is_supported() && app.core.real {
+    if app.core.real {
         app.native.preload_async();
     }
 }
-
-// Kotlin names, so other areas can call this area by them (PORTING.md section 2).
-pub type NativePlayerController = PlayerSession;
-/// The Kotlin type lives in player_runtime (PlayerModels.kt); `PlaybackSnapshot` converts into it with `.into()`.
-pub use crate::player_runtime::PlayerPlaybackSnapshot;
-pub use session::PlayerControlsAction;

@@ -6,9 +6,10 @@ use futures::StreamExt;
 use rand::Rng;
 use serde::Deserialize;
 
+use crate::core::time::now_millis;
 use crate::core::Core;
 
-use super::simkl_platform::{build_simkl_api_url, simkl_now_epoch_ms, simkl_request_headers, SIMKL_API_BASE_URL};
+use super::simkl_platform::{build_simkl_api_url, simkl_request_headers, SIMKL_API_BASE_URL};
 
 const SIMKL_MAX_RESPONSE_BODY_BYTES: usize = 8 * 1024 * 1024;
 const GET_INTERVAL_MS: i64 = 100;
@@ -132,7 +133,7 @@ impl SimklHttpEngine for CoreEngine {
 #[async_trait]
 pub trait SimklClock: Send + Sync {
     fn now_ms(&self) -> i64 {
-        simkl_now_epoch_ms()
+        now_millis()
     }
     async fn sleep(&self, ms: i64) {
         tokio::time::sleep(std::time::Duration::from_millis(ms.max(0) as u64)).await;
@@ -155,8 +156,7 @@ struct RateState {
 /// Kotlin `SimklApi.client`; `app.tracking.simkl_api`.
 pub struct SimklApiClient {
     core: Arc<Core>,
-    /// Both replaceable so a test can point at a fake server or a fake engine.
-    pub base_url: parking_lot::RwLock<String>,
+    /// Replaceable so a test can use a fake engine.
     pub engine: parking_lot::RwLock<Arc<dyn SimklHttpEngine>>,
     pub clock: parking_lot::RwLock<Arc<dyn SimklClock>>,
     requests: tokio::sync::Mutex<RateState>,
@@ -165,7 +165,6 @@ pub struct SimklApiClient {
 impl SimklApiClient {
     pub fn new(core: Arc<Core>) -> Self {
         Self {
-            base_url: parking_lot::RwLock::new(SIMKL_API_BASE_URL.to_string()),
             engine: parking_lot::RwLock::new(Arc::new(CoreEngine(core.clone()))),
             clock: parking_lot::RwLock::new(Arc::new(SystemClock)),
             requests: tokio::sync::Mutex::new(RateState::default()),
@@ -200,7 +199,7 @@ impl SimklApiClient {
                 clock.sleep(scheduled - now).await;
             }
             let engine = self.engine.read().clone();
-            let url = build_simkl_api_url(&self.base_url.read(), &request.path, &request.query);
+            let url = build_simkl_api_url(SIMKL_API_BASE_URL, &request.path, &request.query);
             let headers = simkl_request_headers(token.as_deref(), request.method == SimklHttpMethod::Post);
             let outcome = engine.execute(request.method.name(), &url, &headers, &request.body).await;
             let completed = clock.now_ms();

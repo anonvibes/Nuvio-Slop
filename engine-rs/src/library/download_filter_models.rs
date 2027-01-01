@@ -8,7 +8,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 
 use crate::content::{parse_runtime_minutes, MetaDetails};
-use crate::streams::{AddonStreamGroup, StreamItem};
+use crate::streams::{AddonStreamGroup, StreamBadgeMatcher, StreamItem};
 use super::data_use_preset::{effective_preset, DataUsePreset, PRESET_TIERS};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -227,7 +227,6 @@ pub mod download_runtime_resolver {
         Some(minutes as i64 * 60)
     }
 }
-pub use download_runtime_resolver as DownloadRuntimeResolver;
 
 pub mod stream_quality_classifier {
     use super::*;
@@ -338,47 +337,9 @@ pub mod stream_quality_classifier {
 
     /// StreamBadgeMatcher.badgeMatchCandidates joined and lowercased.
     fn haystack(stream: &StreamItem) -> String {
-        let resolve = stream.client_resolve.as_ref();
-        let raw = resolve.and_then(|r| r.stream.as_ref()).and_then(|s| s.raw.as_ref());
-        let parsed = raw.and_then(|r| r.parsed.as_ref());
-        let values: [Option<String>; 21] = [
-            raw.and_then(|r| r.filename.clone()),
-            resolve.and_then(|r| r.filename.clone()),
-            stream.behavior_hints.filename.clone(),
-            stream.debrid_cache_status.as_ref().and_then(|d| d.cached_name.clone()),
-            raw.and_then(|r| r.torrent_name.clone()),
-            resolve.and_then(|r| r.torrent_name.clone()),
-            stream.name.clone(),
-            stream.title.clone(),
-            stream.description.clone(),
-            parsed.and_then(|p| p.raw_title.clone()),
-            parsed.and_then(|p| p.parsed_title.clone()),
-            parsed.and_then(|p| p.resolution.clone()),
-            parsed.and_then(|p| p.quality.clone()),
-            parsed.and_then(|p| p.codec.clone()),
-            parsed.and_then(|p| p.edition.clone()),
-            parsed.map(|p| p.audio.join(" ")),
-            parsed.map(|p| p.channels.join(" ")),
-            parsed.map(|p| p.hdr.join(" ")),
-            parsed.and_then(|p| p.group.clone()),
-            stream.source_name.clone(),
-            Some(stream.addon_name.clone()),
-        ];
-        let mut candidates: Vec<String> = Vec::new();
-        for value in values.into_iter().flatten() {
-            let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !value.is_empty() && !candidates.contains(&value) {
-                candidates.push(value);
-            }
-        }
-        if candidates.len() > 1 {
-            let all = candidates.join(" ");
-            candidates.push(all);
-        }
-        candidates.join(" ").to_lowercase()
+        StreamBadgeMatcher::badge_match_candidates(stream).join(" ").to_lowercase()
     }
 }
-pub use stream_quality_classifier as StreamQualityClassifier;
 
 pub mod download_stream_filter {
     use super::*;
@@ -393,7 +354,6 @@ pub mod download_stream_filter {
             .collect()
     }
 }
-pub use download_stream_filter as DownloadStreamFilter;
 
 // ---- DownloadQualityPicker.kt ----
 
@@ -590,7 +550,6 @@ pub mod download_quality_picker {
         }
     }
 }
-pub use download_quality_picker as DownloadQualityPicker;
 
 /// DownloadFilterSettingsPage.kt `bitrateChoicesKbps`.
 pub fn bitrate_choices_kbps(tier: StreamResolutionTier) -> Vec<i32> {

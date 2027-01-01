@@ -22,8 +22,6 @@ use super::shuffle::{
     shuffle_episode_progress, watched_shuffle_episodes, EpisodeShuffleSettings, RandomEpisodePicker, ShuffleSurface,
 };
 
-type Reply = Result<Value, BridgeError>;
-
 pub fn register(app: &Arc<App>, bridge: &Bridge) {
     const SERIAL_METHODS: &[&str] = &[
         "details.shuffle.snapshot",
@@ -103,22 +101,14 @@ fn register_method(app: &Arc<App>, bridge: &Bridge, method: &'static str, option
     });
 }
 
-async fn dispatch(app: &Arc<App>, method: &str, params: Params) -> Reply {
+async fn dispatch(app: &Arc<App>, method: &str, params: Params) -> BridgeResult {
     match method {
         "details.shuffle.snapshot" | "details.shuffle.pick" | "details.shuffle.save" => {
             shuffle(app, method, &params).await
         }
         "details.extras" => {
             let (type_, id) = (params.str("type")?, params.str("id")?);
-            let meta = if params.opt_bool("refresh").unwrap_or(false) {
-                app.content
-                    .meta_details_repository
-                    .reload(&type_, &id)
-                    .await
-                    .ok_or_else(|| BridgeError::failed("Title details are unavailable"))?
-            } else {
-                require_meta(app, &type_, &id).await?
-            };
+            let meta = require_meta(app, &type_, &id).await?;
             Ok(meta_details_json(app, &meta))
         }
         "trailers.resolve" => {
@@ -188,7 +178,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Params) -> Reply {
             let watched = &app.watch.watched_repository;
             watched.ensure_loaded();
             let current = watched.is_watched(&meta.id, &meta.type_, episode.season, episode.episode);
-            app.watch.watching_actions.toggle_episode_watched(&meta, &episode, current);
+            app.watch.watching_actions.toggle_episodes_watched(&meta, std::slice::from_ref(&episode), current);
             Ok(watched_snapshot(app, Some(&meta.type_), Some(&meta.id)))
         }
         "details.watched.togglePreviousEpisodes" => {
@@ -202,7 +192,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Params) -> Reply {
             let watched = &app.watch.watched_repository;
             watched.ensure_loaded();
             let all = previous.iter().all(|e| watched.is_watched(&meta.id, &meta.type_, e.season, e.episode));
-            app.watch.watching_actions.toggle_previous_episodes_watched(&meta, &previous, all);
+            app.watch.watching_actions.toggle_episodes_watched(&meta, &previous, all);
             Ok(watched_snapshot(app, Some(&meta.type_), Some(&meta.id)))
         }
         "details.watched.toggleSeason" => {
@@ -216,7 +206,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Params) -> Reply {
             let watched = &app.watch.watched_repository;
             watched.ensure_loaded();
             let all = episodes.iter().all(|e| watched.is_watched(&meta.id, &meta.type_, e.season, e.episode));
-            app.watch.watching_actions.toggle_season_watched(&meta, &episodes, all);
+            app.watch.watching_actions.toggle_episodes_watched(&meta, &episodes, all);
             Ok(watched_snapshot(app, Some(&meta.type_), Some(&meta.id)))
         }
         "calendar.snapshot" => {
@@ -251,7 +241,6 @@ pub fn calendar_snapshot(app: &Arc<App>) -> Value {
                         "season": entry.episode.season,
                         "episode": entry.episode.episode,
                         "episodeTitle": entry.episode.title,
-                        "releasedAt": entry.released_at,
                         "aired": entry.released_at <= now,
                         "watched": repository.is_watched(&view.watched, entry),
                     })
@@ -542,7 +531,7 @@ fn primary_action_json(app: &Arc<App>, meta: &MetaDetails) -> Value {
     })
 }
 
-async fn person(app: &Arc<App>, params: &Params) -> Reply {
+async fn person(app: &Arc<App>, params: &Params) -> BridgeResult {
     let person_id = params.i64("personId")? as i32;
     let mut person = app
         .metadata
@@ -605,7 +594,7 @@ async fn person(app: &Arc<App>, params: &Params) -> Reply {
     }))
 }
 
-async fn entity(app: &Arc<App>, params: &Params) -> Reply {
+async fn entity(app: &Arc<App>, params: &Params) -> BridgeResult {
     let kind = TmdbEntityKind::from_route_value(&params.str("kind")?);
     let entity_id = params.i64("entityId")? as i32;
     let source_type = params.str("sourceType")?;
@@ -627,7 +616,6 @@ async fn entity(app: &Arc<App>, params: &Params) -> Reply {
                 "railType": rail.rail_type.value(),
                 "currentPage": rail.current_page,
                 "hasMore": rail.has_more,
-                "loading": rail.is_loading,
                 "items": items,
             })
         })
@@ -646,7 +634,7 @@ async fn entity(app: &Arc<App>, params: &Params) -> Reply {
     }))
 }
 
-async fn entity_page(app: &Arc<App>, params: &Params) -> Reply {
+async fn entity_page(app: &Arc<App>, params: &Params) -> BridgeResult {
     let kind = TmdbEntityKind::from_route_value(&params.str("kind")?);
     let media_type = params.str("mediaType")?;
     let media_type = [TmdbEntityMediaType::Movie, TmdbEntityMediaType::Tv]
@@ -683,10 +671,7 @@ fn trailer_json(trailer: &MetaTrailer) -> Value {
         "id": trailer.id,
         "key": trailer.key,
         "name": trailer.name,
-        "site": trailer.site,
-        "size": trailer.size,
         "type": trailer.type_,
-        "official": trailer.official,
         "seasonNumber": trailer.season_number,
         "displayName": trailer.display_name,
         "youtubeUrl": trailer.youtube_playback_url(),
@@ -709,7 +694,7 @@ fn video_json(video: &MetaVideo) -> Value {
     })
 }
 
-async fn shuffle(app: &Arc<App>, method: &str, params: &Params) -> Reply {
+async fn shuffle(app: &Arc<App>, method: &str, params: &Params) -> BridgeResult {
     let repository = &app.content.episode_shuffle_repository;
     repository.ensure_loaded();
     app.watch.watched_repository.ensure_loaded();

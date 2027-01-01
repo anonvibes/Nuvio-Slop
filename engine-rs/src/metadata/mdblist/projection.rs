@@ -11,8 +11,9 @@ use super::writes::to_mdb_list_ids;
 use crate::content::MetaVideo;
 use crate::core::{Core, StateFlow};
 use crate::tracking::{parse_tracking_external_ids, TrackingMediaKind, TrackingMediaReference};
-use crate::watch::watch_progress_models::{build_playback_video_id, WatchProgressEntry};
+use crate::watch::watch_progress_models::WatchProgressEntry;
 use crate::watch::watched_models::{watched_item_keys, WatchedItem};
+use crate::watch::watching_domain::build_playback_video_id;
 
 pub const COMPLETION_PERCENT: f32 = 80.0;
 

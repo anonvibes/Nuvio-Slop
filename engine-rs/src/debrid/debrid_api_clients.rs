@@ -109,7 +109,7 @@ where
     }
 }
 
-/// Kotlin `object TorboxApiClient`. `base_url` defaults to the real host; tests replace it.
+/// Kotlin `object TorboxApiClient`. `base_url` defaults to the real host.
 pub struct TorboxApiClient { core: Arc<Core>, pub base_url: String }
 impl TorboxApiClient {
     pub fn new(core: Arc<Core>) -> Self { Self { core, base_url: "https://api.torbox.app".into() } }

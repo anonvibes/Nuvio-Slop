@@ -56,7 +56,7 @@ impl PlaybackSession {
                 } else {
                     self.load_episode_streams(&episode, false);
                 }
-                self.push_controls_now();
+                self.push_controls();
             }
             // A long press always opens the stream list, even when a tap would pick a stream.
             "openEpisodeStreams" => {
@@ -74,14 +74,14 @@ impl PlaybackSession {
                 let Some(stream) = flatten_streams(&state.groups).into_iter().nth(value as usize) else { return true };
                 self.switch_to_episode_stream(stream, episode, false, None);
                 self.bump_token("closeModalsToken");
-                self.push_controls_now();
+                self.push_controls();
             }
             "backToEpisodes" => {
                 self.close_episode_streams();
                 if let Some(app) = self.app() {
                     app.player_runtime.player_streams_repository.clear_episode_streams();
                 }
-                self.push_controls_now();
+                self.push_controls();
             }
             "reloadEpisodeStreams" => {
                 let episode = self.episodes.lock().streams_for.clone();
@@ -111,7 +111,7 @@ impl PlaybackSession {
             self.start_meta_lookup();
         }
         self.refresh_episodes_panel();
-        self.push_controls_now();
+        self.push_controls();
     }
 
     /// Reads the series' episode list (the details cache first) for the panel and the next-episode card.
@@ -142,7 +142,7 @@ impl PlaybackSession {
             }
             me.refresh_episodes_panel();
             me.refresh_next_episode_info();
-            me.push_controls_now();
+            me.push_controls();
         });
     }
 
@@ -236,7 +236,7 @@ impl PlaybackSession {
     pub(super) fn show_episode_streams(&self, episode: MetaVideo) {
         self.episodes.lock().streams_for = Some(episode);
         self.refresh_episode_streams_panel();
-        self.push_controls_now();
+        self.push_controls();
     }
 
     pub(super) fn close_episode_streams(&self) {
@@ -254,7 +254,6 @@ impl PlaybackSession {
             episode.episode,
             force_refresh,
             Some(&self.args.title),
-            Some(&self.args.parent_meta_id),
         );
         self.show_episode_streams(episode.clone());
     }

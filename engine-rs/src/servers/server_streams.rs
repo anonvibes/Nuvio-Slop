@@ -90,7 +90,6 @@ impl ServerStreams {
         addon_id.is_some_and(|id| id.starts_with(Self::GROUP_PREFIX))
     }
 
-    /// `force_refresh` defaults to false in Kotlin.
     pub fn sources(
         &self,
         kind: &str,
@@ -170,10 +169,9 @@ impl ServerStreams {
             .await?;
         let mut streams = Vec::new();
         for candidate in candidates {
-            let base: StreamItem = serde_json::from_value(
-                serde_json::json!({ "addonName": label, "addonId": group_id(&connection.id) }),
-            )?;
             streams.push(StreamItem {
+                addon_name: label.clone(),
+                addon_id: group_id(&connection.id),
                 name: Some(candidate.title),
                 description: candidate.description,
                 source_name: Some(label.clone()),
@@ -183,7 +181,7 @@ impl ServerStreams {
                     ..Default::default()
                 },
                 server_target: Some(candidate.target),
-                ..base
+                ..Default::default()
             });
         }
         Ok(streams)

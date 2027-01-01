@@ -100,30 +100,15 @@ impl LibraryExtrasBridge {
         };
         let sorted_items = sort_library_items(&state.items, sort, state.source_mode, None);
         let sorted_sections = sort_library_sections(&state.sections, sort, state.source_mode, &orders);
-        let tabs: Vec<Value> = library
-            .library_list_tabs(None)
-            .iter()
-            .map(|tab| {
-                json!({
-                    "key": tab.key,
-                    "title": tab.title,
-                    "provider": tab.provider_id.map(|p| p.storage_id()),
-                    "membershipDestination": tab.is_membership_destination,
-                })
-            })
-            .collect();
         json!({
             "source": format!("{:?}", state.source_mode).to_lowercase(),
             "layout": format!("{:?}", display.layout_mode).to_lowercase(),
             "sort": sort.name().to_lowercase(),
             "sortOptions": available_library_sort_options(state.source_mode).iter().map(|o| o.name().to_lowercase()).collect::<Vec<_>>(),
             "orderedKeys": sorted_items.iter().map(|i| format!("{}|{}", i.r#type, i.id)).collect::<Vec<_>>(),
-            "tabs": tabs,
             "items": state.items.iter().map(|item| json!({
                 "id": item.id,
                 "type": item.r#type,
-                "savedAt": item.saved_at_epoch_ms,
-                "listKeys": item.list_keys,
                 "category": item.media_category.as_ref().unwrap_or(&item.r#type),
             })).collect::<Vec<_>>(),
             "sections": sorted_sections.iter().map(|section| json!({

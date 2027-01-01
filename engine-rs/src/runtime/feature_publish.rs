@@ -72,7 +72,7 @@ pub(super) async fn before_feature(app: &Arc<App>, method: &str, params: &Params
     }
     let previous = app.account.profile_repository.active_profile_id();
     if method == "profiles.delete" && params.opt_i64("id") == Some(i64::from(previous)) {
-        let _ = app.runtime.desktop_bridge_runtime.stop_playback().await;
+        let _ = app.runtime.desktop_bridge_runtime.stop_playback(app).await;
     }
     Some(previous)
 }
@@ -137,7 +137,6 @@ async fn topic_snapshot(app: &Arc<App>, topic: &str) -> Option<Value> {
         "metadataSettings" => crate::metadata::metadata_settings_bridge::snapshot(app),
         "authOptions" => crate::account::auth_snapshot_json(app),
         "party" => crate::social::party_bridge::snapshot(app),
-        "integrations" => integrations::snapshot(app),
         "tmdb" => integrations::tmdb_snapshot(app),
         "mdblist" => integrations::mdb_snapshot(app),
         "debrid" => integrations::debrid_snapshot(app),

@@ -9,8 +9,8 @@ import { notifyDownloadStarted } from './DownloadNotifications';
 import { downloadStateView, useTitleDownload } from './DownloadProgressBadge';
 import './downloads.css';
 
-export type QualityOption = { id: string; tier: string; sizeBytes: number | null; bitrateKbps: number | null; codec: string; source: string; hdr?: boolean; overBudget?: boolean };
-type QualityOptions = { options: QualityOption[]; loadedStreams: number; runtimeKnown: boolean };
+export type QualityOption = { id: string; tier: string; sizeBytes: number | null; codec: string; source: string; hdr?: boolean; overBudget?: boolean };
+type QualityOptions = { options: QualityOption[]; loadedStreams: number };
 type Phase = { kind: 'loading' } | { kind: 'ready'; result: QualityOptions } | { kind: 'error'; message: string };
 
 const TIER_NAMES: Record<string, string> = {
@@ -31,9 +31,9 @@ export function formatDownloadSize(bytes: number | null) {
  * One-tap download: finds the best stream for each quality (within the user's bitrate budget)
  * and starts the download without opening the streams page. Qualities with no stream are not offered.
  */
-export function QualityDownloadButton({ type, id, videoId, onBrowseStreams, onOpenDownloads }: { type: string; id: string; videoId?: string; onBrowseStreams: () => void; onOpenDownloads?: () => void }) {
+export function QualityDownloadButton({ type, id, onBrowseStreams, onOpenDownloads }: { type: string; id: string; onBrowseStreams: () => void; onOpenDownloads?: () => void }) {
   const [open, setOpen] = useState(false);
-  useEffect(() => { setOpen(false); }, [type, id, videoId]);
+  useEffect(() => { setOpen(false); }, [type, id]);
   // The button doubles as the title's download indicator: a ring fills around it while downloading.
   const { status, className: stateClass, ring, inProgress } = downloadStateView(useTitleDownload(type, id));
   return <>
@@ -42,7 +42,7 @@ export function QualityDownloadButton({ type, id, videoId, onBrowseStreams, onOp
       {ring}
       <Download size={21} />
     </button>
-    <QualityDownloadSheet type={type} id={id} videoId={videoId} open={open} onClose={() => setOpen(false)} onBrowseStreams={onBrowseStreams} />
+    <QualityDownloadSheet type={type} id={id} open={open} onClose={() => setOpen(false)} onBrowseStreams={onBrowseStreams} />
   </>;
 }
 

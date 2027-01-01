@@ -4,55 +4,15 @@
 
 use std::collections::HashSet;
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
-use crate::account::{KidsBridge, NuvioProfile};
+use crate::account::kids::{active as kids_profile, reference, references, sanitize_details, Ref};
+use crate::account::KidsBridge;
 use crate::app::App;
-
-/// (type, id)
-type Ref = (String, String);
 
 /// Titles checked before the first update; the rest follow in bigger batches.
 const FIRST_BATCH: usize = 24;
 const BATCH: usize = 200;
-
-fn kids_profile(app: &App) -> Option<NuvioProfile> {
-    app.account.profile_repository.state.with(|s| s.active_profile.clone()).filter(|p| p.kids_enabled)
-}
-
-/// Kotlin `KidsBridge.reference`.
-fn reference(value: &Map<String, Value>) -> Option<Ref> {
-    let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
-    if let (Some(id), Some(kind)) = (text("parentMetaId"), text("parentMetaType")) {
-        return Some((kind, id));
-    }
-    if !["poster", "background", "genres"].iter().any(|key| value.contains_key(*key)) {
-        return None;
-    }
-    let id = text("id")?;
-    Some((text("type")?, id))
-}
-
-/// Every title referenced anywhere in `data`, in the order found.
-fn references(data: &Value) -> Vec<Ref> {
-    fn collect(node: &Value, seen: &mut HashSet<Ref>, out: &mut Vec<Ref>) {
-        match node {
-            Value::Object(map) => {
-                if let Some(found) = reference(map) {
-                    if seen.insert(found.clone()) {
-                        out.push(found);
-                    }
-                }
-                map.values().for_each(|v| collect(v, seen, out));
-            }
-            Value::Array(items) => items.iter().for_each(|v| collect(v, seen, out)),
-            _ => {}
-        }
-    }
-    let mut out = Vec::new();
-    collect(data, &mut HashSet::new(), &mut out);
-    out
-}
 
 /// Has the rating service decide these titles (the verdicts are remembered by the account area).
 fn check(app: &App, titles: &[Ref]) {
@@ -118,17 +78,12 @@ pub fn publish_details(app: &App, data: &Value, is_current: &dyn Fn() -> bool, p
         check(app, std::slice::from_ref(main));
     }
     let render = || {
-        let mut view = verified_view(app, data);
+        let mut view = sanitize_details(Some(verified_view(app, data)));
         if let Value::Object(map) = &mut view {
             match data.get("loading") {
                 Some(loading) => map.insert("loading".into(), loading.clone()),
                 None => map.remove("loading"),
             };
-            if map.get("media").is_some_and(Value::is_null) {
-                for key in ["episodes", "cast", "related"] {
-                    map.insert(key.into(), json!([]));
-                }
-            }
         }
         view
     };
@@ -155,7 +110,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::account::ProfileState;
+    use crate::account::{NuvioProfile, ProfileState};
     use crate::core::Core;
     use crate::testing::FakeServer;
 

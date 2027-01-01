@@ -17,6 +17,7 @@ use super::bridge_sync_lifecycle::{BridgeSyncLifecycle, SyncAction};
 use super::{bridge_params, feature_publish, kids_publish, startup_marks};
 use crate::account::{AuthState, KidsBridge, NuvioProfile};
 use crate::app::App;
+use crate::player_runtime::session_host;
 use crate::bridge::{Bridge, BridgeError, BridgeResult, CallContext, MethodOptions, Params};
 use crate::core::{Core, StateFlow};
 
@@ -30,26 +31,6 @@ const INITIAL_TOPICS: [&str; 21] = [
     "dataSaver", "plugins", "servers", "libraryExtras", "cloud", "watched", "homeExtras", "authOptions", "party",
     "catalog", "discover", "searchHistory",
 ];
-
-/// Kotlin `interface BridgePlaybackAdapter` (implemented by the player area).
-#[async_trait::async_trait]
-pub trait BridgePlaybackAdapter: Send + Sync {
-    async fn start(
-        &self,
-        stream: crate::streams::StreamItem,
-        meta: Option<crate::content::MetaDetails>,
-        video_id: Option<String>,
-        start_from_beginning: bool,
-        native_host_window: Option<i64>,
-        native_host_fullscreen: bool,
-    ) -> anyhow::Result<Value>;
-    async fn stop(&self) -> anyhow::Result<()>;
-    async fn shutdown(&self) -> anyhow::Result<()> {
-        self.stop().await
-    }
-    /// Cancels a start still running; a playback already on screen is left alone.
-    fn cancel_pending_start(&self) {}
-}
 
 /// Kotlin private `StreamRecord`: a stream the screens may play, keyed by its bridge id.
 #[derive(Clone, Debug)]
@@ -95,7 +76,6 @@ pub struct DesktopBridgeRuntime {
     pub stream_registry: Mutex<HashMap<String, StreamRecord>>,
     pub last_details: Mutex<Option<crate::content::MetaDetails>>,
     pub app_visible: Mutex<bool>,
-    pub revisions: AtomicU64,
     pub source_sequence: AtomicU64,
     pub source_versions: Mutex<HashMap<String, u64>>,
     /// Last home payload sent (epoch, data), so an unchanged one is not sent again.
@@ -108,8 +88,6 @@ pub struct DesktopBridgeRuntime {
     /// Kotlin `streamContext` / `streamAuthorized`.
     pub stream_context: Mutex<HashMap<String, (Option<crate::content::MetaDetails>, Option<String>)>>,
     pub stream_authorized: Mutex<HashMap<String, (String, String)>>,
-    /// Kotlin `playbackAdapter` (NativePlayback); installed at startup.
-    pub playback_adapter: Mutex<Option<Arc<dyn BridgePlaybackAdapter>>>,
     /// Kotlin `syncLifecycle`; the lock is held while its steps run, like Kotlin's @Synchronized.
     sync_lifecycle: Mutex<BridgeSyncLifecycle>,
     /// Kotlin `screensHaveSession` (CompletableDeferred).
@@ -127,7 +105,6 @@ impl DesktopBridgeRuntime {
             stream_registry: Mutex::new(HashMap::new()),
             last_details: Mutex::new(None),
             app_visible: Mutex::new(true),
-            revisions: AtomicU64::new(0),
             source_sequence: AtomicU64::new(0),
             source_versions: Mutex::new(HashMap::new()),
             sent_home: Mutex::new(None),
@@ -136,7 +113,6 @@ impl DesktopBridgeRuntime {
             details_order: Mutex::new(()),
             stream_context: Mutex::new(HashMap::new()),
             stream_authorized: Mutex::new(HashMap::new()),
-            playback_adapter: Mutex::new(None),
             sync_lifecycle: Mutex::new(BridgeSyncLifecycle::default()),
             screens_have_session: StateFlow::new(false),
             home_queue: StateFlow::new(None),
@@ -219,7 +195,6 @@ impl DesktopBridgeRuntime {
             "version": crate::core::build::AppVersionPolicy::display_version_name(),
             "activeProfile": active_profile,
             "profiles": profile.profiles.iter().map(profile_json).collect::<Vec<_>>(),
-            "capabilities": ["auth", "profiles", "home", "library", "addons", "settings", "search", "details", "streams"],
             "error": error,
             // The variant names are Kotlin's `NetworkCondition.name`.
             "networkCondition": format!("{:?}", app.core.network_status.ui_state.value().condition),
@@ -228,8 +203,7 @@ impl DesktopBridgeRuntime {
 
     /// Kotlin home coalescing: queue a Home payload; at most one event per HOME_EVENT_INTERVAL_MS,
     /// dropped if the epoch or source version changed, skipped if equal to the last one sent.
-    pub fn emit_home(&self, app: &Arc<App>, data: Value) {
-        let _ = app;
+    pub fn emit_home(&self, data: Value) {
         let epoch = self.epoch();
         let version = self.next_version("home");
         self.home_queue.force_set(Some(HomeEmission { epoch, version, data }));
@@ -238,7 +212,7 @@ impl DesktopBridgeRuntime {
     /// Kotlin `emit(topic, data)` with Kids sanitizing and Plex art rewriting applied.
     pub fn emit(&self, app: &Arc<App>, topic: &str, data: Value) {
         if topic == "home" {
-            self.emit_home(app, data);
+            self.emit_home(data);
             return;
         }
         let emitted_epoch = self.epoch();
@@ -267,7 +241,7 @@ impl DesktopBridgeRuntime {
     /// that changed the topic.
     pub(super) fn emit_now(&self, app: &Arc<App>, topic: &str, data: Value) {
         if topic == "home" {
-            self.emit_home(app, data);
+            self.emit_home(data);
             return;
         }
         let emitted_epoch = self.epoch();
@@ -301,7 +275,6 @@ impl DesktopBridgeRuntime {
             }
             *sent = Some(next);
         }
-        self.revisions.fetch_add(1, Ordering::SeqCst);
         app.core.bridge.emit_for_epoch(topic, safe, emitted_epoch);
         true
     }
@@ -327,10 +300,7 @@ impl DesktopBridgeRuntime {
         self.stream_authorized.lock().clear();
         self.stream_registry.lock().clear();
         // Kotlin cancels every request job here, a playback still starting included.
-        let adapter = self.playback_adapter.lock().clone();
-        if let Some(adapter) = adapter {
-            adapter.cancel_pending_start();
-        }
+        session_host::playback_host().cancel_pending_start();
         app.home.catalog_bridge.reset();
         app.home.home_bridge.reset();
         crate::tracking::integrations_bridge::reset(app);
@@ -338,22 +308,15 @@ impl DesktopBridgeRuntime {
         self.emit(app, "session", self.session_json(app));
     }
 
-    pub(super) async fn stop_playback(&self) -> anyhow::Result<()> {
-        let adapter = self.playback_adapter.lock().clone();
-        match adapter {
-            Some(adapter) => adapter.stop().await,
-            None => Ok(()),
-        }
+    pub(super) async fn stop_playback(&self, app: &Arc<App>) -> anyhow::Result<()> {
+        session_host::playback_host().stop(app).await
     }
 
     /// Kotlin `stop()` (process shutdown).
     pub async fn stop(&self, app: &Arc<App>) {
         app.home.home_bridge.reset();
         self.sync_lifecycle_stop(app);
-        let adapter = self.playback_adapter.lock().clone();
-        if let Some(adapter) = adapter {
-            let _ = adapter.shutdown().await;
-        }
+        let _ = session_host::playback_host().shutdown(app).await;
         app.core.bridge.stop().await;
         self.stream_registry.lock().clear();
     }
@@ -521,7 +484,7 @@ fn addon_json(addon: &crate::content::ManagedAddon) -> Value {
                 manifest
                     .resources
                     .iter()
-                    .map(|r| json!({"name": r.name, "types": r.types, "idPrefixes": r.id_prefixes}))
+                    .map(|r| json!({"name": r.name, "types": r.types}))
                     .collect(),
             ),
         );
@@ -541,11 +504,8 @@ pub(crate) struct Palette {
     pub(crate) secondary: u32,
     pub(crate) secondary_variant: u32,
     pub(crate) accent_gradient: Vec<u32>,
-    native_accent: String,
     pub(crate) on_secondary: u32,
-    on_secondary_variant: u32,
     pub(crate) focus_ring: u32,
-    focus_background: u32,
     background: u32,
     pub(crate) background_elevated: u32,
     pub(crate) background_card: u32,
@@ -557,74 +517,62 @@ pub(crate) fn color_palette(theme: crate::social::AppTheme, custom: &crate::soci
         T::CUSTOM => custom_palette(custom),
         T::GOLD => Palette {
             secondary: 0xE8A91C, secondary_variant: 0x9A6200, accent_gradient: vec![0x8A5700, 0xE8A91C, 0xFFF1A8, 0xFFD45C, 0x9A6200],
-            native_accent: "#FFD45C".to_string(), on_secondary: 0x111111, on_secondary_variant: 0xFFFFFF,
-            focus_ring: 0xFFD45C, focus_background: 0x3D2D1A,
+            on_secondary: 0x111111, focus_ring: 0xFFD45C,
             background: 0x0F0E0B, background_elevated: 0x1D1A14, background_card: 0x262116,
         },
         T::JADE => Palette {
             secondary: 0x22D37C, secondary_variant: 0x0BBF9A, accent_gradient: vec![0x7BF08D, 0x22D37C, 0x0BBF9A],
-            native_accent: "#7BF08D".to_string(), on_secondary: 0x111111, on_secondary_variant: 0x111111,
-            focus_ring: 0x7BF08D, focus_background: 0x153A2C,
+            on_secondary: 0x111111, focus_ring: 0x7BF08D,
             background: 0x0B0F0D, background_elevated: 0x141D18, background_card: 0x16251D,
         },
         T::ROSE_GOLD => Palette {
             secondary: 0xEC70A9, secondary_variant: 0xB75AFF, accent_gradient: vec![0xB75AFF, 0xEC70A9, 0xFFB37A],
-            native_accent: "#FFB37A".to_string(), on_secondary: 0x111111, on_secondary_variant: 0xFFFFFF,
-            focus_ring: 0xFFB37A, focus_background: 0x442037,
+            on_secondary: 0x111111, focus_ring: 0xFFB37A,
             background: 0x100C0F, background_elevated: 0x1F161D, background_card: 0x281A24,
         },
         T::ARCTIC_BLUE => Palette {
             secondary: 0x3185F5, secondary_variant: 0x4D55E8, accent_gradient: vec![0x4DE3FF, 0x3185F5, 0x4D55E8],
-            native_accent: "#4DE3FF".to_string(), on_secondary: 0xFFFFFF, on_secondary_variant: 0xFFFFFF,
-            focus_ring: 0x4DE3FF, focus_background: 0x172844,
+            on_secondary: 0xFFFFFF, focus_ring: 0x4DE3FF,
             background: 0x0B0E14, background_elevated: 0x141A24, background_card: 0x161E2A,
         },
         T::GRAPHITE => Palette {
             secondary: 0xAAB2BE, secondary_variant: 0x687381, accent_gradient: vec![0xF3F5F7, 0xAAB2BE, 0x687381],
-            native_accent: "#F3F5F7".to_string(), on_secondary: 0x111111, on_secondary_variant: 0xFFFFFF,
-            focus_ring: 0xF3F5F7, focus_background: 0x30343A,
+            on_secondary: 0x111111, focus_ring: 0xF3F5F7,
             background: 0x0C0D0F, background_elevated: 0x17191D, background_card: 0x20242A,
         },
         T::CRIMSON => Palette {
             secondary: 0xE53935, secondary_variant: 0xC62828, accent_gradient: vec![0xE53935],
-            native_accent: "#E53935".to_string(), on_secondary: 0xFFFFFF, on_secondary_variant: 0xFFFFFF,
-            focus_ring: 0xFF5252, focus_background: 0x3D1A1A,
+            on_secondary: 0xFFFFFF, focus_ring: 0xFF5252,
             background: 0x0D0D0D, background_elevated: 0x1A1A1A, background_card: 0x241A1A,
         },
         T::OCEAN => Palette {
             secondary: 0x1E88E5, secondary_variant: 0x1565C0, accent_gradient: vec![0x1E88E5],
-            native_accent: "#1E88E5".to_string(), on_secondary: 0xFFFFFF, on_secondary_variant: 0xFFFFFF,
-            focus_ring: 0x42A5F5, focus_background: 0x1A2D3D,
+            on_secondary: 0xFFFFFF, focus_ring: 0x42A5F5,
             background: 0x0D0D0F, background_elevated: 0x1A1A1E, background_card: 0x1A1F24,
         },
         T::VIOLET => Palette {
             secondary: 0x8E24AA, secondary_variant: 0x6A1B9A, accent_gradient: vec![0x8E24AA],
-            native_accent: "#8E24AA".to_string(), on_secondary: 0xFFFFFF, on_secondary_variant: 0xFFFFFF,
-            focus_ring: 0xAB47BC, focus_background: 0x2D1A3D,
+            on_secondary: 0xFFFFFF, focus_ring: 0xAB47BC,
             background: 0x0D0D0F, background_elevated: 0x1A1A1E, background_card: 0x1F1A24,
         },
         T::EMERALD => Palette {
             secondary: 0x43A047, secondary_variant: 0x2E7D32, accent_gradient: vec![0x43A047],
-            native_accent: "#43A047".to_string(), on_secondary: 0xFFFFFF, on_secondary_variant: 0xFFFFFF,
-            focus_ring: 0x66BB6A, focus_background: 0x1A3D1E,
+            on_secondary: 0xFFFFFF, focus_ring: 0x66BB6A,
             background: 0x0D0D0D, background_elevated: 0x1A1A1A, background_card: 0x1A241A,
         },
         T::AMBER => Palette {
             secondary: 0xFB8C00, secondary_variant: 0xEF6C00, accent_gradient: vec![0xFB8C00],
-            native_accent: "#FB8C00".to_string(), on_secondary: 0xFFFFFF, on_secondary_variant: 0xFFFFFF,
-            focus_ring: 0xFFA726, focus_background: 0x3D2D1A,
+            on_secondary: 0xFFFFFF, focus_ring: 0xFFA726,
             background: 0x0F0D0D, background_elevated: 0x1E1A1A, background_card: 0x24201A,
         },
         T::ROSE => Palette {
             secondary: 0xD81B60, secondary_variant: 0xC2185B, accent_gradient: vec![0xD81B60],
-            native_accent: "#D81B60".to_string(), on_secondary: 0xFFFFFF, on_secondary_variant: 0xFFFFFF,
-            focus_ring: 0xEC407A, focus_background: 0x3D1A2D,
+            on_secondary: 0xFFFFFF, focus_ring: 0xEC407A,
             background: 0x0D0D0D, background_elevated: 0x1A1A1A, background_card: 0x241A1F,
         },
         T::WHITE => Palette {
             secondary: 0xF5F5F5, secondary_variant: 0xE0E0E0, accent_gradient: vec![0xF5F5F5],
-            native_accent: "#F5F5F5".to_string(), on_secondary: 0x111111, on_secondary_variant: 0x111111,
-            focus_ring: 0xFFFFFF, focus_background: 0x303030,
+            on_secondary: 0x111111, focus_ring: 0xFFFFFF,
             background: 0x0D0D0D, background_elevated: 0x1A1A1A, background_card: 0x222222,
         },
     }
@@ -686,11 +634,8 @@ fn custom_palette(custom: &crate::social::CustomThemeColors) -> Palette {
         secondary: accent,
         secondary_variant: gradient[2],
         on_secondary: foreground(accent),
-        on_secondary_variant: foreground(gradient[2]),
         accent_gradient: if solid { vec![accent] } else { gradient.to_vec() },
-        native_accent: hex_color(focus_ring),
         focus_ring,
-        focus_background: mix(0x242424, accent, 0.18),
         background: mix(0x0C0D0F, accent, 0.025),
         background_elevated: mix(0x17191D, accent, 0.045),
         background_card: mix(0x20242A, accent, 0.06),
@@ -719,11 +664,7 @@ pub fn settings_json(app: &App) -> Value {
                 "id": name.to_lowercase(), "label": label,
                 "background": hex_color(palette.background), "accent": hex_color(palette.secondary),
                 "surface": hex_color(palette.background_card), "settingsSurface": hex_color(palette.background_elevated),
-                "accentVariant": hex_color(palette.secondary_variant),
-                "onAccent": hex_color(palette.on_secondary), "onAccentVariant": hex_color(palette.on_secondary_variant),
-                "focusRing": hex_color(palette.focus_ring), "focusBackground": hex_color(palette.focus_background),
-                "accentGradient": palette.accent_gradient.iter().map(|c| hex_color(*c)).collect::<Vec<_>>(),
-                "nativeAccent": palette.native_accent.to_uppercase(),
+                "onAccent": hex_color(palette.on_secondary), "focusRing": hex_color(palette.focus_ring),
             })
         })
         .collect();
@@ -755,8 +696,6 @@ fn details_json(app: &App, request_id: Option<&str>) -> Value {
             "id": v.id, "title": v.title, "season": v.season, "episode": v.episode,
             "thumbnail": v.thumbnail, "overview": v.overview,
         })).collect::<Vec<_>>()).unwrap_or_default(),
-        "cast": meta.map(|m| m.cast.iter().map(|p| json!({"name": p.name, "photo": p.photo})).collect::<Vec<_>>()).unwrap_or_default(),
-        "related": meta.map(|m| m.more_like_this.iter().map(media_preview_json).collect::<Vec<_>>()).unwrap_or_default(),
     })
 }
 
@@ -797,9 +736,9 @@ async fn await_auth_transition(app: &App) {
 /// Kotlin `syncHomeCatalogsAndRefresh()`.
 async fn sync_home_catalogs_and_refresh(app: &Arc<App>) {
     let enabled = kids_enabled_addons(app);
-    app.home.home_catalog_settings_repository.sync_catalogs(&enabled, None).await;
+    app.home.home_catalog_settings_repository.sync_catalogs(&enabled).await;
     let collections = app.home.collection_repository.collections.value();
-    app.home.home_catalog_settings_repository.sync_collections(&collections, Some(&enabled)).await;
+    app.home.home_catalog_settings_repository.sync_collections(&collections, &enabled).await;
     app.home.home_repository.refresh(&enabled, false);
 }
 
@@ -809,15 +748,8 @@ async fn refresh_home_after_addon_change(app: &Arc<App>) {
     sync_home_catalogs_and_refresh(app).await;
 }
 
-fn auth_user_id(app: &App) -> Option<String> {
-    match app.account.auth_repository.state.value() {
-        AuthState::Authenticated { user_id, .. } => Some(user_id),
-        _ => None,
-    }
-}
-
-/// Runs `work` in its own task so a panic in another area's code (still `todo!()` while the port is in
-/// progress) only drops this one value, like a failed Kotlin collector, instead of killing the caller.
+/// Runs `work` in its own task so a panic in another area's code only drops this one value, like a failed
+/// Kotlin collector, instead of killing the caller.
 async fn guarded<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> Option<T> {
     tokio::spawn(work).await.ok()
 }
@@ -844,20 +776,16 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
 fn register_snapshots(app: &Arc<App>, bridge: &Bridge) {
     // Kotlin `sendInitialSnapshots`: the areas register their own topics; the order is set here.
     bridge.set_snapshot_order(&INITIAL_TOPICS);
-    if !bridge.has_snapshot("profiles") {
-        let a = app.clone();
-        bridge.register_snapshot("profiles", move || {
-            let app = a.clone();
-            async move { Some(crate::account::profiles_snapshot_json(&app)) }
-        });
-    }
-    if !bridge.has_snapshot("authOptions") {
-        let a = app.clone();
-        bridge.register_snapshot("authOptions", move || {
-            let app = a.clone();
-            async move { Some(crate::account::auth_snapshot_json(&app)) }
-        });
-    }
+    let a = app.clone();
+    bridge.register_snapshot("profiles", move || {
+        let app = a.clone();
+        async move { Some(crate::account::profiles_snapshot_json(&app)) }
+    });
+    let a = app.clone();
+    bridge.register_snapshot("authOptions", move || {
+        let app = a.clone();
+        async move { Some(crate::account::auth_snapshot_json(&app)) }
+    });
     let a = app.clone();
     bridge.register_snapshot("session", move || {
         let app = a.clone();
@@ -877,7 +805,7 @@ fn register_snapshots(app: &Arc<App>, bridge: &Bridge) {
                 let data = home_json(&inner);
                 if active_profile(&inner).is_some_and(|p| p.kids_enabled) {
                     // Checked titles are sent as they are decided, not after the whole list.
-                    inner.runtime.desktop_bridge_runtime.emit_home(&inner, data);
+                    inner.runtime.desktop_bridge_runtime.emit_home(data);
                     None
                 } else {
                     Some(data)
@@ -930,7 +858,7 @@ fn register_methods(app: &Arc<App>, bridge: &Bridge) {
     });
     reg(bridge, app, "session.signOut", MethodOptions::SERIAL.epoch_changing(), |app, _params, _ctx| async move {
         let runtime = &app.runtime.desktop_bridge_runtime;
-        let _ = runtime.stop_playback().await;
+        let _ = runtime.stop_playback(&app).await;
         // Local sign-out is authoritative: AuthRepository clears the local session and wipes account
         // data even when it reports a remote failure (e.g. offline).
         let _ = app.account.auth_repository.sign_out().await;
@@ -950,21 +878,21 @@ fn register_methods(app: &Arc<App>, bridge: &Bridge) {
             return Err(BridgeError::failed("Profile does not exist"));
         }
         crate::account::authorize_selection(&app, selected, params.opt_str("pin").as_deref()).await?;
-        runtime.stop_playback().await?;
+        runtime.stop_playback(&app).await?;
         app.content.meta_details_repository.clear();
         app.streams.streams_repository.clear();
         *runtime.last_details.lock() = None;
         runtime.advance_epoch(&app);
         // Returning from the editor and choosing the current profile must not clear loaded repositories.
         if app.account.profile_repository.active_profile_id() != selected {
-            app.account.profile_repository.switch_to_profile(selected).await?;
+            app.account.profile_repository.switch_to_profile(selected).await;
         }
         runtime.update_profile_sync(&app);
         refresh_home_after_addon_change(&app).await;
         // Pull this profile's add-ons from the cloud in the background.
         let background = app.clone();
         tokio::spawn(async move {
-            let _ = background.content.addon_repository.pull_from_server(selected).await;
+            background.content.addon_repository.pull_from_server(selected).await;
             let inner = background.clone();
             let _ = guarded(async move { inner.content.addon_repository.seed_default_addons_if_empty(selected).await }).await;
         });
@@ -986,7 +914,7 @@ fn register_methods(app: &Arc<App>, bridge: &Bridge) {
     });
     reg(bridge, app, "home.refresh", MethodOptions::SERIAL, |app, _params, _ctx| async move {
         if app.content.addon_repository.ui_state.with(|s| s.profile_load_error.is_some()) {
-            app.content.addon_repository.pull_from_server(app.account.profile_repository.active_profile_id()).await?;
+            app.content.addon_repository.pull_from_server(app.account.profile_repository.active_profile_id()).await;
         }
         let addons = app.content.addon_repository.ui_state.with(|s| s.addons.clone());
         app.home.home_repository.refresh(&addons, true);
@@ -1065,7 +993,7 @@ fn register_methods(app: &Arc<App>, bridge: &Bridge) {
             .fetch(&media_type, &media_id, true)
             .await
             .ok_or_else(|| BridgeError::failed("Media was not found"))?;
-        if !app.library.library_repository.is_saved(&media_id, Some(&media_type)) {
+        if !app.library.library_repository.is_saved(&media_id, &media_type) {
             let item = crate::library::meta_details_to_library_item(&details, crate::core::time::now_millis());
             let result = app.library.library_repository.toggle_saved(item, Default::default()).await?;
             if result.requires_removal_confirmation() {
@@ -1117,15 +1045,12 @@ fn register_methods(app: &Arc<App>, bridge: &Bridge) {
     reg(bridge, app, "app.openExternal", MethodOptions::SERIAL, |_app, params, _ctx| async move {
         let raw = params.str("url")?;
         let uri = url::Url::parse(&raw).map_err(|e| BridgeError::failed(e.to_string()))?;
-        let web = matches!(uri.scheme().to_lowercase().as_str(), "http" | "https");
-        let has_host = uri.host_str().is_some_and(|h| !h.trim().is_empty());
-        let has_user_info = !uri.username().is_empty() || uri.password().is_some();
-        if !(web && has_host && !has_user_info) {
+        if !session_host::is_web_url(&uri) {
             return Err(BridgeError::failed("Expected a web URL"));
         }
-        // Kotlin UserBrowser.open(uri) (desktop-bridge root, not in this area's list).
         let target = uri.to_string();
-        tokio::task::spawn_blocking(move || open_in_browser(&target)).await.map_err(|e| BridgeError::failed(e.to_string()))??;
+        let opened = tokio::task::spawn_blocking(move || session_host::user_browser_open(&target)).await.map_err(|e| BridgeError::failed(e.to_string()))?;
+        opened.map_err(|_| BridgeError::failed("Could not open the browser"))?;
         Ok(json!({"opened": true}))
     });
     reg(bridge, app, "posters.resolve", MethodOptions::SERIAL, posters_resolve);
@@ -1168,20 +1093,6 @@ fn register_methods(app: &Arc<App>, bridge: &Bridge) {
     });
 }
 
-/// Kotlin `UserBrowser.open(uri)`: hands a checked web address to the system browser.
-fn open_in_browser(url: &str) -> Result<(), BridgeError> {
-    #[cfg(windows)]
-    let status = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).status();
-    #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("open").arg(url).status();
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let status = std::process::Command::new("xdg-open").arg(url).status();
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        _ => Err(BridgeError::failed("Could not open the browser")),
-    }
-}
-
 // ---- startup and observers ----------------------------------------------------------------------
 
 /// Kotlin `later { block }`: waits (at most 5 s) until the screens have their session.
@@ -1197,7 +1108,7 @@ where
     });
 }
 
-/// Calls `f` in a guarded task (so another area's `todo!()` cannot kill the observer loop).
+/// Calls `f` in a guarded task (so a panic in another area cannot kill the observer loop).
 fn observe<T, F>(app: &Arc<App>, flow: &StateFlow<T>, f: F) -> tokio::task::JoinHandle<()>
 where
     T: Clone + Send + Sync + 'static,
@@ -1255,7 +1166,6 @@ fn start_runtime(app: &Arc<App>) {
     startup_marks::mark("runtime-start");
     // Match AppGate/MainAppContent initialization while keeping ownership in one runtime.
     start_network_status(app);
-    *runtime.playback_adapter.lock() = Some(Arc::new(crate::player_runtime::session_host::AppPlayback::new(app)));
     // Loaded before the server accepts calls, as in Kotlin.
     contained("auth", || app.account.auth_repository.initialize());
     contained("profiles", || {
@@ -1386,7 +1296,7 @@ fn start_observers(app: &Arc<App>) {
         // Data Saver mode filters the open streams list by its rules.
         observe(&app, &app.social.data_saver_playback_repository.ui_state, |app, _| publish_streams(&app, false));
         observe(&app, &app.social.data_saver_settings_repository.ui_state, |app, _| publish_streams(&app, false));
-        // The other `later` topics (homeExtras, playbackSettings, integrations, collections, servers,
+        // The other `later` topics (homeExtras, playbackSettings, collections, servers,
         // catalog, downloads, ...) are followed by the areas that build them.
     });
 }
@@ -1442,7 +1352,6 @@ fn start_hero_meta_loader(app: &Arc<App>) {
                     let (items, ratings, _tmdb, profile_id) = input;
                     if profile_id.is_some() && !items.is_empty() {
                         tokio::time::sleep(Duration::from_millis(400)).await;
-                        let ratings = ratings.clone();
                         let rating_settings = if ratings.is_active() && ratings.show_on_hero { Some(&ratings) } else { None };
                         inner.home.home_hero_meta_repository.load(&items, rating_settings).await;
                     }
@@ -1480,7 +1389,7 @@ fn start_profile_observer(app: &Arc<App>) {
             let (previous_profile, previous_policy) = previous.lock().clone();
             if previous_profile == index && previous_policy.is_some() && previous_policy != policy {
                 let _calls = app.core.bridge.lock_calls().await;
-                let _ = runtime.stop_playback().await;
+                let _ = runtime.stop_playback(&app).await;
                 runtime.advance_epoch(&app);
                 let inner = app.clone();
                 let _ = guarded(async move {
@@ -1578,7 +1487,7 @@ async fn on_auth_state(app: &Arc<App>, state: AuthState) {
         // Cached profile state is sufficient to schedule cloud sync.
         runtime.update_profile_sync(app);
         app.account.profile_repository.pull_profiles().await;
-        if auth_user_id(app).as_deref() != Some(user_id.as_str()) {
+        if crate::account::bridge::current_user_id(app).as_deref() != Some(user_id.as_str()) {
             return Ok(());
         }
         startup_marks::once("profiles-pulled");
@@ -1594,21 +1503,21 @@ async fn on_auth_state(app: &Arc<App>, state: AuthState) {
         if let Some(active) = &active {
             if active.profile_index != active_id {
                 runtime.advance_epoch(app);
-                app.account.profile_repository.switch_to_profile(active.profile_index).await?;
+                app.account.profile_repository.switch_to_profile(active.profile_index).await;
             }
         }
         let profile_id = active.map(|p| p.profile_index).unwrap_or_else(|| app.account.profile_repository.active_profile_id());
         runtime.update_profile_sync(app);
         {
             let _calls = app.core.bridge.lock_calls().await;
-            if app.account.profile_repository.active_profile_id() != profile_id || auth_user_id(app).as_deref() != Some(user_id.as_str()) {
+            if app.account.profile_repository.active_profile_id() != profile_id || crate::account::bridge::current_user_id(app).as_deref() != Some(user_id.as_str()) {
                 return Ok(());
             }
             app.content.addon_repository.on_profile_changed(profile_id);
         }
-        app.content.addon_repository.pull_from_server(profile_id).await?;
+        app.content.addon_repository.pull_from_server(profile_id).await;
         // Selection can now happen while startup sync is in flight.
-        if app.account.profile_repository.active_profile_id() != profile_id || auth_user_id(app).as_deref() != Some(user_id.as_str()) {
+        if app.account.profile_repository.active_profile_id() != profile_id || crate::account::bridge::current_user_id(app).as_deref() != Some(user_id.as_str()) {
             return Ok(());
         }
         // A brand-new main profile has no add-ons yet; install the built-in defaults.
@@ -1684,11 +1593,6 @@ fn require_media(app: &App, type_: &str, id: &str) -> Result<(), BridgeError> {
     KidsBridge::authorize(app, "library.add", &json!({ "type": type_, "id": id }))
 }
 
-fn playback(app: &App) -> Result<Arc<dyn BridgePlaybackAdapter>, BridgeError> {
-    let adapter = app.runtime.desktop_bridge_runtime.playback_adapter.lock().clone();
-    adapter.ok_or_else(|| BridgeError::failed("Native playback is unavailable"))
-}
-
 async fn streams_load(app: Arc<App>, params: Params, ctx: CallContext) -> BridgeResult {
     let runtime = &app.runtime.desktop_bridge_runtime;
     let type_ = params.str("type")?;
@@ -1757,10 +1661,10 @@ fn streams_json(app: &App, request_id: Option<&str>) -> Value {
     let (meta, video_id) = stream_request_context(app, request_id);
     let groups = if state.download_filter_mode == crate::library::DownloadStreamFilterMode::DATA_SAVER {
         // Data Saver's own rules, with bitrate limits taken from its targets (as on mobile).
-        crate::library::DownloadStreamFilter::apply(
+        crate::library::download_stream_filter::apply(
             &state.groups,
             &app.social.data_saver_desktop_access.stream_list_rules(),
-            crate::library::DownloadRuntimeResolver::runtime_seconds(meta.as_ref(), video_id.as_deref()),
+            crate::library::download_runtime_resolver::runtime_seconds(meta.as_ref(), video_id.as_deref()),
         )
     } else {
         state.groups.clone()
@@ -1802,7 +1706,6 @@ fn streams_json(app: &App, request_id: Option<&str>) -> Value {
                         "url": Value::Null, "source": stream.addon_name, "headers": {},
                         "playable": playable,
                         "downloadable": downloadable,
-                        "infoHash": stream.p2p_info_hash(), "fileIndex": stream.p2p_file_idx(),
                         "presentation": crate::streams::present_stream(app, &stream_id, stream),
                     })
                 })
@@ -1836,7 +1739,7 @@ pub fn stream_selection_json(app: &App) -> Value {
         .map(|(_, stream)| stream)
         .or_else(|| app.streams.streams_repository.ui_state.with(|s| s.auto_play_stream.clone()));
     let id = candidate.and_then(|c| runtime.stream_registry.lock().iter().find(|(_, r)| r.stream == c).map(|(id, _)| id.clone()));
-    let mut snapshot = app.streams.streams_snapshot_json();
+    let mut snapshot = crate::streams::selection_snapshot(app);
     if let Value::Object(map) = &mut snapshot {
         map.insert("autoPlayStreamId".into(), json!(id));
     }
@@ -1927,13 +1830,13 @@ async fn downloads_quality_options(app: Arc<App>, params: Params, _ctx: CallCont
                 StreamRecord { stream: option.stream.clone(), meta: Some(loaded.meta.clone()), video_id: Some(video_id.clone()), authorized: None },
             );
             json!({
-                "id": option_id, "tier": tier, "sizeBytes": option.size_bytes, "bitrateKbps": option.bitrate_kbps,
+                "id": option_id, "tier": tier, "sizeBytes": option.size_bytes,
                 "codec": format!("{:?}", option.codec).to_lowercase(), "source": format!("{:?}", option.source).to_lowercase(),
                 "hdr": option.hdr, "overBudget": option.over_budget,
             })
         })
         .collect();
-    Ok(json!({ "loadedStreams": loaded.loaded_streams, "runtimeKnown": loaded.runtime_known, "options": options }))
+    Ok(json!({ "loadedStreams": loaded.loaded_streams, "options": options }))
 }
 
 async fn downloads_start_quality(app: Arc<App>, params: Params, _ctx: CallContext) -> BridgeResult {
@@ -1993,10 +1896,12 @@ async fn downloads_play(app: Arc<App>, params: Params, _ctx: CallContext) -> Bri
             }],
         }))?,
     };
-    let stream: crate::streams::StreamItem =
-        serde_json::from_value(json!({ "url": uri, "addonName": item.provider_name, "addonId": "local-download" }))?;
-    let result = playback(&app)?
-        .start(stream, Some(meta), Some(item.video_id.clone()), false, params.opt_i64("tauriHostWindow"), params.opt_bool("tauriHostFullscreen").unwrap_or(false))
+    let subtitles = crate::library::download_subtitles::local_subtitles(&uri);
+    let stream: crate::streams::StreamItem = serde_json::from_value(json!({
+        "url": uri, "addonName": item.provider_name, "addonId": "local-download", "externalSubtitles": subtitles,
+    }))?;
+    let result = session_host::playback_host()
+        .start(&app, stream, Some(meta),Some(item.video_id.clone()), false, params.opt_i64("tauriHostWindow"), params.opt_bool("tauriHostFullscreen").unwrap_or(false))
         .await?;
     Ok(result)
 }
@@ -2022,8 +1927,9 @@ async fn cloud_play(app: Arc<App>, params: Params, _ctx: CallContext) -> BridgeR
     let stream: crate::streams::StreamItem = serde_json::from_value(
         json!({ "url": url, "addonName": item.provider_name, "addonId": format!("cloud:{}", item.provider_id) }),
     )?;
-    let result = playback(&app)?
+    let result = session_host::playback_host()
         .start(
+            &app,
             stream,
             Some(meta),
             Some(video_id),

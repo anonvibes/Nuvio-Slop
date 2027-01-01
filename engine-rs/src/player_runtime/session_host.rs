@@ -5,14 +5,13 @@
 //! - `prepareWindow` / the offscreen ComposeWindow do not exist: `crate::native` creates the player directly
 //!   under the Tauri window (or its own window). `withPreparedPlaybackHost` therefore reduces to
 //!   "resolve, then attach; release whatever attached if the start does not finish" (see `StartGuard`).
-//! - `composeApplicationReady` has no counterpart.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use crate::app::App;
@@ -52,12 +51,12 @@ pub struct NativePlayback {
 
 static HOST: OnceLock<Arc<NativePlayback>> = OnceLock::new();
 
-/// The one playback host of the process (Kotlin `DesktopBridgeRuntime.playbackAdapter`).
+/// The one playback host of the process.
 pub fn playback_host() -> Arc<NativePlayback> {
     HOST.get_or_init(|| Arc::new(NativePlayback::new())).clone()
 }
 
-/// For the runtime's `app.shutdown` (Kotlin `playbackAdapter?.shutdown()`).
+/// For the runtime's `app.shutdown`.
 pub async fn shutdown_playback(app: &Arc<App>) -> anyhow::Result<()> {
     playback_host().shutdown(app).await
 }
@@ -108,12 +107,9 @@ impl NativePlayback {
     }
 
     fn publish_with(&self, app: &App, key: &str, value: Value) {
-        let mut data = match self.snapshot() {
-            Value::Object(map) => map,
-            _ => Map::new(),
-        };
-        data.insert(key.to_string(), value);
-        app.core.bridge.emit("playback", Value::Object(data));
+        let mut data = self.snapshot();
+        data[key] = value;
+        app.core.bridge.emit("playback", data);
     }
 
     /// Aborts the running start, if any. Its `StartGuard` reports and tears down what it began.
@@ -138,14 +134,12 @@ impl NativePlayback {
         let me = self.clone();
         let app2 = app.clone();
         let id = self.start_sequence.fetch_add(1, Ordering::AcqRel) + 1;
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let guard_flag = cancelled.clone();
         let task = tokio::spawn(async move {
             let _lock = me.lock.lock().await;
             let mut guard = StartGuard {
                 host: me.clone(),
                 app: app2.clone(),
-                cancelled: guard_flag,
+                cancelled: Arc::new(AtomicBool::new(false)),
                 finished: false,
                 attached: None,
                 server_url: None,
@@ -197,7 +191,6 @@ impl NativePlayback {
         match outcome {
             Ok(result) => result,
             Err(join) if join.is_cancelled() => {
-                cancelled.store(true, Ordering::Release);
                 Err(BridgeError::new("CANCELLED", "Playback start was cancelled").into())
             }
             Err(join) => Err(anyhow::anyhow!("playback start failed: {join}")),
@@ -271,7 +264,7 @@ impl NativePlayback {
             }
         }
 
-        let embedded_in_tauri = cfg!(windows) && native_host_window.is_some();
+        let embedded_in_tauri = native_host_window.is_some();
         crate::core::log::line("DesktopDiagnostics", &format!("bridge_playback_start embedded={embedded_in_tauri}"));
 
         let playable = resolve_playable(app, &selected_stream, season, episode_number).await?;
@@ -544,17 +537,13 @@ impl NativePlayback {
     }
 
     pub async fn stop(self: &Arc<Self>, app: &Arc<App>) -> anyhow::Result<()> {
-        if let Some((_, running)) = self.starting.lock().take() {
-            running.abort();
-        }
+        self.cancel_pending_start();
         let _lock = self.lock.lock().await;
         self.stop_locked(app).await
     }
 
     pub async fn shutdown(self: &Arc<Self>, app: &Arc<App>) -> anyhow::Result<()> {
-        if let Some((_, running)) = self.starting.lock().take() {
-            running.abort();
-        }
+        self.cancel_pending_start();
         let _lock = self.lock.lock().await;
         if let Some(session) = self.session.lock().clone() {
             session.resume_prompt.preserve_for_shutdown();
@@ -598,46 +587,6 @@ impl NativePlayback {
         self.set_status(Some("stopped"), Some("idle"));
         self.publish_state(app);
         Ok(())
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::runtime::BridgePlaybackAdapter for AppPlayback {
-    async fn start(
-        &self,
-        stream: StreamItem,
-        meta: Option<MetaDetails>,
-        video_id: Option<String>,
-        start_from_beginning: bool,
-        native_host_window: Option<i64>,
-        native_host_fullscreen: bool,
-    ) -> anyhow::Result<Value> {
-        let app = self.app.upgrade().ok_or_else(|| anyhow::anyhow!("Native playback is unavailable"))?;
-        playback_host()
-            .start(&app, stream, meta, video_id, start_from_beginning, native_host_window, native_host_fullscreen)
-            .await
-    }
-    async fn stop(&self) -> anyhow::Result<()> {
-        let app = self.app.upgrade().ok_or_else(|| anyhow::anyhow!("Native playback is unavailable"))?;
-        playback_host().stop(&app).await
-    }
-    async fn shutdown(&self) -> anyhow::Result<()> {
-        let app = self.app.upgrade().ok_or_else(|| anyhow::anyhow!("Native playback is unavailable"))?;
-        playback_host().shutdown(&app).await
-    }
-    fn cancel_pending_start(&self) {
-        playback_host().cancel_pending_start();
-    }
-}
-
-/// `BridgePlaybackAdapter` view of the host for an App (the trait has no app parameter).
-pub struct AppPlayback {
-    app: std::sync::Weak<App>,
-}
-
-impl AppPlayback {
-    pub fn new(app: &Arc<App>) -> Self {
-        Self { app: Arc::downgrade(app) }
     }
 }
 
@@ -712,8 +661,7 @@ async fn forwarded_subtitles(
             .filter(|s| targets.iter().any(|t| crate::player_settings::language_matches_preference(Some(&s.language), t)))
             .map(|s| crate::player_settings::SubtitleInput {
                 url: s.url,
-                name: s.name.unwrap_or_else(|| s.language.clone()),
-                lang: s.language,
+                name: s.name.unwrap_or(s.language),
             })
             .collect();
         if wanted.is_empty() {
@@ -774,9 +722,21 @@ fn cache_for_reuse_if_enabled(app: &Arc<App>, stream: &StreamItem, meta: &MetaDe
         return;
     }
     let key = crate::streams::StreamLinkCacheRepository::content_key(&meta.type_, video_id, Some(meta.id.as_str()), season, episode);
-    let hints = &stream.behavior_hints;
     let entry = crate::streams::CachedStreamLink {
-        url: direct_url.unwrap_or_default(),
+        video_hash: None,
+        sources: stream.p2p_trackers(),
+        addon_logo: None,
+        stream_description: None,
+        ..stream_link_entry(stream, direct_url.unwrap_or_default(), meta.language.clone())
+    };
+    app.streams.stream_link_cache_repository.save(&key, entry);
+}
+
+/// The link saved for reuse.
+pub(super) fn stream_link_entry(stream: &StreamItem, url: String, content_language: Option<String>) -> crate::streams::CachedStreamLink {
+    let hints = &stream.behavior_hints;
+    crate::streams::CachedStreamLink {
+        url,
         stream_name: stream.stream_label(),
         addon_name: stream.addon_name.clone(),
         addon_id: stream.addon_id.clone(),
@@ -784,24 +744,18 @@ fn cache_for_reuse_if_enabled(app: &Arc<App>, stream: &StreamItem, meta: &MetaDe
         request_headers: sanitize_playback_headers(hints.proxy_headers.as_ref().and_then(|h| h.request.as_ref())),
         response_headers: sanitize_playback_response_headers(hints.proxy_headers.as_ref().and_then(|h| h.response.as_ref())),
         filename: hints.filename.clone(),
-        video_hash: None,
+        video_hash: hints.video_hash.clone(),
         video_size: hints.video_size,
-        info_hash,
+        info_hash: stream.p2p_info_hash(),
         file_idx: stream.p2p_file_idx(),
-        sources: stream.p2p_trackers(),
+        sources: Vec::new(),
         binge_group: hints.binge_group.clone(),
         stream_type: stream.stream_type.clone(),
-        content_language: meta.language.clone(),
-        addon_logo: None,
-        stream_description: None,
+        content_language,
+        addon_logo: stream.addon_logo.clone(),
+        stream_description: stream.stream_subtitle(),
         clear_keys: hints.clear_keys.clone(),
-        nzb_url: None,
-        release_title: None,
-        published_at: None,
-        usenet_season: None,
-        usenet_episode: None,
-    };
-    app.streams.stream_link_cache_repository.save(&key, entry);
+    }
 }
 
 /// PlayerEngine.kt `sanitizePlaybackHeaders`.
@@ -826,29 +780,21 @@ pub fn sanitize_playback_response_headers(headers: Option<&BTreeMap<String, Stri
     sanitized
 }
 
-fn is_web_url(url: &url::Url) -> bool {
+pub(crate) fn is_web_url(url: &url::Url) -> bool {
     matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !h.is_empty()) && url.username().is_empty() && url.password().is_none()
 }
 
 /// UserBrowser.kt `open`: restores the user's own APPDATA/LOCALAPPDATA when a launcher replaced them.
-fn user_browser_open(url: &str) -> std::io::Result<()> {
+pub(crate) fn user_browser_open(url: &str) -> std::io::Result<()> {
     let roaming = std::env::var("NUVIO_USER_APPDATA").ok().filter(|v| !v.trim().is_empty());
     let local = std::env::var("NUVIO_USER_LOCALAPPDATA").ok().filter(|v| !v.trim().is_empty());
-    #[cfg(windows)]
-    {
-        // No shell: the address is one argument, so characters such as & stay part of it.
-        let mut command = std::process::Command::new("rundll32.exe");
-        command.arg("url.dll,FileProtocolHandler").arg(url);
-        if let (Some(roaming), Some(local)) = (roaming, local) {
-            command.env("APPDATA", roaming).env("LOCALAPPDATA", local);
-        }
-        command.spawn().map(|_| ())
+    // No shell: the address is one argument, so characters such as & stay part of it.
+    let mut command = std::process::Command::new("rundll32.exe");
+    command.arg("url.dll,FileProtocolHandler").arg(url);
+    if let (Some(roaming), Some(local)) = (roaming, local) {
+        command.env("APPDATA", roaming).env("LOCALAPPDATA", local);
     }
-    #[cfg(not(windows))]
-    {
-        let _ = (roaming, local);
-        std::process::Command::new("open").arg(url).spawn().map(|_| ())
-    }
+    command.spawn().map(|_| ())
 }
 
 /// NativePlayback `openExternalUrl`.

@@ -1,7 +1,5 @@
-// Generates desktop-ui/src/generated/locales/{code}.json from the canonical
-// Kotlin string resources (composeApp/.../composeResources/values*/strings.xml).
-// No hand-maintained English dictionary: translations come from the same
-// files the Kotlin UI uses, so the rewrite cannot drift. Run with --check in CI.
+// Generates desktop-ui/src/generated/locales/{code}.json from locales/values*/.
+// Run with --check to verify that the generated files are current.
 import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,8 +42,8 @@ for (const entry of entries) {
     .replace(/-r([A-Z]{2})$/, (_, region) => `-${region}`);
   const code = suffix === '' ? 'en' : suffix;
   const names = (await readdir(path.join(resDir, entry.name))).filter((name) => name.endsWith('.xml')).sort();
-  // Some translations (values-ta) are split into several files and have no strings.xml.
-  for (const name of names.includes('strings.xml') ? ['strings.xml'] : names) {
+  // A language's strings are split over several files.
+  for (const name of names) {
     const xml = await readFile(path.join(resDir, entry.name, name), 'utf8');
     parseStrings(xml, (locales[code] ??= { strings: {}, plurals: {} }));
   }

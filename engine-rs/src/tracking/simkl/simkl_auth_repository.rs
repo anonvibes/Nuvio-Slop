@@ -6,6 +6,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use serde::Deserialize;
 
+use crate::core::time::now_millis;
 use crate::core::{Core, StateFlow};
 use crate::tracking::tracking_provider::{
     TrackingAuthProvider, TrackingCapability, TrackingProfileStore, TrackingProviderDescriptor, TrackingProviderId,
@@ -17,10 +18,9 @@ use super::simkl_auth_models::{
     simkl_settings_refresh_action, SimklAuthError, SimklAuthUiState, SimklConnectionMode, SimklSettingsRefreshAction,
     SimklStoredAuthState,
 };
-use super::simkl_diagnostics::SimklRefreshOrigin;
 use super::simkl_platform::{
-    encode_url_parameter, is_simkl_pin_authorization_expired, simkl_now_epoch_ms, SimklAuthStorage, SimklConfig,
-    SimklPinPollResult, SimklPinResponse,
+    encode_url_parameter, is_simkl_pin_authorization_expired, SimklAuthStorage, SimklConfig, SimklPinPollResult,
+    SimklPinResponse,
 };
 
 #[derive(Default)]
@@ -39,7 +39,7 @@ impl Inner {
         }
     }
     fn pin_expired(&self) -> bool {
-        is_simkl_pin_authorization_expired(self.stored_state.pending_pin_expires_at_epoch_ms, simkl_now_epoch_ms())
+        is_simkl_pin_authorization_expired(self.stored_state.pending_pin_expires_at_epoch_ms, now_millis())
     }
 }
 
@@ -208,7 +208,7 @@ impl SimklAuthRepository {
         if inner.profile_generation != generation {
             return;
         }
-        let now = simkl_now_epoch_ms();
+        let now = now_millis();
         let pending = response
             .and_then(|r| serde_json::from_str::<SimklPinResponse>(&r.body).ok())
             .and_then(|r| r.to_pending_authorization(now));
@@ -218,10 +218,7 @@ impl SimklAuthRepository {
             self.publish(&inner, false, Some(SimklAuthError::InvalidTokenResponse));
             return;
         };
-        SimklAuthStorage::save_code_verifier(&self.core, None);
         let state = &mut inner.stored_state;
-        state.pending_authorization_state = None;
-        state.pending_authorization_started_at_epoch_ms = Some(now);
         state.pending_pin_user_code = Some(pending.user_code);
         state.pending_pin_verification_url = Some(pending.verification_url);
         state.pending_pin_interval_seconds = Some(pending.interval_seconds);
@@ -334,7 +331,6 @@ impl SimklAuthRepository {
             inner.access_token = Some(token.clone());
             SimklAuthStorage::save_access_token(&self.core, Some(&token));
             self.clear_pending_authorization(&mut inner);
-            inner.stored_state.token_expires_at_epoch_ms = None;
             self.persist_metadata(&inner);
             self.publish(&inner, false, None);
         }
@@ -343,7 +339,7 @@ impl SimklAuthRepository {
             .app()
             .tracking
             .simkl_sync_repository
-            .refresh_async(TrackingRefreshIntent::Invalidated, SimklRefreshOrigin::Authorization);
+            .refresh_async(TrackingRefreshIntent::Invalidated);
     }
 
     fn expire_pin_authorization(&self, inner: &mut Inner) {
@@ -353,7 +349,7 @@ impl SimklAuthRepository {
     }
 
     /// Boxed: this call sits on a cycle back into the API client.
-    fn fetch_and_store_user_settings<'a>(&'a self, activity_watermark: Option<&'a str>) -> futures::future::BoxFuture<'a, bool> {
+    fn fetch_and_store_user_settings<'a>(&'a self, activity_watermark: Option<&'a str>) -> futures::future::BoxFuture<'a, ()> {
         Box::pin(async move {
             let generation = self.inner.lock().profile_generation;
             let request = SimklApiRequest::new(SimklHttpMethod::Post, "/users/settings");
@@ -361,13 +357,13 @@ impl SimklAuthRepository {
                 Ok(response) => response,
                 Err(error) => {
                     crate::core::log::line("SimklAuth", &format!("Failed to fetch Simkl user settings: {error}"));
-                    return false;
+                    return;
                 }
             };
-            let Ok(settings) = serde_json::from_str::<UserSettingsResponse>(&response.body) else { return false };
+            let Ok(settings) = serde_json::from_str::<UserSettingsResponse>(&response.body) else { return };
             let mut inner = self.inner.lock();
             if inner.profile_generation != generation {
-                return false;
+                return;
             }
             inner.stored_state.username = settings.user.and_then(|u| u.name);
             inner.stored_state.account_id = settings.account.and_then(|a| a.id);
@@ -378,7 +374,6 @@ impl SimklAuthRepository {
             self.persist_metadata(&inner);
             let loading = self.ui_state.with(|s| s.is_loading);
             self.publish(&inner, loading, None);
-            true
         })
     }
 
@@ -398,11 +393,8 @@ impl SimklAuthRepository {
         if let Some(token) = &inner.access_token {
             crate::core::log::add_secret(token);
         }
-        // A redirect sign-in left by another build cannot be finished here.
-        let wrong_platform =
-            inner.stored_state.pending_authorization_state.as_deref().is_some_and(|s| !s.trim().is_empty());
         let expired = inner.stored_state.has_pending_pin_authorization() && inner.pin_expired();
-        if wrong_platform || expired {
+        if expired {
             self.clear_pending_authorization(inner);
             self.persist_metadata(inner);
         }
@@ -427,10 +419,7 @@ impl SimklAuthRepository {
     }
 
     fn clear_pending_authorization(&self, inner: &mut Inner) {
-        SimklAuthStorage::save_code_verifier(&self.core, None);
         let state = &mut inner.stored_state;
-        state.pending_authorization_state = None;
-        state.pending_authorization_started_at_epoch_ms = None;
         state.pending_pin_user_code = None;
         state.pending_pin_verification_url = None;
         state.pending_pin_interval_seconds = None;
@@ -451,7 +440,7 @@ impl SimklAuthRepository {
         self.ui_state.set(SimklAuthUiState {
             mode: if authenticated {
                 SimklConnectionMode::Connected
-            } else if stored.has_pending_authorization() {
+            } else if stored.has_pending_pin_authorization() {
                 SimklConnectionMode::AwaitingApproval
             } else {
                 SimklConnectionMode::Disconnected
@@ -459,13 +448,8 @@ impl SimklAuthRepository {
             credentials_configured: self.has_required_credentials(),
             is_loading,
             username: stored.username.clone(),
-            account_id: stored.account_id,
-            token_expires_at_epoch_ms: stored.token_expires_at_epoch_ms,
-            pending_authorization_started_at_epoch_ms: stored.pending_authorization_started_at_epoch_ms,
-            uses_pin_flow: true,
             pending_pin_user_code: stored.pending_pin_user_code.clone(),
             pending_pin_verification_url: stored.pending_pin_verification_url.clone(),
-            pending_pin_expires_at_epoch_ms: stored.pending_pin_expires_at_epoch_ms,
             error,
         });
     }
@@ -512,7 +496,6 @@ impl TrackingAuthProvider for SimklAuthProviderPort {
         use TrackingCapability::*;
         TrackingProviderDescriptor {
             id: TrackingProviderId::Simkl,
-            display_name: "Simkl".into(),
             capabilities: HashSet::from([
                 Authentication, LibraryRead, LibraryWrite, WatchedRead, WatchedWrite, ProgressRead, ProgressWrite, Scrobble, Ratings,
             ]),

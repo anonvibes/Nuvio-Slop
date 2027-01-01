@@ -46,8 +46,6 @@ pub use local_debrid_availability_service::*;
 pub use p2p_streaming::*;
 
 pub struct Service {
-    #[allow(dead_code)]
-    core: Arc<Core>,
     pub debrid_settings_storage: DebridSettingsStorage,
     pub debrid_settings_repository: DebridSettingsRepository,
     pub torbox_api_client: TorboxApiClient,
@@ -73,7 +71,6 @@ impl Service {
             local_debrid_availability_service: LocalDebridAvailabilityService::new(core.clone()),
             p2p_settings_repository: P2pSettingsRepository::new(core.clone()),
             debrid_device_auth_flow: DebridDeviceAuthFlow::new(core.clone()),
-            core,
         }
     }
 }

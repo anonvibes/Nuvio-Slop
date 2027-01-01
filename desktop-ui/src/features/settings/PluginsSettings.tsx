@@ -4,16 +4,16 @@ import { call, refreshFeature, useFeatureSnapshot } from '../../bridge';
 import { InlineError } from '../../components/Status';
 import { PageHeader } from '../../components/ui';
 import { Link } from 'react-router-dom';
+import { SwitchRow as PluginToggle } from '../downloads/FilterSettingsShared';
 
 type PluginsSnapshot = {
-  available: boolean;
   enabled: boolean;
   grouped: boolean;
   repositories: Array<{ url: string; name: string; description: string; version: string; scraperCount: number; refreshing: boolean; error: string | null }>;
-  scrapers: Array<{ id: string; repositoryUrl: string; name: string; description: string; version: string; enabled: boolean; manifestEnabled: boolean; types: string[]; hasSettings: boolean; logo: string; contentLanguage: string[]; formats: string[] }>;
+  scrapers: Array<{ id: string; repositoryUrl: string; name: string; description: string; version: string; enabled: boolean; manifestEnabled: boolean; types: string[]; hasSettings: boolean; logo: string }>;
 };
 type PluginSettings = { id: string; name: string; layout: Array<{ type: string; key?: string; label?: string; description?: string; isPassword?: boolean; placeholder?: string; defaultValue?: string | boolean; options?: Array<{ value: string; label: string }> }>; settings: Record<string, unknown> };
-type PluginTestItem = { title: string; name: string; url: string; quality: string; size: string; language: string; provider: string; type: string; seeders?: number; peers?: number };
+type PluginTestItem = { title: string; name: string; url: string; quality: string; size: string; language: string; provider: string; type: string };
 
 export function PluginsSettingsPage() {
   const snapshot = useFeatureSnapshot<PluginsSnapshot>('plugins');
@@ -67,7 +67,7 @@ export function PluginsSettingsPage() {
   const scrapers = [...(snapshot?.scrapers ?? [])].sort((a, b) => (repositoryNames.get(a.repositoryUrl) ?? a.repositoryUrl).localeCompare(repositoryNames.get(b.repositoryUrl) ?? b.repositoryUrl) || a.name.localeCompare(b.name));
   return <div className="page settings-page plugins-page"><Link to="/settings/content" className="back-button settings-page-back"><ArrowLeft size={15} /> Content &amp; Discovery</Link><PageHeader title="Plugins" action={<button className="button secondary" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh</button>} />
     {error && <InlineError message={error} onRetry={() => { void refresh(); }} />}
-    {!snapshot?.available ? <div className="settings-section"><p className="muted">Plugins are unavailable in this desktop build.</p></div> : <>
+    {!snapshot ? <div className="settings-section"><p className="muted">Plugins could not be loaded.</p></div> : <>
       <h2 className="settings-group-title">OVERVIEW</h2><section className="settings-section"><div className="plugin-overview-badges"><span>{repositories.length} repos</span><span>{scrapers.length} providers</span><span>{snapshot.enabled ? 'Plugins enabled' : 'Plugins disabled'}</span></div>
         <PluginToggle title="Enable plugins" description="Allow installed scrapers to return stream sources." checked={snapshot.enabled} onChange={(enabled) => void run('enabled', 'plugins.setEnabled', { enabled }).catch(() => {})} />
         <PluginToggle title="Group results by repository" description="Keep results grouped by the repository that supplied the scraper." checked={snapshot.grouped} onChange={(enabled) => void run('grouped', 'plugins.setGrouped', { enabled }).catch(() => {})} />
@@ -85,10 +85,6 @@ export function PluginsSettingsPage() {
     {settingsDialog && <PluginSettingsDialog key={settingsDialog.id} settings={settingsDialog} busy={busyKey === `settings:${settingsDialog.id}`} onClose={() => setSettingsDialog(null)} onSave={(value) => void saveSettings(value)} />}
     {removeUrl && <div className="consent-backdrop"><div className="consent-card" role="dialog" aria-modal="true" aria-labelledby="plugin-remove-title"><div className="dialog-head"><strong id="plugin-remove-title">Remove this repository?</strong><button className="icon-button" onClick={() => setRemoveUrl(null)} aria-label="Close"><X size={15} /></button></div><p className="muted">Its scrapers will be removed from this profile.</p><code className="plugin-repository-url">{removeUrl}</code><div className="dialog-actions"><button className="button secondary" onClick={() => setRemoveUrl(null)} disabled={busyKey === 'remove'}>Cancel</button><button className="button destructive" onClick={() => void removeRepository()} disabled={busyKey === 'remove'}><Trash2 size={14} /> Remove repository</button></div></div></div>}
   </div>;
-}
-
-function PluginToggle({ title, description, checked, onChange }: { title: string; description: string; checked: boolean; onChange: (enabled: boolean) => void }) {
-  return <div className="settings-control-row"><span className="settings-control-copy"><strong>{title}</strong><span>{description}</span></span><label className="switch"><input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} /><span /></label></div>;
 }
 
 function PluginSettingsDialog({ settings, busy, onClose, onSave }: { settings: PluginSettings; busy: boolean; onClose: () => void; onSave: (settings: Record<string, unknown>) => void }) {

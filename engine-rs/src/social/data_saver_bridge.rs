@@ -6,6 +6,7 @@ use serde_json::{json, Map, Value};
 
 use crate::app::App;
 use crate::bridge::{Bridge, BridgeError, BridgeResult, MethodOptions, Params};
+use crate::library::downloads_bridge::lower;
 use crate::library::{
     bitrate_choices_kbps, DataUsePreset, DownloadFilterConfig, StreamResolutionTier, StreamSourceType, SETTING_TIERS,
 };
@@ -30,10 +31,6 @@ fn bool_param(params: &Params, key: &str) -> Result<bool, BridgeError> {
 
 fn long_param(params: &Params, key: &str) -> Result<i64, BridgeError> {
     params.opt_str(key).and_then(|v| v.parse().ok()).ok_or_else(|| invalid(format!("{key} must be a number")))
-}
-
-fn lower(value: impl std::fmt::Debug) -> String {
-    format!("{value:?}").to_lowercase()
 }
 
 pub fn preset(value: &str) -> Result<DataUsePreset, BridgeError> {
@@ -119,8 +116,6 @@ fn dispatch(app: &Arc<App>, method: &str, params: &Params) -> BridgeResult {
 }
 
 pub fn snapshot(app: &Arc<App>) -> Value {
-    app.social.data_saver_playback_repository.ensure_loaded();
-    app.social.data_saver_settings_repository.ensure_loaded();
     let playback = app.social.data_saver_playback_repository.snapshot();
     let rules = app.social.data_saver_settings_repository.snapshot();
     let tiers = &SETTING_TIERS;

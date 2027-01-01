@@ -45,7 +45,7 @@ pub fn register_profiles(app: &Arc<App>, bridge: &Bridge) {
         let profile = require_profile(&app, int(&params, "id")?)?;
         app.content.addon_repository.flush_pending_pushes().await;
         let rows = app.content.addon_repository.read_profile_addon_snapshot(profile.profile_index).await?;
-        let items: Vec<Value> = crate::content::with_recommended_subtitles(&rows)
+        let items: Vec<Value> = rows
             .iter()
             .map(|row| {
                 let name = row.name.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(&row.url);
@@ -65,13 +65,13 @@ pub fn register_profiles(app: &Arc<App>, bridge: &Bridge) {
         require_profile(&app, index)?;
         let repository = &app.account.profile_repository;
         let was_active = repository.active_profile_id() == index;
-        repository.delete_profile(index).await?;
+        repository.delete_profile(index).await;
         if repository.state.with(|s| s.profiles.iter().any(|p| p.profile_index == index)) {
             return Err(BridgeError::new("PROFILE_DELETE_FAILED", "Profile could not be deleted"));
         }
         app.core.storage.clear_profile_data(index);
         if was_active {
-            repository.switch_to_profile(repository.active_profile_id()).await?;
+            repository.switch_to_profile(repository.active_profile_id()).await;
         }
         Ok(profiles_snapshot_json(&app))
     });
@@ -225,8 +225,7 @@ async fn prepare_addon_copy(
         return Err(invalid("Select at least one add-on to import"));
     }
     app.content.addon_repository.flush_pending_pushes().await;
-    let snapshot = app.content.addon_repository.read_profile_addon_snapshot(source).await?;
-    let mut rows = crate::content::with_recommended_subtitles(&snapshot);
+    let mut rows = app.content.addon_repository.read_profile_addon_snapshot(source).await?;
     let kids = opt_bool(params, "kidsEnabled") == Some(true)
         || match target {
             Some(target) => require_profile(app, target)?.kids_enabled,
@@ -285,7 +284,7 @@ async fn create(app: &Arc<App>, params: &Params) -> BridgeResult {
         .collect();
     let failed = |message: &str| BridgeError::new("PROFILE_CREATE_FAILED", message);
     let result = repository
-        .create_profile(&name, &color, primary_addons, false, avatar_id.as_deref(), avatar_url.as_deref())
+        .create_profile(&name, &color, primary_addons, avatar_id.as_deref(), avatar_url.as_deref())
         .await;
     match result {
         ProfileCreationResult::Created => {}
@@ -342,8 +341,7 @@ async fn create(app: &Arc<App>, params: &Params) -> BridgeResult {
     if let Some(source) = settings_source {
         if signed_in && source != repository.active_profile_id() && source != index {
             let settings = app.account.profile_settings_sync.seed_profile_from(source, index).await;
-            let layout = app.home.home_catalog_settings_sync_service.seed_profile_from(source, index).await;
-            if !settings && !layout {
+            if !settings {
                 return Err(BridgeError::new(
                     "PROFILE_CREATED_SETTINGS_COPY_FAILED",
                     format!(
@@ -432,7 +430,7 @@ pub(crate) struct VerifiedPin {
     at_millis: i64,
 }
 
-fn current_user_id(app: &App) -> Option<String> {
+pub(crate) fn current_user_id(app: &App) -> Option<String> {
     match app.account.auth_repository.state.value() {
         AuthState::Authenticated { user_id, .. } => Some(user_id),
         _ => None,
@@ -540,18 +538,15 @@ pub fn register_auth_options(app: &Arc<App>, bridge: &Bridge) {
     let serial = MethodOptions::SERIAL;
     reg(app, bridge, "authOptions.snapshot", serial, |app, _| async move { Ok(auth_snapshot_json(&app)) });
     reg(app, bridge, "authOptions.discoverServer", serial, |app, params| async move {
-        require_custom_servers()?;
         let url = opt_str(&params, "url").ok_or_else(|| BridgeError::failed("URL required"))?;
         app.account.server_connection_controller.discover(url);
         Ok(auth_snapshot_json(&app))
     });
     reg(app, bridge, "authOptions.connectServer", serial, |app, _| async move {
-        require_custom_servers()?;
         app.account.server_connection_controller.connect_discovered();
         Ok(auth_snapshot_json(&app))
     });
     reg(app, bridge, "authOptions.useOfficialServer", serial, |app, _| async move {
-        require_custom_servers()?;
         app.account.server_connection_controller.use_official();
         Ok(auth_snapshot_json(&app))
     });
@@ -572,14 +567,6 @@ pub fn register_auth_options(app: &Arc<App>, bridge: &Bridge) {
     });
 }
 
-fn require_custom_servers() -> Result<(), BridgeError> {
-    if crate::core::build::AppFeaturePolicy::CUSTOM_SERVER_CONNECTIONS_ENABLED {
-        Ok(())
-    } else {
-        Err(BridgeError::failed("Failed requirement."))
-    }
-}
-
 pub fn register_about(app: &Arc<App>, bridge: &Bridge) {
     let serial = MethodOptions::SERIAL;
     reg(app, bridge, "about.snapshot", serial, |app, _| async move { Ok(about_snapshot_json(&app)) });
@@ -589,7 +576,7 @@ pub fn register_about(app: &Arc<App>, bridge: &Bridge) {
         match kind.as_str() {
             "contributors" => Ok(json!({ "kind": kind, "items": repository.contributors().await? })),
             "supporters" => {
-                Ok(json!({ "kind": kind, "items": repository.supporters().await?, "donationProgress": Value::Null }))
+                Ok(json!({ "kind": kind, "items": repository.supporters().await? }))
             }
             _ => Err(invalid("kind must be contributors or supporters")),
         }
@@ -615,19 +602,12 @@ pub fn register_about(app: &Arc<App>, bridge: &Bridge) {
         app.watch.watch_progress_repository.clear_local_and_force_snapshot_refresh_from_server(profile_id).await;
         Ok(json!({ "cleared": true, "profileId": profile_id }))
     });
-    reg(app, bridge, "advanced.setSentry", serial, |app, params| async move {
-        app.account.sentry_settings_repository.set_enabled(boolean(&params, "enabled")?);
-        Ok(advanced_snapshot_json(&app))
-    });
     reg(app, bridge, "advanced.setDiscordPresence", serial, |app, params| async move {
         app.account.discord_rich_presence_repository.set_enabled(boolean(&params, "enabled")?);
         Ok(advanced_snapshot_json(&app))
     });
     reg(app, bridge, "advanced.setControllerSounds", serial, |app, params| async move {
         let enabled = boolean(&params, "enabled")?;
-        if !app.social.controller_sound_settings.is_supported() {
-            return Err(BridgeError::new("CAPABILITY_UNAVAILABLE", "Controller sounds are unavailable"));
-        }
         app.social.controller_sound_settings.set_enabled(enabled);
         Ok(advanced_snapshot_json(&app))
     });
@@ -641,7 +621,7 @@ pub fn register_about(app: &Arc<App>, bridge: &Bridge) {
 }
 
 /// Labels of the offered languages, in the order of the Kotlin `AppLanguage` entries.
-const LANGUAGES: [(&str, &str); 31] = [
+pub(super) const LANGUAGES: [(&str, &str); 31] = [
     ("device", "Device language"),
     ("ar", "Arabic"),
     ("bn", "Bengali"),
@@ -702,7 +682,7 @@ fn membership_json(state: &MembershipOverviewState) -> Value {
 
 /// AboutBridge snapshot (topic "about").
 fn about_snapshot_json(app: &App) -> Value {
-    use crate::core::build::{AppFeaturePolicy, AppVersionPolicy};
+    use crate::core::build::AppVersionPolicy;
     app.account.theme_settings_repository.ensure_loaded();
     app.account.membership_overview_repository.ensure_started();
     let languages: Vec<Value> = LANGUAGES.iter().map(|(code, label)| json!({ "code": code, "label": label })).collect();
@@ -714,26 +694,17 @@ fn about_snapshot_json(app: &App) -> Value {
         "languages": languages,
         "membership": membership_json(&app.account.membership_overview_repository.state.value()),
         "community": {
-            "supportersEnabled": AppFeaturePolicy::SUPPORTERS_CONTRIBUTORS_PAGE_ENABLED,
-            "donationActionsEnabled": AppFeaturePolicy::DONATION_ACTIONS_ENABLED,
             "donateUrl": donate.strip_suffix('/').unwrap_or(donate),
             "membershipUrl": "https://www.patreon.com/settings/memberships",
-            "donationsConfigured": !CommunityConfig::donations_base_url().is_empty(),
             "contributorsConfigured": !CommunityConfig::contributions_url().is_empty(),
         },
     })
 }
 
 fn advanced_snapshot_json(app: &App) -> Value {
-    app.account.sentry_settings_repository.ensure_loaded();
     app.account.discord_rich_presence_repository.ensure_loaded();
     json!({
-        "sentrySupported": true,
-        "sentryEnabled": app.account.sentry_settings_repository.enabled.value(),
-        "discordSupported": true,
         "discordPresenceEnabled": app.account.discord_rich_presence_repository.enabled.value(),
-        "continueWatchingCacheClearSupported": true,
-        "controllerSoundsSupported": app.social.controller_sound_settings.is_supported(),
         "controllerSoundsEnabled": app.social.controller_sound_settings.is_enabled(),
         "dnsProvider": app.core.dns_settings.provider(),
         "dnsRestartRequired": app.core.dns_settings.restart_required(),
@@ -791,7 +762,6 @@ fn profile_json(profile: &NuvioProfile) -> Value {
         "kidsMaxRating": profile.kids_max_rating,
         "kidsServiceUrl": profile.kids_service_url,
         "locked": profile.pin_enabled,
-        "pinLockedUntil": profile.pin_locked_until,
         "usesPrimaryAddons": profile.uses_primary_addons,
         "usesPrimaryPlugins": profile.uses_primary_plugins,
         "addonSyncProfileId": profile.addon_sync_profile_id,
@@ -814,7 +784,6 @@ pub fn auth_snapshot_json(app: &App) -> Value {
         DeviceLinkAuthState::Error { message } => json!({ "status": "failed", "error": message }),
     };
     json!({
-        "customServersEnabled": crate::core::build::AppFeaturePolicy::CUSTOM_SERVER_CONNECTIONS_ENABLED,
         "active": server_json(&server),
         "discovered": state.discovered.as_ref().map(server_json),
         "discovering": state.discovering,
@@ -837,7 +806,6 @@ fn server_json(server: &ServerConfiguration) -> Value {
     })
 }
 
-/// The review found these methods unregistered, and the top bar impossible to pick again.
 #[cfg(test)]
 mod tests {
     use serde_json::json;

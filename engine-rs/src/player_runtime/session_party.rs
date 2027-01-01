@@ -70,7 +70,7 @@ struct SyncLoop {
 }
 
 /// `formatPlaybackTime`
-fn format_time(position_ms: i64) -> String {
+pub(super) fn format_time(position_ms: i64) -> String {
     let total = (position_ms / 1000).max(0);
     let (hours, minutes, seconds) = (total / 3600, (total / 60) % 60, total % 60);
     if hours > 0 {
@@ -226,9 +226,8 @@ fn control_labels() -> BTreeMap<String, String> {
 /// Puts `text` on the system clipboard through the system's own tool.
 async fn copy_to_clipboard(text: String) -> bool {
     use tokio::io::AsyncWriteExt;
-    let mut command = tokio::process::Command::new(if cfg!(windows) { "clip" } else { "pbcopy" });
+    let mut command = tokio::process::Command::new("clip");
     command.stdin(std::process::Stdio::piped());
-    #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let Ok(mut child) = command.spawn() else { return false };
     if let Some(mut stdin) = child.stdin.take() {
@@ -375,42 +374,6 @@ impl PlaybackSession {
         true
     }
 
-    /// `togglePlayback` while in a party for this title. True when handled.
-    pub(super) fn party_toggle(&self, snapshot: &crate::player_runtime::PlayerPlaybackSnapshot) -> bool {
-        if !self.is_party_synced() {
-            return false;
-        }
-        let Some(player) = self.player() else { return true };
-        if self.is_party_control_locked() {
-            // `toggleOwnPlayback`
-            let behind = self.party_player.lock().behind;
-            if self.should_play_now() {
-                self.party_player.lock().behind = true;
-                self.set_should_play(false);
-                player.pause();
-            } else if behind {
-                self.set_should_play(true);
-                player.play();
-            } else {
-                self.party_blocks_control();
-            }
-            return true;
-        }
-        if snapshot.is_playing {
-            self.set_should_play(false);
-            player.pause();
-        } else {
-            if snapshot.is_ended {
-                player.seek_to(0);
-            }
-            self.set_should_play(true);
-            player.play();
-        }
-        let position = if snapshot.is_ended { 0 } else { snapshot.position_ms };
-        self.publish_party_playback(!self.should_play_now(), position, None);
-        true
-    }
-
     /// `applyNativePlaybackState`. True when a guest's own rules handled it.
     pub(super) fn party_set_playing(&self, play: bool) -> bool {
         if !self.is_party_control_locked() {
@@ -438,7 +401,6 @@ impl PlaybackSession {
         true
     }
 
-    /// `currentPartyMedia`
     fn current_party_media(&self) -> PartyMedia {
         let active = self.active();
         let description: String = active.pause_description.chars().take(DESCRIPTION_LIMIT).collect();
@@ -467,7 +429,6 @@ impl PlaybackSession {
         }
     }
 
-    /// `currentPartyStream`
     fn current_party_stream(&self) -> Option<PartyStream> {
         let active = self.active();
         let stream = active.stream.as_ref()?;
@@ -570,7 +531,7 @@ impl PlaybackSession {
             }
         }
         self.publish_party_controls();
-        self.push_controls_now();
+        self.push_controls();
         true
     }
 
@@ -582,7 +543,7 @@ impl PlaybackSession {
             let Some(error) = app.social.party_repository.create(media).await else { return };
             let Some(me) = weak.upgrade() else { return };
             me.show_party_message(error_message(&error));
-            me.push_controls_now();
+            me.push_controls();
         });
     }
 
@@ -596,7 +557,7 @@ impl PlaybackSession {
             }
             let Some(me) = weak.upgrade() else { return };
             me.show_party_message("Invite copied");
-            me.push_controls_now();
+            me.push_controls();
         });
     }
 
@@ -1084,7 +1045,7 @@ async fn watch_party(
         // Without a party only the start panel can change, and that rarely.
         me.publish_party_controls();
         if has_party || had_party {
-            me.push_controls_now();
+            me.push_controls();
         }
         had_party = has_party;
     }

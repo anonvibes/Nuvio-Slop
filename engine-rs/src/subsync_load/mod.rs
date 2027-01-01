@@ -4,8 +4,6 @@
 
 use std::sync::Arc;
 
-use crate::app::App;
-use crate::bridge::Bridge;
 use crate::core::Core;
 
 pub mod auto_sync_platform;
@@ -29,15 +27,10 @@ pub use mp4_subtitle_sample_tables::*;
 pub use subtitle_charset_detector::*;
 
 pub struct Service {
-    #[allow(dead_code)]
-    core: Arc<Core>,
     /// Kotlin `object AutoSyncPreferencesRepository` (persistence = `AutoSyncPreferencesDesktop`).
     pub auto_sync_preferences_repository: AutoSyncPreferencesRepository,
-    /// Kotlin `object AutoSyncSyncedSubtitle`.
     pub auto_sync_synced_subtitle: AutoSyncSyncedSubtitle,
-    /// Kotlin `object EmbeddedSubtitleTimelineLoader`.
     pub embedded_subtitle_timeline_loader: EmbeddedSubtitleTimelineLoader,
-    /// Kotlin `object AutoSyncSubtitleHttp`.
     pub auto_sync_subtitle_http: AutoSyncSubtitleHttp,
 }
 
@@ -47,12 +40,7 @@ impl Service {
             auto_sync_preferences_repository: AutoSyncPreferencesRepository::new(core.clone()),
             auto_sync_synced_subtitle: AutoSyncSyncedSubtitle::new(),
             embedded_subtitle_timeline_loader: EmbeddedSubtitleTimelineLoader::new(core.clone()),
-            auto_sync_subtitle_http: AutoSyncSubtitleHttp::new(core.clone()),
-            core,
+            auto_sync_subtitle_http: AutoSyncSubtitleHttp::new(),
         }
     }
 }
-
-/// Called once at startup, inside the tokio runtime, before the bridge accepts calls.
-/// No bridge methods of its own (playback settings bridge lives in player_settings).
-pub fn register(_app: &Arc<App>, _bridge: &Bridge) {}

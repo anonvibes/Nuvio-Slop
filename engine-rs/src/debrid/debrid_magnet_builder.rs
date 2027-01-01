@@ -1,7 +1,7 @@
 //! Port of DebridMagnetBuilder.kt.
 use std::collections::HashSet;
 
-use super::encode_path_segment;
+use crate::content::encode_addon_path_segment;
 use crate::streams::StreamItem;
 
 pub struct DebridMagnetBuilder;
@@ -18,13 +18,13 @@ impl DebridMagnetBuilder {
         let mut magnet = format!("magnet:?xt=urn:btih:{hash}");
         if let Some(filename) = filename.map(str::trim).filter(|f| !f.is_empty()) {
             magnet.push_str("&dn=");
-            magnet.push_str(&encode_path_segment(filename));
+            magnet.push_str(&encode_addon_path_segment(filename));
         }
         let mut seen = HashSet::new();
         for tracker in sources.iter().filter_map(|s| tracker_url(s)) {
             if seen.insert(tracker.clone()) {
                 magnet.push_str("&tr=");
-                magnet.push_str(&encode_path_segment(&tracker));
+                magnet.push_str(&encode_addon_path_segment(&tracker));
             }
         }
         magnet

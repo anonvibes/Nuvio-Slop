@@ -33,15 +33,7 @@
     "active": false,
     "targets": "all",
     "resources": ["resources/backend/**/*"],
-    "icon": ["icons/icon.ico", "icons/icon.icns", "icons/icon.png"]
-  },
-  "plugins": {
-    "updater": {
-      "pubkey": "",
-      "requireSignedVersion": true,
-      "endpoints": ["https://github.com/MichaelCommitsAt3AM/NuvioDesktopButBetter/releases/latest/download/latest.json"],
-      "windows": { "installMode": "passive" }
-    }
+    "icon": ["icons/icon.ico", "icons/icon.png"]
   }
 }
 

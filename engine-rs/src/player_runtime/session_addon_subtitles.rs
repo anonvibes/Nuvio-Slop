@@ -86,25 +86,21 @@ impl PlaybackSession {
         if !app.player_settings.player_settings_repository.ui_state.value().stream_reuse_last_link_enabled {
             return;
         }
-        let active = self.active();
-        if active.video_id.trim().is_empty() {
-            return;
-        }
-        let key = crate::streams::StreamLinkCacheRepository::content_key(
-            &self.content_type(),
-            &active.video_id,
-            Some(self.args.parent_meta_id.as_str()),
-            active.season,
-            active.episode,
-        );
+        let Some(key) = self.active_stream_cache_key() else { return };
         app.streams.stream_link_cache_repository.update_video_hash(&key, video_hash, video_size);
     }
 
-    /// `addonSubtitles`: the stream's own subtitles with the add-ons' ones.
+    /// `addonSubtitles`: the stream's own subtitles with the add-ons' ones, after those saved with a download.
     pub(super) fn addon_subtitles_merged(&self) -> Vec<AddonSubtitle> {
         let Some(app) = self.app() else { return Vec::new() };
         let external = self.active().external_subtitles;
-        ps::merge_stream_and_addon_subtitles(&app.player_settings.subtitle_repository.addon_subtitles.value(), &external)
+        let mut merged: Vec<AddonSubtitle> =
+            external.iter().filter(|s| ps::is_local_subtitle_uri(&s.url)).map(ps::to_addon_subtitle).collect();
+        merged.extend(ps::merge_stream_and_addon_subtitles(
+            &app.player_settings.subtitle_repository.addon_subtitles.value(),
+            &external,
+        ));
+        merged
     }
 
     /// `visibleAddonSubtitles`: filtered by the language setting, the selected one always included.

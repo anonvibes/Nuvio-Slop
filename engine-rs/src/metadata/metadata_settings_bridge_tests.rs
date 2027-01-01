@@ -12,7 +12,6 @@ async fn hero_trailer_autoplay_defaults_on_and_stays_independent_of_the_legacy_f
     let legacy = repository.ui_state.value().hero_trailer_playback;
     repository.reset_to_defaults();
     let current = snapshot(&app);
-    assert_eq!(json!(true), current["heroTrailerPlaybackSupported"]);
     assert_eq!(json!(true), current["heroTrailerPlayback"]);
     let params = json!({"key": "heroTrailerPlayback", "value": false});
     let off = set(&app, &Params(params.as_object().unwrap().clone())).unwrap();

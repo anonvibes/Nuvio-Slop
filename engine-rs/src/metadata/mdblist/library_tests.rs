@@ -120,7 +120,7 @@ async fn unresolved_provider_ids_do_not_break_the_shared_membership_picker() {
 #[tokio::test]
 async fn hidden_lists_are_left_out_of_tabs_items_and_membership_and_are_not_synced() {
     let s = seeded_with(|l| {
-        l.items_by_list.remove(LIST_KEY);
+        l.items_by_list.shift_remove(LIST_KEY);
         l.hidden_list_keys.insert(LIST_KEY.into());
     });
     loaded(&s).await;
@@ -141,7 +141,7 @@ async fn hidden_lists_are_left_out_of_tabs_items_and_membership_and_are_not_sync
 #[tokio::test]
 async fn showing_a_hidden_list_loads_its_items_and_hiding_drops_them() {
     let s = seeded_with(|l| {
-        l.items_by_list.remove(LIST_KEY);
+        l.items_by_list.shift_remove(LIST_KEY);
         l.hidden_list_keys.insert(LIST_KEY.into());
     });
     s.h.ok(MOVIE_PAGE);
@@ -381,7 +381,7 @@ async fn manual_and_version_changed_refreshes_download_the_list_contents_again()
 #[tokio::test]
 async fn removed_or_no_longer_static_lists_disappear_with_their_membership() {
     let movie = page_items(MOVIE_PAGE);
-    let s = seeded_with(move |l| l.items_by_list.insert(LIST_KEY.into(), movie));
+    let s = seeded_with(move |l| { l.items_by_list.insert(LIST_KEY.into(), movie); });
     let lists = r#"[{"id":7,"type":"feed","dynamic":false,"name":"Changed"}]"#;
     replies(&s, &[lists, EMPTY_PAGE, "[]", EMPTY_LIKED]);
     user_refresh(&s).await.unwrap();
@@ -500,7 +500,7 @@ async fn profile_switch_during_refresh_cannot_publish_or_persist_the_previous_ac
 #[tokio::test]
 async fn disconnect_hides_cached_items_and_membership_before_further_account_requests() {
     let movie = page_items(MOVIE_PAGE);
-    let s = seeded_with(move |l| l.items_by_list.insert(WATCHLIST_KEY.into(), movie));
+    let s = seeded_with(move |l| { l.items_by_list.insert(WATCHLIST_KEY.into(), movie); });
     loaded(&s).await;
     assert_eq!(1, service(&s).snapshot().items.len());
     s.h.store().clear_auth(s.h.scope(), None, None);

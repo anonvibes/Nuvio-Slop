@@ -211,7 +211,7 @@ fn to_mutation_resolution(object: &Object, status_key: &str) -> Option<TrackingM
 
 fn to_list_status(value: &str) -> Option<SimklListStatus> {
     let value = value.to_lowercase();
-    SimklListStatus::ENTRIES.into_iter().find(|s| s.api_value() == value)
+    SimklListStatus::ENTRIES.into_iter().find(|s| s.wire_value() == value)
 }
 
 fn to_media_type(value: &str) -> Option<SimklMediaType> {

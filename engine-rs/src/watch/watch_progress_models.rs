@@ -1,9 +1,10 @@
-//! Port of watchprogress/WatchProgressModels.kt (interfaces; bodies in stage 2).
+//! Watch progress and Continue Watching types. Kotlin source: watchprogress/WatchProgressModels.kt.
 use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
 use crate::tracking::WatchProgressSource;
+use super::watching_domain::build_playback_video_id;
 
 pub const WATCH_PROGRESS_COMPLETION_PERCENT_THRESHOLD: f32 = 90.0;
 pub const WATCH_PROGRESS_SOURCE_LOCAL: &str = "local";
@@ -57,13 +58,12 @@ pub struct WatchProgressEntry {
 }
 
 impl WatchProgressEntry {
-    pub fn tracking_content_id(&self) -> &str { &self.parent_meta_id }
     pub fn normalized_progress_percent(&self) -> Option<f32> { self.progress_percent.map(|p| p.clamp(0.0, 100.0)) }
     pub fn is_effectively_completed(&self) -> bool {
         self.is_completed
             || self.normalized_progress_percent().map(|p| p >= WATCH_PROGRESS_COMPLETION_PERCENT_THRESHOLD) == Some(true)
             || (self.duration_ms > 0
-                && super::watch_progress_repository::is_watch_progress_complete(self.last_position_ms, self.duration_ms, false))
+                && super::watching_domain::is_progress_complete(self.last_position_ms, self.duration_ms, false))
     }
     pub fn progress_fraction(&self) -> f32 {
         if let Some(explicit) = self.normalized_progress_percent() {
@@ -86,15 +86,11 @@ impl WatchProgressEntry {
             None if completed && self.duration_ms <= 0 => Some(100.0),
             None => None,
         };
-        if completed == self.is_completed && normalized_position == self.last_position_ms && normalized_percent == self.progress_percent {
-            self.clone()
-        } else {
-            WatchProgressEntry {
-                last_position_ms: normalized_position,
-                is_completed: completed,
-                progress_percent: normalized_percent,
-                ..self.clone()
-            }
+        WatchProgressEntry {
+            last_position_ms: normalized_position,
+            is_completed: completed,
+            progress_percent: normalized_percent,
+            ..self.clone()
         }
     }
     pub fn to_continue_watching_item(&self) -> ContinueWatchingItem {
@@ -171,7 +167,7 @@ impl WatchProgressEntry {
     }
 }
 
-fn non_blank(value: Option<String>) -> Option<String> { value.filter(|v| !v.trim().is_empty()) }
+pub(crate) fn non_blank(value: Option<String>) -> Option<String> { value.filter(|v| !v.trim().is_empty()) }
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct WatchProgressUiState {
@@ -182,9 +178,6 @@ pub struct WatchProgressUiState {
 }
 
 impl WatchProgressUiState {
-    pub fn by_progress_key(&self) -> HashMap<String, WatchProgressEntry> {
-        super::watch_progress_repository::newest_by_progress_key(&self.entries)
-    }
     /// Secondary compatibility lookup; multiple server rows may share a video id.
     pub fn by_video_id(&self) -> HashMap<String, WatchProgressEntry> {
         let mut groups: HashMap<String, Vec<WatchProgressEntry>> = HashMap::new();
@@ -200,9 +193,6 @@ impl WatchProgressUiState {
     }
     pub fn progress_for_video(&self, video_id: &str, parent_meta_id: Option<&str>, season_number: Option<i32>, episode_number: Option<i32>) -> Option<WatchProgressEntry> {
         super::watch_progress_repository::resolve_progress_for_video(&self.entries, video_id, parent_meta_id, season_number, episode_number)
-    }
-    pub fn continue_watching_entries(&self) -> Vec<WatchProgressEntry> {
-        super::watch_progress_repository::continue_watching_entries(&self.entries, super::watch_progress_repository::CONTINUE_WATCHING_LIMIT)
     }
 }
 
@@ -259,10 +249,9 @@ pub struct ContinueWatchingItem {
 impl ContinueWatchingItem {
     /// Cloud files have no catalog entry to track, and unreleased episodes cannot be watched yet.
     pub fn can_mark_watched(&self) -> bool {
-        let today = super::continue_watching::CurrentDateProvider::today_iso_date();
         !self.parent_meta_type.eq_ignore_ascii_case(crate::library::CLOUD_LIBRARY_CONTENT_TYPE)
             && (!self.is_next_up
-                || super::watching_domain::is_released_by(&today, self.released.as_deref(), true, super::release_date::now_epoch_ms()))
+                || super::watching_domain::is_released_by(self.released.as_deref(), true, super::release_date::now_epoch_ms()))
     }
     /// Same shape as the details screen builds, so tracker sync takes the same path.
     pub fn to_watched_item(&self, marked_at_epoch_ms: i64) -> crate::watch::WatchedItem {
@@ -283,18 +272,20 @@ impl ContinueWatchingItem {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// Also the saved and account-synced form: the field names must stay.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ContinueWatchingPreferencesUiState {
     pub is_visible: bool,
     pub style: ContinueWatchingSectionStyle,
     pub up_next_from_furthest_episode: bool,
-    pub use_episode_thumbnails: bool,
-    pub show_unaired_next_up: bool,
-    pub blur_next_up: bool,
+    #[serde(rename = "use_episode_thumbnails_in_cw")] pub use_episode_thumbnails: bool,
+    #[serde(rename = "show_unaired_next_up")] pub show_unaired_next_up: bool,
+    #[serde(rename = "blur_continue_watching_next_up")] pub blur_next_up: bool,
     pub dismissed_next_up_keys: BTreeSet<String>,
     pub show_resume_prompt_on_launch: bool,
-    pub sort_mode: ContinueWatchingSortMode,
-    pub click_action: ContinueWatchingClickAction,
+    #[serde(rename = "sort_mode")] pub sort_mode: ContinueWatchingSortMode,
+    #[serde(rename = "click_action")] pub click_action: ContinueWatchingClickAction,
 }
 
 impl Default for ContinueWatchingPreferencesUiState {
@@ -312,12 +303,4 @@ pub fn build_continue_watching_episode_subtitle(season_number: Option<i32>, epis
     let code = super::release_date::localized_season_episode_code(season_number, episode_number);
     let title = super::release_date::localized_episode_title(episode_title, episode_number);
     [code, title].into_iter().flatten().collect::<Vec<_>>().join(" \u{2022} ")
-}
-pub fn build_playback_video_id(parent_meta_id: &str, season_number: Option<i32>, episode_number: Option<i32>, fallback_video_id: Option<&str>) -> String {
-    super::watching_domain::build_playback_video_id(
-        &super::watching_domain::WatchingContentRef { r#type: String::new(), id: parent_meta_id.to_string() },
-        season_number,
-        episode_number,
-        fallback_video_id,
-    )
 }

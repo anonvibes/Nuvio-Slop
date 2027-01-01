@@ -20,7 +20,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
-it('portals the Kotlin connect dialog outside transformed settings and starts only once in StrictMode', async () => {
+it('portals the engine connect dialog outside transformed settings and starts only once in StrictMode', async () => {
   const view = await mount();
   const dialog = screen.getByRole('dialog', { name: 'Connect Premiumize' });
   expect(dialog.closest('.settings-page')).toBeNull();
@@ -60,7 +60,7 @@ it('shows expiry and restarts with a new authorization', async () => {
   expect(bridge.call).toHaveBeenLastCalledWith('debrid.device.start', { providerId: 'premiumize', restart: true });
 });
 
-it('validates a pasted API key and saves through the existing Kotlin settings', async () => {
+it('validates a pasted API key and saves through the existing engine settings', async () => {
   await mount();
   bridge.call.mockResolvedValueOnce({ valid: false });
   fireEvent.change(screen.getByLabelText('Premiumize API key'), { target: { value: ' key ' } });
@@ -83,7 +83,7 @@ it('shows connected Torbox confirmation and disconnects only after clicking Disc
   expect(close).toHaveBeenCalledOnce();
 });
 
-it('stops polling on dismissal without erasing a pending code that Kotlin can resume', async () => {
+it('stops polling on dismissal without erasing a pending code that the engine can resume', async () => {
   const view = await mount();
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(close).toHaveBeenCalledOnce();

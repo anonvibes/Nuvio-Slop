@@ -1,19 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="servers_error_forbidden">ليس لدى هذا المستخدم حق الوصول.</string>
-    <string name="servers_error_failed">تعذر الاتصال بالخادم.</string>
-    <string name="servers_failure_auth">سجّل الدخول إلى هذا الخادم مرة أخرى من الإعدادات.</string>
-    <string name="servers_failure_unreachable">الخادم غير متاح.</string>
-    <string name="servers_failure_not_found">هذا العنصر لم يعد متاحًا على الخادم.</string>
-    <string name="servers_playback_failed">تعذر بدء التشغيل من الخادم.</string>
-    <string name="library_server_title_unsupported">لا يمكن إضافة العناوين من خادم الوسائط إلى هذه المكتبة. فعّل خيار «استخدام بيانات الإضافات الوصفية» للخادم لحفظها هنا.</string>
-    <string name="servers_audio_switch_failed">تعذر تبديل المسار الصوتي.</string>
-    <string name="servers_subtitle_switch_failed">تعذر تبديل مسار الترجمة.</string>
-    <string name="servers_play_method_direct_play">تشغيل مباشر</string>
-    <string name="servers_play_method_direct_stream">بث مباشر</string>
-    <string name="servers_play_method_transcode">تحويل الترميز</string>
     <string name="servers_watched_failed">تعذر تحديث حالة المشاهدة على الخادم.</string>
-    <string name="servers_resume_row">متابعة المشاهدة</string>
-    <string name="servers_failure_unsupported">الخادم لا يدعم هذا العنصر.</string>
-    <string name="servers_failure_incomplete">لا يزال فحص مكتبة هذا الخادم جاريًا. حاول مرة أخرى بعد قليل.</string>
 </resources>

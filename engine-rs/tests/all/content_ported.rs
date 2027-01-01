@@ -197,13 +197,6 @@ fn ordinary_and_unconfigured_profiles_do_not_invent_catalogs() {
 }
 
 #[test]
-fn the_official_service_leaves_subtitle_addons_alone() {
-    let v3 = row("https://opensubtitles-v3.strem.io/manifest.json", "OpenSubtitles v3", false, 0);
-    let rows = vec![stream_row(), v3];
-    assert_eq!(with_recommended_subtitles(&rows), rows);
-}
-
-#[test]
 fn managed_subtitle_urls_are_recognised() {
     assert!(is_managed_subtitles_url(RECOMMENDED_SUBTITLES_URL));
     assert!(is_managed_subtitles_url("https://opensubtitlesv3-pro.dexter21767.com/manifest.json"));

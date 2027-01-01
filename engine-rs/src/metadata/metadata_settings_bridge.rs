@@ -38,7 +38,6 @@ pub fn snapshot(app: &App) -> Value {
         "backgroundMode": MetaScreenBackgroundMode::persist(state.background_mode),
         // The React detail hero plays the trailer behind the artwork. It is backed by the fork-only
         // desktop autoplay flag (default on), not the legacy `heroTrailerPlayback` shared with mobile.
-        "heroTrailerPlaybackSupported": true,
         "heroTrailerPlayback": state.desktop_hero_trailer_autoplay,
         "tabLayout": state.tab_layout,
         "episodeCardStyle": MetaEpisodeCardStyle::persist(state.episode_card_style),

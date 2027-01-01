@@ -196,9 +196,9 @@ fn selected_index(tracks: &[ServerTrack]) -> Option<i32> {
     tracks.iter().find(|t| t.selected).map(|t| t.index)
 }
 
-/// Desktop plays everything directly (Kotlin `isDesktop`).
+/// Desktop plays everything directly.
 fn capabilities() -> ServerPlayerCapabilities {
-    ServerPlayerCapabilities { direct_play_all: true, allow_direct_play: true }
+    ServerPlayerCapabilities { allow_direct_play: true }
 }
 
 pub struct ServerPlayback {
@@ -319,10 +319,6 @@ impl ServerPlayback {
         Some(state.position_ms)
     }
 
-    pub fn is_server_source(&self, url: Option<&str>) -> bool {
-        url.is_some_and(|u| self.active.lock().contains_key(u))
-    }
-
     pub fn on_playback_snapshot(&self, url: Option<&str>, position_ms: i64, is_playing: bool, is_loading: bool, is_ended: bool) {
         let Some(url) = url else { return };
         let Some(playback) = self.current(url) else { return };
@@ -351,7 +347,7 @@ impl ServerPlayback {
     ) -> Option<ServerPlaybackSession> {
         let request = ServerPlaybackRequest {
             target: current.playback.target.clone(),
-            capabilities: ServerPlayerCapabilities { allow_direct_play: false, ..capabilities() },
+            capabilities: ServerPlayerCapabilities { allow_direct_play: false },
             audio_stream_index,
             subtitle_stream_index,
         };

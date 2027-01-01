@@ -13,7 +13,7 @@ import { Link } from 'react-router-dom';
 import { InlineError } from '../../components/Status';
 
 type Connection = { id: string; provider?: string; name: string; address: string; username: string; enabled: boolean; useCatalogMetadata: boolean; importWatchState: boolean; libraries: { id: string; name: string; selected: boolean }[] };
-type Servers = { cloudSync: boolean; providers: { id: string; name: string; guided?: boolean }[]; connections: Connection[]; signIn?: GuidedSignIn | null };
+type Servers = { providers: { id: string; name: string; guided?: boolean }[]; connections: Connection[]; signIn?: GuidedSignIn | null };
 const providerLogos: Record<string, string> = { jellyfin: jellyfinLogo, emby: embyLogo, plex: plexLogo, silo: siloLogo };
 const providerDescription = (item: { id: string; name: string }) => item.id === 'plex' ? 'Sign in with your Plex account.' : item.id === 'silo' ? 'Sign in with your Silo account.' : `Sign in with your server address and ${item.name} user.`;
 

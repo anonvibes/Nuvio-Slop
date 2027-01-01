@@ -10,7 +10,8 @@ pub trait SubtitleTimeMapping: Send + Sync {
 /// Maps original subtitle times onto a retimed timeline: the nearest retimed cue boundary when one
 /// is close enough, otherwise the timeline's whole-film transform.
 pub struct AutoSyncTimelineTimeMapper {
-    timeline: AutoSyncTimelineRetimeResult,
+    alignment_scale: f64,
+    alignment_intercept_ms: f64,
     start_original: Vec<i64>,
     start_retimed: Vec<i64>,
     end_original: Vec<i64>,
@@ -29,7 +30,7 @@ impl AutoSyncTimelineTimeMapper {
     pub const EXACT_BOUNDARY_TOLERANCE_MS: i64 = 20;
     pub const BOUNDARY_TOLERANCE_MS: i64 = 500;
 
-    pub fn new(timeline: AutoSyncTimelineRetimeResult) -> Self {
+    pub fn new(timeline: &AutoSyncTimelineRetimeResult) -> Self {
         let mut by_start = timeline.cues.clone();
         by_start.sort_by_key(|c| c.original_start_time_ms);
         let mut by_end = timeline.cues.clone();
@@ -39,7 +40,8 @@ impl AutoSyncTimelineTimeMapper {
             start_retimed: by_start.iter().map(|c| c.start_time_ms).collect(),
             end_original: by_end.iter().map(|c| c.original_end_time_ms).collect(),
             end_retimed: by_end.iter().map(|c| c.end_time_ms).collect(),
-            timeline,
+            alignment_scale: timeline.alignment_scale,
+            alignment_intercept_ms: timeline.alignment_intercept_ms,
         }
     }
 
@@ -64,12 +66,12 @@ impl AutoSyncTimelineTimeMapper {
                         return retimed[bi].max(0);
                     }
                     // Preserve relative timing for filtered events near a dialogue boundary.
-                    let delta_ms = round_to_long((original_ms - originals[bi]) as f64 * self.timeline.alignment_scale);
+                    let delta_ms = round_to_long((original_ms - originals[bi]) as f64 * self.alignment_scale);
                     return (retimed[bi] + delta_ms).max(0);
                 }
             }
         }
-        round_to_long(original_ms as f64 * self.timeline.alignment_scale + self.timeline.alignment_intercept_ms).max(0)
+        round_to_long(original_ms as f64 * self.alignment_scale + self.alignment_intercept_ms).max(0)
     }
 }
 

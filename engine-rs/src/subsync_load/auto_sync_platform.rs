@@ -2,16 +2,9 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use once_cell::sync::Lazy;
-
-static AUTO_SYNC_CLOCK_ORIGIN: Lazy<Instant> = Lazy::new(Instant::now);
-
-/// Nanoseconds since an arbitrary process-wide origin (monotonic).
-pub fn auto_sync_nano_time() -> i64 {
-    AUTO_SYNC_CLOCK_ORIGIN.elapsed().as_nanos() as i64
-}
 
 /// Media3-compatible track flag values.
 pub struct AutoSyncTrackFlags;
@@ -52,15 +45,6 @@ impl<K: Eq + Hash + Clone, V: Clone> AutoSyncLruCache<K, V> {
         let index = self.map.iter().position(|(k, _)| k == key)?;
         Some(self.map.remove(index).1)
     }
-}
-
-/// `MutableMap.putIfAbsent`: returns the previous value, or None after inserting.
-pub fn auto_sync_put_if_absent<K: Eq + Hash, V: Clone>(map: &mut HashMap<K, V>, key: K, value: V) -> Option<V> {
-    if let Some(existing) = map.get(&key) {
-        return Some(existing.clone());
-    }
-    map.insert(key, value);
-    None
 }
 
 /// Which HTTP client a request uses; container indexes have a dedicated client.
@@ -147,7 +131,6 @@ impl ReqwestBody {
 /// `timeout_ms` bounds the whole call, body included; None keeps the client's own timeouts.
 /// Dropping the returned future cancels the network call.
 pub async fn auto_sync_http_get<T, F, Fut>(
-    _core: &crate::core::Core,
     url: &str,
     headers: &HashMap<String, String>,
     kind: AutoSyncHttpClientKind,
@@ -268,13 +251,5 @@ mod tests {
         assert_eq!(cache.get(&"c"), Some(3));
         assert_eq!(cache.remove(&"c"), Some(3));
         assert_eq!(cache.get(&"c"), None);
-    }
-
-    #[test]
-    fn put_if_absent_keeps_the_first_value() {
-        let mut map: HashMap<i64, i64> = HashMap::new();
-        assert_eq!(auto_sync_put_if_absent(&mut map, 1, 10), None);
-        assert_eq!(auto_sync_put_if_absent(&mut map, 1, 20), Some(10));
-        assert_eq!(map[&1], 10);
     }
 }

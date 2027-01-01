@@ -425,7 +425,7 @@ impl PlexFlow {
     fn load_pin(&self) -> Option<PlexPin> {
         let text = self.core.app().servers.server_storage.read(PENDING_KEY)?;
         let saved: SavedPin = serde_json::from_str(&text).ok()?;
-        Some(PlexPin { id: saved.id, code: saved.code, expires_at_ms: saved.expires_at_ms, strong: true })
+        Some(PlexPin { id: saved.id, code: saved.code, expires_at_ms: saved.expires_at_ms })
     }
 
     fn save_pin(&self, pin: &PlexPin) {

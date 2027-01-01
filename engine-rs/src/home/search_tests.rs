@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::*;
 use crate::content::AddonManifest;
+use crate::home::home_models::ported_tests::managed as addon;
 use crate::testing::test_app;
 
 fn strings(values: &[&str]) -> Vec<String> {
@@ -85,17 +86,6 @@ fn matching_request_reuses_completed_state() {
 fn changed_or_forced_request_reloads_state() {
     assert!(!can_reuse_request_state(false, "new-query", Some("old-query")));
     assert!(!can_reuse_request_state(true, "same-query", Some("same-query")));
-}
-
-fn addon(url: &str, manifest: Option<AddonManifest>) -> ManagedAddon {
-    ManagedAddon {
-        manifest_url: url.into(),
-        manifest,
-        user_set_name: None,
-        enabled: true,
-        is_refreshing: false,
-        error_message: None,
-    }
 }
 
 fn pending_addon() -> ManagedAddon {

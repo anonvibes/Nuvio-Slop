@@ -1,22 +1,14 @@
-//! Port of AudioSyncSettings.kt.
-
-use serde::{Deserialize, Serialize};
-
 use crate::core::StateFlow;
 
 /// How much of the film is read ahead of playback for dialogue samples.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioSamplingMode {
-    #[serde(rename = "OFF")]
     Off,
-    #[serde(rename = "LOW")]
     Low,
-    #[serde(rename = "HIGH")]
     High,
 }
 
 impl AudioSamplingMode {
-    /// Kotlin `name`.
     pub fn name(&self) -> &'static str {
         match self {
             Self::Off => "OFF",
@@ -25,7 +17,6 @@ impl AudioSamplingMode {
         }
     }
 
-    /// Kotlin `AudioSamplingMode.valueOf` / entries lookup by name.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "OFF" => Some(Self::Off),

@@ -9,7 +9,6 @@ use serde_json::json;
 
 use crate::content::ManagedAddon;
 use crate::account::AuthState;
-use crate::content::enabled_addons;
 use crate::core::storage::profile_key;
 use crate::core::{Core, StateFlow};
 use crate::home::home_models::all_home_catalog_definitions;
@@ -370,7 +369,6 @@ impl State {
     }
 }
 
-/// Kotlin `object HomeCatalogSettingsRepository`.
 pub struct HomeCatalogSettingsRepository {
     core: Arc<Core>,
     state: Mutex<State>,
@@ -410,16 +408,12 @@ impl HomeCatalogSettingsRepository {
         self.on_profile_changed();
     }
 
-    /// Kotlin default `catalogDefinitions = null`.
-    pub async fn sync_catalogs(&self, addons: &[ManagedAddon], catalog_definitions: Option<&[HomeCatalogDefinition]>) {
+    pub async fn sync_catalogs(&self, addons: &[ManagedAddon]) {
         let _guard = self.sync_mutex.lock().await;
         let app = self.core.app();
         let collections = app.home.collection_repository.collections.value();
         let revision = app.servers.server_repository.ui_state.value().revision;
-        let definitions = match catalog_definitions {
-            Some(definitions) => definitions.to_vec(),
-            None => all_home_catalog_definitions(&app, addons),
-        };
+        let definitions = all_home_catalog_definitions(&app, addons);
         let mut state = self.locked();
         let input = (addons.to_vec(), collections.clone(), revision);
         if state.last_catalog_sync.as_ref() == Some(&input) {
@@ -440,21 +434,16 @@ impl HomeCatalogSettingsRepository {
         self.persist(&mut state);
     }
 
-    /// Kotlin default `addons` = enabled add-ons from the add-on repository (pass None for that).
-    pub async fn sync_collections(&self, collections: &[Collection], addons: Option<&[ManagedAddon]>) {
+    pub async fn sync_collections(&self, collections: &[Collection], addons: &[ManagedAddon]) {
         let _guard = self.sync_mutex.lock().await;
         let app = self.core.app();
-        let addons = match addons {
-            Some(addons) => addons.to_vec(),
-            None => enabled_addons(&app.content.addon_repository.ui_state.value().addons),
-        };
         {
             let mut state = self.locked();
             if state.last_collection_sync.as_deref() == Some(collections) {
                 return;
             }
             if state.definitions.is_empty() {
-                state.definitions = all_home_catalog_definitions(&app, &addons);
+                state.definitions = all_home_catalog_definitions(&app, addons);
             }
             state.collection_definitions = build_collection_definitions(collections);
             state.last_catalog_sync = state.last_catalog_sync.take().filter(|(_, c, _)| c.as_slice() == collections);
@@ -869,7 +858,6 @@ fn move_collections_to_addon_boundaries(mut result: Vec<String>, collection_keys
     result
 }
 
-/// Kotlin `object HomeCatalogSettingsSyncService`.
 pub struct HomeCatalogSettingsSyncService {
     core: Arc<Core>,
 }
@@ -878,6 +866,8 @@ impl HomeCatalogSettingsSyncService {
     pub fn new(core: Arc<Core>) -> Self {
         Self { core }
     }
+    // The home layout must never be pushed to the official server, so nothing here uploads it and
+    // new profiles are not seeded with it.
     pub async fn pull_from_server(&self, profile_id: i32) -> anyhow::Result<()> {
         // Kotlin logs and swallows every failure here.
         if let Err(e) = self.pull(profile_id).await {
@@ -914,17 +904,6 @@ impl HomeCatalogSettingsSyncService {
         // Empty remote items leave the local catalog order alone; apply_from_remote handles that.
         repository.apply_from_remote(remote);
         Ok(())
-    }
-    // The home layout must never be pushed to the official server, so nothing here uploads it and
-    // new profiles are not seeded with it.
-    pub async fn seed_profile_from_current(&self, profile_id: i32) -> bool {
-        let source = self.core.app().account.profile_repository.active_profile_id();
-        self.seed_profile_from(source, profile_id).await
-    }
-    /// Kotlin returns false (switched off).
-    pub async fn seed_profile_from(&self, source_profile_id: i32, profile_id: i32) -> bool {
-        let _ = (source_profile_id, profile_id);
-        false
     }
 }
 

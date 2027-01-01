@@ -10,7 +10,6 @@ use super::plex_client::TOKEN_HEADER;
 const MARK: &str = "nuvio-plex=";
 pub(crate) const PHOTO_PATH: &str = "/photo/:/transcode";
 
-#[derive(Clone, Copy, Debug, Default)]
 pub struct PlexArtwork;
 
 impl PlexArtwork {
@@ -31,7 +30,6 @@ impl PlexArtwork {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
 pub struct PlexArtworkLink;
 
 impl PlexArtworkLink {

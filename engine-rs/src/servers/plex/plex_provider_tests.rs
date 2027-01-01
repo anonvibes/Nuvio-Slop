@@ -85,15 +85,15 @@ fn movie_item() -> Value {
 fn request() -> ServerPlaybackRequest {
     ServerPlaybackRequest {
         target: ServerPlaybackTarget { item: reference("10"), media_source_id: Some("5".into()) },
-        capabilities: ServerPlayerCapabilities { direct_play_all: true, allow_direct_play: true },
+        capabilities: ServerPlayerCapabilities { allow_direct_play: true },
         audio_stream_index: None,
         subtitle_stream_index: None,
     }
 }
 
-fn request_with(direct_play_all: bool, allow_direct_play: bool) -> ServerPlaybackRequest {
+fn request_with(allow_direct_play: bool) -> ServerPlaybackRequest {
     ServerPlaybackRequest {
-        capabilities: ServerPlayerCapabilities { direct_play_all, allow_direct_play },
+        capabilities: ServerPlayerCapabilities { allow_direct_play },
         ..request()
     }
 }
@@ -319,36 +319,6 @@ async fn direct_play_streams_the_part_with_the_token_in_headers() {
 }
 
 #[tokio::test]
-async fn a_format_exo_player_cannot_play_goes_straight_to_plexs_conversion() {
-    let p = provider(|request| match request.path.as_str() {
-        DECISION => ok(json!({ "MediaContainer": { "generalDecisionCode": 1001, "transcodeDecisionText": "Audio is transcoding" } })),
-        _ => ok(movie_item()),
-    })
-    .await;
-
-    let playback = p.plex.prepare_playback(&p.session(), &request_with(false, true)).await.unwrap();
-
-    assert_eq!(playback.play_method, ServerPlayMethod::Transcode);
-    assert!(!p.http.requests().iter().any(|r| r.path.starts_with("/library/parts/")));
-}
-
-#[tokio::test]
-async fn a_format_exo_player_can_play_is_played_directly() {
-    let p = provider(|request| {
-        if request.path.starts_with("/library/parts/") {
-            (206, Value::String("x".into()))
-        } else {
-            ok(movie_item_with("eac3", 8))
-        }
-    })
-    .await;
-
-    let playback = p.plex.prepare_playback(&p.session(), &request_with(false, true)).await.unwrap();
-
-    assert_eq!(playback.play_method, ServerPlayMethod::DirectPlay);
-}
-
-#[tokio::test]
 async fn a_refused_file_means_plex_blocks_playing_away_from_home() {
     let p = provider(|request| {
         if request.path.starts_with("/library/parts/") {
@@ -368,7 +338,7 @@ async fn a_refused_file_means_plex_blocks_playing_away_from_home() {
 async fn fallback_asks_plex_to_convert_and_stops_the_conversion_at_the_end() {
     let p = provider(converting).await;
     let session = p.session();
-    let mut wanted = request_with(true, false);
+    let mut wanted = request_with(false);
     wanted.subtitle_stream_index = Some(102);
 
     let playback = p.plex.prepare_playback(&session, &wanted).await.unwrap();
@@ -400,7 +370,7 @@ async fn fallback_asks_plex_to_convert_and_stops_the_conversion_at_the_end() {
 async fn a_play_that_never_started_leaves_the_resume_point_alone() {
     let p = provider(converting).await;
     let session = p.session();
-    let playback = p.plex.prepare_playback(&session, &request_with(true, false)).await.unwrap();
+    let playback = p.plex.prepare_playback(&session, &request_with(false)).await.unwrap();
 
     p.plex.report(&session, &playback, &event(ServerPlaybackEventType::Stop, 0, true)).await.unwrap();
 
@@ -420,7 +390,7 @@ async fn a_conversion_that_copies_the_video_is_a_direct_stream() {
     })
     .await;
 
-    let playback = p.plex.prepare_playback(&p.session(), &request_with(true, false)).await.unwrap();
+    let playback = p.plex.prepare_playback(&p.session(), &request_with(false)).await.unwrap();
 
     assert_eq!(playback.play_method, ServerPlayMethod::DirectStream);
     assert!(playback.transcode_reasons.is_empty());
@@ -437,7 +407,7 @@ async fn a_refused_conversion_fails() {
     })
     .await;
 
-    let error = p.plex.prepare_playback(&p.session(), &request_with(true, false)).await.unwrap_err();
+    let error = p.plex.prepare_playback(&p.session(), &request_with(false)).await.unwrap_err();
 
     assert_eq!(error.failure, ServerFailure::Unsupported);
 }

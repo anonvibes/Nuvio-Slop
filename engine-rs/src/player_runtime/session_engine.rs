@@ -8,9 +8,7 @@ use std::sync::Arc;
 use crate::native::{DesktopEngineController, PlayerEngineController, PlayerSession};
 use crate::player_settings::{AddonSubtitle, SubtitleStyleState};
 use crate::subsync_auto::auto_sync_mpv_coordinator::AutoSyncMpvEngineController;
-use crate::subsync_auto::{
-    AutoSyncMpvCoordinator, AutoSyncMpvPlatform, AutoSyncPlayerController, AutoSyncSubtitleCandidate,
-};
+use crate::subsync_auto::{AutoSyncMpvCoordinator, AutoSyncSubtitleCandidate};
 
 use super::session::PlaybackSession;
 
@@ -37,10 +35,11 @@ impl PlaybackSession {
                 a.player_settings.player_settings_repository.ui_state.value().preferred_subtitle_language
             })
         });
-        let platform: Arc<dyn AutoSyncMpvPlatform> = app.subsync_auto.desktop_auto_sync_mpv_platform.clone();
+        let platform = app.subsync_auto.desktop_auto_sync_mpv_platform.clone();
         let native = Arc::new(player.clone());
         let url = active.url.clone();
         let source_headers = active.header_map();
+        let factory_app = Arc::downgrade(&app);
         let factory_url = url.clone();
         let factory_headers = source_headers.clone();
         let factory_subtitle_headers = headers.clone();
@@ -54,6 +53,7 @@ impl PlaybackSession {
             platform,
             Some(Arc::new(move || {
                 crate::audiosync::create_desktop_audio_sync_fallback(
+                    factory_app.upgrade()?,
                     native.clone(),
                     &factory_url,
                     factory_headers.clone(),
@@ -155,17 +155,17 @@ impl PlaybackSession {
     }
 
     /// `activeSubtitleStyle`
-    pub(super) fn active_subtitle_style(&self) -> Option<(SubtitleStyleState, bool)> {
+    pub(super) fn active_subtitle_style(&self) -> Option<SubtitleStyleState> {
         let app = self.app()?;
         let settings = app.player_settings.player_settings_repository.ui_state.value();
         let ass = self.is_ass_subtitle_style_active();
-        Some((if ass { settings.ass_subtitle_style } else { settings.subtitle_style }, settings.use_libass))
+        Some(if ass { settings.ass_subtitle_style } else { settings.subtitle_style })
     }
 
     /// The effect that applies the style whenever the style or the selected subtitle changes; also keeps
     /// the panel's copy of it. `force` re-sends an unchanged style (a new file).
     pub(super) fn apply_subtitle_style_to_player(self: &Arc<Self>, force: bool) {
-        let Some((style, use_libass)) = self.active_subtitle_style() else { return };
+        let Some(style) = self.active_subtitle_style() else { return };
         let ass = self.is_ass_subtitle_style_active();
         self.set_control_scalar("subtitleStyle", super::session_controls::subtitle_style_json(&style));
         self.set_control_scalar("showCustomSubtitleStyleToggle", serde_json::json!(ass));
@@ -178,7 +178,7 @@ impl PlaybackSession {
             tracks.applied_style = Some(style.clone());
         }
         if let Some(engine) = self.engine() {
-            engine.apply_subtitle_style(&style, use_libass);
+            engine.apply_subtitle_style(&style);
         }
     }
 }

@@ -8,6 +8,8 @@ use std::sync::Arc;
 /// What the host window reports. Called on the host window's own thread: keep it short.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostWindowEvent {
+    /// The window (its HWND) exists but is not shown yet.
+    Created(isize),
     /// Client area changed (width, height): refresh the player's layout.
     Resized(i32, i32),
     /// The user pressed the close button. The window stays until `HostWindow::close`.
@@ -34,10 +36,8 @@ impl Default for HostWindowOptions {
     }
 }
 
-#[cfg(windows)]
 pub use imp::HostWindow;
 
-#[cfg(windows)]
 mod imp {
     use super::*;
     use crate::native::win32::*;
@@ -70,6 +70,10 @@ mod imp {
             }
         };
         match message {
+            WM_CREATE => {
+                emit(HostWindowEvent::Created(hwnd));
+                0
+            }
             WM_SIZE => {
                 let width = (lparam & 0xFFFF) as i32;
                 let height = ((lparam >> 16) & 0xFFFF) as i32;
@@ -81,7 +85,10 @@ mod imp {
                 0
             }
             WM_KEYDOWN | WM_SYSKEYDOWN if wparam == VK_F11 => {
-                emit(HostWindowEvent::ToggleFullscreen);
+                // Bit 30: the key was already down, so this is a repeat.
+                if lparam & (1 << 30) == 0 {
+                    emit(HostWindowEvent::ToggleFullscreen);
+                }
                 0
             }
             WM_LBUTTONDBLCLK => {
@@ -231,21 +238,7 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
-pub struct HostWindow;
-
-#[cfg(not(windows))]
-#[allow(unused_variables)]
-impl HostWindow {
-    pub fn open(options: HostWindowOptions, callback: HostWindowCallback) -> Result<Self, crate::native::NativeError> {
-        Err(crate::native::NativeError::Unsupported)
-    }
-    pub fn hwnd(&self) -> isize { 0 }
-    pub fn is_open(&self) -> bool { false }
-    pub fn close(self) {}
-}
-
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

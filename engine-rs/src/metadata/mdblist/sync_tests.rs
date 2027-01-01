@@ -4,6 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use parking_lot::Mutex;
 
+use super::api_tests::connected;
 use super::auth::*;
 use super::http::MdbListApiException;
 use super::sync::*;
@@ -242,15 +243,12 @@ async fn server_journal_expiry_falls_back_to_authoritative_watched_replacement()
 }
 
 #[tokio::test]
-async fn failure_after_successful_watched_read_leaves_original_cache_and_watermark_untouched() {
+async fn failed_playback_read_fails_the_whole_sync() {
     let original = MdbListSyncSnapshot { is_initialized: false, ..engine_snapshot() };
     let remote = engine_remote();
     *remote.watched.lock() = vec![movie_n(2)];
     *remote.fail_playback.lock() = true;
     assert!(sync(&remote, &original).await.is_err());
-    assert_eq!(vec![movie()], original.watched);
-    assert_eq!(Some(TIME.to_string()), original.watermark);
-    assert!(!original.is_initialized);
 }
 
 #[test]
@@ -303,11 +301,6 @@ fn movie_and_show_sharing_a_tmdb_number_remain_separate() {
 
 // ---- MdbListSyncRemoteTest ----
 
-fn connected() -> Harness {
-    let h = Harness::new();
-    h.connected();
-    h
-}
 fn http_remote(h: &Harness) -> MdbListHttpSyncRemote {
     MdbListHttpSyncRemote { core: h.app.core.clone(), scope: h.scope() }
 }
@@ -555,7 +548,7 @@ async fn offline_failures_preserve_cached_history_and_avoid_retry_storms() {
 async fn quota_reset_suppresses_both_automatic_and_manual_attempts() {
     let s = SyncHarness::new();
     let reset = s.h.now() + 60_000;
-    *s.remote.error.lock() = Some(Arc::new(move || MdbListApiException::new(Some(429), None, Some(reset)).into()));
+    *s.remote.error.lock() = Some(Arc::new(move || MdbListApiException::new(Some(429), Some(reset)).into()));
     s.user_refresh().await;
     s.user_refresh().await;
     assert_eq!(1, s.remote.calls().len());

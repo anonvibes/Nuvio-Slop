@@ -47,8 +47,6 @@ pub use library_repository::*;
 pub use library_watched::*;
 
 pub struct Service {
-    #[allow(dead_code)]
-    core: Arc<Core>,
     pub library_repository: LibraryRepository,
     pub library_display_settings_repository: LibraryDisplaySettingsRepository,
     pub downloads_repository: DownloadsRepository,
@@ -70,7 +68,6 @@ impl Service {
             cloud_library_repository: CloudLibraryRepository::new(core.clone()),
             downloads_bridge: DownloadsBridge::new(core.clone()),
             library_extras_bridge: LibraryExtrasBridge::new(core.clone()),
-            core,
         }
     }
 }
@@ -126,7 +123,7 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
     on_change(app, &app.watch.watched_repository.ui_state, emit_downloads_if_any);
 }
 
-const DOWNLOAD_METHODS: [&str; 16] = [
+const DOWNLOAD_METHODS: [&str; 15] = [
     "downloads.snapshot",
     "downloads.pause",
     "downloads.resume",
@@ -134,7 +131,6 @@ const DOWNLOAD_METHODS: [&str; 16] = [
     "downloads.remove",
     "downloads.pauseAll",
     "downloads.resumeAll",
-    "downloads.markSeen",
     "downloads.openFolder",
     "downloads.filter.setMaxSizeBytes",
     "downloads.filter.setShowUnknownSize",

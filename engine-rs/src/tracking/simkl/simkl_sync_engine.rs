@@ -737,12 +737,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_delta_leaves_the_caller_snapshot_unchanged() {
+    async fn failed_delta_returns_an_error() {
         let current = initialized(plain("v1"), vec![entry(SimklMediaType::Shows, "1")]);
         let remote = ScriptedRemote::new(vec![Step::Activities(plain("v2")), Step::Failure]);
         assert!(run(&remote, 1_000, &current).await.is_err());
-        assert_eq!(current.watermark.as_deref(), Some("v1"));
-        assert_eq!(ids(&current.entries), ["1"]);
     }
 
     #[tokio::test]

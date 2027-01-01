@@ -8,13 +8,12 @@ use regex::Regex;
 use crate::home::PosterShape;
 use crate::library::{LibraryItem, LibrarySection};
 use crate::tracking::tracking_media::*;
-use crate::watch::watch_progress_models::build_playback_video_id;
+use crate::watch::watching_domain::build_playback_video_id;
 use crate::watch::{watched_item_key, WatchProgressEntry, WatchedItem, WATCH_PROGRESS_SOURCE_SIMKL_PLAYBACK};
 
 use super::simkl_anime_id_preference::SimklAnimeIdPreference;
 use super::simkl_sync_models::*;
 
-pub const SIMKL_STATUS_SELECTION_GROUP: &str = "simkl:status";
 const SIMKL_WATCHED_THRESHOLD_PERCENT: f64 = 80.0;
 
 fn filled(value: &Option<String>) -> Option<String> {
@@ -188,7 +187,6 @@ pub struct MediaReferenceFields<'a> {
     pub release_info: Option<&'a str>,
     pub season: Option<i32>,
     pub episode: Option<i32>,
-    pub episode_title: Option<&'a str>,
     pub video_id: Option<&'a str>,
     pub poster_url: Option<&'a str>,
 }
@@ -221,7 +219,7 @@ pub fn media_reference(
         episode: fields.episode.map(|number| TrackingEpisode {
             season: fields.season,
             number,
-            title: fields.episode_title.map(str::to_string),
+            title: None,
             tmdb_id: None,
             tvdb_id: None,
             uses_tvdb_season_mapping: false,

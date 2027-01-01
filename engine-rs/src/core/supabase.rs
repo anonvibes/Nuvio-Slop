@@ -66,9 +66,6 @@ impl Session {
     pub fn email(&self) -> Option<&str> {
         self.user()?.get("email")?.as_str().filter(|e| !e.is_empty())
     }
-    pub fn is_anonymous(&self) -> bool {
-        self.user().and_then(|u| u.get("is_anonymous")).and_then(Value::as_bool).unwrap_or(false)
-    }
     pub fn expires_at_millis(&self) -> Option<i64> {
         match self.0.get("expiresAt").or_else(|| self.0.get("expires_at"))? {
             Value::String(text) => time::iso_to_millis(text),
@@ -139,7 +136,15 @@ fn keep(map: &Map<String, Value>, fields: &[&str]) -> Map<String, Value> {
 pub trait SessionStore: Send + Sync {
     fn load(&self) -> Option<String>;
     fn save(&self, session_json: &str);
-    fn clear(&self);
+    /// Ok when nothing is saved any more, also when nothing was.
+    fn clear(&self) -> std::io::Result<()>;
+}
+
+fn missing_is_cleared(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 /// The default: nothing survives the process. Used outside real mode and in tests.
@@ -153,12 +158,13 @@ impl SessionStore for MemorySessionStore {
     fn save(&self, session_json: &str) {
         *self.0.lock() = Some(session_json.to_string());
     }
-    fn clear(&self) {
+    fn clear(&self) -> std::io::Result<()> {
         *self.0.lock() = None;
+        Ok(())
     }
 }
 
-/// A plain file (real mode on systems without the Windows registry).
+/// A plain file (the throwaway test account).
 pub struct FileSessionStore(pub std::path::PathBuf);
 
 impl SessionStore for FileSessionStore {
@@ -168,8 +174,8 @@ impl SessionStore for FileSessionStore {
     fn save(&self, session_json: &str) {
         let _ = std::fs::write(&self.0, session_json);
     }
-    fn clear(&self) {
-        let _ = std::fs::remove_file(&self.0);
+    fn clear(&self) -> std::io::Result<()> {
+        missing_is_cleared(std::fs::remove_file(&self.0))
     }
 }
 
@@ -227,14 +233,12 @@ pub fn java_prefs_decode(text: &str) -> String {
 
 /// The Java Preferences store supabase-kt writes on Windows (registry, current user).
 /// Real mode only; `Core` never builds it otherwise and tests must not.
-#[cfg(windows)]
 pub struct RegistrySessionStore {
     /// Preferences node path below the user root, '/'-separated, e.g. "com/russhwolf/settings".
     pub node: String,
     pub key: String,
 }
 
-#[cfg(windows)]
 impl RegistrySessionStore {
     fn path(&self) -> String {
         let mut path = String::from("Software\\JavaSoft\\Prefs");
@@ -246,7 +250,6 @@ impl RegistrySessionStore {
     }
 }
 
-#[cfg(windows)]
 impl SessionStore for RegistrySessionStore {
     fn load(&self) -> Option<String> {
         let root = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
@@ -271,11 +274,12 @@ impl SessionStore for RegistrySessionStore {
             let _ = node.set_value(java_prefs_encode(&self.key), &java_prefs_encode(session_json));
         }
     }
-    fn clear(&self) {
+    fn clear(&self) -> std::io::Result<()> {
         let root = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
-        if let Ok(node) = root.open_subkey_with_flags(self.path(), winreg::enums::KEY_SET_VALUE) {
-            let _ = node.delete_value(java_prefs_encode(&self.key));
-        }
+        missing_is_cleared(
+            root.open_subkey_with_flags(self.path(), winreg::enums::KEY_SET_VALUE)
+                .and_then(|node| node.delete_value(java_prefs_encode(&self.key))),
+        )
     }
 }
 
@@ -402,7 +406,9 @@ impl SupabaseClient {
                 };
                 match result {
                     Ok(_) => {}
-                    Err(error) if error.status().is_some_and(|s| (400..500).contains(&s) && s != 429) => client.clear_session(),
+                    Err(error) if error.status().is_some_and(|s| (400..500).contains(&s) && s != 429) => {
+                        let _ = client.clear_session();
+                    }
                     Err(_) => {
                         drop(client);
                         tokio::select! {
@@ -476,23 +482,11 @@ impl SupabaseClient {
         self.current_session().and_then(|s| s.user_id().map(str::to_string))
     }
 
-    fn store_session(&self, session: Option<Session>) {
-        match &session {
-            Some(session) => {
-                super::log::add_secret(session.access_token());
-                super::log::add_secret(session.refresh_token());
-                self.session_store().save(&session.to_json());
-            }
-            // Never delete another account's sign-in, saved by the Kotlin app since this one was loaded.
-            None => {
-                let current = self.current_user_id();
-                let other = self.saved_session().is_some_and(|saved| current.is_some() && saved.user_id() != current.as_deref());
-                if !other {
-                    self.session_store().clear();
-                }
-            }
-        }
-        self.inner.session.force_set(session);
+    fn store_session(&self, session: Session) {
+        super::log::add_secret(session.access_token());
+        super::log::add_secret(session.refresh_token());
+        self.session_store().save(&session.to_json());
+        self.inner.session.force_set(Some(session));
     }
 
     fn saved_session(&self) -> Option<Session> {
@@ -537,12 +531,21 @@ impl SupabaseClient {
 
     /// Kotlin `auth.importSession(session)`.
     pub fn import_session(&self, session: Session) {
-        self.store_session(Some(session));
+        self.store_session(session);
     }
 
-    /// Forget the session locally without telling the server.
-    pub fn clear_session(&self) {
-        self.store_session(None);
+    /// Forget the session locally without telling the server. An error means the saved copy is still on
+    /// this computer; the running app is signed out either way.
+    pub fn clear_session(&self) -> std::io::Result<()> {
+        // Never delete another account's sign-in, saved by the Kotlin app since this one was loaded.
+        let current = self.current_user_id();
+        let other = self.saved_session().is_some_and(|saved| current.is_some() && saved.user_id() != current.as_deref());
+        let cleared = if other { Ok(()) } else { self.session_store().clear() };
+        if let Err(error) = &cleared {
+            super::log::line("Auth", &format!("The saved sign-in could not be removed: {error}"));
+        }
+        self.inner.session.force_set(None);
+        cleared
     }
 
     /// A valid access token, refreshed first when it expires within 60 s. None when signed out.
@@ -568,7 +571,7 @@ impl SupabaseClient {
 
     async fn token_request(&self, path_and_query: &str, body: Value) -> SupabaseResult<Session> {
         let session = self.token_answer(path_and_query, body).await?;
-        self.store_session(Some(session.clone()));
+        self.store_session(session.clone());
         Ok(session)
     }
 
@@ -585,23 +588,15 @@ impl SupabaseClient {
     }
 
     /// Kotlin `auth.signUpWith(Email)`. Ok(None) when the server wants the e-mail confirmed first (no session yet).
-    pub async fn sign_up(&self, email: &str, password: &str, data: Option<Value>) -> SupabaseResult<Option<Session>> {
-        let mut body = json!({ "email": email, "password": password });
-        if let Some(data) = data {
-            body["data"] = data;
-        }
+    pub async fn sign_up(&self, email: &str, password: &str) -> SupabaseResult<Option<Session>> {
+        let body = json!({ "email": email, "password": password });
         let answer = self.request(reqwest::Method::POST, "/auth/v1/signup", &[], Some(body), &[], AuthMode::KeyOnly).await?;
         let Value::Object(map) = answer else { return Ok(None) };
         let session = Session::from_server(map);
         if let Some(session) = &session {
-            self.store_session(Some(session.clone()));
+            self.store_session(session.clone());
         }
         Ok(session)
-    }
-
-    /// Kotlin `auth.signInAnonymously()`.
-    pub async fn sign_in_anonymously(&self) -> SupabaseResult<Session> {
-        self.token_request("signup", json!({ "data": {} })).await
     }
 
     /// Kotlin `auth.refreshCurrentSession()`.
@@ -626,7 +621,7 @@ impl SupabaseClient {
         }
         match answer {
             Ok(session) => {
-                self.store_session(Some(session.clone()));
+                self.store_session(session.clone());
                 Ok(session)
             }
             Err(error) => match self.adopt_renewed(&token) {
@@ -637,11 +632,11 @@ impl SupabaseClient {
     }
 
     /// Kotlin `auth.signOut()`: tells the server (best effort) and always forgets the session locally.
-    pub async fn sign_out(&self) {
+    pub async fn sign_out(&self) -> std::io::Result<()> {
         if self.current_session().is_some() {
             let _ = self.request(reqwest::Method::POST, "/auth/v1/logout", &[("scope".to_string(), "local".to_string())], None, &[], AuthMode::UserOrKey).await;
         }
-        self.store_session(None);
+        self.clear_session()
     }
 
     /// Kotlin `auth.retrieveUserForCurrentSession()`: GET /auth/v1/user.
@@ -669,11 +664,7 @@ impl SupabaseClient {
         PostgrestQuery {
             client: self.clone(),
             table: table.to_string(),
-            method: reqwest::Method::GET,
             query: Vec::new(),
-            body: None,
-            prefer: Vec::new(),
-            headers: Vec::new(),
         }
     }
 
@@ -830,47 +821,13 @@ fn decode(bytes: bytes::Bytes) -> SupabaseResult<Value> {
 pub struct PostgrestQuery {
     client: SupabaseClient,
     table: String,
-    method: reqwest::Method,
     query: Vec<(String, String)>,
-    body: Option<Value>,
-    prefer: Vec<String>,
-    headers: Vec<(String, String)>,
 }
 
 impl PostgrestQuery {
     /// Kotlin `.select(Columns.raw("a,b"))`; "*" for all.
     pub fn select(mut self, columns: &str) -> Self {
         self.query.push(("select".into(), columns.to_string()));
-        if self.method != reqwest::Method::GET {
-            self.prefer.push("return=representation".into());
-        }
-        self
-    }
-    /// Kotlin `.insert(value)`; `rows` is an object or an array of objects. Chain `.select("*")` to get rows back.
-    pub fn insert(mut self, rows: Value) -> Self {
-        self.method = reqwest::Method::POST;
-        self.body = Some(rows);
-        self
-    }
-    /// Kotlin `.upsert(value) { onConflict = "a,b" }`.
-    pub fn upsert(mut self, rows: Value, on_conflict: Option<&str>) -> Self {
-        self.method = reqwest::Method::POST;
-        self.body = Some(rows);
-        self.prefer.push("resolution=merge-duplicates".into());
-        if let Some(columns) = on_conflict {
-            self.query.push(("on_conflict".into(), columns.to_string()));
-        }
-        self
-    }
-    /// Kotlin `.update(value) { filter { } }`.
-    pub fn update(mut self, changes: Value) -> Self {
-        self.method = reqwest::Method::PATCH;
-        self.body = Some(changes);
-        self
-    }
-    /// Kotlin `.delete { filter { } }`.
-    pub fn delete(mut self) -> Self {
-        self.method = reqwest::Method::DELETE;
         self
     }
     /// Any PostgREST filter: `filter("age", "gte", "18")` sends `age=gte.18`.
@@ -881,30 +838,6 @@ impl PostgrestQuery {
     pub fn eq(self, column: &str, value: impl ToString) -> Self {
         let value = value.to_string();
         self.filter(column, "eq", &value)
-    }
-    pub fn neq(self, column: &str, value: impl ToString) -> Self {
-        let value = value.to_string();
-        self.filter(column, "neq", &value)
-    }
-    pub fn gt(self, column: &str, value: impl ToString) -> Self {
-        let value = value.to_string();
-        self.filter(column, "gt", &value)
-    }
-    pub fn gte(self, column: &str, value: impl ToString) -> Self {
-        let value = value.to_string();
-        self.filter(column, "gte", &value)
-    }
-    pub fn lt(self, column: &str, value: impl ToString) -> Self {
-        let value = value.to_string();
-        self.filter(column, "lt", &value)
-    }
-    pub fn lte(self, column: &str, value: impl ToString) -> Self {
-        let value = value.to_string();
-        self.filter(column, "lte", &value)
-    }
-    /// `is("col", "null")`, `is("col", "true")`.
-    pub fn is(self, column: &str, value: &str) -> Self {
-        self.filter(column, "is", value)
     }
     /// Kotlin `order(column, Order.ASCENDING/DESCENDING)`.
     pub fn order(mut self, column: &str, ascending: bool) -> Self {
@@ -922,26 +855,10 @@ impl PostgrestQuery {
         self.query.push(("limit".into(), count.to_string()));
         self
     }
-    pub fn offset(mut self, count: u64) -> Self {
-        self.query.push(("offset".into(), count.to_string()));
-        self
-    }
-    /// Any other query parameter.
-    pub fn param(mut self, name: &str, value: &str) -> Self {
-        self.query.push((name.to_string(), value.to_string()));
-        self
-    }
-    pub fn header(mut self, name: &str, value: &str) -> Self {
-        self.headers.push((name.to_string(), value.to_string()));
-        self
-    }
     /// Runs the call. Returns the decoded JSON: an array of rows for selects, Null when the server sends nothing.
-    pub async fn execute(mut self) -> SupabaseResult<Value> {
-        if !self.prefer.is_empty() {
-            self.headers.push(("Prefer".into(), self.prefer.join(",")));
-        }
+    pub async fn execute(self) -> SupabaseResult<Value> {
         self.client
-            .request(self.method, &format!("/rest/v1/{}", self.table), &self.query, self.body, &self.headers, AuthMode::UserOrKey)
+            .request(reqwest::Method::GET, &format!("/rest/v1/{}", self.table), &self.query, None, &[], AuthMode::UserOrKey)
             .await
     }
     /// Runs the call and decodes the rows (Kotlin `.decodeList<T>()`).
@@ -1002,7 +919,7 @@ mod tests {
         fn save(&self, session_json: &str) {
             self.0.save(session_json)
         }
-        fn clear(&self) {
+        fn clear(&self) -> std::io::Result<()> {
             self.0.clear()
         }
     }
@@ -1038,7 +955,7 @@ mod tests {
         let slot: Arc<std::sync::OnceLock<SupabaseClient>> = Arc::default();
         let signing_out = slot.clone();
         let server = crate::testing::FakeServer::start(move |_| {
-            signing_out.get().expect("client").clear_session();
+            signing_out.get().expect("client").clear_session().unwrap();
             (200, crate::testing::fake_session_json("u", "u@example.test"))
         })
         .await;
@@ -1055,7 +972,7 @@ mod tests {
         let (client, shared) = shared_client(&server.url);
         let other = saved_session("someone-else", "other", time::now_millis() / 1000 + 3600);
         shared.save(&other);
-        client.clear_session();
+        client.clear_session().unwrap();
         assert!(client.current_session().is_none());
         assert_eq!(shared.load(), Some(other));
     }

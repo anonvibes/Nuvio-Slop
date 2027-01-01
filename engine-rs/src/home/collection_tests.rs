@@ -109,6 +109,47 @@ async fn saving_a_collection_keeps_the_folder_still_open_in_the_editor() {
     assert_eq!(titles, ["Open folder"]);
 }
 
+#[tokio::test]
+async fn unreadable_personal_lists_start_empty_and_are_kept() {
+    use crate::content::addon_platform::AddonStorage;
+    let app = test_app(None);
+    let profile = app.account.profile_repository.active_profile_id();
+    let records = [
+        ("nuvio_collections", "collections"),
+        ("nuvio_library", "library"),
+        ("nuvio_watch_progress", "watch_progress"),
+        ("nuvio_downloads", "downloads"),
+        ("nuvio_addons", "installed_addon_urls"),
+        ("nuvio_addons", "addon_enabled_states"),
+    ];
+    for (store, name) in records {
+        app.core.storage.store(store).put_string(&profile_key(name, profile), Some("{damaged"));
+    }
+    app.home.collection_repository.on_profile_changed();
+    app.home.collection_repository.initialize();
+    app.library.library_repository.clear_local_state();
+    app.library.library_repository.ensure_loaded();
+    app.watch.watch_progress_repository.clear_local_state();
+    app.watch.watch_progress_repository.ensure_loaded();
+    app.library.downloads_repository.on_profile_changed();
+    assert!(app.home.collection_repository.collections.value().is_empty());
+    assert!(AddonStorage::load_installed_addon_urls(&app.core, profile).is_empty());
+    assert!(AddonStorage::load_addon_enabled_states(&app.core, profile).is_empty());
+
+    let kept = |store: &str, name: &str| {
+        app.core.storage.store(store).get_string(&format!("unreadable_{}", profile_key(name, profile)))
+    };
+    for (store, name) in records {
+        assert_eq!(kept(store, name).as_deref(), Some("{damaged"), "{name}");
+    }
+    app.content.addon_repository.clear_local_data_for_deleted_profile(profile);
+    assert_eq!(kept("nuvio_addons", "installed_addon_urls"), None);
+    app.core.storage.clear_profile_data(profile);
+    for (store, name) in records {
+        assert_eq!(kept(store, name), None, "{name}");
+    }
+}
+
 fn collections(value: Value) -> Vec<Collection> {
     serde_json::from_value(value).unwrap()
 }

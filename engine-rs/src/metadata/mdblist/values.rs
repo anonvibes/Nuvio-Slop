@@ -2,8 +2,11 @@
 //! MdbListUserRatingDecoder, MdbListMediaIndex.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+pub(crate) use crate::content::content;
 
 use super::library::MdbListLibrarySnapshot;
 
@@ -13,48 +16,8 @@ pub struct MdbListDecodingException;
 
 pub type Decoded<T> = Result<T, MdbListDecodingException>;
 
-/// A map that keeps insertion order (Kotlin's `LinkedHashMap`) and reads/writes as a JSON object.
-#[derive(Clone, Debug, PartialEq)]
-pub struct OrderedMap<V>(pub Vec<(String, V)>);
-
-impl<V> Default for OrderedMap<V> {
-    fn default() -> Self { Self(Vec::new()) }
-}
-impl<V> OrderedMap<V> {
-    pub fn get(&self, key: &str) -> Option<&V> { self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v) }
-    pub fn contains_key(&self, key: &str) -> bool { self.get(key).is_some() }
-    pub fn insert(&mut self, key: String, value: V) {
-        match self.0.iter_mut().find(|(k, _)| *k == key) {
-            Some(entry) => entry.1 = value,
-            None => self.0.push((key, value)),
-        }
-    }
-    pub fn remove(&mut self, key: &str) { self.0.retain(|(k, _)| k != key); }
-    pub fn values(&self) -> impl Iterator<Item = &V> { self.0.iter().map(|(_, v)| v) }
-    pub fn iter(&self) -> impl Iterator<Item = &(String, V)> { self.0.iter() }
-}
-impl<V: Serialize> Serialize for OrderedMap<V> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.0.iter().map(|(k, v)| (k, v)))
-    }
-}
-impl<'de, V: Deserialize<'de>> Deserialize<'de> for OrderedMap<V> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Entries<V>(std::marker::PhantomData<V>);
-        impl<'de, V: Deserialize<'de>> serde::de::Visitor<'de> for Entries<V> {
-            type Value = OrderedMap<V>;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("a map") }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut out = OrderedMap::default();
-                while let Some((k, v)) = map.next_entry::<String, V>()? {
-                    out.insert(k, v);
-                }
-                Ok(out)
-            }
-        }
-        deserializer.deserialize_map(Entries(std::marker::PhantomData))
-    }
-}
+/// Keeps insertion order (Kotlin's `LinkedHashMap`): remove with `shift_remove` only.
+pub type OrderedMap<V> = IndexMap<String, V>;
 
 // ---- MdbListResponseValues.kt ----
 
@@ -75,15 +38,6 @@ pub fn array<'a>(map: &'a Map<String, Value>, name: &str) -> Decoded<&'a [Value]
         None | Some(Value::Null) => Ok(&[]),
         Some(Value::Array(items)) => Ok(items),
         Some(_) => Err(MdbListDecodingException),
-    }
-}
-/// Kotlin `JsonPrimitive.contentOrNull`.
-pub fn content(value: &Value) -> Option<String> {
-    match value {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
     }
 }
 pub fn text(map: &Map<String, Value>, names: &[&str]) -> Option<String> {
@@ -484,7 +438,7 @@ impl MdbListMediaIndex {
         snapshot.playback.iter().for_each(|r| { index.add(r.r#type, r.media.clone()); });
         index
     }
-    pub fn add(&mut self, r#type: MdbListItemType, media: MdbListMedia) -> MdbListMedia {
+    pub fn add(&mut self, r#type: MdbListItemType, media: MdbListMedia) {
         let movie = r#type == MdbListItemType::Movie;
         let merged = media.ids.aliases().into_iter()
             .filter_map(|alias| self.by_alias.get(&(movie, alias)).cloned())
@@ -492,7 +446,6 @@ impl MdbListMediaIndex {
         for alias in merged.ids.aliases() {
             self.by_alias.insert((movie, alias), merged.clone());
         }
-        merged
     }
     pub fn resolve(&self, r#type: MdbListItemType, ids: &MdbListIds) -> MdbListMedia {
         let movie = r#type == MdbListItemType::Movie;

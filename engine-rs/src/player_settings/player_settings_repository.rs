@@ -18,7 +18,7 @@ use super::player_settings_storage::PlayerSettingsStorage;
 use super::player_track_selection::has_preferred_subtitle_language;
 use super::subtitle_appearance::{decode_ass_subtitle_style, decode_subtitle_appearance, encode_ass_style};
 use super::subtitle_audio_models::{
-    subtitle_color_from_storage, NightMode, SubtitleStyleState, SUBTITLE_FONT_SIZE_RANGE_SP, SUBTITLE_OUTLINE_WIDTH_RANGE,
+    subtitle_color_from_storage, SubtitleStyleState, SUBTITLE_FONT_SIZE_RANGE_SP, SUBTITLE_OUTLINE_WIDTH_RANGE,
 };
 
 pub const DEFAULT_SOURCE_FALLBACK_MAX_SOURCES: i32 = 3;
@@ -67,8 +67,6 @@ pub struct PlayerSettingsUiState {
     pub stream_auto_play_fallback_startup_timeout_seconds: i32,
     pub android_exo_chapters_enabled: bool,
     pub chapter_title_enabled: bool,
-    pub remember_audio_delay_per_device: bool,
-    pub night_mode: NightMode,
     pub decoder_priority: i32,
     pub stream_auto_play_mode: StreamAutoPlayMode,
     pub stream_auto_play_source: StreamAutoPlaySource,
@@ -124,8 +122,6 @@ impl Default for PlayerSettingsUiState {
             stream_auto_play_fallback_startup_timeout_seconds: DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS,
             android_exo_chapters_enabled: true,
             chapter_title_enabled: true,
-            remember_audio_delay_per_device: true,
-            night_mode: NightMode::Off,
             decoder_priority: 1,
             stream_auto_play_mode: StreamAutoPlayMode::MANUAL,
             stream_auto_play_source: StreamAutoPlaySource::ALL_SOURCES,
@@ -268,7 +264,7 @@ impl PlayerSettingsRepository {
         v.hold_to_speed_value = store.load_float("hold_to_speed_value").unwrap_or(2.0);
         v.external_player_enabled = flag("desktop_external_player_enabled", false);
         v.external_player_forward_subtitles = flag("external_player_forward_subtitles", false);
-        v.external_player_id = text("desktop_external_player_id").or_else(ExternalPlayerPlatform::default_player_id);
+        v.external_player_id = text("desktop_external_player_id");
         let installed = ExternalPlayerPlatform::available_players();
         let selected = installed.iter().find(|p| Some(&p.id) == v.external_player_id.as_ref()).cloned();
         if selected.is_none() {
@@ -318,8 +314,6 @@ impl PlayerSettingsRepository {
             .unwrap_or(DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS);
         v.android_exo_chapters_enabled = flag("android_exo_chapters_enabled", true);
         v.chapter_title_enabled = flag("chapter_title_enabled", true);
-        v.remember_audio_delay_per_device = flag("remember_audio_delay_per_device", true);
-        v.night_mode = NightMode::from_setting_value(text("night_mode").as_deref());
         v.decoder_priority = int("decoder_priority", 1);
         v.stream_auto_play_mode = match text("stream_auto_play_mode").as_deref() {
             Some("FIRST_STREAM") => StreamAutoPlayMode::FIRST_STREAM,
@@ -375,54 +369,54 @@ impl PlayerSettingsRepository {
         self.publish(inner);
     }
 
-    pub fn set_show_loading_overlay(&self, value: bool) {
+    /// Publishes, then saves.
+    fn set_value<T: PartialEq + Copy>(
+        &self,
+        value: T,
+        field: fn(&mut PlayerSettingsUiState) -> &mut T,
+        key: &str,
+        save: fn(&PlayerSettingsStorage, &str, T),
+    ) {
         let mut inner = self.loaded();
-        if inner.values.show_loading_overlay == value {
+        if *field(&mut inner.values) == value {
             return;
         }
-        inner.values.show_loading_overlay = value;
+        *field(&mut inner.values) = value;
         self.publish(&inner);
-        self.storage().save_bool("show_loading_overlay", value);
+        save(&self.storage(), key, value);
+    }
+
+    /// Saves, marks the change for sync, then publishes.
+    fn set_synced_bool(&self, value: bool, field: fn(&mut PlayerSettingsUiState) -> &mut bool, key: &str) {
+        let mut inner = self.loaded();
+        if *field(&mut inner.values) == value {
+            return;
+        }
+        *field(&mut inner.values) = value;
+        self.storage().save_bool(key, value);
+        self.mark_integration_preferences_changed();
+        self.publish(&inner);
+    }
+
+    pub fn set_show_loading_overlay(&self, value: bool) {
+        self.set_value(value, |v| &mut v.show_loading_overlay, "show_loading_overlay", PlayerSettingsStorage::save_bool);
     }
 
     pub fn set_show_player_loading_status(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.show_player_loading_status == value {
-            return;
-        }
-        inner.values.show_player_loading_status = value;
-        self.publish(&inner);
-        self.storage().save_bool("show_player_loading_status", value);
+        let key = "show_player_loading_status";
+        self.set_value(value, |v| &mut v.show_player_loading_status, key, PlayerSettingsStorage::save_bool);
     }
 
     pub fn set_pause_overlay_enabled(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.pause_overlay_enabled == value {
-            return;
-        }
-        inner.values.pause_overlay_enabled = value;
-        self.publish(&inner);
-        self.storage().save_bool("pause_overlay_enabled", value);
+        self.set_value(value, |v| &mut v.pause_overlay_enabled, "pause_overlay_enabled", PlayerSettingsStorage::save_bool);
     }
 
     pub fn set_seek_preview_enabled(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.seek_preview_enabled == value {
-            return;
-        }
-        inner.values.seek_preview_enabled = value;
-        self.publish(&inner);
-        self.storage().save_bool("seek_preview_enabled", value);
+        self.set_value(value, |v| &mut v.seek_preview_enabled, "seek_preview_enabled", PlayerSettingsStorage::save_bool);
     }
 
     pub fn set_show_parental_guide(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.show_parental_guide == value {
-            return;
-        }
-        inner.values.show_parental_guide = value;
-        self.publish(&inner);
-        self.storage().save_bool("show_parental_guide", value);
+        self.set_value(value, |v| &mut v.show_parental_guide, "show_parental_guide", PlayerSettingsStorage::save_bool);
     }
 
     pub fn set_resize_mode(&self, value: PlayerResizeMode) {
@@ -442,13 +436,7 @@ impl PlayerSettingsRepository {
     }
 
     pub fn set_hold_to_speed_enabled(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.hold_to_speed_enabled == value {
-            return;
-        }
-        inner.values.hold_to_speed_enabled = value;
-        self.publish(&inner);
-        self.storage().save_bool("hold_to_speed_enabled", value);
+        self.set_value(value, |v| &mut v.hold_to_speed_enabled, "hold_to_speed_enabled", PlayerSettingsStorage::save_bool);
     }
 
     pub fn set_hold_to_speed_value(&self, value: f32) {
@@ -463,33 +451,18 @@ impl PlayerSettingsRepository {
     }
 
     pub fn set_stream_reuse_last_link_enabled(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.stream_reuse_last_link_enabled == value {
-            return;
-        }
-        inner.values.stream_reuse_last_link_enabled = value;
-        self.publish(&inner);
-        self.storage().save_bool("stream_reuse_last_link_enabled", value);
+        let key = "stream_reuse_last_link_enabled";
+        self.set_value(value, |v| &mut v.stream_reuse_last_link_enabled, key, PlayerSettingsStorage::save_bool);
     }
 
     pub fn set_stream_reuse_last_link_cache_hours(&self, value: i32) {
-        let mut inner = self.loaded();
-        if inner.values.stream_reuse_last_link_cache_hours == value {
-            return;
-        }
-        inner.values.stream_reuse_last_link_cache_hours = value;
-        self.publish(&inner);
-        self.storage().save_int("stream_reuse_last_link_cache_hours", value);
+        let key = "stream_reuse_last_link_cache_hours";
+        self.set_value(value, |v| &mut v.stream_reuse_last_link_cache_hours, key, PlayerSettingsStorage::save_int);
     }
 
     pub fn set_stream_auto_play_fallback_on_failure(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.stream_auto_play_fallback_on_failure == value {
-            return;
-        }
-        inner.values.stream_auto_play_fallback_on_failure = value;
-        self.publish(&inner);
-        self.storage().save_bool("stream_auto_play_fallback_on_failure", value);
+        let key = "stream_auto_play_fallback_on_failure";
+        self.set_value(value, |v| &mut v.stream_auto_play_fallback_on_failure, key, PlayerSettingsStorage::save_bool);
     }
 
     pub fn set_stream_auto_play_fallback_max_sources(&self, value: i32) {
@@ -515,43 +488,16 @@ impl PlayerSettingsRepository {
     }
 
     pub fn set_android_exo_chapters_enabled(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.android_exo_chapters_enabled == value {
-            return;
-        }
-        inner.values.android_exo_chapters_enabled = value;
-        self.publish(&inner);
-        self.storage().save_bool("android_exo_chapters_enabled", value);
+        let key = "android_exo_chapters_enabled";
+        self.set_value(value, |v| &mut v.android_exo_chapters_enabled, key, PlayerSettingsStorage::save_bool);
     }
 
     pub fn set_chapter_title_enabled(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.chapter_title_enabled == value {
-            return;
-        }
-        inner.values.chapter_title_enabled = value;
-        self.publish(&inner);
-        self.storage().save_bool("chapter_title_enabled", value);
-    }
-
-    pub fn set_remember_audio_delay_per_device(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.remember_audio_delay_per_device == value {
-            return;
-        }
-        inner.values.remember_audio_delay_per_device = value;
-        self.publish(&inner);
-        self.storage().save_bool("remember_audio_delay_per_device", value);
+        self.set_value(value, |v| &mut v.chapter_title_enabled, "chapter_title_enabled", PlayerSettingsStorage::save_bool);
     }
 
     pub fn set_decoder_priority(&self, value: i32) {
-        let mut inner = self.loaded();
-        if inner.values.decoder_priority == value {
-            return;
-        }
-        inner.values.decoder_priority = value;
-        self.publish(&inner);
-        self.storage().save_int("decoder_priority", value);
+        self.set_value(value, |v| &mut v.decoder_priority, "decoder_priority", PlayerSettingsStorage::save_int);
     }
 
     pub fn set_stream_auto_play_mode(&self, value: StreamAutoPlayMode) {
@@ -658,23 +604,12 @@ impl PlayerSettingsRepository {
     }
 
     pub fn set_preload_next_episode_sources(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.preload_next_episode_sources == value {
-            return;
-        }
-        inner.values.preload_next_episode_sources = value;
-        self.publish(&inner);
-        self.storage().save_bool("preload_next_episode_sources", value);
+        let key = "preload_next_episode_sources";
+        self.set_value(value, |v| &mut v.preload_next_episode_sources, key, PlayerSettingsStorage::save_bool);
     }
 
     pub fn set_still_watching_enabled(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.still_watching_enabled == value {
-            return;
-        }
-        inner.values.still_watching_enabled = value;
-        self.publish(&inner);
-        self.storage().save_bool("still_watching_enabled", value);
+        self.set_value(value, |v| &mut v.still_watching_enabled, "still_watching_enabled", PlayerSettingsStorage::save_bool);
     }
 
     pub fn set_still_watching_episode_threshold(&self, value: i32) {
@@ -689,90 +624,39 @@ impl PlayerSettingsRepository {
     }
 
     pub fn set_use_libass(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.use_libass == value {
-            return;
-        }
-        inner.values.use_libass = value;
-        self.publish(&inner);
-        self.storage().save_bool("use_libass", value);
+        self.set_value(value, |v| &mut v.use_libass, "use_libass", PlayerSettingsStorage::save_bool);
     }
 
     pub fn set_skip_intro_enabled(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.skip_intro_enabled == value {
-            return;
-        }
-        inner.values.skip_intro_enabled = value;
-        self.storage().save_bool("skip_intro_enabled", value);
-        self.mark_integration_preferences_changed();
-        self.publish(&inner);
+        self.set_synced_bool(value, |v| &mut v.skip_intro_enabled, "skip_intro_enabled");
     }
 
     pub fn set_anime_skip_enabled(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.anime_skip_enabled == value {
-            return;
-        }
-        inner.values.anime_skip_enabled = value;
-        self.storage().save_bool("animeskip_enabled", value);
-        self.mark_integration_preferences_changed();
-        self.publish(&inner);
+        self.set_synced_bool(value, |v| &mut v.anime_skip_enabled, "animeskip_enabled");
     }
 
     pub fn set_intro_submit_enabled(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.intro_submit_enabled == value {
-            return;
-        }
-        inner.values.intro_submit_enabled = value;
-        self.storage().save_bool("intro_submit_enabled", value);
-        self.mark_integration_preferences_changed();
-        self.publish(&inner);
+        self.set_synced_bool(value, |v| &mut v.intro_submit_enabled, "intro_submit_enabled");
     }
 
     pub fn set_stream_auto_play_next_episode_enabled(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.stream_auto_play_next_episode_enabled == value {
-            return;
-        }
-        inner.values.stream_auto_play_next_episode_enabled = value;
-        self.storage().save_bool("stream_auto_play_next_episode_enabled", value);
-        self.mark_integration_preferences_changed();
-        self.publish(&inner);
+        let key = "stream_auto_play_next_episode_enabled";
+        self.set_synced_bool(value, |v| &mut v.stream_auto_play_next_episode_enabled, key);
     }
 
     pub fn set_stream_auto_play_next_episode_fallback_enabled(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.stream_auto_play_next_episode_fallback_enabled == value {
-            return;
-        }
-        inner.values.stream_auto_play_next_episode_fallback_enabled = value;
-        self.storage().save_bool("stream_auto_play_next_episode_fallback_enabled", value);
-        self.mark_integration_preferences_changed();
-        self.publish(&inner);
+        let key = "stream_auto_play_next_episode_fallback_enabled";
+        self.set_synced_bool(value, |v| &mut v.stream_auto_play_next_episode_fallback_enabled, key);
     }
 
     pub fn set_stream_auto_play_prefer_binge_group(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.stream_auto_play_prefer_binge_group == value {
-            return;
-        }
-        inner.values.stream_auto_play_prefer_binge_group = value;
-        self.storage().save_bool("stream_auto_play_prefer_binge_group", value);
-        self.mark_integration_preferences_changed();
-        self.publish(&inner);
+        let key = "stream_auto_play_prefer_binge_group";
+        self.set_synced_bool(value, |v| &mut v.stream_auto_play_prefer_binge_group, key);
     }
 
     pub fn set_stream_auto_play_reuse_binge_group(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.stream_auto_play_reuse_binge_group == value {
-            return;
-        }
-        inner.values.stream_auto_play_reuse_binge_group = value;
-        self.storage().save_bool("stream_auto_play_reuse_binge_group", value);
-        self.mark_integration_preferences_changed();
-        self.publish(&inner);
+        let key = "stream_auto_play_reuse_binge_group";
+        self.set_synced_bool(value, |v| &mut v.stream_auto_play_reuse_binge_group, key);
     }
 
     pub fn set_anime_skip_client_id(&self, value: String) {

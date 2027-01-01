@@ -1,5 +1,4 @@
 //! Area `subsync_auto`: automatic subtitle sync (Kotlin `features/autosync`, the analysis half).
-//! See engine-rs/PORTING.md before adding code here.
 
 use std::sync::Arc;
 
@@ -22,13 +21,13 @@ pub mod automatic_subtitle_sync;
 pub use auto_sync_ass_dialogue_filter::AutoSyncAssDialogueFilter;
 pub use auto_sync_delay_preflight::AutoSyncDelayPreflight;
 pub use auto_sync_mpv_coordinator::{
-    retimed_subtitle_extension, AutoSyncMpvAudioFallback, AutoSyncMpvCoordinator, AutoSyncMpvPlatform,
-    DesktopAutoSyncMpvPlatform, LIBMPV_AUTOSYNC_FILE_PREFIX,
+    retimed_subtitle_extension, AutoSyncMpvAudioFallback, AutoSyncMpvCoordinator, DesktopAutoSyncMpvPlatform,
+    LIBMPV_AUTOSYNC_FILE_PREFIX,
 };
 pub use auto_sync_no_fit_tracker::AutoSyncNoFitTracker;
-pub use auto_sync_player_contracts::{AppliedListener, AutoSyncPlayerController, AutoSyncSubtitleCandidate};
+pub use auto_sync_player_contracts::{AppliedListener, AutoSyncSubtitleCandidate};
 pub use auto_sync_reference_consistency::AutoSyncReferenceConsistency;
-pub use auto_sync_run_policy::{decide_auto_sync_start, AutoSyncCandidateScope, AutoSyncStartAction};
+pub use auto_sync_run_policy::AutoSyncCandidateScope;
 pub use auto_sync_sdh_cue_filter::AutoSyncSdhCueFilter;
 pub use auto_sync_timeline_retime::{
     prefer_tighter_fit_on_disagreement, ActivityCandidate, ActivityTimeline, AutoSyncCueGroup,
@@ -44,8 +43,6 @@ pub use automatic_subtitle_sync::{
 pub type CancellationCheck<'a> = Option<&'a (dyn Fn() -> anyhow::Result<()> + Send + Sync)>;
 
 pub struct Service {
-    #[allow(dead_code)]
-    core: Arc<Core>,
     /// Kotlin `object AutomaticSubtitleSync` (reference caches, the search itself).
     pub automatic_subtitle_sync: Arc<AutomaticSubtitleSync>,
     /// Kotlin `object DesktopAutoSyncMpvPlatform` (writes retimed files to `<cache>/subtitles`).
@@ -57,7 +54,6 @@ impl Service {
         Self {
             automatic_subtitle_sync: Arc::new(AutomaticSubtitleSync::new(core.clone())),
             desktop_auto_sync_mpv_platform: Arc::new(DesktopAutoSyncMpvPlatform::new(core.clone())),
-            core,
         }
     }
 }

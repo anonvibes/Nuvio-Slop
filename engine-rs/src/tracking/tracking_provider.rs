@@ -37,7 +37,6 @@ pub enum TrackingCapability {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrackingProviderDescriptor {
     pub id: TrackingProviderId,
-    pub display_name: String,
     pub capabilities: HashSet<TrackingCapability>,
 }
 
@@ -50,7 +49,6 @@ pub trait TrackingProfileStore: Send + Sync {
 
 pub trait TrackingAuthProvider: TrackingProfileStore {
     fn descriptor(&self) -> TrackingProviderDescriptor;
-    fn account_generation(&self) -> i64 { 0 }
     fn is_authenticated(&self) -> StateFlow<bool>;
     fn ensure_loaded(&self);
 }

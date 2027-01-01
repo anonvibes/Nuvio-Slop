@@ -50,8 +50,6 @@ pub struct PlayerPlaybackSnapshot {
     pub position_ms: i64,
     pub buffered_position_ms: i64,
     pub playback_speed: f32,
-    pub video_width: i32,
-    pub video_height: i32,
 }
 
 impl Default for PlayerPlaybackSnapshot {
@@ -65,8 +63,6 @@ impl Default for PlayerPlaybackSnapshot {
             position_ms: 0,
             buffered_position_ms: 0,
             playback_speed: 1.0,
-            video_width: 0,
-            video_height: 0,
         }
     }
 }

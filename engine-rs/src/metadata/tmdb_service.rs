@@ -2,14 +2,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Deserialize;
 
 use crate::core::Core;
 use crate::home::MetaPreview;
-
-/// ktor `encodeURLParameter`: only the unreserved characters stay as they are.
-const PARAMETER: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+use crate::servers::http_util::encode_parameter;
 
 #[derive(Default)]
 struct Caches {
@@ -136,7 +133,7 @@ pub(crate) fn build_tmdb_url_with_base(base: &str, endpoint: &str, api_key: &str
         }
     }
     let joined: Vec<String> =
-        params.iter().map(|(k, v)| format!("{k}={}", utf8_percent_encode(v, PARAMETER))).collect();
+        params.iter().map(|(k, v)| format!("{k}={}", encode_parameter(v))).collect();
     format!("{base}/{}?{}", endpoint.strip_prefix('/').unwrap_or(endpoint), joined.join("&"))
 }
 
@@ -195,7 +192,6 @@ pub struct TmdbEntityRail {
     pub items: Vec<MetaPreview>,
     pub current_page: i32,
     pub has_more: bool,
-    pub is_loading: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

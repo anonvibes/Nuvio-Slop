@@ -10,7 +10,6 @@ export type ProfileRecord = {
   backgroundId: string | null;
   backgroundUrl: string | null;
   locked: boolean;
-  pinLockedUntil: string | null;
   usesPrimaryAddons: boolean;
   addonSyncProfileId?: number | null;
   kidsEnabled?: boolean;

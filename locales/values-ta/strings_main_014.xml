@@ -3,7 +3,6 @@
     <string name="settings_tracking_failed_open_browser">உலாவியைத் திறக்க முடியவில்லை</string>
     <string name="settings_tracking_data_sources">ஆதாரங்கள்</string>
     <string name="settings_tracking_services">கணக்குகள்</string>
-    <string name="settings_tracking_approval_redirect">அனுமதித்த பிறகு தானாகவே மீண்டும் இங்கே திருப்பப்படுவீர்கள்.</string>
     <string name="settings_tracking_connect_first">முதலில் %1$s-ஐ இணைக்கவும்</string>
     <string name="settings_tracking_disconnect_title">%1$s இணைப்பைத் துண்டிக்கவா?</string>
     <string name="settings_simkl_disconnect_description">இந்தச் சுயவிவரத்திலிருந்து Simkl கணக்கையும் சேமித்த Simkl தரவையும் அகற்றும்.</string>
@@ -37,8 +36,6 @@
     <string name="settings_simkl_default_user">Simkl பயனர்</string>
     <string name="settings_simkl_connected_description">பட்டியல்கள், பார்த்த வரலாறு, பிளேபேக் முன்னேற்றம் மற்றும் scrobble-களை ஒத்திசைக்க Simkl-ஐ இணைக்கவும்.</string>
     <string name="settings_simkl_disconnect">துண்டிக்கவும்</string>
-    <string name="settings_simkl_finish_sign_in">இணைப்பு அனுமதியை நிறைவு செய்யவும்</string>
-    <string name="settings_simkl_open_login">Simkl உள்நுழைவைத் திற</string>
     <string name="settings_simkl_sign_in_description">பட்டியல்கள், பார்த்த வரலாறு, பிளேபேக் முன்னேற்றம் மற்றும் scrobble-களை ஒத்திசைக்க Simkl-ஐ இணைக்கவும்.</string>
     <string name="settings_simkl_missing_credentials">SIMKL_CLIENT_ID இல்லை</string>
     <string name="settings_simkl_visit">Simkl-ஐப் பார்வையிடவும்</string>

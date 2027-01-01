@@ -21,13 +21,11 @@ const PIN_FORMAT_MESSAGE: &str = "Enter a four digit PIN.";
 const PIN_OFFLINE_MESSAGE: &str =
     "This PIN can't be verified offline on this device yet. Connect once and unlock it online first.";
 
-fn default_index() -> i32 { 1 }
-
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredProfilePayload {
     #[serde(default)] user_id: String,
-    #[serde(default = "default_index")] active_profile_index: i32,
+    #[serde(default = "super::profile_models::default_profile_index")] active_profile_index: i32,
     #[serde(default)] has_ever_selected_profile: bool,
     #[serde(default)] remember_last_profile_enabled: bool,
     #[serde(default)] profiles: Vec<NuvioProfile>,
@@ -67,7 +65,6 @@ impl ProfileRepository {
         }
     }
 
-    /// Kotlin `val activeProfileId: Int`.
     pub fn active_profile_id(&self) -> i32 {
         self.inner.lock().active_profile_index
     }
@@ -244,10 +241,9 @@ impl ProfileRepository {
         profiles.filter(|_| self.auth_state() == *auth_state)
     }
 
-    pub async fn switch_to_profile(&self, profile_index: i32) -> anyhow::Result<()> {
+    pub async fn switch_to_profile(&self, profile_index: i32) {
         let _guard = self.switch_mutex.lock().await;
         self.select_profile(profile_index);
-        Ok(())
     }
 
     fn select_profile(&self, profile_index: i32) {
@@ -325,13 +321,11 @@ impl ProfileRepository {
         true
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn create_profile(
         &self,
         name: &str,
         avatar_color_hex: &str,
         uses_primary_addons: bool,
-        uses_primary_plugins: bool,
         avatar_id: Option<&str>,
         avatar_url: Option<&str>,
     ) -> ProfileCreationResult {
@@ -358,7 +352,7 @@ impl ProfileRepository {
             name: name.to_string(),
             avatar_color_hex: avatar_color_hex.to_string(),
             uses_primary_addons,
-            uses_primary_plugins,
+            uses_primary_plugins: false,
             primary_addons_allowlist: None,
             avatar_id: avatar_id.map(str::to_string),
             avatar_url: avatar_url.map(str::to_string),
@@ -374,7 +368,6 @@ impl ProfileRepository {
         {
             let app = self.core.app();
             app.account.profile_settings_sync.seed_profile_from_current(next_index).await;
-            app.home.home_catalog_settings_sync_service.seed_profile_from_current(next_index).await;
         }
         ProfileCreationResult::Created
     }
@@ -396,7 +389,7 @@ impl ProfileRepository {
         self.push_profiles(payloads).await
     }
 
-    pub async fn delete_profile(&self, profile_index: i32) -> anyhow::Result<()> {
+    pub async fn delete_profile(&self, profile_index: i32) {
         let app = self.core.app();
         if self.auth_state().is_anonymous() {
             app.content.addon_repository.clear_local_data_for_deleted_profile(profile_index);
@@ -422,7 +415,7 @@ impl ProfileRepository {
             }
             self.state.update(|s| ProfileState { profiles: remaining, active_profile: active, ..s.clone() });
             self.persist();
-            return Ok(());
+            return;
         }
         let mut params = Map::new();
         params.insert("p_profile_id".into(), json!(profile_index));
@@ -440,7 +433,6 @@ impl ProfileRepository {
                 }
             }
         }
-        Ok(())
     }
 
     pub async fn verify_pin(&self, profile_index: i32, pin: &str) -> PinVerifyResult {
@@ -693,8 +685,9 @@ fn pin_is_stale(cached: &CachedProfilePinPayload, profile: &NuvioProfile) -> boo
         && cached.profile_updated_at != profile.updated_at
 }
 
+// The format must stay as it is: saved PIN digests were made with it.
 fn pin_digest(profile_index: i32, salt: &str, pin: &str) -> String {
-    ProfilePinCrypto::hash(pin, &format!("profile:{profile_index}:{salt}"))
+    hex::encode(Sha256::digest(format!("profile:{profile_index}:{salt}:{pin}").as_bytes()))
 }
 
 fn to_push_payload(p: &NuvioProfile) -> ProfilePushPayload {
@@ -709,15 +702,6 @@ fn to_push_payload(p: &NuvioProfile) -> ProfilePushPayload {
         avatar_url: p.avatar_url.clone(),
         profile_background_id: p.profile_background_id.clone(),
         profile_background_url: p.profile_background_url.clone(),
-    }
-}
-
-/// ProfilePinCrypto: hash a PIN the way the Kotlin desktop actual does.
-pub struct ProfilePinCrypto;
-impl ProfilePinCrypto {
-    /// SHA-256 hex of "salt:pin"; the repository's salt part is "profile:<index>:<salt>".
-    pub fn hash(pin: &str, salt: &str) -> String {
-        hex::encode(Sha256::digest(format!("{salt}:{pin}").as_bytes()))
     }
 }
 

@@ -5,8 +5,6 @@ use crate::account::profile_models::MAX_PROFILES;
 use crate::app::App;
 use crate::tracking::tracking_provider_bootstrap::ensure_tracking_providers_registered;
 
-use crate::core::build::AppFeaturePolicy;
-
 pub fn wipe(app: &App) {
     ensure_tracking_providers_registered(app);
     let profiles: Vec<i32> = (1..=MAX_PROFILES).collect();
@@ -18,15 +16,16 @@ pub fn wipe(app: &App) {
     app.watch.watch_progress_repository.clear_local_state();
     app.watch.watched_repository.clear_local_state();
     app.library.downloads_repository.clear_local_state();
-    app.library.library_repository.run_account_storage_wipe(|| wipe_platform_storage(app, || app.core.storage.wipe()));
+    app.library.library_repository.run_account_storage_wipe(|| {
+        app.core.storage.wipe();
+        app.watch.continue_watching_enrichment_cache.clear_local_state();
+    });
 
     app.account.profile_repository.clear_in_memory();
     app.account.member_access_repository.clear_local_state();
     app.content.addon_repository.clear_local_state();
     app.servers.server_repository.clear_local_state();
-    if AppFeaturePolicy::PLUGINS_ENABLED {
-        app.streams.plugin_repository.clear_local_state();
-    }
+    app.streams.plugin_repository.clear_local_state();
     app.home.home_repository.clear(false);
     app.home.home_catalog_settings_repository.clear_local_state();
     app.content.meta_screen_settings_repository.clear_local_state();
@@ -57,12 +56,6 @@ pub fn wipe(app: &App) {
     app.content.meta_details_repository.clear();
     app.home.search_repository.reset();
     app.player_settings.subtitle_repository.clear();
-}
-
-/// The enrichment cache is cleared even when wiping the files fails.
-pub fn wipe_platform_storage(app: &App, wipe_storage: impl FnOnce()) {
-    wipe_storage();
-    app.watch.continue_watching_enrichment_cache.clear_local_state();
 }
 
 #[cfg(test)]

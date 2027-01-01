@@ -29,14 +29,14 @@ type State = {
   featureSnapshots: Record<string, unknown>;
 };
 
-const emptySession: Session = { status: 'loading', email: null, version: '', activeProfile: null, profiles: [], capabilities: [], error: null };
+const emptySession: Session = { status: 'loading', email: null, version: '', activeProfile: null, profiles: [], error: null };
 const emptyState: State = {
   status: 'starting', profileTransition: null, connectionMessage: null, session: emptySession,
   home: { loading: true, error: null, hero: [], shelves: [] },
   library: { loading: true, error: null, items: [] }, addons: [], addonsReady: false,
   settings: { theme: 'white', themes: [] },
   search: { requestId: '', query: '', loading: false, error: null, shelves: [] },
-  details: { requestId: '', loading: false, error: null, media: null, episodes: [], cast: [], related: [], loadingSections: [] },
+  details: { requestId: '', loading: false, error: null, media: null, episodes: [], loadingSections: [] },
   streams: { requestId: '', loading: false, error: null, groups: [] },
   playback: { state: 'idle', active: false, error: null },
   catalog: null, discover: null, searchHistory: null, featureSnapshots: {},
@@ -257,8 +257,8 @@ export async function initialize() {
       if (status.status !== 'starting') break;
       await new Promise((resolve) => window.setTimeout(resolve, 750));
     } while (Date.now() < startupDeadline);
-    if (status.status === 'starting') throw new Error('The Kotlin bridge did not finish starting within 35 seconds.');
-    if (status.status === 'disconnected') throw new Error(status.message ?? 'The Kotlin bridge disconnected during startup.');
+    if (status.status === 'starting') throw new Error('The bridge did not finish starting within 35 seconds.');
+    if (status.status === 'disconnected') throw new Error(status.message ?? 'The bridge disconnected during startup.');
     if (status.status === 'ready') {
       reportDiagnostic('Bridge ready; beginning startup session reconciliation');
       await reconcile();
@@ -348,8 +348,7 @@ async function reconcile() {
 
 async function snapshot(method: string, key: 'home' | 'library' | 'settings' | 'addons', generation = reconcileGeneration) {
   const requestedEpoch = activeEpoch;
-  const topic = key;
-  const revisionKey = `${requestedEpoch}:${topic}`;
+  const revisionKey = `${requestedEpoch}:${key}`;
   const startingRevision = revisions.get(revisionKey) ?? -1;
   try {
     const result = await call<unknown>(method);
@@ -445,7 +444,7 @@ export const actions = {
     }
   },
   async searchClear() {
-    // Invalidate the old request before awaiting Kotlin: a late result must
+    // Invalidate the old request before awaiting the engine: a late result must
     // not restore a query after the user has returned to Discover.
     update(current => ({ ...current, search: { requestId: requestId(), query: '', loading: false, error: null, shelves: [] } }));
     await call('search.clear');
@@ -455,7 +454,7 @@ export const actions = {
     const pending: Search = { requestId: id, query, loading: true, error: null, shelves: [] };
     update((current) => ({ ...current, search: pending }));
     try {
-      // Kotlin sends no event when it reuses an earlier result, so the reply is the only answer.
+      // The engine sends no event when it reuses an earlier result, so the reply is the only answer.
       const reply = await call<Search | null>('search.start', { query }, true, id);
       if (reply) update((current) => current.search === pending ? { ...current, search: reply } : current);
     }
@@ -464,7 +463,7 @@ export const actions = {
   async loadDetails(type: string, id: string) {
     const rid = requestId();
     reportDiagnostic(`Details screen requested a title (request=${rid})`);
-    const pending: State['details'] = { requestId: rid, requestedType: type, requestedId: id, loading: true, error: null, media: null, episodes: [], cast: [], related: [], loadingSections: [] };
+    const pending: State['details'] = { requestId: rid, requestedType: type, requestedId: id, loading: true, error: null, media: null, episodes: [], loadingSections: [] };
     // A title that is already held (Back from an actor) stays on screen while it is refreshed.
     update((current) => {
       const held = current.details.media;
@@ -472,7 +471,7 @@ export const actions = {
       return { ...current, details: pending };
     });
     try {
-      // Cached details can be returned synchronously by Kotlin before the
+      // Cached details can be returned synchronously by the engine before the
       // request-scoped event collector has activated this request ID. Apply
       // the RPC snapshot unless an event already supplied newer details.
       const details = await call<Details>('details.load', { type, id }, true, rid);
@@ -490,14 +489,14 @@ export const actions = {
     update((current) => ({ ...current, streams: pending, featureSnapshots: { ...current.featureSnapshots, streamSelection: undefined } }));
     try {
       const streams = await call<Streams>('streams.load', { type, videoId, parentMetaId, season, episode, manualSelection }, true, rid);
-      // Kotlin can reuse completed results without emitting a new StateFlow event.
+      // The engine can reuse completed results without emitting a new event.
       // Accept the RPC snapshot unless a newer request or event already replaced it.
       update((current) => current.streams === pending ? { ...current, streams } : current);
     }
     catch (error) { update((current) => current.streams.requestId === rid ? { ...current, streams: { ...current.streams, loading: false, error: errorMessage(error) } } : current); }
   },
-  async playback(streamId: string, type: string, id: string, title: string, extras: Record<string, unknown> = {}) {
-    return call<{ started: boolean; host?: string }>('playback.start', { streamId, type, id, title, ...extras });
+  async playback(streamId: string, extras: Record<string, unknown> = {}) {
+    return call<{ started: boolean; host?: string }>('playback.start', { streamId, ...extras });
   },
   addToLibrary(type: string, id: string) { return call('library.add', { type, id }); },
   removeFromLibrary(type: string, id: string) { return call('library.remove', { type, id }); },

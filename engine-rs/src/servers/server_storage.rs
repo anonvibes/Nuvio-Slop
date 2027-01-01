@@ -20,20 +20,12 @@ impl ServerStorage {
         self.core.storage.store(STORE_NAME).get_string(key)
     }
 
-    pub fn write(&self, key: &str, value: Option<&str>) {
+    pub fn write(&self, key: &str, value: &str) {
         let store = self.core.storage.store(STORE_NAME);
         let mut keys = store.get_string_set(INDEX_KEY).unwrap_or_default();
-        match value {
-            None => {
-                store.remove(key);
-                keys.retain(|k| k != key);
-            }
-            Some(value) => {
-                store.put_string(key, Some(value));
-                if !keys.iter().any(|k| k == key) {
-                    keys.push(key.to_string());
-                }
-            }
+        store.put_string(key, Some(value));
+        if !keys.iter().any(|k| k == key) {
+            keys.push(key.to_string());
         }
         store.put_string_set(INDEX_KEY, &keys);
     }

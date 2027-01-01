@@ -25,7 +25,6 @@ use super::session_fallback::{
     SourceResolveAttempt,
 };
 
-/// PlayerNextEpisodeAutoPlay.kt
 const NEXT_EPISODE_HARD_TIMEOUT_MS: u64 = 120_000;
 
 /// PlayerNextEpisodeStreamSelection.kt `NextEpisodeStreamSelectionDecision`.
@@ -222,10 +221,6 @@ impl PlaybackSession {
         self.publish_next_episode_fields();
     }
 
-    pub(super) fn start_next_episode_lookup(self: &Arc<Self>) {
-        self.refresh_next_episode_info();
-    }
-
     /// The episode after the playing one (`nextEpisodeInfo`), from the series' episode list. Movies and
     /// the last episode have none.
     pub(super) fn refresh_next_episode_info(&self) {
@@ -330,7 +325,6 @@ impl PlaybackSession {
             )
     }
 
-    /// `preloadNextEpisodeSources`
     fn preload_next_episode_sources(&self, app: &Arc<App>, info: &NextEpisodeCardInfo) {
         // The preload fills the same list the user has open for another episode.
         if self.is_showing_episode_streams() || !info.has_aired {
@@ -350,7 +344,6 @@ impl PlaybackSession {
             video.episode,
             force_refresh,
             Some(&self.args.title),
-            Some(&self.args.parent_meta_id),
         );
     }
 
@@ -409,7 +402,6 @@ impl PlaybackSession {
         })
     }
 
-    /// `playNextEpisode(automatic)`
     pub fn play_next_episode(self: &Arc<Self>, automatic: bool) {
         if automatic && self.sleep_timer.lock().blocks_automatic_next_episode() {
             self.cancel_next_episode_auto_play();
@@ -431,7 +423,7 @@ impl PlaybackSession {
         self.bump_token("closeModalsToken");
         self.play_player_episode(Some(episode), false);
         self.publish_next_episode_fields();
-        self.push_controls_now();
+        self.push_controls();
     }
 
     fn request_key(&self) -> RequestKey {
@@ -636,7 +628,7 @@ impl PlaybackSession {
                 me.require_manual_selection(&key, video, explicit, automatic);
                 me.next_episode.lock().card_visible = false;
                 me.publish_next_episode_fields();
-                me.push_controls_now();
+                me.push_controls();
                 return;
             };
             let name = stream.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| stream.addon_name.clone());
@@ -648,7 +640,7 @@ impl PlaybackSession {
                     let Some(me) = weak.upgrade() else { return };
                     me.next_episode.lock().countdown = Some(remaining);
                     me.publish_next_episode_fields();
-                    me.push_controls_now();
+                    me.push_controls();
                     drop(me);
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
@@ -666,7 +658,7 @@ impl PlaybackSession {
                 state.source_name = None;
             }
             me.publish_next_episode_fields();
-            me.push_controls_now();
+            me.push_controls();
         });
         self.next_episode.lock().job = Some(job);
     }
@@ -678,7 +670,7 @@ impl PlaybackSession {
             state.selected = None;
         }
         self.publish_next_episode_fields();
-        self.push_controls_now();
+        self.push_controls();
     }
 
     /// `onManualSelectionRequired`: the episode's streams are offered for the user to pick.
@@ -694,7 +686,6 @@ impl PlaybackSession {
         self.next_episode.lock().automatic
     }
 
-    /// `cancelNextEpisodeAutoPlay`
     pub(super) fn cancel_next_episode_auto_play(&self) {
         let job = {
             let mut state = self.next_episode.lock();

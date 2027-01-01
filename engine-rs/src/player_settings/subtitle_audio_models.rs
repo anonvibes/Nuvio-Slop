@@ -124,31 +124,6 @@ pub const SUBTITLE_OUTLINE_WIDTH_RANGE: std::ops::RangeInclusive<i32> = 1..=5;
 /// Desktop value of `subtitleFontSizeRangeSp`.
 pub const SUBTITLE_FONT_SIZE_RANGE_SP: std::ops::RangeInclusive<i32> = 6..=40;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum NightMode {
-    #[default]
-    Off,
-    Light,
-    Medium,
-    Strong,
-}
-
-impl NightMode {
-    pub const ENTRIES: [NightMode; 4] = [Self::Off, Self::Light, Self::Medium, Self::Strong];
-    pub fn setting_value(&self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Light => "light",
-            Self::Medium => "medium",
-            Self::Strong => "strong",
-        }
-    }
-    pub fn from_setting_value(value: Option<&str>) -> Self {
-        Self::ENTRIES.into_iter().find(|m| Some(m.setting_value()) == value).unwrap_or_default()
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubtitleStyleState {
     pub text_color: Color,

@@ -2,8 +2,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use serde::{Deserialize, Serialize};
-use crate::core::Core;
-use super::stream_models::{epoch_ms, StreamBehaviorHints, StreamItem, StreamProxyHeaders};
+use crate::core::{time::now_millis, Core};
+use super::stream_models::{StreamBehaviorHints, StreamItem, StreamProxyHeaders};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,29 +27,20 @@ pub struct CachedStreamLink {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub addon_logo: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub stream_description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub clear_keys: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub nzb_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub release_title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub published_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub usenet_season: Option<i32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub usenet_episode: Option<i32>,
 }
 
 impl CachedStreamLink {
-    /// The saved link as a playable source; None for a Usenet release, which keeps no link.
+    /// The saved link as a playable source; None when it has neither an address nor a hash.
     pub fn to_stream_item(&self) -> Option<StreamItem> {
         let has_hash = self.info_hash.as_deref().is_some_and(|h| !h.trim().is_empty());
         if self.url.trim().is_empty() && !has_hash { return None; }
         Some(StreamItem {
             name: Some(self.stream_name.clone()),
-            title: None,
             description: self.stream_description.clone(),
             url: (!self.url.trim().is_empty()).then(|| self.url.clone()),
             info_hash: self.info_hash.clone(),
             file_idx: self.file_idx,
-            external_url: None,
-            yt_id: None,
             sources: self.sources.clone(),
-            source_name: None,
             addon_name: self.addon_name.clone(),
             addon_id: self.addon_id.clone(),
             addon_logo: self.addon_logo.clone(),
@@ -66,18 +57,7 @@ impl CachedStreamLink {
                     response: Some(self.response_headers.clone()),
                 }),
             },
-            client_resolve: None,
-            debrid_cache_status: None,
-            external_subtitles: Vec::new(),
-            badges: Vec::new(),
-            server_target: None,
-            debrid_resolved: false,
-            nzb_url: None,
-            nzb_servers: Vec::new(),
-            file_must_include: None,
-            published_at: None,
-            usenet_season: None,
-            usenet_episode: None,
+            ..Default::default()
         })
     }
 }
@@ -121,7 +101,7 @@ impl StreamLinkCacheRepository {
     /// Kotlin `save(contentKey, url, streamName, ...)`: all optional fields travel in `entry`
     /// (`cached_at_ms` is overwritten with now).
     pub fn save(&self, content_key: &str, entry: CachedStreamLink) {
-        let entry = CachedStreamLink { cached_at_ms: epoch_ms(), ..entry };
+        let entry = CachedStreamLink { cached_at_ms: now_millis(), ..entry };
         self.write(&self.entry_key(content_key), &entry);
     }
 
@@ -136,8 +116,8 @@ impl StreamLinkCacheRepository {
         let blank = |v: &Option<String>| v.as_deref().map_or(true, |s| s.trim().is_empty());
         let entry = serde_json::from_str::<CachedStreamLink>(&raw).ok().filter(|entry| {
             entry.cached_at_ms > 0
-                && epoch_ms() - entry.cached_at_ms <= max_age_ms
-                && !(entry.url.trim().is_empty() && blank(&entry.info_hash) && blank(&entry.nzb_url))
+                && now_millis() - entry.cached_at_ms <= max_age_ms
+                && !(entry.url.trim().is_empty() && blank(&entry.info_hash))
         });
         if entry.is_none() { self.core.storage.store(LINK_STORE).remove(&key); }
         entry

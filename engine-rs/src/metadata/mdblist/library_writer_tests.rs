@@ -5,13 +5,12 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::auth::is_cancelled;
-use super::http::{MdbListApiException, MdbListHttpMethod};
+use super::http::MdbListApiException;
 use super::library::*;
 use super::library_tests::switch_on_request;
 use super::sync_tests::SyncHarness;
 use super::values::*;
 use crate::library::LibraryItem;
-use crate::tracking::{LibraryListPrivacy, TrackingListManager};
 
 pub(crate) const LIST_KEY: &str = "mdblist:list:7";
 
@@ -58,9 +57,6 @@ fn one(key: &str, desired: bool) -> BTreeMap<String, bool> {
 }
 async fn apply(s: &SyncHarness, input: &LibraryItem, changes: BTreeMap<String, bool>) -> anyhow::Result<()> {
     s.h.tracker().library.apply_membership_changes(input, &changes).await
-}
-fn writer(s: &SyncHarness) -> MdbListLibraryWriter {
-    MdbListLibraryWriter { core: s.h.app.core.clone() }
 }
 pub(crate) fn library(s: &SyncHarness) -> MdbListLibrarySnapshot {
     s.repository().current_snapshot().unwrap().library.clone().expect("a library")
@@ -177,69 +173,16 @@ async fn foreign_keys_nonexistent_lists_and_incompatible_item_types_are_rejected
 }
 
 #[tokio::test]
-async fn create_rename_privacy_and_delete_update_cached_tabs_after_confirmed_responses() {
-    let s = seeded();
-    let writer = writer(&s);
-    s.h.reply(201, r#"{"id":8,"slug":"new-list"}"#);
-    writer.create_list(" New list ", None, LibraryListPrivacy::Private).await.unwrap();
-    assert_eq!("New list", library(&s).lists.last().unwrap().name);
-    s.h.ok(r#"{"success":true,"id":8,"name":"Renamed","private":false}"#);
-    writer.update_list("mdblist:list:8", "Renamed", None, LibraryListPrivacy::Public).await.unwrap();
-    assert!(!library(&s).lists.last().unwrap().private);
-    s.h.ok(r#"{"success":true,"id":8,"name":"Renamed"}"#);
-    writer.delete_list("mdblist:list:8").await.unwrap();
-    assert_eq!(vec![7], list_ids(&library(&s)));
-    assert!(!library(&s).items_by_list.contains_key("mdblist:list:8"));
-    let methods: Vec<MdbListHttpMethod> = s.h.engine.requests.lock().iter().map(|r| r.method).collect();
-    assert_eq!(vec![MdbListHttpMethod::Post, MdbListHttpMethod::Put, MdbListHttpMethod::Delete], methods);
-    assert_eq!(r#"{"name":"New list","private":true}"#, s.h.engine.request(0).body);
-    assert_eq!(3, s.h.engine.count());
-}
-
-#[tokio::test]
-async fn unsupported_description_privacy_and_ordering_cannot_silently_discard_user_choices() {
-    let s = SyncHarness::new();
-    let writer = writer(&s);
-    assert!(!writer.capabilities().supports_description);
-    assert!(!writer.capabilities().supports_reordering);
-    for privacy in [LibraryListPrivacy::Link, LibraryListPrivacy::Friends] {
-        assert!(writer.create_list("List", None, privacy).await.is_err());
-    }
-    assert!(writer.create_list("List", Some("Description"), LibraryListPrivacy::Private).await.is_err());
-    assert!(writer.create_list(" ", None, LibraryListPrivacy::Private).await.is_err());
-    assert_eq!(0, s.h.engine.count());
-}
-
-#[tokio::test]
 async fn account_list_limit_and_forbidden_changes_retain_lists_without_retrying_the_write() {
     for status in [400, 403, 404, 429, 500] {
         let s = seeded();
         let headers: &[(&str, &str)] = if status == 429 { &[("Retry-After", "600")] } else { &[] };
         s.h.engine.reply(status, "{}", headers);
-        let error = writer(&s).create_list("List", None, LibraryListPrivacy::Private).await.err().unwrap();
+        let error = apply(&s, &movie(), one(WATCHLIST_KEY, true)).await.err().unwrap();
         assert!(error.is::<MdbListApiException>());
         assert_eq!(vec![7], list_ids(&library(&s)));
         assert!(library(&s).invalidated);
         assert_eq!(1, s.h.engine.count());
-    }
-}
-
-#[tokio::test]
-async fn false_or_mismatched_metadata_confirmations_cannot_rename_or_delete_cached_lists() {
-    for body in ["{}", r#"{"success":false,"id":7}"#, r#"{"success":true,"id":8}"#] {
-        for delete in [true, false] {
-            let s = seeded();
-            s.h.ok(body);
-            let result = if delete {
-                writer(&s).delete_list(LIST_KEY).await
-            } else {
-                writer(&s).update_list(LIST_KEY, "Changed", None, LibraryListPrivacy::Public).await
-            };
-            assert!(result.err().unwrap().is::<MdbListDecodingException>());
-            let library = library(&s);
-            assert_eq!(1, library.lists.len());
-            assert_eq!("Favourites", library.lists[0].name);
-        }
     }
 }
 
@@ -272,8 +215,8 @@ async fn concurrent_duplicate_additions_send_one_write_and_keep_one_cached_item(
 async fn switching_profiles_after_server_acceptance_cannot_write_the_new_profile_cache() {
     let s = seeded();
     switch_on_request(&s);
-    s.h.reply(201, r#"{"id":8}"#);
-    let error = writer(&s).create_list("List", None, LibraryListPrivacy::Private).await.err().unwrap();
+    s.h.ok(r#"{"added":1,"existing":0,"not_found":0}"#);
+    let error = apply(&s, &movie(), one(WATCHLIST_KEY, true)).await.err().unwrap();
     assert!(is_cancelled(&error));
     s.repository().ensure_loaded().await.unwrap();
     let snapshot = s.repository().current_snapshot().unwrap();

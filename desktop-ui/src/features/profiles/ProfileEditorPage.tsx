@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, Check, ChevronDown, Shield, Trash2, UserRound, WandSparkles } from 'lucide-react';
 import { FullscreenButton } from '../../components/FullscreenButton';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -59,7 +59,7 @@ export function ProfileEditorPage() {
   const [deleteError, setDeleteError] = useState('');
   const [pinAction, setPinAction] = useState<'set' | 'clear' | null>(null);
   const avatars = snapshot?.avatars ?? [];
-  const selectedAvatar = useMemo(() => avatars.find((avatar) => avatar.id === avatarId) ?? null, [avatars, avatarId]);
+  const selectedAvatar = avatars.find((avatar) => avatar.id === avatarId) ?? null;
   const safeAvatarUrl = avatarUrl.trim();
   const urlInvalid = safeAvatarUrl.length > 0 && !/^https?:\/\//i.test(safeAvatarUrl);
 

@@ -1,17 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="downloads_enqueue_missing_url">நேரடி ஸ்ட்ரீம் இணைப்பு இல்லை</string>
-    <string name="downloads_enqueue_replaced">முந்தைய பதிவிறக்கம் மாற்றப்பட்டது</string>
-    <string name="downloads_enqueue_started">பதிவிறக்கம் தொடங்கியது</string>
-    <string name="downloads_enqueue_unsupported_format">இந்த ஸ்ட்ரீம் வடிவத்தைப் பதிவிறக்க ஆதரிக்கவில்லை</string>
-    <string name="home_catalog_default_title">%1$s - %2$s</string>
     <string name="library_filter_all_types">அனைத்து வகைகளும்</string>
     <string name="library_filter_list">பட்டியலைத் தேர்ந்தெடுக்கவும்</string>
     <string name="library_filter_sort">நூலகத்தை வரிசைப்படுத்து</string>
     <string name="library_filter_type">வகையைத் தேர்ந்தெடுக்கவும்</string>
     <string name="library_layout_show_horizontal">கிடைமட்ட அலமாரிகளைக் காட்டு</string>
     <string name="library_layout_show_vertical">செங்குத்து கட்டத்தைக் காட்டு</string>
-    <string name="library_other">மற்றவை</string>
     <string name="library_sort_added_asc">முதலில் சேர்க்கப்பட்டவை</string>
     <string name="library_sort_added_desc">சமீபத்தில் சேர்க்கப்பட்டவை</string>
     <string name="library_sort_released_asc">முதலில் வெளியானவை</string>
@@ -22,7 +16,6 @@
     <string name="library_status_on_hold">நிறுத்தி வைத்தது</string>
     <string name="library_status_completed">முடிக்கப்பட்டது</string>
     <string name="library_status_dropped">கைவிடப்பட்டது</string>
-    <string name="library_error_sort_failed">வரிசையை ஏற்ற முடியவில்லை. வழங்குநரின் வரிசை காட்டப்படுகிறது.</string>
     <string name="library_sort_title_desc">தலைப்பு ஔ–அ</string>
     <string name="library_sort_provider_order">கண்காணிப்பு சேவை வரிசை</string>
 </resources>

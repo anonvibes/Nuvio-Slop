@@ -17,26 +17,7 @@ impl SimklMediaType {
     pub fn api_value(&self) -> &'static str { match self { Self::Shows => "shows", Self::Movies => "movies", Self::Anime => "anime" } }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum SimklListStatus {
-    #[serde(rename = "watching")] Watching,
-    #[serde(rename = "plantowatch")] PlanToWatch,
-    #[serde(rename = "hold")] OnHold,
-    #[serde(rename = "completed")] Completed,
-    #[serde(rename = "dropped")] Dropped,
-}
-impl SimklListStatus {
-    pub const ENTRIES: [SimklListStatus; 5] = [Self::Watching, Self::PlanToWatch, Self::OnHold, Self::Completed, Self::Dropped];
-    pub fn api_value(&self) -> &'static str {
-        match self {
-            Self::Watching => "watching",
-            Self::PlanToWatch => "plantowatch",
-            Self::OnHold => "hold",
-            Self::Completed => "completed",
-            Self::Dropped => "dropped",
-        }
-    }
-}
+pub type SimklListStatus = TrackingListStatus;
 
 macro_rules! model {
     ($(#[$meta:meta])* pub struct $name:ident { $($body:tt)* }) => {
@@ -238,28 +219,26 @@ pub struct SimklLibraryStatusDefinition {
     pub status: SimklListStatus,
     pub key: String,
     pub title: String,
-    pub tracking_status: TrackingListStatus,
     pub supported_content_types: Vec<String>,
     pub is_membership_destination: bool,
 }
 
 /// Kotlin `simklLibraryStatusDefinitions`.
 pub fn simkl_library_status_definitions() -> Vec<SimklLibraryStatusDefinition> {
-    let definition = |status: SimklListStatus, title: &str, tracking_status, types: &[&str], destination| SimklLibraryStatusDefinition {
+    let definition = |status: SimklListStatus, title: &str, types: &[&str], destination| SimklLibraryStatusDefinition {
         status,
-        key: format!("simkl:status:{}", status.api_value()),
+        key: format!("simkl:status:{}", status.wire_value()),
         title: title.to_string(),
-        tracking_status,
         supported_content_types: types.iter().map(|t| t.to_string()).collect(),
         is_membership_destination: destination,
     };
     let all: &[&str] = &["movie", "series", "anime"];
     let shows: &[&str] = &["series", "anime"];
     vec![
-        definition(SimklListStatus::Watching, "Watching", TrackingListStatus::Watching, shows, true),
-        definition(SimklListStatus::PlanToWatch, "Plan to Watch", TrackingListStatus::PlanToWatch, all, true),
-        definition(SimklListStatus::OnHold, "On Hold", TrackingListStatus::OnHold, shows, true),
-        definition(SimklListStatus::Completed, "Completed", TrackingListStatus::Completed, all, false),
-        definition(SimklListStatus::Dropped, "Dropped", TrackingListStatus::Dropped, all, true),
+        definition(SimklListStatus::Watching, "Watching", shows, true),
+        definition(SimklListStatus::PlanToWatch, "Plan to Watch", all, true),
+        definition(SimklListStatus::OnHold, "On Hold", shows, true),
+        definition(SimklListStatus::Completed, "Completed", all, false),
+        definition(SimklListStatus::Dropped, "Dropped", all, true),
     ]
 }

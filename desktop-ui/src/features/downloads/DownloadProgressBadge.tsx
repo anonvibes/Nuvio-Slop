@@ -46,9 +46,9 @@ const RADIUS = 46;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
 /** A progress ring that fills clockwise from the top. Sized by its parent; place it over a round element. */
-export function DownloadRing({ progress, paused = false, className = '' }: { progress: number; paused?: boolean; className?: string }) {
+export function DownloadRing({ progress, paused = false }: { progress: number; paused?: boolean }) {
   const value = Math.min(1, Math.max(0, Number.isFinite(progress) ? progress : 0));
-  return <svg className={`download-ring ${paused ? 'paused' : ''} ${className}`.trim()} viewBox="0 0 100 100" aria-hidden="true" focusable="false">
+  return <svg className={`download-ring ${paused ? 'paused' : ''}`.trim()} viewBox="0 0 100 100" aria-hidden="true" focusable="false">
     <circle className="download-ring-track" cx="50" cy="50" r={RADIUS} />
     <circle className="download-ring-value" cx="50" cy="50" r={RADIUS} strokeDasharray={CIRCUMFERENCE} strokeDashoffset={CIRCUMFERENCE * (1 - value)} />
   </svg>;

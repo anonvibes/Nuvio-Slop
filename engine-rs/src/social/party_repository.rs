@@ -15,7 +15,7 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
 use crate::account::AuthState;
-use crate::app::App;
+use crate::content::content;
 use crate::core::{log, Core, StateFlow};
 
 use super::party_api::{self, PartyIdentity};
@@ -439,7 +439,6 @@ impl PartyRepository {
         });
     }
 
-    /// Kotlin default `behindMs = null`.
     pub fn set_local_status(&self, status: PartyMemberStatus, media_key: Option<&str>, behind_ms: Option<i64>) {
         let Some(party) = self.party() else { return };
         let next = PartyPresence {
@@ -518,7 +517,7 @@ impl PartyRepository {
 
     fn on_message(&self, event: &str, payload: &Value) {
         let Some(party) = self.party() else { return };
-        let string = |key: &str| content_of(payload.get(key));
+        let string = |key: &str| payload.get(key).and_then(content);
         match event {
             "state" => {
                 if let Some(playback) = decode(payload) {
@@ -912,12 +911,12 @@ impl PartyRepository {
         let app = self.core.app();
         tokio::spawn(async move {
             let repository = &app.social.party_repository;
-            repository.rejoin(&app, &party).await;
+            repository.rejoin(&party).await;
             repository.rejoining.store(false, Ordering::SeqCst);
         });
     }
 
-    async fn rejoin(&self, _app: &Arc<App>, party: &ActiveParty) {
+    async fn rejoin(&self, party: &ActiveParty) {
         let _guard = self.mutex.lock().await;
         if self.party().is_none_or(|p| p.id != party.id) {
             return;
@@ -990,19 +989,9 @@ fn decode<T: DeserializeOwned>(value: &Value) -> Option<T> {
     serde_json::from_value(value.clone()).ok()
 }
 
-/// Kotlin `JsonPrimitive.contentOrNull`.
-fn content_of(value: Option<&Value>) -> Option<String> {
-    match value? {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
-}
-
 /// Kotlin `JsonPrimitive.booleanOrNull`.
 fn boolean_of(value: Option<&Value>) -> Option<bool> {
-    let text = content_of(value)?;
+    let text = value.and_then(content)?;
     if text.eq_ignore_ascii_case("true") {
         Some(true)
     } else if text.eq_ignore_ascii_case("false") {

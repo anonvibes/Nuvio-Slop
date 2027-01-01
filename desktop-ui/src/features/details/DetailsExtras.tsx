@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
-import { CheckCircle, CircleCheck, Download, LoaderCircle, ListChecks, Play, RotateCw, Star } from 'lucide-react';
+import { CheckCircle, CircleCheck, Download, LoaderCircle, ListChecks, Play, Star } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { call, refreshFeature, useFeatureSnapshot, useSelector } from '../../bridge';
 import type { Media } from '../../generated/contract';
@@ -27,7 +27,7 @@ import './details-extras.css';
 
 type Person = { name: string; role: string | null; photo: string | null; tmdbId: number | null };
 type Company = { name: string; logo: string | null; tmdbId: number | null };
-type Trailer = { id: string; key: string; name: string; displayName: string | null; site: string; type: string; official: boolean; seasonNumber: number | null; youtubeUrl: string };
+type Trailer = { id: string; key: string; name: string; displayName: string | null; type: string; seasonNumber: number | null; youtubeUrl: string };
 export type Video = { id: string; title: string; released: string | null; available: boolean; thumbnail: string | null; season: number | null; seasonPoster?: string | null; episode: number | null; overview: string | null; runtime: number | null; rating: number | null };
 export type ExtrasMeta = {
   primaryAction?: DetailsPrimaryAction;
@@ -39,7 +39,6 @@ export type ExtrasMeta = {
   genres: string[]; director: string[]; writer: string[]; cast: Person[]; productionCompanies: Company[]; networks: Company[];
   moreLikeThis: Media[]; moreLikeThisSource: string | null; collectionName: string | null; collectionItems: Media[]; trailers: Trailer[]; links: Array<{ name: string; category: string; url: string }>;
   seasonPosters: Record<string, string>; videos: Video[];
-  loadingSections?: string[];
 };
 export type DetailsPrimaryAction = { label: string; videoId: string; seasonNumber: number | null; episodeNumber: number | null; episodeTitle: string | null; episodeThumbnail: string | null; resumePositionMs: number | null; durationMs?: number | null };
 type WatchedSnapshot = { loaded: boolean; episodeProgress?: Record<string, number>; watchedKeys: string[]; watched?: boolean; fullyWatched?: boolean; episodes?: Array<{ season: number | null; episode: number | null; videoId: string | null; key: string }> };
@@ -206,13 +205,11 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
     finally { setMutationBusy(false); }
   };
   const toggleEpisode = (video: Video) => {
-    if (!meta) return;
     setSelectedEpisode(null);
     return setWatchedBy('details.watched.toggleEpisode', { videoId: video.id, season: video.season, episode: video.episode });
   };
   const toggleSeason = (season: number) => setWatchedBy('details.watched.toggleSeason', { season });
   const togglePreviousEpisodes = (video: Video) => {
-    if (!meta) return;
     setSelectedEpisode(null);
     return setWatchedBy('details.watched.togglePreviousEpisodes', { videoId: video.id, season: video.season, episode: video.episode });
   };
@@ -333,7 +330,6 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
     {error && <InlineError message={error} />}
     <ConfiguredSections items={configuredSections} contents={sectionContents} initialKeys={initialSections.current!.keys} allowArrive={visibleAnchors.current.length === 0} tabLayout={settings?.tabLayout ?? false} episodeList={(settings?.episodeCardStyle ?? 'list') === 'list'} />
 
-    <button className="text-button details-extras-retry" data-details-anchor="RETRY" type="button" disabled={loading} onClick={() => { const titleKey = `${type}:${id}`; setLoading(true); setError(null); void call<ExtrasMeta>('details.extras', { type, id, refresh: true }).then((result) => { if (loadedTitle.current !== titleKey) return; captureAnchors(); setMeta((previous) => mergeExtras(previous, result)); setSkeletonSections(new Set(loadingSectionsRef.current)); onMetaLoaded?.(mergeExtras(meta, result)); }).catch((cause) => { if (loadedTitle.current === titleKey) setError(cause instanceof Error ? cause.message : String(cause)); }).finally(() => { if (loadedTitle.current === titleKey) setLoading(false); }); }}><RotateCw size={14} /> Refresh details</button>
     <BottomSheetPresence onExitComplete={() => { const action = afterSheetExit.current; afterSheetExit.current = null; action?.(); }}>
     {selectedEpisode && <Dialog label={`Actions for ${selectedEpisode.title}`} onClose={() => setSelectedEpisode(null)} className="episode-actions-dialog">
       <div className="episode-actions-sheet">
@@ -366,8 +362,7 @@ function downloadActionLabel(status: string | undefined) {
 
 function actionEpisodeCode(video: Video) {
   if (video.season == null && video.episode == null) return 'Episode';
-  const code = video.episode == null ? `Season ${video.season ?? 0}` : `S${video.season ?? 0} E${video.episode}`;
-  return code;
+  return video.episode == null ? `Season ${video.season ?? 0}` : `S${video.season ?? 0} E${video.episode}`;
 }
 // Same order as Kotlin, which decides what counts as previous: specials last.
 function seasonOrder(video: Video) { return video.season != null && video.season > 0 ? video.season : Number.MAX_SAFE_INTEGER; }

@@ -334,8 +334,9 @@ describe('Kotlin-style navigation dragging', () => {
   it('cancels the pending gesture if holding Settings opens the profile menu', () => {
     const view = setup();
     fireEvent.pointerDown(view.getByRole('link', { name: 'Profile Settings' }), view.pointer(396));
-    view.rerender(<MemoryRouter><DragNavigation onSelect={view.onSelect} onStart={view.onStart} profileOpen /></MemoryRouter>);
-    fireEvent.pointerUp(view.nav, view.pointer(396));
+    // Same wrappers as setup(), so the navigation stays mounted.
+    view.rerender(<Profiler id="navigation" onRender={view.commits}><div className="shell"><main className="main-area" /><MemoryRouter><DragNavigation onSelect={view.onSelect} onStart={view.onStart} profileOpen /></MemoryRouter></div></Profiler>);
+    fireEvent.pointerUp(view.nav, view.pointer(172));
     expect(view.onSelect).not.toHaveBeenCalled();
   });
 

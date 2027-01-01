@@ -97,15 +97,8 @@ impl PartyStream {
     pub fn to_stream_item(&self) -> StreamItem {
         StreamItem {
             name: self.name.clone(),
-            title: None,
             description: self.description.clone(),
             url: Some(self.url.clone()),
-            info_hash: None,
-            file_idx: None,
-            external_url: None,
-            yt_id: None,
-            sources: Vec::new(),
-            source_name: None,
             addon_name: self.addon_name.clone(),
             addon_id: self.addon_id.clone(),
             addon_logo: self.addon_logo.clone(),
@@ -122,18 +115,8 @@ impl PartyStream {
                 }),
                 clear_keys: to_stream_clear_keys(self.clear_keys.clone().map(serde_json::Value::String).as_ref()),
             },
-            client_resolve: None,
-            debrid_cache_status: None,
-            external_subtitles: Vec::new(),
             badges: self.badges.clone(),
-            server_target: None,
-            debrid_resolved: false,
-            nzb_url: None,
-            nzb_servers: Vec::new(),
-            file_must_include: None,
-            published_at: None,
-            usenet_season: None,
-            usenet_episode: None,
+            ..Default::default()
         }
     }
 }

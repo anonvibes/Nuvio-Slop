@@ -13,8 +13,8 @@ use super::spot_audio_sync_engine::{
     AudioSyncSpotSink, SpotAudioSyncDependencies, SpotAudioSyncEngine,
 };
 use super::subtitle_speech_track::Cue;
-use super::test_random::KotlinRandom;
 use super::{AudioSamplingMode, AudioSyncStatus};
+use crate::core::random::KotlinRandom;
 
 #[derive(Default)]
 struct RecordingReader {

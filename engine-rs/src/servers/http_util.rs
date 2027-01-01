@@ -54,6 +54,16 @@ pub(crate) fn query_value<'a>(url: &'a str, name: &str) -> Option<&'a str> {
         .map(|part| part.split_once('=').map(|(_, v)| v).unwrap_or(""))
 }
 
+/// Printable ASCII only, for a request header.
+pub(crate) fn header_value(value: &str) -> String {
+    value.chars().filter(|c| (' '..='~').contains(c)).collect()
+}
+
+/// One decimal, as Kotlin shows it (7.0 stays "7.0").
+pub(crate) fn format_rating(value: f64) -> String {
+    format!("{:?}", (value * 10.0).round() / 10.0)
+}
+
 /// An http(s) address with a host, or None.
 pub(crate) fn web_url(value: &str) -> Option<Url> {
     let url = Url::parse(value).ok()?;

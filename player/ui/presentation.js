@@ -2,7 +2,7 @@
 // and frame scheduling so an unavailable poster cannot stall the player handoff.
 // Breadcrumbs contain stage numbers and source line numbers only, never media data.
 const reportPlayerPresentation = (type, value = 0) => {
-  const bridge = window.chrome?.webview ?? window.webkit?.messageHandlers?.player;
+  const bridge = window.chrome?.webview;
   bridge?.postMessage({ type, value });
 };
 window.addEventListener('error', event => reportPlayerPresentation('bridgeControlsScriptError', event.lineno || 0));

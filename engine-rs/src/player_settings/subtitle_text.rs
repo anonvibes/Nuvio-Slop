@@ -212,6 +212,11 @@ fn parse_ttml_timestamp(raw: &str) -> Option<i64> {
     if let Some(value) = parse_clock_time_with_frames(cleaned).or_else(|| parse_timestamp_ms(cleaned)) {
         return Some(value);
     }
+    parse_ttml_offset_time(cleaned)
+}
+
+/// A TTML offset time such as `1.5s` or `250ms`, in milliseconds.
+pub fn parse_ttml_offset_time(cleaned: &str) -> Option<i64> {
     let found = pattern!(r"(?i)^([0-9]+(?:\.[0-9]+)?)(ms|h|m|s)$").captures(cleaned)?;
     let value: f64 = found.get(1)?.as_str().parse().ok()?;
     let multiplier = match found.get(2)?.as_str().to_lowercase().as_str() {
@@ -369,7 +374,6 @@ impl SubtitleSdhFilter {
         let filtered = pattern!(r"\[[^\]]*\][ \t]*").replace_all(&without_speakers, "");
         let filtered = strip_parentheses(&filtered);
         let joined = filtered
-            .replace("\r\n", "\n")
             .split(['\n', '\r'])
             .filter(|line| line.chars().any(|c| !c.is_whitespace() && c != '-'))
             .collect::<Vec<_>>()

@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 use crate::app::App;
 use crate::bridge::{Bridge, BridgeError, CallContext, MethodOptions, Params};
+use crate::content::content;
 use crate::core::{Core, StateFlow};
 use crate::home::MetaPreview;
 use crate::library::LibraryWatchedSortOption;
@@ -237,8 +238,8 @@ pub fn register_methods(app: &Arc<App>, bridge: &Bridge) {
                 .iter()
                 .filter_map(|el| {
                     let obj = el.as_object()?;
-                    let t = obj.get("type").and_then(json_content)?;
-                    let id = obj.get("id").and_then(json_content)?;
+                    let t = obj.get("type").and_then(content)?;
+                    let id = obj.get("id").and_then(content)?;
                     Some((t, id))
                 })
                 .collect();
@@ -284,16 +285,6 @@ fn on_change<T: Clone + Send + Sync + 'static>(app: &Arc<App>, flow: &StateFlow<
             then(&app);
         }
     });
-}
-
-/// Kotlin `jsonPrimitive.contentOrNull` (strings and other primitives, not null/objects).
-fn json_content(v: &Value) -> Option<String> {
-    match v {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
 }
 
 /// OfflinePlaybackSync.kt `OfflinePlaybackSyncContext`.

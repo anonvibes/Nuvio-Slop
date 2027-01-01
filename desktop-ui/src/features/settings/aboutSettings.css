@@ -5,27 +5,20 @@
 
 .licenses-page .license-group {
   width: 100%;
-  margin: 0 0 24px;
   padding: 0;
   border: 0;
   background: transparent;
 }
 
 .licenses-page .license-group-heading {
-  margin: 0 0 10px;
   color: var(--about-muted);
-  font-size: 13px;
   font-weight: 700;
-  letter-spacing: .12em;
   line-height: 1.35;
 }
 
 .licenses-page .license-attribution-row {
   min-height: 0;
-  gap: 17.28px;
-  padding: 21.6px 4.3px;
   border: 0;
-  border-bottom: 1px solid rgba(255, 255, 255, .07);
   border-radius: 0;
   background: transparent;
   color: inherit;
@@ -41,9 +34,6 @@
 }
 
 .licenses-page .license-attribution-row > img {
-  width: 51.84px;
-  height: 51.84px;
-  flex: 0 0 51.84px;
   object-fit: contain;
 }
 
@@ -51,7 +41,6 @@
   min-width: 0;
   flex: 1;
   display: grid;
-  gap: 6px;
 }
 
 .licenses-page .license-attribution-row strong {
@@ -70,17 +59,12 @@
 }
 
 .licenses-page .license-attribution-row .license-attribution-url {
-  color: #b9bec6;
   font-family: "JetBrains Sans", "JetBrainsSans", sans-serif;
   font-size: 14px;
   line-height: 1.4;
-  overflow-wrap: anywhere;
 }
 
 .licenses-page .license-attribution-row > svg {
-  width: 20px;
-  height: 20px;
-  flex: 0 0 20px;
   margin-top: 2px;
   color: #a2a8b0;
 }

@@ -14,6 +14,7 @@ use crate::account::AuthState;
 use crate::app::App;
 use crate::core::Core;
 use crate::library::LibraryItem;
+use crate::metadata::tmdb_metadata_service::trimmed as cleaned;
 use crate::social::notifications::{is_series_library_type, normalize_series_type};
 use crate::tracking::simkl::{simkl_library_status_definitions, SimklListStatus};
 use crate::watch::release_date::{
@@ -55,25 +56,22 @@ pub type Siblings = HashMap<String, BTreeSet<String>>;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CalendarEpisode {
-    #[serde(rename = "video_id")] pub video_id: String,
+    pub video_id: String,
     pub season: i32,
     pub episode: i32,
     #[serde(default)] pub title: Option<String>,
     pub released: String,
-    #[serde(default)] pub thumbnail: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CalendarSeries {
-    #[serde(rename = "content_id")] pub content_id: String,
-    #[serde(rename = "content_type")] pub content_type: String,
+    pub content_id: String,
+    pub content_type: String,
     #[serde(default)] pub name: String,
     #[serde(default)] pub poster: Option<String>,
-    #[serde(default)] pub background: Option<String>,
-    #[serde(default)] pub logo: Option<String>,
     #[serde(default)] pub episodes: Vec<CalendarEpisode>,
-    #[serde(rename = "fetched_at")] pub fetched_at: i64,
-    #[serde(rename = "next_refresh_at")] pub next_refresh_at: i64,
+    pub fetched_at: i64,
+    pub next_refresh_at: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -82,16 +80,12 @@ pub struct CalendarTarget {
     pub content_type: String,
     pub name: String,
     pub poster: Option<String>,
-    pub background: Option<String>,
-    pub logo: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EpisodeSchedule {
     pub name: Option<String>,
     pub poster: Option<String>,
-    pub background: Option<String>,
-    pub logo: Option<String>,
     pub episodes: Vec<CalendarEpisode>,
 }
 
@@ -125,7 +119,7 @@ impl CalendarDay {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CalendarRetry {
     pub failures: i32,
-    #[serde(rename = "retry_at")] pub retry_at: i64,
+    pub retry_at: i64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -488,16 +482,10 @@ async fn fetch_episode_schedule(app: &Arc<App>, target: &CalendarTarget) -> Epis
     }
 }
 
-fn cleaned(value: Option<&str>) -> Option<String> {
-    value.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
-}
-
 pub fn to_episode_schedule(meta: &MetaDetails) -> EpisodeSchedule {
     EpisodeSchedule {
         name: cleaned(Some(&meta.name)),
         poster: cleaned(meta.poster.as_deref()),
-        background: cleaned(meta.background.as_deref()),
-        logo: cleaned(meta.logo.as_deref()),
         episodes: meta.videos.iter().filter_map(to_calendar_episode).collect(),
     }
 }
@@ -509,7 +497,6 @@ fn to_calendar_episode(video: &MetaVideo) -> Option<CalendarEpisode> {
         episode: video.episode.filter(|e| *e > 0)?,
         released: cleaned(video.released.as_deref())?,
         title: cleaned(Some(&video.title)),
-        thumbnail: cleaned(video.thumbnail.as_deref()),
     })
 }
 
@@ -535,8 +522,6 @@ pub fn snapshot_with_results(
                     content_type: target.content_type.clone(),
                     name: schedule.name.clone().unwrap_or_else(|| target.name.clone()),
                     poster: schedule.poster.clone().or_else(|| target.poster.clone()),
-                    background: schedule.background.clone().or_else(|| target.background.clone()),
-                    logo: schedule.logo.clone().or_else(|| target.logo.clone()),
                     episodes,
                     fetched_at: now_ms,
                     next_refresh_at,
@@ -746,8 +731,6 @@ fn library_target(item: &LibraryItem) -> CalendarTarget {
         content_type: item.r#type.clone(),
         name: item.name.clone(),
         poster: item.poster.clone(),
-        background: item.banner.clone(),
-        logo: item.logo.clone(),
     }
 }
 
@@ -784,8 +767,6 @@ pub fn calendar_targets(
                 content_type: e.parent_meta_type.clone(),
                 name: e.title.clone(),
                 poster: e.poster.clone(),
-                background: e.background.clone(),
-                logo: e.logo.clone(),
             })
         });
     let watch_history = watched
@@ -797,8 +778,6 @@ pub fn calendar_targets(
                 content_type: w.r#type.clone(),
                 name: w.name.clone(),
                 poster: w.poster.clone(),
-                background: None,
-                logo: None,
             })
         });
     let mut history: Vec<(i64, CalendarTarget)> =

@@ -32,7 +32,7 @@ const reachLabel: Record<PlexServer['reach'], string> = {
   LOCAL: 'Home network', REMOTE: 'Internet', RELAY: 'Plex Relay limits video quality', OFFLINE: 'Not reachable from this device',
 };
 
-/** Renders Kotlin's Plex/Silo sign-in state machine; every action is a `servers.signIn.*` call. */
+/** Renders the engine's Plex/Silo sign-in state machine; every action is a `servers.signIn.*` call. */
 export function GuidedServerSignIn({ state, providerName, send, onClose }: {
   state: GuidedSignIn;
   providerName: string;

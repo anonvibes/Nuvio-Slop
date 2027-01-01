@@ -21,21 +21,16 @@ pub mod startup_marks;
 pub use app_navigation_support::to_external_player_playback_request;
 pub use bridge_background_value::BridgeBackgroundValue;
 pub use bridge_params::{int, optional_int, optional_str, str};
-pub use desktop_bridge_runtime::{
-    BridgePlaybackAdapter, DesktopBridgeRuntime, SessionStatus, StreamRecord, ADDON_MANIFEST_PREFETCH_DELAY_MS,
-    HOME_EVENT_INTERVAL_MS,
-};
-pub use platform::{get_platform, Platform};
+pub use desktop_bridge_runtime::DesktopBridgeRuntime;
+pub use platform::get_platform;
 
 pub struct Service {
-    #[allow(dead_code)]
-    core: Arc<Core>,
     pub desktop_bridge_runtime: DesktopBridgeRuntime,
 }
 
 impl Service {
     pub fn new(core: Arc<Core>) -> Self {
-        Self { desktop_bridge_runtime: DesktopBridgeRuntime::new(core.clone()), core }
+        Self { desktop_bridge_runtime: DesktopBridgeRuntime::new(core) }
     }
 }
 

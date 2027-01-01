@@ -198,7 +198,7 @@ impl MemberAccessRepository {
     fn warm_member_assets(&self, access: &MemberAccess) {
         if access.entitlements.includes(CosmeticEntitlement::PROFILE_BACKGROUNDS) {
             let app = self.core.app();
-            tokio::spawn(async move { app.account.profile_background_repository.refresh(false).await });
+            tokio::spawn(async move { app.account.profile_background_repository.refresh().await });
         }
     }
 
@@ -430,7 +430,7 @@ impl ProfileBackgroundRepository {
         let app = self.core.app();
         tokio::spawn(async move {
             let repository = &app.account.profile_background_repository;
-            repository.refresh(false).await;
+            repository.refresh().await;
             repository.loading.store(false, Ordering::SeqCst);
         });
     }
@@ -460,11 +460,11 @@ impl ProfileBackgroundRepository {
         );
     }
 
-    /// Loads the catalogue (once, unless forced) and saves the wide pictures that are missing.
-    pub async fn refresh(&self, force: bool) {
+    /// Loads the catalogue (once) and saves the wide pictures that are missing.
+    pub async fn refresh(&self) {
         let _guard = self.refresh_mutex.lock().await;
         self.hydrate_from_cache();
-        if force || !self.remote_loaded.load(Ordering::SeqCst) {
+        if !self.remote_loaded.load(Ordering::SeqCst) {
             if let Err(error) = self.load_catalog().await {
                 log::line("ProfileBackgroundRepository", &format!("Unable to load supporter profile backgrounds: {error}"));
             }
@@ -543,9 +543,15 @@ impl MemberAssetStorage {
     pub fn load_access_payload(&self) -> Option<String> { self.store().get_string(ACCESS_PAYLOAD_KEY) }
     /// None is Kotlin `clearAccess`.
     pub fn save_access_payload(&self, payload: Option<&str>) { self.store().put_string(ACCESS_PAYLOAD_KEY, payload) }
+    fn avatar_file(&self, cache_key: &str) -> std::path::PathBuf {
+        self.core.storage.cache_dir().join("member_profile_avatars").join(safe_key(cache_key))
+    }
+    pub fn save_profile_avatar(&self, cache_key: &str, bytes: &[u8]) -> std::io::Result<()> {
+        save_file(&self.avatar_file(cache_key), bytes)
+    }
     /// `file:` address of a saved avatar.
     pub fn load_profile_avatar(&self, cache_key: &str) -> Option<String> {
-        let file = self.core.storage.cache_dir().join("member_profile_avatars").join(safe_key(cache_key));
+        let file = self.avatar_file(cache_key);
         let usable = std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() > 0);
         if !usable {
             return None;

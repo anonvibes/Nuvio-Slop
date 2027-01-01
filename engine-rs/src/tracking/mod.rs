@@ -39,8 +39,6 @@ pub use tracking_sources::*;
 pub use tracking_writes::*;
 
 pub struct Service {
-    #[allow(dead_code)]
-    core: Arc<Core>,
     pub tracking_provider_registry: TrackingProviderRegistry,
     pub tracking_settings_repository: TrackingSettingsRepository,
     pub tracking_ratings: TrackingRatings,
@@ -68,7 +66,6 @@ impl Service {
             simkl_progress_repository: SimklProgressRepository::new(core.clone()),
             simkl_library_repository: SimklLibraryRepository::new(core.clone()),
             simkl_related_repository: SimklRelatedRepository::new(core.clone()),
-            core,
         }
     }
 }

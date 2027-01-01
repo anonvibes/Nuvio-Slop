@@ -1,51 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="lang_khmer">கெமர்</string>
-    <string name="lang_korean">கொரியன்</string>
-    <string name="lang_lao">லாவோ</string>
-    <string name="lang_latvian">லாட்வியன்</string>
-    <string name="lang_lithuanian">லிதுவேனியன்</string>
-    <string name="lang_macedonian">மாசிடோனியன்</string>
-    <string name="lang_malay">மலாய்</string>
-    <string name="lang_malayalam">மலையாளம்</string>
-    <string name="lang_maltese">மால்டீஸ்</string>
-    <string name="lang_marathi">மராத்தி</string>
-    <string name="lang_mongolian">மங்கோலியன்</string>
-    <string name="lang_nepali">நேபாளி</string>
-    <string name="lang_norwegian">நார்வேஜியன்</string>
-    <string name="lang_persian">பாரசீகம்</string>
-    <string name="lang_polish">போலிஷ்</string>
-    <string name="lang_portuguese_portugal">போர்ச்சுகீசியம் (போர்ச்சுகல்)</string>
-    <string name="lang_portuguese_brazil">போர்ச்சுகீசியம் (பிரேசில்)</string>
-    <string name="lang_punjabi">பஞ்சாபி</string>
-    <string name="lang_romanian">ருமேனியன்</string>
-    <string name="lang_russian">ரஷ்யன்</string>
-    <string name="lang_serbian">செர்பியன்</string>
-    <string name="lang_sinhala">சிங்களம்</string>
-    <string name="lang_slovak">ஸ்லோவாக்</string>
-    <string name="lang_slovenian">ஸ்லோவேனியன்</string>
-    <string name="lang_spanish">ஸ்பானிஷ்</string>
-    <string name="lang_spanish_latin_america">ஸ்பானிஷ் (லத்தீன் அமெரிக்கா)</string>
-    <string name="lang_swahili">ஸ்வாஹிலி</string>
-    <string name="lang_swedish">ஸ்வீடிஷ்</string>
-    <string name="lang_tamil">தமிழ்</string>
-    <string name="lang_telugu">தெலுங்கு</string>
-    <string name="lang_thai">தாய்</string>
-    <string name="lang_turkish">துருக்கியம்</string>
-    <string name="lang_ukrainian">உக்ரைனியன்</string>
-    <string name="lang_urdu">உருது</string>
-    <string name="lang_uzbek">உஸ்பெக்</string>
-    <string name="lang_vietnamese">வியட்நாமியம்</string>
-    <string name="lang_welsh">வெல்ஷ்</string>
-    <string name="lang_zulu">ஜூலு</string>
     <string name="action_no">இல்லை</string>
     <string name="action_yes">ஆம்</string>
     <plurals name="details_season_count">
         <item quantity="one">%1$d சீசன்</item>
         <item quantity="other">%1$d சீசன்கள்</item>
     </plurals>
-    <string name="discover_catalog_context">%1$s • %2$s</string>
-    <string name="discover_empty_load_failed_message">தேர்ந்தெடுக்கப்பட்ட பட்டியல் கண்டறிதல் உருப்படிகளை வழங்கவில்லை.</string>
     <string name="home_continue_watching_hours_minutes_left">%1$d மணி %2$d நிமிடம் மீதம்</string>
     <string name="home_continue_watching_minutes_left">%1$d நிமிடம் மீதம்</string>
 </resources>

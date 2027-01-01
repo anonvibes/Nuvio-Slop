@@ -1,18 +1,9 @@
-//! Kotlin `core/build`: desktop `AppFeaturePolicy` and `AppVersionPolicy`.
+//! Kotlin `core/build`: desktop `AppVersionPolicy`.
 
 use super::config;
 
-pub struct AppFeaturePolicy;
-
-impl AppFeaturePolicy {
-    pub const PLUGINS_ENABLED: bool = true;
-    pub const SUPPORTERS_CONTRIBUTORS_PAGE_ENABLED: bool = true;
-    pub const DONATION_ACTIONS_ENABLED: bool = true;
-    pub const CUSTOM_SERVER_CONNECTIONS_ENABLED: bool = true;
-}
-
 /// build.rs: NUVIO_DESKTOP_VERSION_NAME / _CODE from the environment, else local.properties, else
-/// composeApp/Configuration/DesktopVersion.properties, as the Gradle build does. Gradle's last fallbacks follow.
+/// version/DesktopVersion.properties. The last fallbacks follow.
 const DESKTOP_VERSION_NAME: &str = "0.1.0";
 const DESKTOP_VERSION_CODE: &str = "1";
 

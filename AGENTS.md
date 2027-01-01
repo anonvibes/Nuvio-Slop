@@ -10,13 +10,13 @@ A personal, vibe-coded desktop media app: Nuvio-Slop with its engine rewritten i
 - `engine-rs/`: the new Rust engine (sign-in, sync, storage, stream lookup, playback control). Read `engine-rs/PORTING.md`. The native video player is C++ (`player_bridge.dll`).
 - `player/`: the C++ video player, its on-screen controls, fonts and icons. `contract/schema.json`: what the screens and the engine agree on. `locales/`: the screen text and its translations. `version/`: the app version.
 - The old Kotlin engine was removed on 2027-01-01 (the owner's call). To see how it behaved, read it from the git tag `kotlin-final`, e.g. `git show kotlin-final:composeApp/...`.
-- The shell uses the Rust engine when `NUVIO_BRIDGE_RUST_BACKEND` is set.
+- The shell starts the engine packaged beside it (`resources/backend/nuvio-backend.exe`); `NUVIO_BRIDGE_RUST_BACKEND` points it at another one.
 
 ## Safety
 
 - The engine starts in practice mode. `NUVIO_ENGINE_REAL=1` uses the real saved data and sign-in: never set it without the owner's yes.
 - `NUVIO_ENGINE_TEST_ACCOUNT=1` uses the official service with a throwaway account kept inside its own data folder.
-- No Trakt. Torrent/P2P was removed on purpose. Mac is skipped for now.
+- No Trakt. Torrent/P2P was removed on purpose. Windows only: Mac support was removed on 2027-01-01 (the owner's call).
 - Never commit `local.properties`. Never put keys inside anything that is shared.
 
 ## Working on it

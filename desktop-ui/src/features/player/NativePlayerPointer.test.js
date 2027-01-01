@@ -10,7 +10,7 @@ function player(initial = {}, error = '') {
   const activity = vi.fn();
   let handler;
   const fixture = new Function('document', 'renderChrome', 'noteChromeActivity', 'error', `
-    let state = { isFullscreen: true, controlsVisible: false, isLocked: false };
+    let state = { isFullscreen: true, controlsVisible: false };
     let isPointerWithinPlayer = true;
     const syncChromeWithPointerPolicy = () => {};
     const noteCursorActivity = () => {};
@@ -37,10 +37,9 @@ it('reveals idle fullscreen controls on mouse movement without a click, includin
 });
 
 it.each([
-  [{ isLocked: true }, ''],
   [{}, 'Playback failed'],
   [{ isFullscreen: false }, ''],
-])('preserves locked, error and windowed visibility policy (%j)', (state, error) => {
+])('preserves error and windowed visibility policy (%j)', (state, error) => {
   const view = player(state, error);
   view.move();
   expect(view.state().controlsVisible).toBe(false);

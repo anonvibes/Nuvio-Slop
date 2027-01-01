@@ -5,9 +5,8 @@ import { QualityDownloadButton, formatDownloadSize } from './QualityDownloadButt
 const bridge = vi.hoisted(() => ({ call: vi.fn(), downloads: undefined as unknown }));
 vi.mock('../../bridge', () => ({ call: bridge.call, useFeatureSnapshot: () => bridge.downloads }));
 const GB = 1024 ** 3;
-const options = (tiers: Array<[string, number | null]>): { loadedStreams: number; runtimeKnown: boolean; options: Array<Record<string, unknown>> } => ({
-  loadedStreams: 12, runtimeKnown: true,
-  options: tiers.map(([tier, sizeBytes]) => ({ id: `q-${tier}`, tier, sizeBytes, bitrateKbps: 4000, codec: 'hevc', source: 'webdl' })),
+const options = (tiers: Array<[string, number | null]>): { loadedStreams: number; options: Array<Record<string, unknown>> } => ({
+  loadedStreams: 12,  options: tiers.map(([tier, sizeBytes]) => ({ id: `q-${tier}`, tier, sizeBytes, codec: 'hevc', source: 'webdl' })),
 });
 const button = (onBrowse = vi.fn()) => <QualityDownloadButton type="movie" id="tt1" onBrowseStreams={onBrowse} />;
 const open = () => fireEvent.click(screen.getByRole('button', { name: 'Download' }));
@@ -101,7 +100,7 @@ it('explains when nothing fits and offers the full streams list', async () => {
 });
 
 it('says so when no streams exist at all', async () => {
-  bridge.call.mockResolvedValue({ loadedStreams: 0, runtimeKnown: false, options: [] });
+  bridge.call.mockResolvedValue({ loadedStreams: 0, options: [] });
   render(button());
   open();
   expect(await screen.findByText(/No streams were found/)).toBeTruthy();

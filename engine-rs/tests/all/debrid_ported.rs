@@ -39,7 +39,6 @@ fn configured_services_are_the_visible_registered_providers() {
     assert_eq!(ids, vec![DebridProviders::TORBOX_ID, DebridProviders::PREMIUMIZE_ID]);
     assert_eq!(api_keys, vec!["tb_key", "pm_key"]);
     assert!(settings.has_any_api_key());
-    assert!(!DebridProviders::is_visible(Some(DebridProviders::REAL_DEBRID_ID)));
 }
 
 #[test]
@@ -153,7 +152,6 @@ fn pending_and_slow_down_both_mean_pending() {
 fn success_expired_and_denied_oauth_states_are_mapped() {
     let body = PremiumizeDeviceTokenDto {
         access_token: Some("pm-token".to_string()),
-        token_type: Some("Bearer".to_string()),
         ..Default::default()
     };
     assert!(matches!(

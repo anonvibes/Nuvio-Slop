@@ -186,7 +186,7 @@ async fn a_partly_failed_add_is_reported_and_stays_due_for_a_retry() {
     assert!(added.error_message.is_some());
     assert_eq!(0, added.last_updated);
     files.lock().insert("/b.js".into(), "b".into());
-    repository.refresh_repository(&url, false);
+    repository.refresh_repository(&url);
     let state = settled(&app).await;
     assert_eq!(2, state.scrapers.len());
     assert_eq!(1, state.repositories.len());
@@ -204,7 +204,7 @@ async fn a_failed_provider_download_keeps_the_installed_provider_switched_off() 
     let id = format!("{}:b", url.to_lowercase());
     repository.toggle_scraper(&id, false);
     files.lock().remove("/b.js");
-    repository.refresh_repository(&url, false);
+    repository.refresh_repository(&url);
     let state = settled(&app).await;
     let kept: Vec<&PluginScraper> = state.scrapers.iter().filter(|s| s.id == id).collect();
     assert_eq!(1, kept.len());
@@ -369,14 +369,14 @@ async fn empty_remote_removes_cached_addons_without_uploading_and_stays_empty_af
     repository.initialize();
     assert_eq!(1, repository.ui_state.value().addons.len());
     respond(&answers, 200, json!([]));
-    repository.pull_from_server(1).await.unwrap();
+    repository.pull_from_server(1).await;
     assert!(repository.ui_state.value().addons.is_empty());
     assert!(crate::content::addon_platform::AddonStorage::load_installed_addon_urls(&app.core, 1).is_empty());
     assert!(crate::content::addon_platform::AddonStorage::load_addon_enabled_states(&app.core, 1).is_empty());
     repository.clear_local_state();
     repository.initialize();
     respond(&answers, 200, json!([]));
-    repository.pull_from_server(1).await.unwrap();
+    repository.pull_from_server(1).await;
     assert!(repository.ui_state.value().addons.is_empty());
     assert_pulls_only(&server, "addons", 2).await;
 }

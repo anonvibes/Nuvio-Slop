@@ -1,5 +1,4 @@
-//! App presence, now-playing metadata, display sleep and picture-in-picture of the headless player
-//! runtime (the presence effect of PlayerScreenRuntimeUi.kt, `EnterImmersivePlayerMode`,
+//! App presence, display sleep and picture-in-picture of the headless player runtime (the presence effect of PlayerScreenRuntimeUi.kt, `EnterImmersivePlayerMode`,
 //! DesktopPlayerPictureInPicture.kt).
 
 use std::sync::Arc;
@@ -34,13 +33,6 @@ impl PlaybackSession {
         });
         if unchanged {
             return;
-        }
-        if let Some(player) = self.player() {
-            player.set_now_playing_metadata(
-                &self.args.title,
-                episode_label.as_deref().unwrap_or_default(),
-                self.args.poster.as_deref().unwrap_or_default(),
-            );
         }
         let snapshot = self.snapshot();
         app.social.app_presence_state.publish(Some(PresenceSnapshot::Player {

@@ -17,7 +17,7 @@ fn labelled(index: i32, language: &str, label: &str) -> SubtitleTrack {
     SubtitleTrack { label: label.to_string(), ..track(index, language) }
 }
 
-fn addon_url(id: &str, language: &str, url: &str, display: &str) -> AddonSubtitle {
+pub(super) fn addon_url(id: &str, language: &str, url: &str, display: &str) -> AddonSubtitle {
     AddonSubtitle {
         id: id.to_string(),
         url: url.to_string(),
@@ -28,11 +28,11 @@ fn addon_url(id: &str, language: &str, url: &str, display: &str) -> AddonSubtitl
     }
 }
 
-fn addon(id: &str, language: &str) -> AddonSubtitle {
+pub(super) fn addon(id: &str, language: &str) -> AddonSubtitle {
     addon_url(id, language, &format!("https://example.com/{id}.srt"), id)
 }
 
-fn strings(values: &[&str]) -> Vec<String> {
+pub(super) fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|v| v.to_string()).collect()
 }
 

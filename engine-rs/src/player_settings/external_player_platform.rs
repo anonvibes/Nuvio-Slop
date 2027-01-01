@@ -56,21 +56,18 @@ fn sanitized_headers(headers: &HashMap<String, String>) -> Vec<(String, String)>
 pub struct SubtitleInput {
     pub url: String,
     pub name: String,
-    pub lang: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ExternalPlayerPlaybackRequest {
     pub source_url: String,
     pub title: String,
-    pub stream_title: Option<String>,
     pub source_headers: HashMap<String, String>,
     pub resume_position_ms: i64,
     pub subtitles: Option<Vec<SubtitleInput>>,
     pub season: Option<i32>,
     pub episode: Option<i32>,
     pub episode_title: Option<String>,
-    pub skip_segments_json: Option<String>,
     pub duration_ms: Option<i64>,
     pub playback_session: Option<WatchProgressPlaybackSession>,
 }
@@ -91,7 +88,6 @@ impl ExternalPlayerPlaybackRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExternalPlayerOpenResult {
     Opened,
-    NoPlayerAvailable,
     Failed,
     NotConfigured,
 }
@@ -102,7 +98,6 @@ pub struct ExternalPlaybackResult {
     pub duration_ms: Option<i64>,
     pub ended_by_user: bool,
     pub playback_session: Option<WatchProgressPlaybackSession>,
-    pub callback_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -123,7 +118,7 @@ struct InstalledPlayer {
 impl InstalledPlayer {
     fn new(app: ExternalPlayerApp, executable: PathBuf, arguments: Vec<String>, protocol: Option<String>) -> Self {
         let supported: &[&str] = match protocol.as_deref() {
-            Some("mpv") | Some("iina") => &["user-agent", "referer", "referrer", "origin"],
+            Some("mpv") => &["user-agent", "referer", "referrer", "origin"],
             Some("vlc") => &["user-agent", "referer", "referrer"],
             _ => &[],
         };
@@ -160,8 +155,7 @@ impl InstalledPlayer {
             sanitized_headers(&request.source_headers).into_iter().map(|(k, v)| (k.to_lowercase(), v)).collect();
         let user_agent = headers.get("user-agent").filter(|v| !v.trim().is_empty()).map(|v| v.trim().to_string());
         let referrer = headers.get("referer").or_else(|| headers.get("referrer"));
-        let is_iina = self.protocol.as_deref() == Some("iina");
-        let is_mpv = self.protocol.as_deref() == Some("mpv") || is_iina;
+        let is_mpv = self.protocol.as_deref() == Some("mpv");
         let start = (request.resume_position_ms > 0)
             .then(|| format!("{:?}", request.resume_position_ms as f64 / 1000.0));
         let title: String = request
@@ -179,46 +173,25 @@ impl InstalledPlayer {
         }
         let mut command = vec![executable];
         if is_mpv {
-            let prefix = if is_iina { "--mpv-" } else { "--" };
-            if is_iina {
-                command.push("--no-stdin".into());
-                command.push("--keep-running".into());
-                if start.is_some() {
-                    command.push("--mpv-resume-playback=no".into());
-                }
-            } else {
-                command.push("--no-terminal".into());
-            }
+            command.push("--no-terminal".into());
             if !title.trim().is_empty() {
-                command.push(format!("{prefix}force-media-title={title}"));
+                command.push(format!("--force-media-title={title}"));
             }
             if let Some(start) = &start {
-                command.push(format!("{prefix}start={start}"));
+                command.push(format!("--start={start}"));
             }
             if let Some(user_agent) = &user_agent {
-                command.push(format!("{prefix}user-agent={user_agent}"));
+                command.push(format!("--user-agent={user_agent}"));
             }
             if let Some(referrer) = referrer {
-                command.push(format!("{prefix}referrer={referrer}"));
+                command.push(format!("--referrer={referrer}"));
             }
-            if is_iina {
-                if let Some(origin) = headers.get("origin") {
-                    command.push(format!("--mpv-http-header-fields=Origin: {origin}"));
-                }
-                if !subtitles.is_empty() {
-                    let paths: Vec<String> = subtitles.iter().map(|p| p.replace(':', "\\:")).collect();
-                    command.push(format!("--mpv-sub-files={}", paths.join(":")));
-                }
-            } else {
-                if let Some(origin) = headers.get("origin") {
-                    command.push(format!("--http-header-fields-append=Origin: {origin}"));
-                }
-                command.extend(subtitles.iter().map(|s| format!("--sub-file={s}")));
+            if let Some(origin) = headers.get("origin") {
+                command.push(format!("--http-header-fields-append=Origin: {origin}"));
             }
+            command.extend(subtitles.iter().map(|s| format!("--sub-file={s}")));
         } else {
-            if !cfg!(target_os = "macos") {
-                command.push("--no-one-instance".into());
-            }
+            command.push("--no-one-instance".into());
             command.push("--play-and-exit".into());
             if !title.trim().is_empty() {
                 command.push(format!("--meta-title={title}"));
@@ -233,9 +206,7 @@ impl InstalledPlayer {
                 command.push(format!("--sub-file={first}"));
             }
         }
-        if !is_iina {
-            command.push("--".into());
-        }
+        command.push("--".into());
         command.push(media);
         if !is_mpv {
             if let Some(user_agent) = &user_agent {
@@ -288,7 +259,7 @@ fn to_player(handler: &VideoHandler, custom: bool) -> Option<InstalledPlayer> {
     if !executable.is_absolute() {
         return None;
     }
-    if cfg!(windows) && !executable.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+    if !executable.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
         return None;
     }
     if !executable.is_file() {
@@ -332,39 +303,24 @@ fn installed_players(handlers: &[VideoHandler]) -> Vec<InstalledPlayer> {
     let search_path: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).filter(|d| d.is_absolute()).collect())
         .unwrap_or_default();
-    let home = env(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-    let mut known_apps = vec![("mpv", "mpv"), ("vlc", "VLC")];
-    if cfg!(target_os = "macos") {
-        known_apps.push(("iina", "IINA"));
-    }
+    let home = env("USERPROFILE");
+    let known_apps = vec![("mpv", "mpv"), ("vlc", "VLC")];
     let mut players: Vec<InstalledPlayer> = Vec::new();
     for (id, name) in known_apps {
-        let binary = if id == "iina" { "iina-cli" } else { id };
         let mut candidates: Vec<PathBuf> = Vec::new();
-        if cfg!(target_os = "macos") {
-            let executable = if id == "vlc" { "VLC" } else { binary };
-            let bundle = format!("{name}.app/Contents/MacOS/{executable}");
-            candidates.push(Path::new("/Applications").join(&bundle));
-            if let Some(home) = &home {
-                candidates.push(home.join("Applications").join(&bundle));
-            }
-            candidates.push(Path::new("/opt/homebrew/bin").join(binary));
-            candidates.push(Path::new("/usr/local/bin").join(binary));
-        } else if cfg!(windows) {
-            let path = if id == "vlc" { "VideoLAN/VLC/vlc.exe" } else { "mpv/mpv.exe" };
-            for key in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
-                if let Some(root) = env(key) {
-                    candidates.push(root.join(path));
-                }
-            }
-            if let Some(root) = env("LOCALAPPDATA") {
-                candidates.push(root.join("Programs").join(path));
-            }
-            if let Some(home) = &home {
-                candidates.push(home.join(format!("scoop/apps/{id}/current/{id}.exe")));
+        let path = if id == "vlc" { "VideoLAN/VLC/vlc.exe" } else { "mpv/mpv.exe" };
+        for key in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
+            if let Some(root) = env(key) {
+                candidates.push(root.join(path));
             }
         }
-        let file = if cfg!(windows) { format!("{binary}.exe") } else { binary.to_string() };
+        if let Some(root) = env("LOCALAPPDATA") {
+            candidates.push(root.join("Programs").join(path));
+        }
+        if let Some(home) = &home {
+            candidates.push(home.join(format!("scoop/apps/{id}/current/{id}.exe")));
+        }
+        let file = format!("{id}.exe");
         candidates.extend(search_path.iter().map(|d| d.join(&file)));
         if let Some(executable) = candidates.into_iter().find(|c| c.is_absolute() && c.is_file()) {
             let app = ExternalPlayerApp { id: id.into(), name: name.into(), supported_headers: None };
@@ -412,7 +368,6 @@ fn windows_video_handler(command: &str, name: Option<&str>) -> Option<VideoHandl
     Some(VideoHandler { executable, name: label, arguments })
 }
 
-#[cfg(windows)]
 fn registered_video_players() -> Vec<VideoHandler> {
     use winreg::enums::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     use winreg::RegKey;
@@ -494,7 +449,6 @@ fn registered_video_players() -> Vec<VideoHandler> {
 }
 
 /// `RegGetValueW` expands REG_EXPAND_SZ values; winreg does not.
-#[cfg(windows)]
 fn expand_environment(value: &str) -> String {
     let mut out = String::new();
     let mut rest = value;
@@ -515,11 +469,6 @@ fn expand_environment(value: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-#[cfg(not(windows))]
-fn registered_video_players() -> Vec<VideoHandler> {
-    Vec::new()
 }
 
 #[cfg(not(test))]
@@ -551,7 +500,7 @@ fn attached_core() -> Option<Arc<Core>> {
 }
 
 fn custom_player(file: &Path) -> Option<InstalledPlayer> {
-    let is_program = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("app"));
+    let is_program = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"));
     let name = if is_program { file.file_stem() } else { file.file_name() }?.to_string_lossy().into_owned();
     to_player(&VideoHandler { executable: file.to_path_buf(), name, arguments: Vec::new() }, true)
 }
@@ -572,10 +521,6 @@ fn players() -> Vec<InstalledPlayer> {
 /// Kotlin `ExternalPlayerPlatform` (desktop actual).
 pub struct ExternalPlayerPlatform;
 impl ExternalPlayerPlatform {
-    pub fn default_player_id() -> Option<String> {
-        None
-    }
-
     /// A player installed since the last look is found again on the next one.
     pub fn rescan() {
         *HANDLERS.lock() = None;
@@ -602,7 +547,7 @@ impl ExternalPlayerPlatform {
 
     /// Kotlin `chooseCustomPlayer`: blocks on the system file dialog. `Ok(None)` when cancelled.
     pub fn choose_custom_player(title: &str) -> Result<Option<ExternalPlayerApp>, String> {
-        let Some(file) = choose_program_file(title) else { return Ok(None) };
+        let Some(file) = choose_file(title, "Programs\0*.exe\0\0") else { return Ok(None) };
         Self::select_custom_player(&file).map(Some).ok_or_else(|| "That file is not a video player.".to_string())
     }
 
@@ -617,12 +562,7 @@ impl ExternalPlayerPlatform {
     }
 }
 
-fn choose_program_file(title: &str) -> Option<PathBuf> {
-    choose_file(title, "Programs\0*.exe\0\0")
-}
-
 /// The system "open file" dialog; `filter` is the Win32 double-NUL list. Blocks until it closes.
-#[cfg(windows)]
 pub(crate) fn choose_file(title: &str, filter: &str) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
 
@@ -674,11 +614,6 @@ pub(crate) fn choose_file(title: &str, filter: &str) -> Option<PathBuf> {
     }
     let length = file.iter().position(|&c| c == 0).unwrap_or(0);
     (length > 0).then(|| PathBuf::from(std::ffi::OsString::from_wide(&file[..length])))
-}
-
-#[cfg(not(windows))]
-pub(crate) fn choose_file(_title: &str, _filter: &str) -> Option<PathBuf> {
-    None
 }
 
 /// Kotlin `PlayerLaunch.externalPlaybackSession()`.

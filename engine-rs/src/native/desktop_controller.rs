@@ -8,9 +8,8 @@ use async_trait::async_trait;
 
 use super::engine::PlayerEngineController;
 use super::player::MpvSubtitleStyle;
-use super::session::{subtitle_style, PlayerSession};
+use super::session::{resolve_file_url, subtitle_style, PlayerSession};
 use crate::core::Core;
-use crate::player_runtime::PlayerChapter;
 use crate::player_settings::{
     AudioTrack, PlayerLiveStats, PlayerMediaInfo, SubtitleStyleState, SubtitleTrack,
 };
@@ -68,32 +67,6 @@ impl DesktopEngineController {
 
 #[async_trait]
 impl PlayerEngineController for DesktopEngineController {
-    fn play(&self) {
-        self.session.play()
-    }
-    fn pause(&self) {
-        self.session.pause()
-    }
-    fn seek_to(&self, position_ms: i64) {
-        self.session.seek_to(position_ms)
-    }
-    fn seek_by(&self, offset_ms: i64) {
-        self.session.seek_by(offset_ms)
-    }
-    fn retry(&self) {
-        self.session.retry()
-    }
-    fn set_playback_speed(&self, speed: f32) {
-        self.session.set_playback_speed(speed)
-    }
-    fn adjust_volume_by(&self, delta_fraction: f32) -> bool {
-        self.session.adjust_volume_by(delta_fraction);
-        true
-    }
-    fn set_volume_fade(&self, fraction: f32) {
-        self.session.set_volume_fade(fraction)
-    }
-
     fn get_audio_tracks(&self) -> Vec<AudioTrack> {
         self.session
             .audio_tracks()
@@ -153,7 +126,7 @@ impl PlayerEngineController for DesktopEngineController {
     fn set_subtitle_uri(&self, url: &str) {
         let request = self.session.begin_subtitle_request();
         if is_local_path(url) {
-            self.session.apply_external_subtitle(request, url);
+            self.session.apply_external_subtitle(request, &resolve_file_url(url));
             return;
         }
         // mpv would block playback while fetching a remote file, so it only ever gets a local one.
@@ -175,15 +148,11 @@ impl PlayerEngineController for DesktopEngineController {
         });
     }
 
-    fn clear_external_subtitle(&self) {
-        self.session.clear_external_subtitle()
-    }
-
     fn clear_external_subtitle_and_select(&self, track_index: i32) {
         self.session.clear_external_subtitle_and_select(track_index)
     }
 
-    fn apply_subtitle_style(&self, style: &SubtitleStyleState, _use_libass: bool) {
+    fn apply_subtitle_style(&self, style: &SubtitleStyleState) {
         self.session.apply_subtitle_style(mpv_subtitle_style(&self.core, style));
     }
 
@@ -219,28 +188,5 @@ impl PlayerEngineController for DesktopEngineController {
         })
         .await
         .ok()
-    }
-
-    async fn get_chapters(&self) -> Vec<PlayerChapter> {
-        let enabled = self
-            .core
-            .app()
-            .player_settings
-            .player_settings_repository
-            .ui_state
-            .with(|s| s.android_exo_chapters_enabled);
-        if !enabled {
-            return Vec::new();
-        }
-        let session = self.session.clone();
-        tokio::task::spawn_blocking(move || {
-            session
-                .chapters()
-                .into_iter()
-                .map(|c| PlayerChapter { start_ms: c.start_ms, title: c.title })
-                .collect()
-        })
-        .await
-        .unwrap_or_default()
     }
 }

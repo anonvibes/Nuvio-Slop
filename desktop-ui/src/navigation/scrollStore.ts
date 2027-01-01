@@ -1,5 +1,5 @@
 /**
- * Shared scroll-position store for Phase 5 route restoration.
+ * Shared scroll-position store for route restoration.
  *
  * Ownership: `.main-area` is the visible scroller for page routes; nested
  * rails scroll themselves and are never saved; sheets are transient and are
@@ -53,7 +53,7 @@ export function shouldResetMainScroll(pathname: string, navigationType: string):
  */
 export function restoreMainScroll(
   target: number,
-  options: { deadlineMs?: number; signal?: { cancelled: boolean } } = {},
+  options: { deadlineMs?: number } = {},
 ): () => void {
   const scroller = mainScroller();
   if (!scroller || !Number.isFinite(target) || target < 0) return () => {};
@@ -74,7 +74,7 @@ export function restoreMainScroll(
     if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) finish();
   };
   const tick = () => {
-    if (done || options.signal?.cancelled) { finish(); return; }
+    if (done) { finish(); return; }
     scroller.scrollTop = target;
     if (scroller.scrollTop >= target - 1 || performance.now() >= deadline) finish();
     else frame = requestAnimationFrame(tick);

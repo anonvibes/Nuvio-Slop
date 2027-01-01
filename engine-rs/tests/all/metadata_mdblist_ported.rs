@@ -9,7 +9,7 @@ use nuvio_engine::metadata::mdblist::library::{
     MdbListLibrarySnapshot, MdbListLikedList, WATCHLIST_KEY,
 };
 use nuvio_engine::metadata::mdblist::values::{
-    timestamp_ms, MdbListIds, MdbListItemType, MdbListMedia, MdbListSyncSnapshot, MdbListWatchedRecord, OrderedMap,
+    timestamp_ms, MdbListIds, MdbListItemType, MdbListMedia, MdbListSyncSnapshot, MdbListWatchedRecord,
 };
 use nuvio_engine::metadata::mdblist::writes::{
     history_payload, mutation_target, to_mdb_list_ids, MdbListHistoryChange, MdbListMutationTarget,
@@ -264,7 +264,7 @@ fn tmdb_ids(id: i64) -> MdbListIds {
 
 fn snapshot_of(lists: Vec<(&str, Vec<MdbListLibraryItem>)>) -> MdbListLibrarySnapshot {
     MdbListLibrarySnapshot {
-        items_by_list: OrderedMap(lists.into_iter().map(|(k, v)| (k.to_string(), v)).collect()),
+        items_by_list: lists.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
         ..Default::default()
     }
 }
@@ -272,7 +272,7 @@ fn snapshot_of(lists: Vec<(&str, Vec<MdbListLibraryItem>)>) -> MdbListLibrarySna
 #[test]
 fn projection_merges_aliases_across_lists_preserving_order_and_movie_show_identity() {
     let movie = item(tmdb_ids(1), "Movie", 4);
-    let mut aliased = item(
+    let aliased = item(
         MdbListIds {
             imdb: Some("tt1".into()),
             tmdb: Some(1),
@@ -283,7 +283,6 @@ fn projection_merges_aliases_across_lists_preserving_order_and_movie_show_identi
         "Movie",
         8,
     );
-    aliased.r#type = MdbListItemType::Movie;
     let mut show = item(tmdb_ids(1), "Show", 4);
     show.r#type = MdbListItemType::Show;
     let projection = MdbListLibraryProjection::new(&snapshot_of(vec![

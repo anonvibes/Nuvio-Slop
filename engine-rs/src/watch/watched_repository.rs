@@ -7,6 +7,7 @@ use parking_lot::{Mutex, MutexGuard};
 use crate::account::AuthState;
 use crate::content::{AddonLibraryAction, MetaDetails, MetaVideo, ADDON_LIBRARY_RESOURCE};
 use crate::core::{Core, StateFlow};
+use crate::library::OrderedMap;
 use crate::servers::ServerWatched;
 use crate::tracking::{
     effective_watch_progress_source, ensure_tracking_providers_registered, TrackingProviderId, WatchProgressSource,
@@ -25,46 +26,21 @@ use super::watching_domain::is_series_like_watching_content_type;
 
 const WATCHED_ITEMS_PAGE_SIZE: i32 = 900;
 const WATCHED_ITEMS_DELTA_PAGE_SIZE: i32 = 900;
-const MAX_RESTORABLE_WATCHED_PAYLOAD_CHARS: usize = 4 * 1024 * 1024;
 const WATCHED_STORE: &str = "nuvio_watched";
 
 fn key_of(item: &WatchedItem) -> String {
     watched_item_key(&item.r#type, &item.id, item.season, item.episode)
 }
 
-/// Kotlin linked map: replacing a key keeps its place.
-#[derive(Clone, Default)]
-struct OrderedItems {
-    map: HashMap<String, (u64, WatchedItem)>,
-    next: u64,
+/// Insertion ordered: replacing a key keeps its place. Remove with `shift_remove` to keep the order.
+type OrderedItems = OrderedMap<WatchedItem>;
+
+fn ordered_items(items: impl IntoIterator<Item = WatchedItem>) -> OrderedItems {
+    items.into_iter().map(|item| (key_of(&item), item)).collect()
 }
 
-impl OrderedItems {
-    fn insert(&mut self, key: String, item: WatchedItem) {
-        match self.map.get_mut(&key) {
-            Some(slot) => slot.1 = item,
-            None => {
-                self.next += 1;
-                self.map.insert(key, (self.next, item));
-            }
-        }
-    }
-    fn from_items(items: impl IntoIterator<Item = WatchedItem>) -> Self {
-        let mut out = Self::default();
-        for item in items {
-            out.insert(key_of(&item), item);
-        }
-        out
-    }
-    fn get(&self, key: &str) -> Option<&WatchedItem> { self.map.get(key).map(|s| &s.1) }
-    fn contains_key(&self, key: &str) -> bool { self.map.contains_key(key) }
-    fn remove(&mut self, key: &str) -> Option<WatchedItem> { self.map.remove(key).map(|s| s.1) }
-    fn entries(&self) -> Vec<(&String, &WatchedItem)> {
-        let mut all: Vec<(&String, &(u64, WatchedItem))> = self.map.iter().collect();
-        all.sort_by_key(|(_, slot)| slot.0);
-        all.into_iter().map(|(k, slot)| (k, &slot.1)).collect()
-    }
-    fn values(&self) -> Vec<WatchedItem> { self.entries().into_iter().map(|(_, v)| v.clone()).collect() }
+fn item_list(items: &OrderedItems) -> Vec<WatchedItem> {
+    items.values().cloned().collect()
 }
 
 fn merge_watched_snapshot(
@@ -73,17 +49,21 @@ fn merge_watched_snapshot(
     dirty_keys: &BTreeSet<String>,
     acknowledge_dirty_by_presence: bool,
 ) -> (OrderedItems, BTreeSet<String>) {
-    let mut remote = OrderedItems::from_items(server_items.iter().map(WatchedItem::normalized_marked_at));
-    let local = OrderedItems::from_items(local_items.iter().map(WatchedItem::normalized_marked_at));
-    let mut remaining: BTreeSet<String> = dirty_keys.iter().filter(|k| local.contains_key(k)).cloned().collect();
+    let mut remote = ordered_items(server_items.iter().map(WatchedItem::normalized_marked_at));
+    let local = ordered_items(local_items.iter().map(WatchedItem::normalized_marked_at));
+    let mut remaining: BTreeSet<String> = dirty_keys.iter().filter(|k| local.contains_key(*k)).cloned().collect();
     for key in remaining.clone() {
         let Some(local_item) = local.get(&key) else { continue };
         match remote.get(&key).map(|r| r.marked_at_epoch_ms) {
-            None => remote.insert(key.clone(), local_item.clone()),
+            None => {
+                remote.insert(key.clone(), local_item.clone());
+            }
             Some(remote_at) if acknowledge_dirty_by_presence || remote_at >= local_item.marked_at_epoch_ms => {
                 remaining.remove(&key);
             }
-            Some(_) => remote.insert(key.clone(), local_item.clone()),
+            Some(_) => {
+                remote.insert(key.clone(), local_item.clone());
+            }
         }
     }
     (remote, remaining)
@@ -234,8 +214,7 @@ impl State {
                     } else {
                         // Stable delete key: same title and episode under a compatible type.
                         self.nuvio_items
-                            .entries()
-                            .into_iter()
+                            .iter()
                             .find(|(_, item)| {
                                 item.id == event.content_id
                                     && delete_types_compatible(&event.content_type, &item.r#type)
@@ -246,7 +225,7 @@ impl State {
                     };
                     if let Some(matching) = matching {
                         if !self.dirty_nuvio_keys.contains(&matching) {
-                            self.nuvio_items.remove(&matching);
+                            self.nuvio_items.shift_remove(&matching);
                         }
                     }
                 }
@@ -262,11 +241,10 @@ fn extra_watched_keys_changed(previous: Option<&BTreeSet<String>>, current: &BTr
 
 fn delete_types_compatible(remote_type: &str, local_type: &str) -> bool {
     remote_type.to_lowercase() == local_type.to_lowercase()
-        || (is_series_like_watching_content_type(Some(remote_type), false)
-            && is_series_like_watching_content_type(Some(local_type), false))
+        || (is_series_like_watching_content_type(Some(remote_type))
+            && is_series_like_watching_content_type(Some(local_type)))
 }
 
-/// Kotlin `object WatchedRepository`.
 pub struct WatchedRepository {
     core: Arc<Core>,
     pub ui_state: StateFlow<WatchedUiState>,
@@ -356,11 +334,10 @@ impl WatchedRepository {
         if payload.is_empty() {
             return None;
         }
-        if payload.chars().count() > MAX_RESTORABLE_WATCHED_PAYLOAD_CHARS {
-            store.put_string(&key, Some(""));
-            return Some(StoredWatchedPayload::default());
-        }
-        Some(serde_json::from_str::<StoredWatchedPayload>(payload).unwrap_or_default())
+        Some(serde_json::from_str(payload).unwrap_or_else(|_| {
+            store.keep_unreadable(&key, &raw);
+            StoredWatchedPayload::default()
+        }))
     }
 
     fn load_from_disk(&self, profile_id: i32) {
@@ -380,7 +357,7 @@ impl WatchedRepository {
                 s.last_successful_push_epoch_ms = stored.last_successful_push_epoch_ms;
                 s.delta_cursor_event_id = stored.delta_cursor_event_id;
                 s.delta_initialized = stored.delta_initialized;
-                let restored = OrderedItems::from_items(stored.items.iter().map(WatchedItem::normalized_marked_at));
+                let restored = ordered_items(stored.items.iter().map(WatchedItem::normalized_marked_at));
                 s.dirty_nuvio_keys =
                     stored.dirty_watched_keys.into_iter().filter(|k| restored.contains_key(k)).collect();
                 s.nuvio_items = restored;
@@ -388,9 +365,9 @@ impl WatchedRepository {
                     let Some(id) = TrackingProviderId::from_storage(Some(storage_id.as_str())) else { continue };
                     let mut all = payload.items.clone();
                     all.extend(expand_provider_watched_items(&payload.item_groups));
-                    let items = OrderedItems::from_items(all.iter().map(WatchedItem::normalized_marked_at));
+                    let items = ordered_items(all.iter().map(WatchedItem::normalized_marked_at));
                     let dirty: BTreeSet<String> =
-                        payload.dirty_watched_keys.iter().filter(|k| items.contains_key(k)).cloned().collect();
+                        payload.dirty_watched_keys.iter().filter(|k| items.contains_key(*k)).cloned().collect();
                     s.provider_items.insert(id, items);
                     s.dirty_provider_keys.insert(id, dirty);
                     s.provider_fully_watched.insert(id, payload.fully_watched_series_keys);
@@ -411,19 +388,19 @@ impl WatchedRepository {
         self.publish(&s);
     }
 
-    pub fn activate_source(&self, source: WatchProgressSource) -> WatchProgressSource {
+    pub fn activate_source(&self, source: WatchProgressSource) {
         let has_loaded = self.state().has_loaded;
         if !has_loaded {
             self.load_from_disk(self.active_profile_id());
         }
-        self.activate_effective_source(source)
+        self.activate_effective_source(source);
     }
 
-    fn activate_effective_source(&self, source: WatchProgressSource) -> WatchProgressSource {
+    fn activate_effective_source(&self, source: WatchProgressSource) {
         {
             let mut s = self.state();
             if s.active_source == source {
-                return source;
+                return;
             }
             let previous = s.active_source;
             s.active_source = source;
@@ -438,7 +415,6 @@ impl WatchedRepository {
             self.publish(&s);
         }
         self.start_extra_keys_observer_if_needed();
-        source
     }
 
     fn new_refresh_operation(&self, profile_id: i32) -> Option<RefreshOperation> {
@@ -462,12 +438,6 @@ impl WatchedRepository {
         self.state().is_active(op, active)
     }
 
-    pub async fn force_snapshot_refresh_from_server(&self, profile_id: i32) {
-        self.ensure_tracking_loaded();
-        let source = self.requested_effective_source();
-        self.refresh_for_source(source, profile_id, true).await;
-    }
-
     pub async fn refresh_for_source(&self, source: WatchProgressSource, profile_id: i32, force: bool) -> bool {
         self.ensure_tracking_loaded();
         if self.active_profile_id() != profile_id {
@@ -480,10 +450,10 @@ impl WatchedRepository {
         if needs_load {
             self.load_from_disk(profile_id);
         }
-        let effective = self.activate_effective_source(source);
+        self.activate_effective_source(source);
         let Some(op) = self.new_refresh_operation(profile_id) else { return false };
         let app = self.core.app();
-        if effective.provider_id().is_none() {
+        if source.provider_id().is_none() {
             let signed_in = matches!(
                 app.account.auth_repository.state.value(),
                 AuthState::Authenticated { is_anonymous: false, .. }
@@ -497,7 +467,7 @@ impl WatchedRepository {
                 return true;
             }
         }
-        let result = match effective.provider_id() {
+        let result = match source.provider_id() {
             Some(id) => {
                 let Some(provider) = app.tracking.tracking_provider_registry.watched_provider(id) else {
                     crate::core::log::line("WatchedRepository", &format!("Watched provider missing provider={}", id.storage_id()));
@@ -511,7 +481,7 @@ impl WatchedRepository {
         result.unwrap_or_else(|error| {
             crate::core::log::line(
                 "WatchedRepository",
-                &format!("Failed to refresh watched items from {}: {error}", effective.name()),
+                &format!("Failed to refresh watched items from {}: {error}", source.name()),
             );
             false
         })
@@ -559,14 +529,14 @@ impl WatchedRepository {
         };
         match source.provider_id() {
             Some(id) => {
-                let local = s.provider_items.get(&id).map(OrderedItems::values).unwrap_or_default();
+                let local = s.provider_items.get(&id).map(item_list).unwrap_or_default();
                 let dirty = s.dirty_provider_keys.entry(id).or_default().clone();
                 let (items, dirty) = merge_watched_snapshot(&remote, &local, &dirty, true);
                 s.provider_items.insert(id, items);
                 s.dirty_provider_keys.insert(id, dirty);
             }
             None => {
-                let local = s.nuvio_items.values();
+                let local = item_list(&s.nuvio_items);
                 let (items, dirty) = merge_watched_snapshot(&remote, &local, &s.dirty_nuvio_keys, false);
                 s.nuvio_items = items;
                 s.dirty_nuvio_keys = dirty;
@@ -656,7 +626,6 @@ impl WatchedRepository {
         self.mark_watched_all(vec![item]);
     }
 
-    /// Kotlin overload `markWatched(items: Collection<WatchedItem>)`.
     pub fn mark_watched_all(&self, items: Vec<WatchedItem>) {
         let app = self.core.app();
         let series_ids: BTreeSet<String> = items.iter().filter(|i| i.is_episode()).map(|i| i.id.clone()).collect();
@@ -732,7 +701,6 @@ impl WatchedRepository {
         self.unmark_watched_all(vec![item]);
     }
 
-    /// Kotlin overload `unmarkWatched(items: Collection<WatchedItem>)`.
     pub fn unmark_watched_all(&self, items: Vec<WatchedItem>) {
         let app = self.core.app();
         let changed: Vec<WatchedItem> =
@@ -763,7 +731,7 @@ impl WatchedRepository {
                     .iter()
                     .map(|i| {
                         i.video_id.clone().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| {
-                            super::watch_progress_models::build_playback_video_id(&i.id, i.season, i.episode, None)
+                            super::watching_domain::build_playback_video_id(&i.id, i.season, i.episode, None)
                         })
                     })
                     .collect();
@@ -789,14 +757,14 @@ impl WatchedRepository {
             let mut removed: Vec<WatchedItem> = Vec::new();
             for item in &items {
                 let keys = watched_item_keys(&item.r#type, &item.id, item.season, item.episode);
-                let matching = keys.iter().find(|k| target.contains_key(k)).cloned();
+                let matching = keys.iter().find(|k| target.contains_key(*k)).cloned();
                 if let Some(extra) = source.provider_id().and_then(|id| s.provider_extra_keys.get_mut(&id)) {
                     for key in &keys {
                         extra_changed |= extra.remove(key);
                     }
                 }
                 if let Some(matching) = matching {
-                    if let Some(mut stored) = target.remove(&matching) {
+                    if let Some(mut stored) = target.shift_remove(&matching) {
                         if stored.video_id.is_none() {
                             stored.video_id = item.video_id.clone();
                         }
@@ -839,7 +807,7 @@ impl WatchedRepository {
     }
 
     pub fn reconcile_series_watched_state(&self, meta: &MetaDetails, today_iso_date: &str, is_episode_completed: &(dyn Fn(&MetaVideo) -> bool + Send + Sync)) {
-        if !is_series_like_watching_content_type(Some(&meta.type_), false) {
+        if !is_series_like_watching_content_type(Some(&meta.type_)) {
             return;
         }
         self.ensure_loaded();
@@ -866,7 +834,7 @@ impl WatchedRepository {
     }
 
     pub fn update_fully_watched_series(&self, id: &str, r#type: &str, is_fully_watched: bool) {
-        if !is_series_like_watching_content_type(Some(r#type), false) {
+        if !is_series_like_watching_content_type(Some(r#type)) {
             return;
         }
         self.ensure_loaded();
@@ -946,7 +914,7 @@ impl WatchedRepository {
         let mut pending: Vec<WatchedItem> = if generation.is_some() {
             let s = self.state();
             let mut dirty_items = Vec::new();
-            for (key, item) in s.nuvio_items.entries() {
+            for (key, item) in s.nuvio_items.iter() {
                 if s.dirty_nuvio_keys.contains(key) {
                     dirty_items.push(item.clone());
                 }
@@ -974,7 +942,7 @@ impl WatchedRepository {
         } else {
             // Reload after the request so newer local changes remain queued.
             let Some(mut stored) = self.stored_nuvio_payload(profile_id)? else { return Ok(()) };
-            let current_items = OrderedItems::from_items(stored.items.iter().cloned());
+            let current_items = ordered_items(stored.items.iter().cloned());
             stored.dirty_watched_keys =
                 acknowledge_successful_watched_push(&current_items, &stored.dirty_watched_keys, &pending);
             let latest = pending.iter().map(|i| i.marked_at_epoch_ms).max().unwrap_or(0);
@@ -985,12 +953,14 @@ impl WatchedRepository {
     }
 
     fn stored_nuvio_payload(&self, profile_id: i32) -> anyhow::Result<Option<StoredWatchedPayload>> {
-        let raw = self.core.storage.store(WATCHED_STORE).get_string(&format!("watched_{profile_id}"));
-        let Some(payload) = raw.filter(|p| !p.trim().is_empty()) else { return Ok(None) };
-        if payload.chars().count() > MAX_RESTORABLE_WATCHED_PAYLOAD_CHARS {
-            return Ok(None);
-        }
-        Ok(Some(serde_json::from_str::<StoredWatchedPayload>(&payload)?))
+        let store = self.core.storage.store(WATCHED_STORE);
+        let key = format!("watched_{profile_id}");
+        let Some(payload) = store.get_string(&key).filter(|p| !p.trim().is_empty()) else { return Ok(None) };
+        let Ok(stored) = serde_json::from_str(&payload) else {
+            store.keep_unreadable(&key, &payload);
+            anyhow::bail!("the saved watched history could not be read");
+        };
+        Ok(Some(stored))
     }
 
     fn save_payload(&self, profile_id: i32, payload: &StoredWatchedPayload) {
@@ -1037,8 +1007,8 @@ impl WatchedRepository {
     fn publish(&self, s: &State) {
         let source = s.active_source;
         let stored = match source.provider_id() {
-            Some(id) => s.provider_items.get(&id).map(OrderedItems::values).unwrap_or_default(),
-            None => s.nuvio_items.values(),
+            Some(id) => s.provider_items.get(&id).map(item_list).unwrap_or_default(),
+            None => item_list(&s.nuvio_items),
         };
         let mut items: Vec<WatchedItem> = stored.iter().map(WatchedItem::normalized_marked_at).collect();
         items.sort_by(|a, b| b.marked_at_epoch_ms.cmp(&a.marked_at_epoch_ms));
@@ -1104,7 +1074,7 @@ impl WatchedRepository {
                         Ok(fresh) => {
                             let mut s = repo.state();
                             s.provider_extra_keys.insert(provider_id, extra_keys);
-                            let local = s.provider_items.get(&provider_id).map(OrderedItems::values).unwrap_or_default();
+                            let local = s.provider_items.get(&provider_id).map(item_list).unwrap_or_default();
                             let dirty = s.dirty_provider_keys.entry(provider_id).or_default().clone();
                             let (items, dirty) = merge_watched_snapshot(&fresh, &local, &dirty, true);
                             s.provider_items.insert(provider_id, items);
@@ -1135,7 +1105,7 @@ impl WatchedRepository {
         provider_ids.extend(s.provider_fully_watched.keys().copied());
         provider_ids.extend(s.provider_extra_keys.keys().copied());
         provider_ids.extend(s.loaded_providers.iter().copied());
-        let mut items: Vec<WatchedItem> = s.nuvio_items.values().iter().map(WatchedItem::normalized_marked_at).collect();
+        let mut items: Vec<WatchedItem> = s.nuvio_items.values().map(WatchedItem::normalized_marked_at).collect();
         items.sort_by(|a, b| b.marked_at_epoch_ms.cmp(&a.marked_at_epoch_ms));
         let provider_payloads = provider_ids
             .into_iter()
@@ -1143,7 +1113,7 @@ impl WatchedRepository {
                 let items: Vec<WatchedItem> = s
                     .provider_items
                     .get(&id)
-                    .map(OrderedItems::values)
+                    .map(item_list)
                     .unwrap_or_default()
                     .iter()
                     .map(WatchedItem::normalized_marked_at)
@@ -1198,7 +1168,7 @@ impl WatchedRepository {
             items.iter().cloned().partition(ServerWatched::is_server_item);
         let app = self.core.app();
         if mirror {
-            app.servers.server_watched.apply(&server_items, true).await?;
+            app.servers.server_watched.apply(&server_items, true).await;
         }
         if items.is_empty() {
             return Ok(true);
@@ -1227,7 +1197,7 @@ impl WatchedRepository {
         let (server_items, items): (Vec<WatchedItem>, Vec<WatchedItem>) =
             items.iter().cloned().partition(ServerWatched::is_server_item);
         let app = self.core.app();
-        app.servers.server_watched.apply(&server_items, false).await?;
+        app.servers.server_watched.apply(&server_items, false).await;
         if items.is_empty() {
             return Ok(());
         }
@@ -1273,11 +1243,11 @@ mod merge_tests {
     fn snapshot_drops_clean_local_rows_and_keeps_pending_ones() {
         let local = item("pending", 1_000);
         let (merged, dirty) = merge_watched_snapshot(&[], std::slice::from_ref(&local), &BTreeSet::new(), false);
-        assert!(merged.values().is_empty());
+        assert!(merged.is_empty());
         assert!(dirty.is_empty());
 
         let (merged, dirty) = merge_watched_snapshot(&[], std::slice::from_ref(&local), &keys(&[&local]), false);
-        assert_eq!(merged.values(), vec![local.clone()]);
+        assert_eq!(item_list(&merged), vec![local.clone()]);
         assert_eq!(dirty, keys(&[&local]));
     }
 
@@ -1303,7 +1273,7 @@ mod merge_tests {
         let remote = WatchedItem { marked_at_epoch_ms: 1_000, ..local.clone() };
         let (merged, dirty) =
             merge_watched_snapshot(std::slice::from_ref(&remote), std::slice::from_ref(&local), &keys(&[&local]), true);
-        assert_eq!(merged.values(), vec![remote.normalized_marked_at()]);
+        assert_eq!(item_list(&merged), vec![remote.normalized_marked_at()]);
         assert!(dirty.is_empty());
     }
 
@@ -1311,13 +1281,13 @@ mod merge_tests {
     fn a_push_acknowledges_only_what_it_sent_and_never_server_titles() {
         let pushed = item("pushed", 1_000);
         let pending = item("pending", 2_000);
-        let current = OrderedItems::from_items([pushed.clone(), pending.clone()]);
+        let current = ordered_items([pushed.clone(), pending.clone()]);
         let remaining =
             acknowledge_successful_watched_push(&current, &keys(&[&pushed, &pending]), std::slice::from_ref(&pushed));
         assert_eq!(remaining, keys(&[&pending]));
 
         let server = item("srv1:private", 1_000);
-        let current = OrderedItems::from_items([server.clone()]);
+        let current = ordered_items([server.clone()]);
         let remaining = acknowledge_successful_watched_push(&current, &keys(&[&server]), std::slice::from_ref(&server));
         assert_eq!(remaining, keys(&[&server]));
     }
@@ -1393,14 +1363,45 @@ mod source_tests {
     }
 
     #[tokio::test]
-    async fn an_oversized_stored_payload_is_not_restored() {
+    async fn a_very_large_history_loads_with_its_unsent_changes() {
+        let app = test_app(None);
+        let long_name = "x".repeat(4 * 1024 * 1024 + 1);
+        let saved = StoredWatchedPayload {
+            items: vec![WatchedItem { name: long_name.clone(), ..item("large", 2_000) }, item("small", 1_000)],
+            dirty_watched_keys: set(&["movie:large:-1:-1"]),
+            pending_deletes: vec![item("removed", 3_000)],
+            ..Default::default()
+        };
+        app.watch.watched_repository.save_payload(1, &saved);
+
+        let fresh = WatchedRepository::new(app.core.clone());
+        fresh.load_from_disk(1);
+        let state = fresh.state();
+        assert_eq!(ids(&item_list(&state.nuvio_items)), ["large", "small"]);
+        assert!(state.nuvio_items["movie:large:-1:-1"].name == long_name);
+        assert_eq!(state.dirty_nuvio_keys, saved.dirty_watched_keys);
+        assert!(state.pending_deletes.contains_key("movie:removed:-1:-1"));
+        drop(state);
+        assert!(fresh.stored_nuvio_payload(1).expect("readable") == Some(saved));
+    }
+
+    #[tokio::test]
+    async fn damaged_history_starts_empty_and_is_kept() {
         let app = test_app(None);
         let repo = &app.watch.watched_repository;
         let store = app.core.storage.store(WATCHED_STORE);
-        let oversized = "x".repeat(MAX_RESTORABLE_WATCHED_PAYLOAD_CHARS + 1);
-        store.put_string("watched_1", Some(&oversized));
-        assert!(repo.read_stored_payload(1).expect("reset payload").items.is_empty());
-        assert_eq!(store.get_string("watched_1").unwrap_or_default(), "");
+        store.put_string("watched_1", Some("{\"items\":[damaged"));
+        store.put_string("watched_2", Some("{other"));
+
+        repo.load_from_disk(1);
+        assert!(repo.ui_state.value().items.is_empty());
+        assert!(repo.stored_nuvio_payload(2).is_err());
+        repo.save_payload(1, &StoredWatchedPayload { items: vec![item("new", 1_000)], ..Default::default() });
+        assert_eq!(store.get_string("unreadable_watched_1").as_deref(), Some("{\"items\":[damaged"));
+        assert_eq!(store.get_string("unreadable_watched_2").as_deref(), Some("{other"));
+
+        repo.load_from_disk(1);
+        assert_eq!(ids(&repo.ui_state.value().items), ["new"]);
     }
 
     #[tokio::test]
@@ -1409,23 +1410,23 @@ mod source_tests {
         let repo = &app.watch.watched_repository;
         let profile = repo.active_profile_id();
         repo.load_from_disk(profile);
-        repo.state().nuvio_items = OrderedItems::from_items([item("nuvio", 1_000)]);
+        repo.state().nuvio_items = ordered_items([item("nuvio", 1_000)]);
         repo.activate_effective_source(WatchProgressSource::Simkl);
         repo.state()
             .provider_items
-            .insert(TrackingProviderId::Simkl, OrderedItems::from_items([item("old-simkl", 2_000)]));
+            .insert(TrackingProviderId::Simkl, ordered_items([item("old-simkl", 2_000)]));
 
         let op = repo.new_refresh_operation(profile).expect("operation");
         let adapter = Adapter(Some(vec![item("new-simkl", 3_000)]));
         assert!(repo.pull_snapshot_from_adapter(&adapter, op, true).await.expect("pull"));
         assert_eq!(ids(&repo.ui_state.value().items), ["new-simkl"]);
-        assert_eq!(ids(&repo.state().nuvio_items.values()), ["nuvio"]);
+        assert_eq!(ids(&item_list(&repo.state().nuvio_items)), ["nuvio"]);
 
         repo.activate_effective_source(WatchProgressSource::NuvioSync);
         assert_eq!(ids(&repo.ui_state.value().items), ["nuvio"]);
         repo.state()
             .provider_items
-            .insert(TrackingProviderId::Mdblist, OrderedItems::from_items([item("mdblist", 4_000)]));
+            .insert(TrackingProviderId::Mdblist, ordered_items([item("mdblist", 4_000)]));
         repo.activate_effective_source(WatchProgressSource::Mdblist);
         assert_eq!(ids(&repo.ui_state.value().items), ["mdblist"]);
     }
@@ -1439,11 +1440,11 @@ mod source_tests {
         repo.activate_effective_source(WatchProgressSource::Simkl);
         repo.state()
             .provider_items
-            .insert(TrackingProviderId::Simkl, OrderedItems::from_items([item("kept", 2_000)]));
+            .insert(TrackingProviderId::Simkl, ordered_items([item("kept", 2_000)]));
 
         let op = repo.new_refresh_operation(profile).expect("operation");
         assert!(repo.pull_snapshot_from_adapter(&Adapter(None), op, true).await.is_err());
-        let kept = repo.state().provider_items.get(&TrackingProviderId::Simkl).map(OrderedItems::values);
+        let kept = repo.state().provider_items.get(&TrackingProviderId::Simkl).map(item_list);
         assert_eq!(ids(&kept.unwrap_or_default()), ["kept"]);
     }
 

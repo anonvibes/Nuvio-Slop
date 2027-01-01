@@ -12,6 +12,7 @@ use serde_json::{json, Map, Value};
 use crate::app::App;
 use crate::bridge::BridgeError;
 use crate::content::{AddonsUiState, ManagedAddon, MetaVideo, ShuffleSurface};
+use crate::core::time::now_millis;
 use crate::core::{Core, StateFlow};
 use crate::home::{
     AvailableCatalog, CatalogTarget, Collection, CollectionSource, FolderViewMode, PosterShape, TmdbBuilderMode,
@@ -22,21 +23,9 @@ use crate::watch::{ContinueWatchingItem, WatchProgressEntry, WatchedItem};
 
 type BridgeReply = Result<Value, BridgeError>;
 
-fn now_millis() -> i64 {
-    crate::core::time::now_millis()
-}
-
-fn today() -> String {
-    chrono::Local::now().format("%Y-%m-%d").to_string()
-}
-
 /// Kotlin prints a Float in its shortest form; a plain f32 -> f64 widening would add digits.
 fn float_json(value: f32) -> Value {
     json!(value.to_string().parse::<f64>().unwrap_or(0.0))
-}
-
-fn enum_name<T: serde::Serialize>(value: T) -> Value {
-    serde_json::to_value(value).unwrap_or(Value::Null)
 }
 
 fn text(item: &Value, key: &str) -> String {
@@ -191,8 +180,7 @@ fn progress_json(entry: &WatchProgressEntry) -> Value {
         "resumePositionMs": entry.last_position_ms, "durationMs": entry.duration_ms,
         "progressFraction": float_json(fraction), "progressPercent": float_json(fraction * 100.0),
         "lastUpdatedEpochMs": entry.last_updated_epoch_ms, "isWatched": entry.is_effectively_completed(),
-        "providerName": entry.provider_name, "lastStreamTitle": entry.last_stream_title,
-        "lastStreamSubtitle": entry.last_stream_subtitle,
+        "providerName": entry.provider_name,
         "canMarkWatched": entry.to_continue_watching_item().can_mark_watched(),
     })
 }
@@ -205,10 +193,9 @@ async fn resolve_up_next(
     prefer_furthest: bool,
 ) -> Vec<Value> {
     let seeds = current_seeds(&app, &entries, &dismissed, prefer_furthest);
-    let now = today();
     app.content.episode_shuffle_repository.ensure_loaded();
     let shuffle_profile = app.content.episode_shuffle_repository.ui_state.value();
-    let released = |date: Option<&str>| crate::watch::watching_domain::is_released_by(&now, date, true, now_millis());
+    let released = |date: Option<&str>| crate::watch::watching_domain::is_released_by(date, true, now_millis());
     let mut out = Vec::new();
     for stored in seeds {
         let Some(meta) = app.content.meta_details_repository.fetch(&stored.r#type, &stored.id, true).await else {
@@ -248,13 +235,12 @@ async fn resolve_up_next(
         let (Some(season), Some(episode)) = (next.season, next.episode) else { continue };
         // An episode that aired after the seed was watched (within 60 days) is a "New Episode"/"New Season"
         // alert and sorts by its release time. The shuffle placeholder is never an alert.
-        let release_epoch_ms = crate::watch::continue_watching::parse_release_date_to_epoch_ms(next.released.as_deref());
+        let release_epoch_ms = crate::watch::release_date::parse_episode_release_epoch_ms(next.released.as_deref());
         let alert = compare_episode(next, seed.season, seed.episode).is_gt().then(|| {
             crate::watch::continue_watching::calculate_release_alert_state(
                 seed.updated,
                 Some(seed.season),
                 next.season,
-                next.released.as_deref(),
                 release_epoch_ms,
                 now_millis(),
             )
@@ -318,9 +304,6 @@ impl HomeBridge {
             .value()
             .into_iter()
             .filter(|item| {
-                if item.get("parentMetaId").is_none() {
-                    return true;
-                }
                 let id = text(item, "parentMetaId");
                 !(prefs.dismissed_next_up_keys.contains(id.trim()) || is_hidden(&app, &id))
             })
@@ -333,14 +316,14 @@ impl HomeBridge {
             "upcoming": up_next,
             "preferences": {
                 "isVisible": prefs.is_visible,
-                "style": enum_name(prefs.style),
+                "style": to_json(&prefs.style),
                 "upNextFromFurthestEpisode": prefs.up_next_from_furthest_episode,
                 "useEpisodeThumbnails": prefs.use_episode_thumbnails,
                 "showUnairedNextUp": prefs.show_unaired_next_up,
                 "blurNextUp": prefs.blur_next_up,
                 "showResumePromptOnLaunch": prefs.show_resume_prompt_on_launch,
-                "sortMode": enum_name(prefs.sort_mode),
-                "clickAction": enum_name(prefs.click_action),
+                "sortMode": to_json(&prefs.sort_mode),
+                "clickAction": to_json(&prefs.click_action),
             },
             "source": source,
         })
@@ -430,7 +413,6 @@ impl HomeBridge {
         let profile_id = app.account.profile_repository.active_profile_id();
         let entries = app.watch.watch_progress_repository.ui_state.with(|s| s.entries.clone());
         let watched_keys = app.watch.watched_repository.ui_state.with(|s| s.watched_keys.clone());
-        let now = today();
         let visit = self.shuffle_visit.load(Ordering::SeqCst);
         let mut seen = HashSet::new();
         let shuffled_up_next: Vec<Value> = up_next
@@ -475,7 +457,7 @@ impl HomeBridge {
                     _ => false,
                 };
                 let can_mark =
-                    crate::watch::watching_domain::is_released_by(&now, selected.released.as_deref(), true, now_millis());
+                    crate::watch::watching_domain::is_released_by(selected.released.as_deref(), true, now_millis());
                 let mut item = item;
                 for (key, value) in [
                     ("videoId", json!(selected.id)),
@@ -794,7 +776,7 @@ impl CatalogBridge {
                 json!({
                     "key": o.key, "addonName": o.addon_name, "type": o.r#type, "catalogId": o.catalog_id,
                     "catalogName": o.catalog_name, "genreOptions": o.genre_options,
-                    "genreRequired": o.genre_required, "supportsPagination": o.supports_pagination,
+                    "genreRequired": o.genre_required,
                 })
             })
             .collect();
@@ -897,7 +879,7 @@ impl CollectionsBridge {
             "collections.export" => json!({ "json": repository.export_to_json() }),
             "collections.validateImport" => {
                 let v = repository.validate_json(&str(p, "json")?);
-                json!({ "valid": v.valid, "error": v.error, "collectionCount": v.collection_count, "folderCount": v.folder_count })
+                json!({ "valid": v.valid, "error": v.error })
             }
             "collections.import" => {
                 if !flag(p, "confirmed", false) {
@@ -1017,7 +999,7 @@ impl CollectionsBridge {
                             .ok()
                             .and_then(|i| app.home.tmdb_collection_source_resolver.presets().into_iter().nth(i))
                             .ok_or_else(|| BridgeError::failed("Unknown preset"))?;
-                        editor.add_tmdb_preset(preset.source);
+                        editor.add_tmdb_source(preset.source);
                     }
                     _ => return Err(BridgeError::failed(format!("Unknown method: {method}"))),
                 }
@@ -1088,7 +1070,7 @@ impl CollectionsBridge {
         let found: Vec<Value> = state
             .tmdb_collection_results
             .iter()
-            .map(|c| json!({ "id": c.id, "name": c.name, "posterPath": c.poster_path, "backdropPath": c.backdrop_path }))
+            .map(|c| json!({ "id": c.id, "name": c.name }))
             .collect();
         let builder_mode = format!("{:?}", state.tmdb_builder_mode).to_uppercase();
         let mut out = json!({
@@ -1111,7 +1093,6 @@ impl CollectionsBridge {
             "tmdbPresets": presets,
             "tmdbCollectionResults": found,
             "tmdbSearchError": state.tmdb_search_error,
-            "sourcePickerCompletionGeneration": state.source_picker_completion_generation,
         });
         if let (Some(out), Value::Object(rest)) = (out.as_object_mut(), rest) {
             out.extend(rest);
@@ -1130,7 +1111,7 @@ impl CollectionsBridge {
                 json!({
                     "label": tab.label, "typeLabel": tab.type_label, "source": tab.source.as_ref().map(to_json),
                     "type": tab.r#type, "catalogId": tab.catalog_id, "genre": tab.genre,
-                    "supportsPagination": tab.supports_pagination, "items": items,
+                    "items": items,
                     "isLoading": tab.is_loading, "isLoadingMore": tab.is_loading_more, "canLoadMore": tab.can_load_more(),
                     "error": tab.error, "isAllTab": tab.is_all_tab,
                 })
@@ -1189,8 +1170,8 @@ impl BridgeHomeCatalogLifecycle {
         let collections = app.home.collection_repository.collections.value();
         let revision = app.servers.server_repository.ui_state.value().revision;
         let Some(input) = self.plan(app.core.bridge.epoch(), &enabled, &collections, revision) else { return };
-        app.home.home_catalog_settings_repository.sync_catalogs(&enabled, None).await;
-        app.home.home_catalog_settings_repository.sync_collections(&collections, Some(&enabled)).await;
+        app.home.home_catalog_settings_repository.sync_catalogs(&enabled).await;
+        app.home.home_catalog_settings_repository.sync_collections(&collections, &enabled).await;
         app.home.home_repository.refresh(&enabled, false);
         self.last_input = Some(input);
     }

@@ -4,21 +4,5 @@ while iOS and desktop look for values-he.
 Therefore, duplicate the values-he directory as values-iw. Keep both directories in the project.
 -->
 <resources>
-    <string name="servers_error_forbidden">למשתמש זה אין גישה.</string>
-    <string name="servers_error_failed">לא ניתן להתחבר לשרת.</string>
-    <string name="servers_failure_auth">יש להתחבר לשרת זה מחדש בהגדרות.</string>
-    <string name="servers_failure_unreachable">השרת אינו זמין.</string>
-    <string name="servers_failure_not_found">פריט זה אינו זמין עוד בשרת.</string>
-    <string name="servers_playback_failed">לא ניתן להתחיל הפעלה מהשרת.</string>
-    <string name="library_server_title_unsupported">לא ניתן להוסיף לספרייה זו כותרות משרת המדיה שלך. יש להפעיל עבור השרת את \"שימוש במטא-דאטה של התוספים\" כדי לשמור אותן כאן.</string>
-    <string name="servers_audio_switch_failed">לא ניתן להחליף את רצועת השמע.</string>
-    <string name="servers_subtitle_switch_failed">לא ניתן להחליף את רצועת הכתוביות.</string>
-    <string name="servers_play_method_direct_play">הפעלה ישירה</string>
-    <string name="servers_play_method_direct_stream">סטרימינג ישיר</string>
-    <string name="servers_play_method_transcode">המרת קידוד (Transcoding)</string>
     <string name="servers_watched_failed">לא ניתן לעדכן את מצב הצפייה בשרת.</string>
-    <string name="servers_resume_row">המשך בצפייה</string>
-    <string name="servers_failure_unsupported">השרת אינו תומך בפריט זה.</string>
-    <string name="servers_failure_incomplete">הספרייה של שרת זה עדיין נבדקת. יש לנסות שוב בעוד רגע.</string>
-    <string name="servers_failure_remote_playback">Plex מתירה הפעלה מהשרת הזה מחוץ לרשת הביתית שלו רק עם Plex Pass או עם Remote Watch Pass.</string>
 </resources>

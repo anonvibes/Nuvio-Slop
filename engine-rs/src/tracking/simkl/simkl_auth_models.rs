@@ -14,13 +14,8 @@ pub struct SimklAuthUiState {
     pub credentials_configured: bool,
     pub is_loading: bool,
     pub username: Option<String>,
-    pub account_id: Option<i64>,
-    pub token_expires_at_epoch_ms: Option<i64>,
-    pub pending_authorization_started_at_epoch_ms: Option<i64>,
-    pub uses_pin_flow: bool,
     pub pending_pin_user_code: Option<String>,
     pub pending_pin_verification_url: Option<String>,
-    pub pending_pin_expires_at_epoch_ms: Option<i64>,
     pub error: Option<SimklAuthError>,
 }
 
@@ -31,9 +26,6 @@ pub struct SimklStoredAuthState {
     pub account_id: Option<i64>,
     pub has_fetched_user_settings: bool,
     pub settings_activity_watermark: Option<String>,
-    pub token_expires_at_epoch_ms: Option<i64>,
-    pub pending_authorization_state: Option<String>,
-    pub pending_authorization_started_at_epoch_ms: Option<i64>,
     pub pending_pin_user_code: Option<String>,
     pub pending_pin_verification_url: Option<String>,
     pub pending_pin_interval_seconds: Option<i32>,
@@ -47,9 +39,6 @@ impl SimklStoredAuthState {
             && filled(&self.pending_pin_verification_url)
             && self.pending_pin_interval_seconds.is_some()
             && self.pending_pin_expires_at_epoch_ms.is_some()
-    }
-    pub fn has_pending_authorization(&self) -> bool {
-        self.pending_authorization_state.as_deref().is_some_and(|s| !s.trim().is_empty()) || self.has_pending_pin_authorization()
     }
 }
 

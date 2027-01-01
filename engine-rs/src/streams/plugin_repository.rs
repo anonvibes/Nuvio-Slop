@@ -64,7 +64,7 @@ impl PluginRepository {
         let state = self.ui_state.value();
         let now = now_millis();
         for repo in state.repositories.iter().filter(|r| should_refresh_repository(r, &state.scrapers, now)) {
-            self.refresh_internal(&repo.manifest_url, false, false);
+            self.refresh_internal(&repo.manifest_url, false);
         }
     }
 
@@ -149,7 +149,7 @@ impl PluginRepository {
         });
         self.persist();
         for repo in repositories.iter().filter(|r| r.is_refreshing) {
-            self.refresh_repository(&repo.manifest_url, false);
+            self.refresh_repository(&repo.manifest_url);
         }
         Ok(())
     }
@@ -199,15 +199,15 @@ impl PluginRepository {
     pub fn refresh_all(&self) {
         self.initialize();
         for repo in self.ui_state.value().repositories {
-            self.refresh_internal(&repo.manifest_url, false, false);
+            self.refresh_internal(&repo.manifest_url, false);
         }
     }
 
-    pub fn refresh_repository(&self, manifest_url: &str, push_after_refresh: bool) {
-        self.refresh_internal(manifest_url, push_after_refresh, true);
+    pub fn refresh_repository(&self, manifest_url: &str) {
+        self.refresh_internal(manifest_url, true);
     }
 
-    fn refresh_internal(&self, manifest_url: &str, push_after_refresh: bool, ensure_initialized: bool) {
+    fn refresh_internal(&self, manifest_url: &str, ensure_initialized: bool) {
         if ensure_initialized { self.initialize(); }
         if self.inner.lock().refresh_jobs.contains_key(manifest_url) { return; }
         self.ui_state.update(|state| {
@@ -248,7 +248,6 @@ impl PluginRepository {
                 next
             });
             repository.persist();
-            if push_after_refresh { repository.push_to_server(); }
             let mut inner = repository.inner.lock();
             if inner.refresh_jobs.get(&url).is_some_and(|(n, _)| *n == number) {
                 inner.refresh_jobs.remove(&url);
@@ -545,15 +544,7 @@ fn should_refresh_repository(repository: &PluginRepositoryItem, scrapers: &[Plug
 
 /// Kotlin `currentPluginPlatformTags()`.
 fn current_plugin_platform_tags() -> HashSet<&'static str> {
-    let mut tags = HashSet::from(["desktop", "jvm"]);
-    if cfg!(target_os = "macos") {
-        tags.insert("macos");
-    } else if cfg!(target_os = "windows") {
-        tags.insert("windows");
-    } else if cfg!(target_os = "linux") {
-        tags.insert("linux");
-    }
-    tags
+    HashSet::from(["desktop", "jvm", "windows"])
 }
 
 fn is_supported_on_current_platform(scraper: &PluginManifestScraper) -> bool {

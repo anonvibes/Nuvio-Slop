@@ -7,7 +7,6 @@ export function normalizeSettingsText(value: string) {
 
 const synonyms = [
   ['subtitle', 'subtitles', 'captions', 'caption', 'subs'],
-  ['torrent', 'torrents', 'p2p', 'peer'],
   ['colour', 'color'], ['autoplay', 'automatic'],
   ['size', 'filesize'], ['maximum', 'max'], ['minimum', 'min'],
   ['logout', 'signout'], ['trailer', 'trailers', 'preview', 'previews'],

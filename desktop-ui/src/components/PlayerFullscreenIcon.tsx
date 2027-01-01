@@ -1,4 +1,4 @@
-// Match the native player icons in player-ui/controls.html.
+// Match the native player icons in player/ui/controls.html.
 export function PlayerFullscreenIcon({ fullscreen }: { fullscreen: boolean }) {
   return fullscreen ? (<svg aria-hidden="true" viewBox="0 0 385.331 385.331" fill="currentColor"><path d="M264.943 156.665h108.273c6.833 0 11.934-5.39 11.934-12.211 0-6.833-5.101-11.85-11.934-11.838h-96.242V36.181c0-6.833-5.197-12.03-12.03-12.03s-12.03 5.197-12.03 12.03v108.273c0 .036.012.06.012.084 0 .036-.012.06-.012.096-.001 6.713 5.316 12.043 12.029 12.031z"/>
       <path d="M120.291 24.247c-6.821 0-11.838 5.113-11.838 11.934v96.242H12.03c-6.833 0-12.03 5.197-12.03 12.03 0 6.833 5.197 12.03 12.03 12.03h108.273c.036 0 .06-.012.084-.012.036 0 .06.012.096.012 6.713 0 12.03-5.317 12.03-12.03V36.181c.001-6.821-5.389-11.922-12.222-11.934z"/>

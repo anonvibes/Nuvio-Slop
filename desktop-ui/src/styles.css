@@ -191,7 +191,6 @@ button:focus-visible,a:focus-visible,input:focus-visible {
   transition:color .18s,background .18s
 }
 .nav-link span {
-  font-size:calc(12px * var(--ui-scale, 1) * var(--desktop-font-scale, 1.08));
   font-weight:600;
   opacity:.88
 }
@@ -220,14 +219,13 @@ button:focus-visible,a:focus-visible,input:focus-visible {
   margin-bottom:calc(14px * var(--ui-scale, 1));
   font-size:calc(13px * var(--ui-scale, 1) * var(--desktop-font-scale, 1.08))
 }
-.pin-prompt label,.auth-form label {
+.auth-form label {
   display:grid;
   gap:calc(8px * var(--ui-scale, 1));
   color:#c5c8cc;
-  font-size:calc(12px * var(--ui-scale, 1) * var(--desktop-font-scale, 1.08));
   font-weight:600
 }
-.pin-prompt input,.auth-form input,.addon-install input,.search-box input,.dialog-surface input {
+.auth-form input,.addon-install input,.dialog-surface input {
   width:100%;
   padding:calc(11px * var(--ui-scale, 1)) calc(12px * var(--ui-scale, 1));
   border-radius:calc(9px * var(--ui-scale, 1));
@@ -365,7 +363,7 @@ button:focus-visible,a:focus-visible,input:focus-visible {
   justify-content:space-between;
   margin:0 0 calc(14px * var(--ui-scale, 1))
 }
-.shelf-heading h2,.detail-section h2,.section-title h2 {
+.shelf-heading h2 {
   margin:0;
   font-size:calc(17px * var(--ui-scale, 1) * var(--desktop-font-scale, 1.08));
   letter-spacing:-.025em
@@ -384,7 +382,6 @@ button:focus-visible,a:focus-visible,input:focus-visible {
   scrollbar-color:#3c3f44 transparent;
   overscroll-behavior-x:contain;
   overscroll-behavior-y:auto;
-  touch-action:pan-x pan-y;
   scroll-snap-type:x proximity
 }
 .media-card {
@@ -595,7 +592,7 @@ button:focus-visible,a:focus-visible,input:focus-visible {
   outline-offset:calc(3px * var(--ui-scale, 1))
 }
 
-.auth-form input::placeholder,.search-box input::placeholder,.addon-install input::placeholder {
+.auth-form input::placeholder,.addon-install input::placeholder {
   color:#686f78
 }
 .form-error {
@@ -701,6 +698,6 @@ button:focus-visible,a:focus-visible,input:focus-visible {
 .shelf-actions { display: flex; align-items: center; gap: calc(8px * var(--ui-scale)); }
 .button { min-height: calc(44px * var(--ui-scale)); font-size: calc(14px * var(--ui-scale) * var(--desktop-font-scale)); }
 .auth-form label { font-size: calc(14px * var(--ui-scale) * var(--desktop-font-scale)); }
-.auth-form input, .search-box input, .addon-install input { font-size: calc(15px * var(--ui-scale) * var(--desktop-font-scale)); min-height: calc(44px * var(--ui-scale)); }
+.auth-form input, .addon-install input { font-size: calc(15px * var(--ui-scale) * var(--desktop-font-scale)); min-height: calc(44px * var(--ui-scale)); }
 .nav-link span { font-size: calc(14px * var(--ui-scale) * var(--desktop-font-scale)); }
 @media (pointer: coarse) { .icon-button, .text-button, .switch { min-width: 44px; min-height: 44px; } .switch span { height: 24px; top: 10px; } .switch span:after { height: 18px; width: 18px; } }

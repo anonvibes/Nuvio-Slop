@@ -18,7 +18,6 @@ pub struct QualityDownloadOptions {
     pub options: Vec<QualityDownloadOption>,
     /// How many real streams the add-ons returned, so the UI can tell "nothing found" from "nothing fits".
     pub loaded_streams: usize,
-    pub runtime_known: bool,
 }
 
 /// An entry that only links to a web page is not a stream: add-ons send their notices that way.
@@ -79,7 +78,7 @@ pub async fn load_quality_download_options(
         runtime,
         &|s| s.playable_direct_url().is_some() || app.debrid.direct_debrid_playback_resolver.should_resolve_to_playable_stream(s),
     );
-    Ok(QualityDownloadOptions { options, loaded_streams: count_sources(&streams), runtime_known: runtime.is_some(), meta })
+    Ok(QualityDownloadOptions { options, loaded_streams: count_sources(&streams), meta })
 }
 
 #[cfg(test)]

@@ -32,8 +32,6 @@ pub struct CreateOptions {
     pub initial_position_ms: i64,
     pub controls_page_url: String,
     pub decoder_priority: i32,
-    pub nvidia_rtx_super_resolution_enabled: bool,
-    pub nvidia_rtx_hdr_enabled: bool,
 }
 
 /// One entry of audioTracksJson / subtitleTracksJson (NativeMpvTrack in NativePlayerController.kt).
@@ -144,10 +142,8 @@ pub struct MpvSubtitleStyle {
     pub shadow_blur: f32,
 }
 
-#[cfg(windows)]
 pub use imp::NativePlayer;
 
-#[cfg(windows)]
 mod imp {
     use super::*;
     use crate::native::ffi::{c_string, CStringArray, Library};
@@ -222,8 +218,6 @@ mod imp {
                     options.initial_position_ms.max(0),
                     controls.as_ptr(),
                     options.decoder_priority,
-                    options.nvidia_rtx_super_resolution_enabled as c_int,
-                    options.nvidia_rtx_hdr_enabled as c_int,
                     Some(on_event),
                     Some(on_log),
                     context,
@@ -245,10 +239,6 @@ mod imp {
 
         pub fn handle(&self) -> i64 {
             self.handle.load(Ordering::Acquire)
-        }
-
-        pub fn is_disposed(&self) -> bool {
-            self.handle() == 0
         }
 
         /// Stops mpv and destroys the player's windows. Blocks for up to a few seconds; idempotent.
@@ -280,13 +270,6 @@ mod imp {
             self.with_handle((), |h| unsafe { (self.library.fns.evaluate_controls_script)(h, script.as_ptr()) })
         }
 
-        pub fn set_now_playing_metadata(&self, title: &str, subtitle: &str, artwork_url: &str) {
-            let (t, s, a) = (c_string(title), c_string(subtitle), c_string(artwork_url));
-            self.with_handle((), |h| unsafe {
-                (self.library.fns.set_now_playing_metadata)(h, t.as_ptr(), s.as_ptr(), a.as_ptr())
-            })
-        }
-
         pub fn request_focus(&self) {
             self.with_handle((), |h| unsafe { (self.library.fns.request_focus)(h) })
         }
@@ -312,10 +295,6 @@ mod imp {
 
         pub fn close_picture_in_picture(&self) {
             self.with_handle((), |h| unsafe { (self.library.fns.close_picture_in_picture)(h) })
-        }
-
-        pub fn layout_native_subviews(&self) {
-            self.with_handle((), |h| unsafe { (self.library.fns.layout_native_subviews)(h) })
         }
 
         pub fn set_paused(&self, paused: bool) {
@@ -362,7 +341,7 @@ mod imp {
             self.with_handle(false, |h| unsafe { (self.library.fns.is_ended)(h) != 0 })
         }
 
-        /// A disposed player reads as paused, like the JNI call.
+        /// A disposed player reads as paused.
         pub fn is_paused(&self) -> bool {
             self.with_handle(true, |h| unsafe { (self.library.fns.is_paused)(h) != 0 })
         }
@@ -470,62 +449,3 @@ mod imp {
         }
     }
 }
-
-/// macOS (and anything else): the native player is not built yet; every call is a no-op and create fails.
-#[cfg(not(windows))]
-mod imp {
-    use super::*;
-    use crate::native::Library;
-
-    pub struct NativePlayer;
-
-    #[allow(unused_variables)]
-    impl NativePlayer {
-        pub fn create(library: Arc<Library>, host_hwnd: isize, options: &CreateOptions, sink: RawEventSink) -> Result<Self, NativeError> {
-            Err(NativeError::Unsupported)
-        }
-        pub fn handle(&self) -> i64 { 0 }
-        pub fn is_disposed(&self) -> bool { true }
-        pub fn dispose(&self) {}
-        pub fn update_controls(&self, controls_json: &str) {}
-        pub fn refresh_layout(&self) {}
-        pub fn evaluate_controls_script(&self, script: &str) {}
-        pub fn set_now_playing_metadata(&self, title: &str, subtitle: &str, artwork_url: &str) {}
-        pub fn request_focus(&self) {}
-        pub fn enter_picture_in_picture(&self, title: &str, aspect_ratio: f32) -> bool { false }
-        pub fn update_picture_in_picture(&self, title: &str, aspect_ratio: f32) {}
-        pub fn reparent_surface(&self, host_hwnd: isize) -> bool { false }
-        pub fn close_picture_in_picture(&self) {}
-        pub fn layout_native_subviews(&self) {}
-        pub fn set_paused(&self, paused: bool) {}
-        pub fn seek_to(&self, position_ms: i64) {}
-        pub fn seek_by(&self, offset_ms: i64) {}
-        pub fn set_speed(&self, speed: f32) {}
-        pub fn set_volume(&self, level: f32) {}
-        pub fn set_resize_mode(&self, mode: ResizeMode) {}
-        pub fn duration_ms(&self) -> i64 { 0 }
-        pub fn position_ms(&self) -> i64 { 0 }
-        pub fn buffered_position_ms(&self) -> i64 { 0 }
-        pub fn is_loading(&self) -> bool { false }
-        pub fn is_ended(&self) -> bool { false }
-        pub fn is_paused(&self) -> bool { true }
-        pub fn speed(&self) -> f32 { 1.0 }
-        pub fn audio_tracks_json(&self) -> String { "[]".into() }
-        pub fn subtitle_tracks_json(&self) -> String { "[]".into() }
-        pub fn audio_tracks(&self) -> Vec<MpvTrack> { Vec::new() }
-        pub fn subtitle_tracks(&self) -> Vec<MpvTrack> { Vec::new() }
-        pub fn string_property(&self, name: &str) -> String { String::new() }
-        pub fn select_audio_track(&self, track_id: i32) {}
-        pub fn set_audio_languages(&self, languages: &[String]) {}
-        pub fn select_subtitle_track(&self, track_id: i32) {}
-        pub fn add_subtitle_url(&self, url: &str) {}
-        pub fn clear_external_subtitles(&self) {}
-        pub fn clear_external_subtitles_and_select(&self, track_id: i32) {}
-        pub fn set_subtitle_visible(&self, visible: bool) {}
-        pub fn set_subtitle_delay_ms(&self, delay_ms: i32) {}
-        pub fn apply_subtitle_style(&self, style: &MpvSubtitleStyle) {}
-    }
-}
-
-#[cfg(not(windows))]
-pub use imp::NativePlayer;

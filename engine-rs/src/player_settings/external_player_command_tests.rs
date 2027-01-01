@@ -37,7 +37,6 @@ fn subtitle(path: &Path) -> SubtitleInput {
     SubtitleInput {
         url: url::Url::from_file_path(path).unwrap().to_string(),
         name: "English".to_string(),
-        lang: "en".to_string(),
     }
 }
 
@@ -56,38 +55,11 @@ fn mpv_gets_resume_position_and_headers_as_separate_arguments() {
 }
 
 #[test]
-fn iina_uses_its_own_options_and_escapes_subtitle_paths() {
-    let dir = tempfile::tempdir().unwrap();
-    let track = dir.path().join("English.srt");
-    std::fs::write(&track, "").unwrap();
-    let mut request = request();
-    request.source_headers.insert("Origin".to_string(), "https://example.invalid".to_string());
-    request.subtitles = Some(vec![subtitle(&track)]);
-    let command = player("iina").command(&request).unwrap();
-    for argument in [
-        "--no-stdin",
-        "--keep-running",
-        "--mpv-start=12.5",
-        "--mpv-resume-playback=no",
-        "--mpv-force-media-title=Episode & credits - S01E02",
-        "--mpv-user-agent=Playback test",
-        "--mpv-referrer=https://example.invalid/",
-        "--mpv-http-header-fields=Origin: https://example.invalid",
-    ] {
-        assert!(has(&command, argument), "{argument} in {command:?}");
-    }
-    let subtitles = format!("--mpv-sub-files={}", track.to_string_lossy().replace(':', "\\:"));
-    assert!(has(&command, &subtitles), "{subtitles} in {command:?}");
-    assert!(!has(&command, "--"));
-    assert_eq!(command.last(), Some(&request.source_url));
-}
-
-#[test]
 fn vlc_uses_a_per_item_user_agent() {
     let command = player("vlc").command(&request()).unwrap();
     assert!(has(&command, "--start-time=12.5"));
     assert!(has(&command, "--http-referrer=https://example.invalid/"));
-    assert_eq!(has(&command, "--no-one-instance"), !cfg!(target_os = "macos"));
+    assert!(has(&command, "--no-one-instance"));
     assert_eq!(
         command[command.len() - 3..],
         ["--".to_string(), request().source_url, ":http-user-agent=Playback test".to_string()]
@@ -109,14 +81,10 @@ fn local_files_are_decoded_and_missing_files_rejected() {
         ..request()
     };
     let path = track.to_string_lossy().into_owned();
-    for id in ["mpv", "vlc", "iina"] {
+    for id in ["mpv", "vlc"] {
         let command = player(id).command(&local).unwrap();
         assert_eq!(command.last().map(String::as_str), Some(file.to_string_lossy().as_ref()));
-        let option = if id == "iina" {
-            format!("--mpv-sub-files={}", path.replace(':', "\\:"))
-        } else {
-            format!("--sub-file={path}")
-        };
+        let option = format!("--sub-file={path}");
         assert!(has(&command, &option), "{option} in {command:?}");
         assert!(!command.iter().any(|a| a.starts_with("--start")));
     }
@@ -127,7 +95,7 @@ fn local_files_are_decoded_and_missing_files_rejected() {
 #[test]
 fn hand_off_is_offered_only_when_all_headers_can_be_sent() {
     let origin = map(&[("OrIgIn", "https://example.invalid")]);
-    for id in ["mpv", "iina", "vlc"] {
+    for id in ["mpv", "vlc"] {
         let state = PlayerSettingsUiState {
             external_player_id: Some(id.to_string()),
             external_player_app: Some(player(id).app),
@@ -144,7 +112,7 @@ fn hand_off_is_offered_only_when_all_headers_can_be_sent() {
 
 #[test]
 fn unplayable_links_and_unsafe_headers_do_not_launch() {
-    for id in ["mpv", "vlc", "iina"] {
+    for id in ["mpv", "vlc"] {
         let player = player(id);
         for source in ["", "--version", "javascript:void(0)", "http:///missing-host", "magnet:?xt=abc"] {
             let request = ExternalPlayerPlaybackRequest { source_url: source.to_string(), ..request() };
@@ -171,7 +139,6 @@ fn raw_spaces_and_brackets_are_encoded() {
     assert_eq!(command.last().map(String::as_str), Some("https://example.invalid/Movie%20%5B1080p%5D.mkv"));
 }
 
-#[cfg(windows)]
 #[test]
 fn registered_windows_players() {
     let folder = tempfile::Builder::new().prefix("Program Files ").tempdir().unwrap();
@@ -223,7 +190,6 @@ async fn web_subtitles_become_local_files_and_failed_ones_are_left_out() {
     let input = |path: &str, name: &str| SubtitleInput {
         url: format!("{}{path}", server.url),
         name: name.to_string(),
-        lang: "en".to_string(),
     };
     let cached = app
         .player_settings
@@ -254,14 +220,9 @@ mod custom_player {
         }
 
         fn binary(&self, name: &str) -> PathBuf {
-            let name = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+            let name = format!("{name}.exe");
             let file = self.folder.path().join(name);
             std::fs::write(&file, b"").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
             file
         }
 
@@ -360,8 +321,7 @@ mod custom_player {
     }
 }
 
-/// The cause of the one-off "core.app() used before App::new finished": tests run side by side and, while the
-/// platform held one shared Core, another test's half-built app could be picked up here.
+/// Tests run side by side: the platform must not pick up a half-built app from another thread.
 #[tokio::test]
 async fn another_threads_half_built_app_is_not_seen_by_this_thread() {
     let _app = crate::testing::test_app(None);

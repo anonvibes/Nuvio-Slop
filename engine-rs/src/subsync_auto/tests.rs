@@ -7,7 +7,7 @@ use parking_lot::Mutex;
 
 use super::*;
 use crate::app::App;
-use crate::audiosync::test_random::KotlinRandom;
+use crate::core::random::KotlinRandom;
 use crate::player_settings::SubtitleSyncCue;
 use crate::subsync_load::embedded_subtitle_timeline_loader::tests::{elem, id_bytes, serve, uint, Behaviour};
 use crate::subsync_load::{

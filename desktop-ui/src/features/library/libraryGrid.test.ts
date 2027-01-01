@@ -18,5 +18,5 @@ it('scales the base poster width the way desktop Kotlin does', () => {
 it('only adds ultrawide columns beyond 16:9', () => {
   expect(ultrawideViewportProgress(1600, 900)).toBe(0);
   expect(posterGridColumnCountForViewport(1600, 900, 126)).toBe(posterGridColumnCountForWidth(1600));
-  expect(ultrawideViewportProgress(2560, 1080)).toBeGreaterThan(0);
+  expect(posterGridColumnCountForViewport(2560, 1080, 126)).toBe(10);
 });

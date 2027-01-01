@@ -103,7 +103,6 @@ struct State {
     lock_confirmed: bool,
 }
 
-/// The constructor arguments of the Kotlin class.
 pub struct MpvSpotAudioSyncDependencies {
     pub app: Arc<App>,
     pub runtime: Handle,
@@ -116,7 +115,6 @@ pub struct MpvSpotAudioSyncDependencies {
     pub log: Log,
 }
 
-/// Kotlin `class MpvSpotAudioSyncFallback`.
 pub struct MpvSpotAudioSyncFallback {
     me: Weak<MpvSpotAudioSyncFallback>,
     app: Arc<App>,
@@ -525,7 +523,7 @@ impl MpvSpotAudioSyncFallback {
     }
 
     fn on_status(&self, status: AudioSyncStatus) {
-        if matches!(status, AudioSyncStatus::Listening | AudioSyncStatus::Estimated { .. }) {
+        if matches!(status, AudioSyncStatus::Estimated { .. }) {
             return;
         }
         let Some(current) = self.state.lock().target.clone() else { return };

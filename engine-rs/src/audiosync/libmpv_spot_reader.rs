@@ -156,11 +156,7 @@ impl LibmpvSpotReader {
                 if let Ok(bridge) = self.core.app().native.library() {
                     candidates.push(bridge.directory.join("libmpv-2.dll"));
                 }
-                candidates.push(PathBuf::from(if cfg!(target_os = "macos") {
-                    "libmpv.2.dylib"
-                } else {
-                    "libmpv-2.dll"
-                }));
+                candidates.push(PathBuf::from("libmpv-2.dll"));
                 let loaded = candidates.iter().find_map(|path| LibMpv::load(path).ok());
                 if loaded.is_none() {
                     crate::core::log::line("NuvioAudioSync", "libmpv is not available for audio sampling");

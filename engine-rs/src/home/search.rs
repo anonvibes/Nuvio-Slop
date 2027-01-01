@@ -91,7 +91,6 @@ impl DiscoverUiState {
     }
 }
 
-/// Kotlin `DiscoverSelectionStorage` (store `nuvio_discover_selection`).
 pub struct DiscoverSelectionStorage {
     core: Arc<Core>,
 }
@@ -115,7 +114,6 @@ impl DiscoverSelectionStorage {
     }
 }
 
-/// Kotlin `SearchHistoryStorage` (store `nuvio_search_history`).
 pub struct SearchHistoryStorage {
     core: Arc<Core>,
 }
@@ -149,7 +147,6 @@ struct History {
     recent: Vec<String>,
 }
 
-/// Kotlin `object SearchHistoryRepository`.
 pub struct SearchHistoryRepository {
     history: Mutex<History>,
     pub storage: SearchHistoryStorage,
@@ -400,7 +397,6 @@ fn abort(job: &mut Option<JoinHandle<()>>) {
     }
 }
 
-/// Kotlin `object SearchRepository`.
 pub struct SearchRepository {
     core: Arc<Core>,
     jobs: Mutex<SearchJobs>,

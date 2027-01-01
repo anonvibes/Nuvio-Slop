@@ -339,7 +339,6 @@ impl SiloProvider {
                 id: p.id,
                 has_pin: p.has_pin,
                 is_child: p.is_child,
-                is_primary: p.is_primary,
             })
             .collect())
     }
@@ -1024,11 +1023,7 @@ impl ServerProvider for SiloProvider {
             .or_else(|| state.versions.first().map(|v| v.file_id.clone()))
             .ok_or_else(|| ServerException::new(ServerFailure::NotFound, None))?;
         let attempt_id = random_hex(32);
-        let support = if request.capabilities.direct_play_all {
-            SiloDirectSupport::ANY
-        } else {
-            SiloDirectSupport::EXOPLAYER
-        };
+        let support = SiloDirectSupport::ANY;
         let start = SiloStartRequest {
             installation_id: &installation_id,
             file_id: &file_id,
@@ -1107,7 +1102,7 @@ impl ServerProvider for SiloProvider {
         let selected_subtitle = plan.selected_tracks.subtitle.as_ref().and_then(|s| s.index);
         self.state.lock().plays.insert(
             session_id.clone(),
-            Arc::new(SiloPlayState::new(installation_id, item_id.clone(), plan.timeline.timeline_offset_seconds)),
+            Arc::new(SiloPlayState::new(installation_id, plan.timeline.timeline_offset_seconds)),
         );
         Ok(ServerPlaybackSession {
             target: ServerPlaybackTarget {

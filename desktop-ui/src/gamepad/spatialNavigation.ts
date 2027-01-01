@@ -83,9 +83,9 @@ export function isFocusable(element: Element | null): element is HTMLElement {
 }
 
 /** The topmost open dialog or menu, else the whole document. */
-export function activeScope(doc: Document = document): HTMLElement {
-  const layers = [...doc.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"], [role="menu"]')].filter(isVisible);
-  return layers[layers.length - 1] ?? doc.body;
+export function activeScope(): HTMLElement {
+  const layers = [...document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"], [role="menu"]')].filter(isVisible);
+  return layers[layers.length - 1] ?? document.body;
 }
 
 export function focusables(scope: ParentNode): HTMLElement[] {
@@ -111,20 +111,20 @@ function box(element: Element): Box {
 }
 
 /** First element a fresh D-pad press should select: the top-left one on screen, content first. */
-export function initialTarget(scope: HTMLElement, preferZone: string | null = CONTENT_ZONE): HTMLElement | null {
+export function initialTarget(scope: HTMLElement): HTMLElement | null {
   const candidates = focusables(scope);
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   const onScreen = candidates.filter(element => { const b = box(element); return b.bottom > 0 && b.right > 0 && b.top < viewport.height && b.left < viewport.width; });
-  const zoned = preferZone && scope === document.body ? onScreen.filter(element => element.closest(preferZone)) : onScreen;
+  const zoned = scope === document.body ? onScreen.filter(element => element.closest(CONTENT_ZONE)) : onScreen;
   const pool = zoned.length ? zoned : onScreen.length ? onScreen : candidates;
   return pool.slice().sort((a, b) => { const ba = box(a); const bb = box(b); return Math.round(ba.top - bb.top) || ba.left - bb.left; })[0] ?? null;
 }
 
 /** Moves focus one step; returns the newly focused element or null when nothing lies that way. */
-export function moveFocus(direction: GamepadDirection, doc: Document = document): HTMLElement | null {
-  const scope = activeScope(doc);
-  const current = doc.activeElement instanceof HTMLElement && doc.activeElement !== doc.body && scope.contains(doc.activeElement) && isFocusable(doc.activeElement)
-    ? doc.activeElement : null;
+export function moveFocus(direction: GamepadDirection): HTMLElement | null {
+  const scope = activeScope();
+  const current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body && scope.contains(document.activeElement) && isFocusable(document.activeElement)
+    ? document.activeElement : null;
   if (!current) {
     const first = initialTarget(scope);
     if (first) focusElement(first);
@@ -132,7 +132,7 @@ export function moveFocus(direction: GamepadDirection, doc: Document = document)
   }
   const candidates = focusables(scope).filter(element => element !== current && !element.contains(current));
   const from = box(current);
-  const linked = scope === doc.body ? topBarRow(current, candidates, from, direction) : null;
+  const linked = scope === document.body ? topBarRow(current, candidates, from, direction) : null;
   if (linked) { focusElement(linked); return linked; }
   // The navigation bar only wins while no page content lies that way: Up reaches the top
   // bar only at the top of the page, even though the floating bar overlaps the content.
@@ -140,7 +140,7 @@ export function moveFocus(direction: GamepadDirection, doc: Document = document)
   let index = pickDirectional(from, candidates.map(box), direction);
   if (index < 0) return null;
   let target = candidates[index];
-  if (scope === doc.body && target.closest(NAVIGATION_ZONE) && !current.closest(NAVIGATION_ZONE)) {
+  if (scope === document.body && target.closest(NAVIGATION_ZONE) && !current.closest(NAVIGATION_ZONE)) {
     const content = candidates.filter(element => element.closest(CONTENT_ZONE));
     index = pickDirectional(from, content.map(box), direction);
     if (index >= 0) target = content[index];

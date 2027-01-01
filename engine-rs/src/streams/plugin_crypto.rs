@@ -120,12 +120,10 @@ fn gf_mul(x: u128, y: u128) -> u128 {
     z
 }
 
-fn ghash(h: u128, parts: &[&[u8]], lengths: u128) -> u128 {
+fn ghash(h: u128, data: &[u8], lengths: u128) -> u128 {
     let mut y = 0u128;
-    for part in parts {
-        for chunk in part.chunks(16) {
-            y = gf_mul(y ^ u128::from_be_bytes(block_of(chunk)), h);
-        }
+    for chunk in data.chunks(16) {
+        y = gf_mul(y ^ u128::from_be_bytes(block_of(chunk)), h);
     }
     gf_mul(y ^ lengths, h)
 }
@@ -140,7 +138,7 @@ fn gcm(cipher: &Aes, iv: &[u8], data: &[u8], encrypt: bool) -> anyhow::Result<Ve
         j[15] = 1;
         u128::from_be_bytes(j)
     } else {
-        ghash(h, &[iv], (iv.len() as u128) * 8)
+        ghash(h, iv, (iv.len() as u128) * 8)
     };
     let (input, tag) = if encrypt {
         (data, None)
@@ -158,7 +156,7 @@ fn gcm(cipher: &Aes, iv: &[u8], data: &[u8], encrypt: bool) -> anyhow::Result<Ve
         out.extend(chunk.iter().zip(stream).map(|(a, b)| a ^ b));
     }
     let ciphertext: &[u8] = if encrypt { &out } else { input };
-    let s = ghash(h, &[ciphertext], (ciphertext.len() as u128) * 8);
+    let s = ghash(h, ciphertext, (ciphertext.len() as u128) * 8);
     let mut mask = j0.to_be_bytes();
     cipher.encrypt(&mut mask);
     let expected = (s ^ u128::from_be_bytes(mask)).to_be_bytes();

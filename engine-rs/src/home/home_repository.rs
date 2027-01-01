@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 use crate::account::for_kids_catalogs;
 use crate::app::App;
 use crate::content::{enabled_addons, ManagedAddon, MetaDetails, MetaExternalRating};
+use crate::core::random::KotlinRandom;
 use crate::core::time::now_millis;
 use crate::core::{Core, StateFlow};
 use crate::debrid::debrid_api_clients::java_string_hash;
@@ -350,9 +351,6 @@ impl HomeRepository {
             current_hero
         } else if snapshot.hero_enabled {
             let mut random = KotlinRandom::new(java_string_hash(request_key.unwrap_or("")).wrapping_abs().wrapping_add(1));
-            if request_key.is_none() {
-                random = KotlinRandom::new(1);
-            }
             let mut seen = HashSet::new();
             let mut items: Vec<MetaPreview> = data
                 .current_definitions
@@ -498,7 +496,6 @@ async fn load_rows(
     force: bool,
 ) {
     let requests = prioritize_definitions(to_fetch, &settings);
-    let mut loaded = app.home.home_repository.data.lock().cached_sections.clone();
     let hero_keys: HashSet<String> = requests
         .iter()
         .filter(|d| settings.hero_enabled && settings.preferences.get(&d.key).is_none_or(|p| p.hero_source_enabled))
@@ -537,7 +534,7 @@ async fn load_rows(
             match result {
                 Ok(section) => {
                     has_items = !section.items.is_empty();
-                    loaded.insert(cache_key.clone(), section);
+                    data.cached_sections.insert(cache_key.clone(), section);
                     // Only a completed preview is fresh. A cancelled/failed continuation keeps its
                     // first page visible but retryable.
                     if complete {
@@ -560,7 +557,6 @@ async fn load_rows(
                 previewed.insert(cache_key);
             }
             let resolved = hero_keys.iter().all(|k| attempted.contains(k) || previewed.contains(k));
-            data.cached_sections = loaded.clone();
             data.last_error_message = first_error.clone();
             repository.publish(&app, &mut data, true, Some(&request_key), resolved, true);
         },
@@ -572,7 +568,6 @@ async fn load_rows(
     if data.active_request_key.as_ref() != Some(&request_key) {
         return;
     }
-    data.cached_sections = loaded;
     data.last_error_message = first_error;
     data.active_request_key = None;
     repository.publish(&app, &mut data, false, Some(&request_key), true, true);
@@ -749,62 +744,6 @@ fn prioritize_definitions(mut definitions: Vec<HomeCatalogDefinition>, snapshot:
     priority
 }
 
-/// Kotlin's seeded `Random` (XorWow), so the hero picks match.
-struct KotlinRandom {
-    x: i32,
-    y: i32,
-    z: i32,
-    w: i32,
-    v: i32,
-    addend: i32,
-}
-
-impl KotlinRandom {
-    fn new(seed: i32) -> Self {
-        let high = seed >> 31;
-        let mut random =
-            Self { x: seed, y: high, z: 0, w: 0, v: !seed, addend: (seed << 10) ^ ((high as u32) >> 4) as i32 };
-        for _ in 0..64 {
-            random.next_int();
-        }
-        random
-    }
-    fn next_int(&mut self) -> i32 {
-        let mut t = self.x;
-        t ^= ((t as u32) >> 2) as i32;
-        self.x = self.y;
-        self.y = self.z;
-        self.z = self.w;
-        let v0 = self.v;
-        self.w = v0;
-        t = (t ^ (t << 1)) ^ v0 ^ (v0 << 4);
-        self.v = t;
-        self.addend = self.addend.wrapping_add(362437);
-        t.wrapping_add(self.addend)
-    }
-    /// `nextInt(until)` for a positive bound.
-    fn below(&mut self, until: i32) -> i32 {
-        if until & until.wrapping_neg() == until {
-            let bits = 31 - until.leading_zeros();
-            let value = self.next_int();
-            return if bits == 0 { 0 } else { ((value as u32) >> (32 - bits)) as i32 };
-        }
-        loop {
-            let bits = ((self.next_int() as u32) >> 1) as i32;
-            let value = bits % until;
-            if bits.wrapping_sub(value).wrapping_add(until - 1) >= 0 {
-                return value;
-            }
-        }
-    }
-    fn shuffle<T>(&mut self, items: &mut [T]) {
-        for i in (1..items.len()).rev() {
-            let j = self.below(i as i32 + 1) as usize;
-            items.swap(i, j);
-        }
-    }
-}
-
 /// Kotlin `internal object HomeHeroMetaRepository`.
 pub struct HomeHeroMetaRepository {
     core: Arc<Core>,
@@ -885,7 +824,7 @@ async fn fetch_ratings(
         .unwrap_or_default()
 }
 
-/// Port of HomeCatalogLoadingTest (the single-shelf preview; the per-server ordering is in `load_sections`).
+/// Port of HomeCatalogLoadingTest (the single-shelf preview; the per-server ordering is in `for_each_update_by_server`).
 #[cfg(test)]
 mod tests {
     use super::*;

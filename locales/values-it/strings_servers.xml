@@ -1,20 +1,3 @@
 <resources>
-    <string name="servers_error_forbidden">Questo utente non dispone dell'accesso necessario.</string>
-    <string name="servers_error_failed">Impossibile connettersi al server.</string>
-    <string name="servers_failure_auth">Accedi di nuovo a questo server nelle Impostazioni.</string>
-    <string name="servers_failure_unreachable">Il server non è disponibile.</string>
-    <string name="servers_failure_not_found">Questo elemento non è più disponibile sul server.</string>
-    <string name="servers_playback_failed">Impossibile avviare la riproduzione dal server.</string>
-    <string name="servers_play_method_direct_play">Riproduzione diretta</string>
-    <string name="servers_play_method_direct_stream">Streaming diretto</string>
-    <string name="servers_play_method_transcode">Transcodifica</string>
     <string name="servers_watched_failed">Impossibile aggiornare lo stato di visione sul server.</string>
-    <string name="servers_resume_row">Continua a guardare</string>
-
-    <string name="library_server_title_unsupported">Non è possibile aggiungere a questa libreria i titoli del server multimediale. Attiva l'opzione Usa metadati degli addon per questo server per salvarli qui.</string>
-    <string name="servers_audio_switch_failed">Impossibile cambiare traccia audio.</string>
-    <string name="servers_subtitle_switch_failed">Impossibile cambiare traccia dei sottotitoli.</string>
-    <string name="servers_failure_unsupported">Il server non supporta questo elemento.</string>
-    <string name="servers_failure_incomplete">Il controllo della libreria del server è ancora in corso. Riprova tra poco.</string>
-    <string name="servers_failure_remote_playback">Plex consente la riproduzione da questo server fuori dalla rete di casa solo con Plex Pass o un Remote Watch Pass.</string>
 </resources>

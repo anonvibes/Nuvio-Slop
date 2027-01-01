@@ -68,7 +68,7 @@ it('keeps explicitly visible lifted descendants hidden after the last particle f
   wrapper.style.opacity = '.65';
   const clone = wrapper.appendChild(document.createElement('div'));
   // LiftedCardArtwork freezes this on every descendant; parent visibility:hidden
-  // cannot hide it. This was missing from the original animation fixture.
+  // cannot hide it.
   clone.style.visibility = 'visible'; clone.textContent = 'Intact lifted card';
   const start = vi.fn(), finish = vi.fn();
   const cancel = animateArtworkDisintegration(node, start, finish);

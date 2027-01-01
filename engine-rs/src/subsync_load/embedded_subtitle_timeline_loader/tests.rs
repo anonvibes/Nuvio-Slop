@@ -114,7 +114,7 @@ async fn subtitle_download_decodes_legacy_charset_and_truncates() {
     let (bytes, _, _) = encoding_rs::WINDOWS_1250.encode(text);
     let (base, _) = serve(vec![("/file", bytes.into_owned())], Behaviour::default()).await;
     let url = format!("{base}/file");
-    let http = AutoSyncSubtitleHttp::new(Core::for_tests(None));
+    let http = AutoSyncSubtitleHttp::new();
     let headers = HashMap::from([("Accept-Encoding".to_string(), "gzip".to_string())]);
 
     let full = http.get(&url, &headers, 1_000_000, Some("pol")).await.unwrap();

@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use crate::content::{MetaDetails, MetaVideo};
 use crate::core::{config, Core};
 use crate::home::MetaPreview;
+use crate::library::cloud_library_repository::path_basename;
 use crate::streams::StreamSubtitle;
 use crate::tracking::{parse_tracking_external_ids, TrackingExternalIds};
 
@@ -322,10 +323,6 @@ fn ticks_to_minutes(ticks: i64) -> i32 {
     (ticks / TICKS_PER_MS / 60_000) as i32
 }
 
-fn format_rating(value: f64) -> String {
-    format!("{:?}", (value * 10.0).round() / 10.0)
-}
-
 fn resolution_label(stream: &MediaStream) -> Option<String> {
     let width = stream.width.unwrap_or(0);
     let height = stream.height.unwrap_or(0);
@@ -546,10 +543,7 @@ impl Mapper<'_> {
                         .or_else(|| video.and_then(resolution_label))
                         .unwrap_or_else(|| source.name.clone().unwrap_or_default()),
                     description: Some(description).filter(|d| !d.trim().is_empty()),
-                    filename: source.path.as_ref().map(|p| {
-                        let name = p.rsplit('/').next().unwrap_or(p);
-                        name.rsplit('\\').next().unwrap_or(name).to_string()
-                    }),
+                    filename: source.path.as_ref().map(|p| path_basename(p).to_string()),
                     size_bytes: source.size,
                 }
             })
@@ -568,7 +562,7 @@ fn track(stream: &MediaStream, selected: Option<i32>) -> Option<ServerTrack> {
 }
 
 fn device_profile(capabilities: &ServerPlayerCapabilities) -> Value {
-    let direct = if capabilities.direct_play_all && capabilities.allow_direct_play {
+    let direct = if capabilities.allow_direct_play {
         serde_json::json!([{ "Type": "Video" }])
     } else {
         serde_json::json!([{
@@ -623,11 +617,6 @@ pub struct MediaBrowserProvider {
     library_genres: Mutex<HashMap<String, String>>,
 }
 
-/// Kotlin `object JellyfinProvider`.
-pub type JellyfinProvider = MediaBrowserProvider;
-/// Kotlin `object EmbyProvider`.
-pub type EmbyProvider = MediaBrowserProvider;
-
 impl MediaBrowserProvider {
     pub fn jellyfin(core: Arc<Core>) -> Self {
         Self::build(core, MediaBrowserFlavor::Jellyfin, JELLYFIN_PROVIDER_ID)
@@ -675,7 +664,7 @@ impl MediaBrowserProvider {
     }
 
     pub(crate) fn authorization_value(&self, device_id: &str, token: Option<&str>) -> String {
-        let platform = header_value(&crate::runtime::get_platform().name);
+        let platform = header_value(&crate::runtime::get_platform());
         let mut value = format!(
             "MediaBrowser Client=\"Nuvio\", Device=\"{platform}\", DeviceId=\"{}\", Version=\"{}\"",
             header_value(device_id),
@@ -978,12 +967,12 @@ impl MediaBrowserProvider {
             .filter(|s| is(&s.kind, "Subtitle") && is(&s.delivery_method, "External"))
             .filter_map(|stream| {
                 let delivery = stream.delivery_url.as_ref()?;
-                serde_json::from_value(serde_json::json!({
-                    "url": with_api_key(self.resolve(session, delivery), &session.token),
-                    "language": stream.language.as_deref().unwrap_or("und"),
-                    "name": stream.display_title,
-                }))
-                .ok()
+                Some(StreamSubtitle {
+                    url: with_api_key(self.resolve(session, delivery), &session.token),
+                    language: stream.language.as_deref().unwrap_or("und").to_string(),
+                    name: stream.display_title.clone(),
+                    headers: None,
+                })
             })
             .collect();
         let index_of = |name: &str| query_value(&url, name).and_then(|v| v.parse::<i32>().ok());

@@ -15,15 +15,14 @@ import './bottomSheet.css';
  *
  * Content is spaced by the sheet, so children should not add their own outer margins.
  */
-export function BottomSheet({ label, open, onClose, onExitComplete, className = '', children }: {
+export function BottomSheet({ label, open, onClose, className = '', children }: {
   label: string;
   open: boolean;
   onClose: () => void;
-  onExitComplete?: () => void;
   className?: string;
   children: ReactNode;
 }) {
-  return <BottomSheetPresence onExitComplete={onExitComplete}>
+  return <BottomSheetPresence>
     {open && <Dialog label={label} onClose={onClose} className={`nuvio-bottom-sheet ${className}`.trim()}>
       <div className="nuvio-bottom-sheet-content">
         <span className="nuvio-bottom-sheet-handle" aria-hidden="true" />

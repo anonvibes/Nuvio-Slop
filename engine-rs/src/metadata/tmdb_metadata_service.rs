@@ -106,7 +106,7 @@ struct Caches {
     enrichment: Vec<(String, TmdbEnrichment)>,
     episodes: HashMap<String, EpisodeMap>,
     more_like_this: HashMap<String, Vec<MetaPreview>>,
-    collection: HashMap<String, (Option<String>, Vec<MetaPreview>)>,
+    collection: HashMap<String, Vec<MetaPreview>>,
     trailers: HashMap<String, Vec<MetaTrailer>>,
     person: HashMap<String, PersonDetail>,
     entity_browse: HashMap<String, TmdbEntityBrowseData>,
@@ -127,7 +127,7 @@ fn not_blank(value: Option<&str>) -> Option<String> {
     value.filter(|v| !v.trim().is_empty()).map(str::to_string)
 }
 
-fn trimmed(value: Option<&str>) -> Option<String> {
+pub(crate) fn trimmed(value: Option<&str>) -> Option<String> {
     value.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
 }
 
@@ -222,16 +222,6 @@ impl TmdbMetadataService {
         found.and_then(|(_, e)| e.original_title.clone())
     }
 
-    /// Drops everything loaded for details pages, so a forced reload asks TMDB again.
-    pub fn clear_details_caches(&self) {
-        let mut c = self.caches.lock();
-        c.enrichment.clear();
-        c.episodes.clear();
-        c.more_like_this.clear();
-        c.collection.clear();
-        c.trailers.clear();
-    }
-
     pub(crate) async fn fetch<T: DeserializeOwned>(&self, endpoint: &str, query: &[(String, String)]) -> Option<T> {
         self.fetch_or(endpoint, query, None).await
     }
@@ -243,7 +233,7 @@ impl TmdbMetadataService {
         if !transport.has_access() { return None; }
         let result: anyhow::Result<T> = async {
             let _permit = transport.limiter.acquire().await?;
-            let body = transport.get(endpoint, query, None).await?;
+            let body = transport.get(endpoint, query).await?;
             Ok(serde_json::from_str::<T>(&body)?)
         }
         .await;
@@ -387,7 +377,6 @@ impl TmdbMetadataService {
                         items: page.items,
                         current_page: 1,
                         has_more: page.has_more,
-                        is_loading: false,
                     });
                     (rail, failed)
                 }
@@ -608,7 +597,6 @@ impl TmdbMetadataService {
     fn apply_enrichment(&self, meta: MetaDetails, enrichment: Option<&TmdbEnrichment>, episode_map: &EpisodeMap, settings: &TmdbSettings) -> MetaDetails {
         if enrichment.is_none() && episode_map.is_empty() { return meta; }
 
-        let original_videos = meta.videos.clone();
         let mut u = meta;
 
         if let Some(e) = enrichment {
@@ -645,7 +633,7 @@ impl TmdbMetadataService {
         }
 
         if !episode_map.is_empty() {
-            u.videos = original_videos
+            u.videos = std::mem::take(&mut u.videos)
                 .into_iter()
                 .map(|mut video: MetaVideo| {
                     let found = video.season.zip(video.episode).and_then(|key| episode_map.get(&key));
@@ -716,7 +704,7 @@ impl TmdbMetadataService {
             let language = language.clone();
             extras.push((TmdbEnrichmentStage::Collection, async move {
                 let items = match collection_id.await.ok().flatten() {
-                    Some(id) => self.fetch_collection(id, &language).await.1,
+                    Some(id) => self.fetch_collection(id, &language).await,
                     None => Vec::new(),
                 };
                 Box::new(move |e: &mut TmdbEnrichment| e.collection_items = items) as TmdbMerge
@@ -802,14 +790,14 @@ impl TmdbMetadataService {
             }
         };
         let related = async {
-            if settings.use_more_like_this && (media_type == "movie" || is_tv) {
+            if settings.use_more_like_this {
                 self.fetch_more_like_this(numeric_id, media_type, &language).await
             } else {
                 Vec::new()
             }
         };
         let trailers = async {
-            if settings.use_trailers && (media_type == "movie" || is_tv) {
+            if settings.use_trailers {
                 self.fetch_trailers(numeric_id, media_type, &language).await
             } else {
                 Vec::new()
@@ -834,7 +822,7 @@ impl TmdbMetadataService {
         let (people, director, writer) = build_people(&details, credits.as_ref(), media_type, &language, &english_names);
         let collection_id = details.belongs_to_collection.as_ref().and_then(|c| c.id);
         let collection_items = match collection_id {
-            Some(id) if settings.use_collections => self.fetch_collection(id, &language).await.1,
+            Some(id) if settings.use_collections => self.fetch_collection(id, &language).await,
             _ => Vec::new(),
         };
         let mut countries: Vec<String> =
@@ -1021,7 +1009,7 @@ impl TmdbMetadataService {
         items
     }
 
-    async fn fetch_collection(&self, collection_id: i32, language: &str) -> (Option<String>, Vec<MetaPreview>) {
+    async fn fetch_collection(&self, collection_id: i32, language: &str) -> Vec<MetaPreview> {
         let cache_key = format!("{collection_id}:{language}:collection");
         if let Some(found) = self.caches.lock().collection.get(&cache_key) { return found.clone(); }
 
@@ -1029,7 +1017,7 @@ impl TmdbMetadataService {
             .fetch::<TmdbCollectionResponse>(&format!("collection/{collection_id}"), &q(&[("language", language)]))
             .await
         else {
-            return (None, Vec::new());
+            return Vec::new();
         };
         response.parts.sort_by_key(|p| not_blank(p.release_date.as_deref()).unwrap_or_else(|| "9999".into()));
         let items: Vec<MetaPreview> = response
@@ -1049,9 +1037,8 @@ impl TmdbMetadataService {
                 Some(item)
             })
             .collect();
-        let result = (trimmed(response.name.as_deref()), items);
-        self.caches.lock().collection.insert(cache_key, result.clone());
-        result
+        self.caches.lock().collection.insert(cache_key, items.clone());
+        items
     }
 
     async fn fetch_trailers(&self, tmdb_id: i32, media_type: &str, language: &str) -> Vec<MetaTrailer> {
@@ -1199,7 +1186,6 @@ fn map_entity_discover_result(r: &TmdbDiscoverResult, media_type: TmdbEntityMedi
     let type_ = if media_type == TmdbEntityMediaType::Tv { "series" } else { "movie" };
     let mut item = preview(format!("tmdb:{}", r.id), type_, title);
     item.poster = Some(poster);
-    // The engine is desktop only.
     item.banner = build_image_url(r.backdrop_path.as_deref(), "w1280");
     item.description = not_blank(r.overview.as_deref());
     item.release_info = release;
@@ -1246,7 +1232,6 @@ fn build_people(
 ) -> (Vec<MetaPerson>, Vec<String>, Vec<String>) {
     let display = |localized: Option<&str>, original: Option<&str>, id: Option<i32>| -> Option<String> {
         resolve_person_name(localized, original, id.and_then(|i| english.get(&i)).map(String::as_str), language)
-            .filter(|n| !n.trim().is_empty())
     };
     let person = |name: String, role: Option<String>, profile: Option<&str>, id: Option<i32>| -> MetaPerson {
         MetaPerson { name, role, photo: build_image_url(profile, "w500"), tmdb_id: id }
@@ -1447,7 +1432,7 @@ answers! {
     struct TmdbCompany { id: Option<i32>, name: Option<String>, logo_path: Option<String>, }
     struct TmdbCollectionRef { id: Option<i32>, name: Option<String>, }
     struct TmdbRecommendationResponse { results: Vec<TmdbRecommendationItem>, }
-    struct TmdbCollectionResponse { name: Option<String>, parts: Vec<TmdbCollectionPart>, }
+    struct TmdbCollectionResponse { parts: Vec<TmdbCollectionPart>, }
     struct TmdbSeasonDetailsResponse { poster_path: Option<String>, episodes: Vec<TmdbEpisodeResponse>, }
     struct TmdbEpisodeResponse { name: Option<String>, overview: Option<String>, still_path: Option<String>, runtime: Option<i32>, episode_number: Option<i32>, }
     struct TmdbPersonResponse {

@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="settings_playback_option_default">இயல்புநிலை (ஊடகக் கோப்பு)</string>
-    <string name="settings_playback_option_device_language">சாதன மொழி</string>
-    <string name="settings_playback_option_original">அசல் மொழி</string>
-    <string name="settings_playback_option_forced">கட்டாயம்</string>
-    <string name="settings_playback_option_none">எதுவுமில்லை</string>
-    <string name="settings_playback_subtitle_background_color">பின்னணி நிறம்</string>
-</resources>

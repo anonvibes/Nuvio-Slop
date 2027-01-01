@@ -1,5 +1,3 @@
-//! Port of Fft.kt.
-
 use std::f64::consts::PI;
 use std::sync::Arc;
 

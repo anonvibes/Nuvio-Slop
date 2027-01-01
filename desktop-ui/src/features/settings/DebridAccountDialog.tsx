@@ -66,7 +66,7 @@ export function DebridAccountDialog({ provider, onClose, replaceKey = false }: {
         setMessage('Waiting for approval...');
         schedule(result.nextPollAtEpochMs);
       } catch {
-        // Kotlin bounds transient connection failures; keep waiting through a browser round-trip.
+        // The engine bounds transient connection failures; keep waiting through a browser round-trip.
         if (active && ticket === generation.current) schedule();
       } finally { if (active) setPolling(false); }
     };
@@ -111,12 +111,10 @@ export function DebridAccountDialog({ provider, onClose, replaceKey = false }: {
           <button type="button" className="debrid-auth-code" aria-label={`Copy code ${session.userCode}`} onClick={() => void navigator.clipboard.writeText(session.userCode).then(() => setMessage('Code copied.')).catch(() => setError('Could not copy the code.'))}><strong>{session.userCode}</strong><span>{session.friendlyVerificationUrl}</span></button>
           <hr />
         </>}
-        {!starting && <>
-          <p>Enter your {provider.displayName} API key.</p>
-          <input className="debrid-auth-key" type="password" aria-label={`${provider.displayName} API key`} placeholder={`Enter ${provider.displayName} API key`} autoComplete="new-password" value={draft} disabled={saving} onChange={event => { setDraft(event.target.value); setError(''); }} />
-          {provider.id === 'premiumize' && <button type="button" className="button secondary" onClick={() => void call('app.openExternal', { url: 'https://www.premiumize.me/account' }).catch(() => setError('Could not open the Premiumize account page.'))}>Find my API key</button>}
-          <div className="debrid-auth-save"><button type="button" className="button primary" disabled={!draft.trim() || saving} onClick={() => void saveKey()}>{saving ? 'Saving...' : 'Save'}</button></div>
-        </>}
+        <p>Enter your {provider.displayName} API key.</p>
+        <input className="debrid-auth-key" type="password" aria-label={`${provider.displayName} API key`} placeholder={`Enter ${provider.displayName} API key`} autoComplete="new-password" value={draft} disabled={saving} onChange={event => { setDraft(event.target.value); setError(''); }} />
+        {provider.id === 'premiumize' && <button type="button" className="button secondary" onClick={() => void call('app.openExternal', { url: 'https://www.premiumize.me/account' }).catch(() => setError('Could not open the Premiumize account page.'))}>Find my API key</button>}
+        <div className="debrid-auth-save"><button type="button" className="button primary" disabled={!draft.trim() || saving} onClick={() => void saveKey()}>{saving ? 'Saving...' : 'Save'}</button></div>
         {message && <div className="debrid-auth-status" role="status">{polling && <LoaderCircle className="spin" size={17} />}<span>{message}</span></div>}
       </>}
     {error && <p className="debrid-auth-error" role="alert">{error}</p>}

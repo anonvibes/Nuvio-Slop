@@ -130,15 +130,6 @@ impl CustomPosterUrlRepository {
         self.storage.save_pattern(Some(trimmed.as_str()).filter(|p| !p.is_empty()));
         self.core.app().home.home_repository.apply_current_settings();
     }
-    pub fn clear_pattern(&self) {
-        self.ensure_loaded();
-        if self.pattern.value().trim().is_empty() {
-            return;
-        }
-        self.pattern.set(String::new());
-        self.storage.save_pattern(None);
-        self.core.app().home.home_repository.apply_current_settings();
-    }
     pub fn pattern_for_screen(&self, screen: CustomPosterScreen) -> String {
         self.ensure_loaded();
         if self.enabled_screens.with(|s| s.contains(&screen)) {
@@ -196,7 +187,6 @@ const RPDB_DOMAINS: [&str; 4] = ["ratingposterdb.com", "aioratings.com", "top-po
 pub struct CustomPosterUrlResolver;
 
 impl CustomPosterUrlResolver {
-    /// `shape` defaults to "poster" in Kotlin.
     pub fn resolve(pattern: &str, ids: &ContentIds, r#type: &str, shape: &str) -> Option<String> {
         if pattern.trim().is_empty() || ServerItemRef::is_server_id(Some(&ids.id)) {
             return None;

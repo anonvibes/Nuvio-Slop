@@ -1,9 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod artwork;
-mod cds;
 mod supervisor;
-mod updater;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -57,19 +55,22 @@ fn allowed_methods() -> &'static HashSet<String> {
     })
 }
 
-fn request_is_allowed(request: &BridgeRequest) -> bool {
+const MAX_SAFE_EPOCH: u64 = 9_007_199_254_740_991;
+
+fn request_is_well_formed(request: &BridgeRequest) -> bool {
     !request.id.is_empty()
         && request.id.len() <= 128
-        && request
-            .epoch
-            .map_or(true, |epoch| epoch <= 9_007_199_254_740_991)
-        && allowed_methods().contains(request.method.as_str())
+        && request.epoch.map_or(true, |epoch| epoch <= MAX_SAFE_EPOCH)
+}
+
+fn request_is_allowed(request: &BridgeRequest) -> bool {
+    request_is_well_formed(request) && allowed_methods().contains(request.method.as_str())
 }
 
 fn request_epoch(request: &BridgeRequest) -> u64 {
     request
         .epoch
-        .filter(|epoch| *epoch <= 9_007_199_254_740_991)
+        .filter(|epoch| *epoch <= MAX_SAFE_EPOCH)
         .unwrap_or_default()
 }
 
@@ -80,23 +81,20 @@ async fn bridge_request(
     state: tauri::State<'_, Arc<BridgeManager>>,
 ) -> Result<BridgeResponse, String> {
     if !request_is_allowed(&request) {
-        let valid_id = !request.id.is_empty() && request.id.len() <= 128;
-        let valid_epoch = request
-            .epoch
-            .map_or(true, |epoch| epoch <= 9_007_199_254_740_991);
+        let well_formed = request_is_well_formed(&request);
         let response_epoch = request_epoch(&request);
         return Ok(BridgeResponse {
             id: request.id,
             epoch: response_epoch,
             result: None,
             error: Some(BridgeError {
-                code: if valid_id && valid_epoch {
+                code: if well_formed {
                     "METHOD_NOT_ALLOWED"
                 } else {
                     "INVALID_REQUEST"
                 }
                 .into(),
-                message: if valid_id && valid_epoch {
+                message: if well_formed {
                     "The requested bridge method is not available."
                 } else {
                     "The bridge request is invalid."
@@ -107,9 +105,8 @@ async fn bridge_request(
     }
 
     // The native player creates its video and controls surfaces as child HWNDs.
-    // Give the Kotlin playback bridge the owning Tauri window so it can embed
+    // Give the engine's playback bridge the owning Tauri window so it can embed
     // those surfaces in the app instead of opening a second player window.
-    #[cfg(windows)]
     if matches!(
         request.method.as_str(),
         "playback.start" | "cloud.play" | "downloads.play"
@@ -208,8 +205,6 @@ async fn bridge_restart(state: tauri::State<'_, Arc<BridgeManager>>) -> Result<(
 
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(updater::UpdateState::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -244,7 +239,6 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            #[cfg(windows)]
             if matches!(event, WindowEvent::Resized(_)) {
                 if let Some(bridge) = window.app_handle().try_state::<Arc<BridgeManager>>() {
                     let bridge = bridge.inner().clone();
@@ -281,9 +275,6 @@ fn main() {
             bridge_status,
             bridge_restart,
             bridge_report_diagnostic,
-            updater::update_check,
-            updater::update_download,
-            updater::update_install,
             artwork::artwork_image_data_url
         ])
         .build(tauri::generate_context!())
@@ -292,7 +283,7 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(bridge) = app.try_state::<Arc<BridgeManager>>() {
                     let bridge = bridge.inner().clone();
-                    // Cmd+Q on macOS skips CloseRequested; the process ends when this returns.
+                    // Last chance to stop the engine: the process ends when this returns.
                     tauri::async_runtime::block_on(bridge.shutdown());
                 }
             }

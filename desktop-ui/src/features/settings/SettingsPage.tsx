@@ -1,9 +1,10 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowLeft, Check, ChevronRight, Eye, Clapperboard, Film, LayoutGrid, Moon, Network, Palette, Play, Puzzle, RefreshCw, Settings, Sparkles, Trash2, WandSparkles } from 'lucide-react';
+import { Check, ChevronRight, Eye, Clapperboard, Film, LayoutGrid, Network, Palette, Play, Puzzle, RefreshCw, Settings, Sparkles, Trash2, WandSparkles } from 'lucide-react';
+import { SwitchRow as ControlRow } from '../downloads/FilterSettingsShared';
+import { ChoiceDialog, SettingsSubPage } from './settingsShared';
 import { Link, useLocation } from 'react-router-dom';
 import { actions, call, refreshFeature, useFeatureSnapshot, useSelector } from '../../bridge';
 import type { Addon } from '../../generated/contract';
-import { PageHeader } from '../../components/ui';
 import { MediaServersSettings } from './MediaServersSettings';
 import { SettingsLayout } from './SettingsLayout';
 import { SettingsLanding } from './SettingsLanding';
@@ -28,15 +29,10 @@ import './choiceDialog.css';
 
 const screenNames: Record<string, string> = { home: 'Home', continue_watching: 'Continue Watching', collections: 'Collections', library: 'Library', search: 'Search', details: 'Details Screen' };
 
-function SettingsSubPage({ title, back = '/settings', children }: { title: string; back?: string; children: ReactNode }) {
-  return <div className="page settings-page"><Link to={back} className="back-button settings-page-back" aria-label="Settings"><ArrowLeft size={15} /></Link><PageHeader title={title} />{children}</div>;
-}
-
 function AppearancePage() {
   const settings = useSelector((current) => current.settings);
-  const { snapshot, loading, error, refresh, update } = useAppearance();
+  const { snapshot, loading, error, refresh, update, run } = useAppearance();
   const [openChoice, setOpenChoice] = useState<'layout' | 'style' | null>(null);
-  const run = async (method: string, params: Record<string, unknown>) => { try { await update(method, params); } catch { /* The shared error banner reports the rejected setting. */ } };
   const theme = snapshot?.theme ?? settings.theme;
   const [showAppIcons, setShowAppIcons] = useState(false);
   const [customEditorOpen, setCustomEditorOpen] = useState(false);
@@ -51,9 +47,9 @@ function AppearancePage() {
     <div className="appearance-section-label">DISPLAY</div><section className="settings-section appearance-display-section">
       <ControlRow title="AMOLED Black" description="Use pure black backgrounds for OLED screens." checked={snapshot?.amoledEnabled ?? true} onChange={(enabled) => run('appearance.setAmoled', { enabled })} />
       <SettingsChoice title="Desktop navigation" value={(snapshot?.navigationLayout ?? 'topbar') === 'sidebar' ? 'Sidebar' : 'Top Bar'} onClick={() => setOpenChoice('layout')} />
-      <SettingsChoice title={(snapshot?.navigationLayout ?? 'topbar') === 'sidebar' ? 'Sidebar Style' : 'Top Bar Style'} value={({ adaptive: 'Adaptive', expanded: 'Always Expanded', compact: 'Always Compact', classic: 'Classic' } as Record<string, string>)[snapshot?.navBarStyle ?? 'expanded']} onClick={() => setOpenChoice('style')} />
+      <SettingsChoice setting="navigation-style" title={(snapshot?.navigationLayout ?? 'topbar') === 'sidebar' ? 'Sidebar Style' : 'Top Bar Style'} value={({ adaptive: 'Adaptive', expanded: 'Always Expanded', compact: 'Always Compact', classic: 'Classic' } as Record<string, string>)[snapshot?.navBarStyle ?? 'expanded']} onClick={() => setOpenChoice('style')} />
+      <ControlRow title="Accent glow" description="Show a soft glow behind the active navigation item." checked={snapshot?.navBarGlowEnabled ?? true} onChange={(enabled) => run('appearance.setNavBarGlow', { enabled })} />
       {!!snapshot?.appIcon?.options.length && <SettingsChoice title="App Icon" value={snapshot.appIcon.options.find((value) => value === snapshot.appIcon?.selected)?.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()) ?? 'Original'} trailing={<img className="app-icon-thumb" src={appIconAsset(snapshot.appIcon.selected)} alt="" />} onClick={() => setShowAppIcons(true)} />}
-      {snapshot?.appIcon?.changeFailed && <InlineError message="The app icon could not be changed." />}
       <InterfaceSizeControl />
       <LanguageChoiceControl />
     </section>
@@ -83,7 +79,7 @@ const BADGE_IMPORT_LIMIT = 3;
 function InterfaceSizeControl() {
   const zoom = useUiZoom();
   const [open, setOpen] = useState(false);
-  return <><SettingsChoice title="Interface size" value={`${zoom}%`} onClick={() => setOpen(true)} />{open && <Dialog label="Choose interface size" onClose={() => setOpen(false)} className="settings-choice-dialog"><h2>Choose interface size</h2><p className="muted">Also Ctrl +, Ctrl - and Ctrl 0 (back to 100%).</p><div className="settings-dialog-options">{UI_ZOOM_STEPS.map((step) => <button type="button" role="radio" aria-checked={step === zoom} key={step} className={`settings-dialog-option${step === zoom ? ' selected' : ''}`} onClick={() => { setUiZoom(step); setOpen(false); }}><span>{step}%</span>{step === zoom && <Check size={20} aria-hidden="true" />}</button>)}</div><div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setOpen(false)}>Done</button></div></Dialog>}</>;
+  return <><SettingsChoice title="Interface size" value={`${zoom}%`} onClick={() => setOpen(true)} />{open && <ChoiceDialog title="Choose interface size" options={UI_ZOOM_STEPS.map((step) => ({ value: step, label: `${step}%` }))} selected={zoom} onSelect={setUiZoom} onClose={() => setOpen(false)}><p className="muted">Also Ctrl +, Ctrl - and Ctrl 0 (back to 100%).</p></ChoiceDialog>}</>;
 }
 
 function LanguageChoiceControl() {
@@ -93,7 +89,7 @@ function LanguageChoiceControl() {
   useEffect(() => { if (!snapshot) void refreshFeature('about').catch((cause) => setError(cause instanceof Error ? cause.message : 'Could not load language settings.')); }, [snapshot]);
   const options = snapshot?.languages ?? [{ code: 'device', label: 'Device language' }];
   const selected = options.find((item) => item.code === snapshot?.language)?.label ?? 'Device language';
-  return <><button className="settings-choice-row" onClick={() => setOpen(true)}><span><small>App language</small><strong>{selected}</strong></span><ChevronRight size={16} /></button>{error && <InlineError message={error} onRetry={() => { setError(''); void refreshFeature('about').catch((cause) => setError(cause instanceof Error ? cause.message : 'Could not load language settings.')); }} />}{open && <Dialog label="Choose app language" onClose={() => setOpen(false)} className="settings-choice-dialog"><h2>Choose app language</h2><div className="settings-dialog-options">{options.map((item) => <button type="button" role="radio" aria-checked={item.code === snapshot?.language} key={item.code} className={`settings-dialog-option${item.code === snapshot?.language ? ' selected' : ''}`} onClick={() => { setError(''); void call('about.setLanguage', { language: item.code }).then(() => refreshFeature('about')).catch((cause) => setError(cause instanceof Error ? cause.message : 'Could not save language.')); setOpen(false); }}><span>{item.label}</span>{item.code === snapshot?.language && <Check size={20} aria-hidden="true" />}</button>)}</div><div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setOpen(false)}>Done</button></div></Dialog>}</>;
+  return <><button className="settings-choice-row" onClick={() => setOpen(true)}><span><small>App language</small><strong>{selected}</strong></span><ChevronRight size={16} /></button>{error && <InlineError message={error} onRetry={() => { setError(''); void refreshFeature('about').catch((cause) => setError(cause instanceof Error ? cause.message : 'Could not load language settings.')); }} />}{open && <ChoiceDialog title="Choose app language" options={options.map((item) => ({ value: item.code, label: item.label }))} selected={snapshot?.language} onSelect={(language) => { setError(''); void call('about.setLanguage', { language }).then(() => refreshFeature('about')).catch((cause) => setError(cause instanceof Error ? cause.message : 'Could not save language.')); }} onClose={() => setOpen(false)} />}</>;
 }
 
 function CustomThemeColors({ snapshot, onSaveColors, editing, onEditingChange }: { snapshot: AppearanceSnapshot | null; onSaveColors: (colors: string[]) => Promise<AppearanceSnapshot>; editing: boolean; onEditingChange: (editing: boolean) => void }) {
@@ -174,39 +170,22 @@ function hsvToHex(h: number, s: number, v: number) {
   return `#${[r, g, b].map((value) => Math.round((value + m) * 255).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
 }
 
-function NavigationSettings() {
-  const { snapshot, loading, error, refresh, update } = useAppearance();
-  const [openChoice, setOpenChoice] = useState<'layout' | 'style' | null>(null);
-  const run = async (method: string, params: Record<string, unknown>) => { try { await update(method, params); } catch { /* banner */ } };
-  if (loading && !snapshot) return <SettingsSubPage title="Navigation" back="/settings/appearance"><div className="loading-block"><span className="spin" /> Loading…</div></SettingsSubPage>;
-  return <SettingsSubPage title="Navigation" back="/settings/appearance">{error && <InlineError message={error} onRetry={() => { void refresh(); }} />}
-    <section className="settings-section"><div className="settings-section-heading"><span className="settings-icon"><LayoutGrid size={18} /></span><div><h2>Navigation layout</h2><p>Choose where the main navigation appears.</p></div></div>
-      <SettingsChoice title="Layout" value={(snapshot?.navigationLayout ?? 'topbar') === 'sidebar' ? 'Sidebar' : 'Top Bar'} onClick={() => setOpenChoice('layout')} />
-      <SettingsChoice title="Navigation style" value={({ adaptive: 'Adaptive', expanded: 'Always Expanded', compact: 'Always Compact', classic: 'Classic' } as Record<string, string>)[snapshot?.navBarStyle ?? 'expanded']} onClick={() => setOpenChoice('style')} />
-      <ControlRow title="Accent glow" description="Show a soft glow behind the active navigation item." checked={snapshot?.navBarGlowEnabled ?? true} onChange={(enabled) => run('appearance.setNavBarGlow', { enabled })} icon={Sparkles} />
-    </section>
-    {openChoice && <Dialog label={openChoice === 'layout' ? 'Navigation layout' : 'Navigation style'} onClose={() => setOpenChoice(null)} className="settings-choice-dialog"><h2>{openChoice === 'layout' ? 'Navigation layout' : 'Navigation style'}</h2><div className="settings-dialog-options">{(openChoice === 'layout' ? [['sidebar', 'Sidebar'], ['topbar', 'Top bar']] : [['adaptive', 'Adaptive'], ['expanded', 'Always Expanded'], ['compact', 'Always Compact'], ['classic', 'Classic']]).map(([value, label]) => { const selected = openChoice === 'layout' ? snapshot?.navigationLayout === value : snapshot?.navBarStyle === value; return <button key={value} role="radio" aria-checked={selected} className={`settings-dialog-option${selected ? ' selected' : ''}`} onClick={() => { void run(openChoice === 'layout' ? 'appearance.setNavigationLayout' : 'appearance.setNavBarStyle', openChoice === 'layout' ? { layout: value } : { style: value }); setOpenChoice(null); }}><span>{label}</span>{selected && <Check size={20} aria-hidden="true" />}</button>; })}</div><div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setOpenChoice(null)}>Done</button></div></Dialog>}
-  </SettingsSubPage>;
-}
-
-function SettingsChoice({ title, value, onClick, trailing }: { title: string; value: string; onClick: () => void; trailing?: ReactNode }) {
-  return <button className="settings-choice-row" onClick={onClick}><span><small>{title}</small><strong>{value}</strong></span>{trailing ?? <ChevronRight size={16} />}</button>;
+function SettingsChoice({ title, value, onClick, trailing, setting }: { title: string; value: string; onClick: () => void; trailing?: ReactNode; setting?: string }) {
+  return <button className="settings-choice-row" data-setting={setting} onClick={onClick}><span><small>{title}</small><strong>{value}</strong></span>{trailing ?? <ChevronRight size={16} />}</button>;
 }
 
 function PostersSettings() {
-  const { snapshot, loading, error, refresh, update } = useAppearance();
+  const { snapshot, loading, error, refresh, run } = useAppearance();
   const [pattern, setPattern] = useState('');
   const [patternInitialized, setPatternInitialized] = useState(false);
   const [fineTune, setFineTune] = useState(false);
   const [depthDraft, setDepthDraft] = useState({ edge: 0, sheen: 0, coverage: 0 });
-  const run = async (method: string, params: Record<string, unknown>) => { try { await update(method, params); } catch { /* banner */ } };
   useEffect(() => { if (snapshot && !patternInitialized) { setPattern(snapshot.posters.pattern); setPatternInitialized(true); } }, [snapshot, patternInitialized]);
   const card = snapshot?.cardStyle;
   const depth = snapshot?.cardDepth;
   const openFineTune = () => { setDepthDraft({ edge: depth?.edgeStrength ?? 28, sheen: depth?.sheenStrength ?? 10, coverage: depth?.edgeCoverage ?? 0 }); setFineTune(true); };
   const commitDepth = (next: typeof depthDraft) => { void run('posters.setCardDepth', { edgeStrength: Math.round(next.edge), sheenStrength: Math.round(next.sheen), edgeCoverage: Math.round(next.coverage) }); };
   const resetDepth = async () => { await run('posters.setCardDepth', { enabled: false, edgeStrength: 28, sheenStrength: 10, edgeCoverage: 0 }); for (const surface of ['Posters','ContinueWatching','EpisodeCards','Cast','Trailers']) await run('posters.setCardDepth', { surface, surfaceEnabled: true }); };
-  const preset = (title: string, options: Array<[string, number]>, value: number, field: 'edgeStrength' | 'sheenStrength' | 'edgeCoverage') => <div className="poster-preset-row"><strong>{title}</strong><div>{options.map(([label, amount]) => <button type="button" key={label} aria-pressed={value === amount} className={`poster-preset-chip ${value === amount ? 'selected' : ''}`} onClick={() => void run('posters.setCardDepth', { [field]: amount })}>{label}</button>)}</div></div>;
   if (loading && !snapshot) return <SettingsSubPage title="Poster Card Style" back="/settings/appearance"><div className="loading-block"><span className="spin" /> Loading…</div></SettingsSubPage>;
   return <SettingsSubPage title="Poster Card Style" back="/settings/appearance">{error && <InlineError message={error} onRetry={() => { void refresh(); }} />}
     <h2 className="settings-group-title poster-section-title">POSTER CARD STYLE<button className="button secondary" onClick={() => void run('posters.setCardStyle', { widthDp: 126, cornerRadiusDp: 12, catalogLandscapeModeEnabled: false, hideLabelsEnabled: false, alwaysShowLandscapeClearlogo: false, showLibraryBadge: false })}>Reset</button></h2><section className="settings-section poster-style-panel">
@@ -230,9 +209,9 @@ function PostersSettings() {
       <p className="muted">Add dimensional light to the surfaces you choose.</p>
       <ControlRow title="Enable card depth" checked={depth?.enabled ?? false} onChange={(enabled) => run('posters.setCardDepth', { enabled })} />
       {!!depth?.enabled && <>
-        {preset('Edge glow', [["Subtle",28],["Balanced",42],["Bold",56]], depth.edgeStrength, 'edgeStrength')}
-        {preset('Top sheen', [["Off",0],["Soft",10],["Bright",16]], depth.sheenStrength, 'sheenStrength')}
-        {preset('Edge coverage', [["Top only",0],["Half",50],["Full outline",100]], depth.edgeCoverage, 'edgeCoverage')}
+        <PosterPresetControl title="Edge glow" value={depth.edgeStrength} options={[["Subtle",28],["Balanced",42],["Bold",56]]} onSelect={(edgeStrength) => run('posters.setCardDepth', { edgeStrength })} />
+        <PosterPresetControl title="Top sheen" value={depth.sheenStrength} options={[["Off",0],["Soft",10],["Bright",16]]} onSelect={(sheenStrength) => run('posters.setCardDepth', { sheenStrength })} />
+        <PosterPresetControl title="Edge coverage" value={depth.edgeCoverage} options={[["Top only",0],["Half",50],["Full outline",100]]} onSelect={(edgeCoverage) => run('posters.setCardDepth', { edgeCoverage })} />
         <button className="poster-fine-tune-link" onClick={openFineTune}><span><strong>Fine-tune</strong><small>Adjust edge glow and sheen together</small></span><WandSparkles size={18} /></button>
         <strong>Apply to</strong>{(['posters','continueWatching','episodeCards','cast','trailers'] as const).map((surface) => <ControlRow key={surface} title={surfaceLabel(surface)} checked={surfaceEnabled(depth, surface)} onChange={(enabled) => run('posters.setCardDepth', { surface: surfaceKey(surface), surfaceEnabled: enabled })} />)}
       </>}
@@ -242,7 +221,6 @@ function PostersSettings() {
 }
 
 function HoverPreviewSettings() {
-  // Kotlin HoverPreviewSettingsPage: BEHAVIOR (enable + open delay) and TRAILER sections.
   const { snapshot, loading, error, refresh, update } = useAppearance();
   const run = async (params: Record<string, unknown>) => { try { await update('posters.setCardStyle', params); } catch { /* The shared error banner reports rejected settings. */ } };
   const card = snapshot?.cardStyle;
@@ -335,16 +313,14 @@ function PosterPresetControl({ title, value, options, onSelect }: { title: strin
 }
 
 function ContinueWatchingSettings() {
-  const { snapshot, loading, error, refresh, update } = useAppearance();
+  const { snapshot, loading, error, refresh, run } = useAppearance();
   const [sortDialog, setSortDialog] = useState(false);
   const [clickActionDialog, setClickActionDialog] = useState(false);
-  const run = async (method: string, params: Record<string, unknown>) => { try { await update(method, params); } catch { /* banner */ } };
   if (loading && !snapshot) return <SettingsSubPage title="Continue Watching" back="/settings/appearance"><div className="loading-block"><span className="spin" /> Loading…</div></SettingsSubPage>;
   const cw = snapshot?.continueWatching;
   const style = cw?.style ?? 'card';
   const sortMode = cw?.sortMode ?? 'default';
   const clickAction = cw?.clickAction ?? 'stream';
-  // Kotlin ContinueWatchingClickAction labels and descriptions.
   const clickActionTitles = { stream: 'Open Stream', details: 'Open Details', details_for_upcoming: 'Details for Upcoming Only' } as const;
   const clickActionDescriptions = { stream: 'Pick a source or resume playback', details: 'Open the details page of the title', details_for_upcoming: 'Open details for episodes that have not aired yet, the stream for the rest' } as const;
   const sortTitles = { default: 'Default', streaming_style: 'Streaming Style', split_upcoming: 'Separate Upcoming Row' } as const;
@@ -361,8 +337,8 @@ function ContinueWatchingSettings() {
     </section>
     <h2 className="settings-group-title">ON LAUNCH</h2><section className="settings-section"><ControlRow title="Resume prompt on launch" description="Show a popup to continue where you left off when opening the app after leaving from the player." checked={cw?.showResumePromptOnLaunch ?? false} onChange={(enabled) => run('continueWatching.setShowResumePromptOnLaunch', { enabled })} /></section>
     <h2 className="settings-group-title">SORT ORDER</h2><section className="settings-section"><SettingsChoice title="Sort Order" value={sortTitles[sortMode]} onClick={() => setSortDialog(true)} /></section>
-    {clickActionDialog && <Dialog label="On Select" onClose={() => setClickActionDialog(false)} className="settings-choice-dialog"><h2>On Select</h2><div className="settings-dialog-options">{(['stream', 'details', 'details_for_upcoming'] as const).map((action) => <button key={action} type="button" role="radio" aria-checked={clickAction === action} className={`settings-dialog-option${clickAction === action ? ' selected' : ''}`} onClick={() => { void run('continueWatching.setClickAction', { clickAction: action }); setClickActionDialog(false); }}><span className="settings-dialog-option-copy"><span>{clickActionTitles[action]}</span><small>{clickActionDescriptions[action]}</small></span>{clickAction === action && <Check size={20} aria-hidden="true" />}</button>)}</div><div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setClickActionDialog(false)}>Done</button></div></Dialog>}
-    {sortDialog && <Dialog label="Sort Order" onClose={() => setSortDialog(false)} className="settings-choice-dialog"><h2>Sort Order</h2><div className="settings-dialog-options">{(['default', 'streaming_style', 'split_upcoming'] as const).map((mode) => <button key={mode} role="radio" aria-checked={sortMode === mode} className={`settings-dialog-option${sortMode === mode ? ' selected' : ''}`} onClick={() => { void run('continueWatching.setSortMode', { sortMode: mode }); setSortDialog(false); }}><span className="settings-dialog-option-copy"><span>{sortTitles[mode]}</span><small>{sortDescriptions[mode]}</small></span>{sortMode === mode && <Check size={20} aria-hidden="true" />}</button>)}</div><div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setSortDialog(false)}>Done</button></div></Dialog>}
+    {clickActionDialog && <ChoiceDialog title="On Select" options={(['stream', 'details', 'details_for_upcoming'] as const).map((action) => ({ value: action, label: clickActionTitles[action], description: clickActionDescriptions[action] }))} selected={clickAction} onSelect={(action) => { void run('continueWatching.setClickAction', { clickAction: action }); }} onClose={() => setClickActionDialog(false)} />}
+    {sortDialog && <ChoiceDialog title="Sort Order" options={(['default', 'streaming_style', 'split_upcoming'] as const).map((mode) => ({ value: mode, label: sortTitles[mode], description: sortDescriptions[mode] }))} selected={sortMode} onSelect={(mode) => { void run('continueWatching.setSortMode', { sortMode: mode }); }} onClose={() => setSortDialog(false)} />}
   </SettingsSubPage>;
 }
 
@@ -381,14 +357,14 @@ export function AddonsSettings() {
   const [installed,setInstalled]=useState(false);
   const [trackingConsent,setTrackingConsent]=useState<{name:string;agreed:boolean}|null>(null);
   async function install(event?:FormEvent,acceptTracking=false){event?.preventDefault();setBusy(true);setInstalled(false);setStatus('Checking addon…');try{const url=manifest.trim();const known=new Set(addons.map(item=>item.id));const result=await actions.installAddon(url,acceptTracking) as {items?:Addon[];trackingConsent?:{name:string;manifestUrl:string}}|undefined;if(result?.trackingConsent&&!acceptTracking){setTrackingConsent({name:result.trackingConsent.name,agreed:false});setStatus(null);return;}setTrackingConsent(null);const added=result?.items?.find(item=>!known.has(item.id))??result?.items?.find(item=>item.manifestUrl===url);setManifest('');setInstalled(true);setStatus(added?.name?`${added.name} was validated and added successfully.`:'Addon was validated and added successfully.');}catch(error){setTrackingConsent(null);setStatus(error instanceof Error?error.message:'Could not install addon.');}finally{setBusy(false);}}
-  return <SettingsSubPage title="Addons" back="/settings/content"><h2 className="settings-group-title">Overview</h2><section className="settings-section addon-overview">{[[addons.length,'Addons'],[addons.filter(item=>item.enabled).length,'Active'],[addons.reduce((sum,item)=>sum+((item as Addon & {catalogCount?:number}).catalogCount??0),0),'Catalogs']].map(([value,label])=><div key={label}><strong>{value}</strong><span>{label}</span></div>)}</section><h2 className="settings-group-title">Add Addon</h2><form className="settings-section addon-install-native" onSubmit={event=>void install(event)}><input aria-label="Addon URL" type="url" value={manifest} onChange={event=>setManifest(event.target.value)} placeholder="Addon URL" required/><button className="button primary full" disabled={busy||!manifest.trim()}>Install Addon</button></form><h2 className="settings-group-title">Installed Addons</h2><div className="addon-list">{addons.map((addon,index)=><AddonRow key={addon.id} addon={addon} index={index} count={addons.length}/>)}{!addons.length&&<p className="muted">No addons installed.</p>}</div>{trackingConsent&&<Dialog label="Tracking addon" onClose={()=>{if(!busy)setTrackingConsent(null);}}><h2>Tracking addon</h2><p>{trackingConsent.name} is a tracking addon. Nuvio will send it your activity: what you play, pause and stop with the playback position, what you add to or remove from your library, and what you mark as watched or unwatched. This data leaves Nuvio and is handled by the addon&apos;s developer and the service it connects to.</p><label className="settings-checkbox"><input type="checkbox" checked={trackingConsent.agreed} onChange={event=>setTrackingConsent({...trackingConsent,agreed:event.target.checked})}/> I agree to share my watch activity and library with this addon</label><div className="dialog-actions"><button className="button" disabled={busy} onClick={()=>setTrackingConsent(null)}>Cancel</button><button className="button primary" disabled={busy||!trackingConsent.agreed} onClick={()=>void install(undefined,true)}>Install Addon</button></div></Dialog>}{status&&<Dialog label="Install Addon" onClose={()=>{if(!busy)setStatus(null);}}><h2>{installed?'Addon Installed':'Install Addon'}</h2><p>{status}</p><div className="dialog-actions"><button className="button primary" disabled={busy} onClick={()=>setStatus(null)}>OK</button></div></Dialog>}</SettingsSubPage>;
+  return <SettingsSubPage title="Addons" back="/settings/content"><h2 className="settings-group-title">Overview</h2><section className="settings-section addon-overview">{[[addons.length,'Addons'],[addons.filter(item=>item.enabled).length,'Active'],[addons.reduce((sum,item)=>sum+(item.catalogCount??0),0),'Catalogs']].map(([value,label])=><div key={label}><strong>{value}</strong><span>{label}</span></div>)}</section><h2 className="settings-group-title">Add Addon</h2><form className="settings-section addon-install-native" onSubmit={event=>void install(event)}><input aria-label="Addon URL" type="url" value={manifest} onChange={event=>setManifest(event.target.value)} placeholder="Addon URL" required/><button className="button primary full" disabled={busy||!manifest.trim()}>Install Addon</button></form><h2 className="settings-group-title">Installed Addons</h2><div className="addon-list">{addons.map((addon,index)=><AddonRow key={addon.id} addon={addon} index={index} count={addons.length}/>)}{!addons.length&&<p className="muted">No addons installed.</p>}</div>{trackingConsent&&<Dialog label="Tracking addon" onClose={()=>{if(!busy)setTrackingConsent(null);}}><h2>Tracking addon</h2><p>{trackingConsent.name} is a tracking addon. Nuvio will send it your activity: what you play, pause and stop with the playback position, what you add to or remove from your library, and what you mark as watched or unwatched. This data leaves Nuvio and is handled by the addon&apos;s developer and the service it connects to.</p><label className="settings-checkbox"><input type="checkbox" checked={trackingConsent.agreed} onChange={event=>setTrackingConsent({...trackingConsent,agreed:event.target.checked})}/> I agree to share my watch activity and library with this addon</label><div className="dialog-actions"><button className="button" disabled={busy} onClick={()=>setTrackingConsent(null)}>Cancel</button><button className="button primary" disabled={busy||!trackingConsent.agreed} onClick={()=>void install(undefined,true)}>Install Addon</button></div></Dialog>}{status&&<Dialog label="Install Addon" onClose={()=>{if(!busy)setStatus(null);}}><h2>{installed?'Addon Installed':'Install Addon'}</h2><p>{status}</p><div className="dialog-actions"><button className="button primary" disabled={busy} onClick={()=>setStatus(null)}>OK</button></div></Dialog>}</SettingsSubPage>;
 }
 
-export function AddonRow({addon,index,count}:{addon:Addon;index?:number;count?:number}) {
+export function AddonRow({addon,index,count}:{addon:Addon;index:number;count:number}) {
  const [pending,setPending]=useState(false);const [error,setError]=useState('');const [removing,setRemoving]=useState(false);
  async function run(action:()=>Promise<unknown>){setPending(true);setError('');try{await action();setRemoving(false);}catch(cause){setError(cause instanceof Error?cause.message:'Addon action failed.');}finally{setPending(false);}}
  const configure=()=>{const url=new URL(addon.manifestUrl);url.pathname=url.pathname.replace(/\/manifest\.json$/,'').replace(/\/$/,'')+'/configure';void run(()=>call('app.openExternal',{url:url.toString()}));};
- return <article className="settings-section addon-native-card"><div className="addon-native-heading"><span className="addon-logo"><AddonLogo addon={addon}/></span><div><h2>{addon.name}</h2>{addon.version&&<p>Version {addon.version}</p>}</div><label className="switch" aria-label={`Enable ${addon.name}`}><input type="checkbox" checked={addon.enabled} disabled={pending} onChange={event=>void run(()=>actions.toggleAddon(addon.id,event.target.checked))}/><span/></label></div><div className="addon-row-actions">{index!=null&&index>0&&<button className="icon-button" aria-label={`Move ${addon.name} up`} disabled={pending} onClick={()=>void run(()=>call('addons.move',{from:index,to:index-1}))}>↑</button>}{index!=null&&index<(count??0)-1&&<button className="icon-button" aria-label={`Move ${addon.name} down`} disabled={pending} onClick={()=>void run(()=>call('addons.move',{from:index,to:index+1}))}>↓</button>}<button className="icon-button" aria-label={`Refresh ${addon.name}`} disabled={pending||addon.refreshing} onClick={()=>void run(()=>call('addons.refresh',{id:addon.id}))}><RefreshCw size={23}/></button>{addon.configurable&&<button className="icon-button" aria-label={`Configure ${addon.name}`} disabled={pending} onClick={configure}><Settings size={23}/></button>}<button className="icon-button danger" aria-label={`Remove ${addon.name}`} disabled={pending} onClick={()=>setRemoving(true)}><Trash2 size={23}/></button></div><div className="addon-native-details"><div className="addon-native-badges"><span>{addon.refreshing?'Refreshing':addon.enabled?'Active':'Disabled'}</span>{addon.resources&&<span>{addon.resources.length} resources</span>}{addon.catalogCount!=null&&<span>{addon.catalogCount} catalogs</span>}{addon.configurable&&<span>Configurable</span>}</div>{addon.description&&<p>{addon.description}</p>}{addon.types&&<p>{addon.types.map(type=>type==='movie'?'Movie':type==='series'?'Series':type).join(' / ')} • {addon.resources?.map(item=>item.name).join(', ')}</p>}{(error||addon.error)&&<InlineError message={error||addon.error||''}/>}</div>{removing&&<Dialog label="Delete Addon?" onClose={()=>setRemoving(false)}><h2>Delete Addon?</h2><p>Are you sure you want to delete {addon.name}?</p><div className="dialog-actions"><button className="button secondary" onClick={()=>setRemoving(false)}>No</button><button className="button primary" disabled={pending} onClick={()=>void run(()=>actions.removeAddon(addon.id))}>Yes</button></div></Dialog>}</article>;
+ return <article className="settings-section addon-native-card"><div className="addon-native-heading"><span className="addon-logo"><AddonLogo addon={addon}/></span><div><h2>{addon.name}</h2>{addon.version&&<p>Version {addon.version}</p>}</div><label className="switch" aria-label={`Enable ${addon.name}`}><input type="checkbox" checked={addon.enabled} disabled={pending} onChange={event=>void run(()=>actions.toggleAddon(addon.id,event.target.checked))}/><span/></label></div><div className="addon-row-actions">{index>0&&<button className="icon-button" aria-label={`Move ${addon.name} up`} disabled={pending} onClick={()=>void run(()=>call('addons.move',{from:index,to:index-1}))}>↑</button>}{index<count-1&&<button className="icon-button" aria-label={`Move ${addon.name} down`} disabled={pending} onClick={()=>void run(()=>call('addons.move',{from:index,to:index+1}))}>↓</button>}<button className="icon-button" aria-label={`Refresh ${addon.name}`} disabled={pending||addon.refreshing} onClick={()=>void run(()=>call('addons.refresh',{id:addon.id}))}><RefreshCw size={23}/></button>{addon.configurable&&<button className="icon-button" aria-label={`Configure ${addon.name}`} disabled={pending} onClick={configure}><Settings size={23}/></button>}<button className="icon-button danger" aria-label={`Remove ${addon.name}`} disabled={pending} onClick={()=>setRemoving(true)}><Trash2 size={23}/></button></div><div className="addon-native-details"><div className="addon-native-badges"><span>{addon.refreshing?'Refreshing':addon.enabled?'Active':'Disabled'}</span>{addon.resources&&<span>{addon.resources.length} resources</span>}{addon.catalogCount!=null&&<span>{addon.catalogCount} catalogs</span>}{addon.configurable&&<span>Configurable</span>}</div>{addon.description&&<p>{addon.description}</p>}{addon.types&&<p>{addon.types.map(type=>type==='movie'?'Movie':type==='series'?'Series':type).join(' / ')} • {addon.resources?.map(item=>item.name).join(', ')}</p>}{(error||addon.error)&&<InlineError message={error||addon.error||''}/>}</div>{removing&&<Dialog label="Delete Addon?" onClose={()=>setRemoving(false)}><h2>Delete Addon?</h2><p>Are you sure you want to delete {addon.name}?</p><div className="dialog-actions"><button className="button secondary" onClick={()=>setRemoving(false)}>No</button><button className="button primary" disabled={pending} onClick={()=>void run(()=>actions.removeAddon(addon.id))}>Yes</button></div></Dialog>}</article>;
 }
 
 function AddonLogo({addon}:{addon:Addon}) {
@@ -405,16 +381,11 @@ function AccountSettings() {
   return <SettingsSubPage title="Account"><section className="settings-section account-section"><h2>Account</h2><div className="account-info-row"><span>Status</span><strong>{session.email?'Signed in':'Anonymous'}</strong></div>{session.email&&<div className="account-info-row"><span>Email</span><strong>{session.email}</strong></div>}</section><button className="button primary full" onClick={()=>setConfirm(true)}>Sign Out</button>{error&&<InlineError message={error}/>} {confirm&&<Dialog label="Sign Out?" onClose={()=>setConfirm(false)}><h2>Sign Out?</h2><p>You will be returned to the login screen.</p><div className="dialog-actions"><button className="button secondary" onClick={()=>setConfirm(false)}>Cancel</button><button className="button primary" onClick={()=>{setConfirm(false);void actions.signOut().catch(cause=>setError(cause instanceof Error ? cause.message : String(cause)));}}>Sign Out</button></div></Dialog>}</SettingsSubPage>;
 }
 
-function ControlRow({ title, description, checked, onChange, icon: Icon, disabled = false }: { title: string; description?: string; checked: boolean; onChange: (checked: boolean) => void; icon?: typeof Moon; disabled?: boolean }) {
-  return <div className={`settings-control-row${disabled ? ' disabled' : ''}`}>{Icon && <span className="settings-icon"><Icon size={16} /></span>}<span className="settings-control-copy"><strong>{title}</strong>{description && <span>{description}</span>}</span><label className="switch" aria-label={title}><input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /><span /></label></div>;
-}
-
 function SettingsContent() {
   const location = useLocation();
   const path = location.pathname.replace(/^\/settings\/?/, '').replace(/\/$/, '');
   if (!path) return <SettingsLanding />;
   if (path === 'appearance') return <AppearancePage />;
-  if (path === 'appearance/navigation') return <NavigationSettings />;
   if (path === 'appearance/hover-preview') return <HoverPreviewSettings />;
   if (path === 'appearance/streams') return <StreamsAppearanceSettings />;
   if (path === 'appearance/posters') return <PostersSettings />;

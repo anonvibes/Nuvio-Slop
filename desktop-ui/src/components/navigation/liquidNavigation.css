@@ -40,5 +40,3 @@
 .shell.topbar-layout .topbar .liquid-nav-targets .nav-link:focus-visible{outline:2px solid var(--app-accent);outline-offset:-2px}
 .liquid-nav[data-reduced-motion=true]{transition:none!important}
 .liquid-nav[data-reduced-motion=true] .liquid-nav-surface,.liquid-nav[data-reduced-motion=true] .liquid-nav-surface::before,.liquid-nav[data-reduced-motion=true] .liquid-nav-glow{transition:none}
-@media(max-width:799px){.shell.topbar-layout .topbar .floating-nav.liquid-nav{--nav-icon-size:calc(26px * var(--ui-scale,1))}}
-@media(min-width:1601px){.shell.topbar-layout .topbar .floating-nav.liquid-nav{--nav-icon-size:calc(30px * var(--ui-scale,1))}}

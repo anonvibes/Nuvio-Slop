@@ -1,18 +1,3 @@
 <resources>
-    <string name="servers_error_forbidden">Este utilizador não tem acesso.</string>
-    <string name="servers_error_failed">Não foi possível ligar ao servidor.</string>
-    <string name="servers_failure_auth">Inicia sessão novamente neste servidor nas Definições.</string>
-    <string name="servers_failure_unreachable">O servidor está indisponível.</string>
-    <string name="servers_failure_not_found">Este item já não está disponível no servidor.</string>
-    <string name="servers_playback_failed">Não foi possível iniciar a reprodução a partir do servidor.</string>
-    <string name="library_server_title_unsupported">Os títulos do teu servidor multimédia não podem ser adicionados a esta biblioteca. Ativa a opção \"Utilizar metadados de extensões\" para o servidor para os guardar aqui.</string>
-    <string name="servers_audio_switch_failed">Não foi possível mudar a faixa de áudio.</string>
-    <string name="servers_subtitle_switch_failed">Não foi possível mudar a faixa de legendas.</string>
-    <string name="servers_play_method_direct_play">Reprodução direta (Direct play)</string>
-    <string name="servers_play_method_direct_stream">Transmissão direta (Direct stream)</string>
-    <string name="servers_play_method_transcode">Transcodificação</string>
     <string name="servers_watched_failed">Não foi possível atualizar o estado de visto no servidor.</string>
-    <string name="servers_resume_row">Continuar a ver</string>
-    <string name="servers_failure_unsupported">O servidor não suporta este item.</string>
-    <string name="servers_failure_incomplete">Ainda a verificar a biblioteca deste servidor. Tenta novamente daqui a pouco.</string>
 </resources>

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::app::App;
+pub(crate) use crate::content::content as primitive;
 use crate::content::{enabled_addons, AddonCatalog, AddonManifest, ManagedAddon, MetaDetails, MetaExternalRating};
 use crate::core::time::episode_release::parse_episode_release_epoch_ms;
 use crate::home::{supports_pagination, CatalogTarget};
@@ -400,16 +401,6 @@ pub fn with_hero_meta(item: &MetaPreview, meta: &HomeHeroMeta) -> MetaPreview {
     }
 }
 
-/// serde `JsonPrimitive.contentOrNull`: strings, numbers and booleans as text.
-pub(crate) fn primitive(value: &Value) -> Option<String> {
-    match value {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
-}
-
 /// Ports of HomeCatalogParserTest and ReleaseInfoUtilsTest.
 #[cfg(test)]
 mod tests {
@@ -483,4 +474,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "home_models_tests.rs"]
-mod ported_tests;
+pub(super) mod ported_tests;

@@ -21,7 +21,6 @@ impl WatchProgressSourceTransitionResult {
     pub fn succeeded(&self) -> bool { self.progress_refreshed && self.watched_history_refreshed }
 }
 
-/// Kotlin `WatchProgressSourceContext`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SourceContext {
     profile_id: i32,
@@ -39,7 +38,6 @@ struct Inner {
     last_applied_context: Option<SourceContext>,
 }
 
-/// Kotlin `object WatchProgressSourceCoordinator`.
 pub struct WatchProgressSourceCoordinator {
     core: Arc<Core>,
     pub ui_state: StateFlow<WatchProgressSourceTransitionState>,
@@ -105,7 +103,7 @@ impl WatchProgressSourceCoordinator {
         if generation != self.generation() {
             return cancelled(&self.current_context(profile_id));
         }
-        self.core.app().tracking.tracking_settings_repository.set_watch_progress_source(source, Some(profile_id));
+        self.core.app().tracking.tracking_settings_repository.set_watch_progress_source(source);
         let context = self.current_context(profile_id);
         let result = self.run_transition(context, false, true, Some(generation)).await;
         self.ensure_started_for_generation(generation);
@@ -258,7 +256,7 @@ impl TransitionEffects for AppEffects {
         Some(self.0.watch.watch_progress_repository.active_source_state.value())
     }
     fn invalidate_cache(&self, profile_id: i32, source: WatchProgressSource) {
-        self.0.watch.continue_watching_enrichment_cache.invalidate(profile_id, Some(&source));
+        self.0.watch.continue_watching_enrichment_cache.invalidate(profile_id, &source);
     }
     fn activate_progress_source(&self, source: WatchProgressSource) {
         self.0.watch.watch_progress_repository.activate_source(source);

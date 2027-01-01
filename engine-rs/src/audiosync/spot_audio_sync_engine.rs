@@ -75,7 +75,6 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 pub type OnStatus = Arc<dyn Fn(AudioSyncStatus) + Send + Sync>;
 pub type RequestSwitch = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// The constructor arguments of the Kotlin class.
 pub struct SpotAudioSyncDependencies {
     pub reader: Arc<dyn AudioSyncSpotReader>,
     pub recognizers: Option<Arc<dyn AudioSyncRecognizers>>,

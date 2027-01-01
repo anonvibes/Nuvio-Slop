@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GamepadState, HOLD_MS, REPEAT_FIRST_DELAY_MS, REPEAT_INTERVAL_MS, stickDirections } from './gamepadInput';
+import { GamepadState, HOLD_MS, padLayout, REPEAT_FIRST_DELAY_MS, REPEAT_INTERVAL_MS, stickDirections } from './gamepadInput';
 
 type Pad = { buttons: Array<{ pressed: boolean; value: number }>; axes: number[]; connected: boolean; mapping: GamepadMappingType; index: number };
 function pad({ buttons = [] as number[], axes = [0, 0, 0, 0], triggers = [0, 0] } = {}): Pad {
@@ -50,8 +50,7 @@ describe('Kotlin DesktopControllerInput parity', () => {
   });
 });
 
-describe('PlayStation pad detection', async () => {
-  const { padLayout } = await import('./gamepadInput');
+describe('PlayStation pad detection', () => {
   it('recognises Sony pads by vendor id or name', () => {
     expect(padLayout('DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)')).toBe('playstation');
     expect(padLayout('Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)')).toBe('playstation');

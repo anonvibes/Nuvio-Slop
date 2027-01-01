@@ -46,7 +46,6 @@ describe('Kotlin Home Layout parity', () => {
     expect(screen.getByText('Collection • 3 catalogs')).toBeInTheDocument();
     expect(screen.getByText('Visible • Pinned to top')).toBeInTheDocument();
     expect(document.querySelector('.home-catalog-info strong')?.textContent).toBe('Pinned collection');
-    expect(screen.queryByLabelText('Move Popular movies up')).toBeNull();
     expect(screen.getByRole('link', { name: 'Back to Layout' })).toHaveAttribute('href', '/settings/appearance');
   });
   it('enforces hero selection limits while allowing selected sources to be removed', async () => {

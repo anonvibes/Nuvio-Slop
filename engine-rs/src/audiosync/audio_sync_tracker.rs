@@ -73,47 +73,21 @@ impl fmt::Display for SubtitleSyncModel {
     }
 }
 
-/// Thresholds for the early, unconfirmed estimate shown while evidence is still thin.
-#[derive(Clone, Copy, Debug)]
-pub struct ProvisionalPolicy {
-    pub min_known_seconds: f64,
-    pub min_cues: i32,
-    pub min_speech_seconds: f64,
-    pub min_prominence: f64,
-    pub agreement_ms: f64,
-    pub min_movement_ms: f64,
-    /// Consecutive runs that must agree before the estimate is applied.
-    pub required_repeats: i32,
-    pub min_evidence_growth_seconds: f64,
-    pub near_range_ms: f64,
-    pub near_min_cues: i32,
-    pub near_min_prominence: f64,
-    pub near_required_repeats: i32,
-    pub near_min_evidence_growth_seconds: f64,
-    /// Negative disables the other-rate veto.
-    pub rate_veto_margin: f64,
-}
-
-impl Default for ProvisionalPolicy {
-    fn default() -> Self {
-        Self {
-            min_known_seconds: 20.0,
-            min_cues: 8,
-            min_speech_seconds: 5.0,
-            min_prominence: 0.15,
-            agreement_ms: 300.0,
-            min_movement_ms: 120.0,
-            required_repeats: 3,
-            min_evidence_growth_seconds: 20.0,
-            near_range_ms: 8_000.0,
-            near_min_cues: 5,
-            near_min_prominence: 0.08,
-            near_required_repeats: 2,
-            near_min_evidence_growth_seconds: 10.0,
-            rate_veto_margin: 0.0,
-        }
-    }
-}
+// Thresholds for the early, unconfirmed estimate shown while evidence is still thin.
+const PROVISIONAL_MIN_KNOWN_SECONDS: f64 = 20.0;
+const PROVISIONAL_MIN_CUES: i32 = 8;
+const PROVISIONAL_MIN_SPEECH_SECONDS: f64 = 5.0;
+const PROVISIONAL_MIN_PROMINENCE: f64 = 0.15;
+const PROVISIONAL_AGREEMENT_MS: f64 = 300.0;
+const PROVISIONAL_MIN_MOVEMENT_MS: f64 = 120.0;
+/// Consecutive runs that must agree before the estimate is applied.
+const PROVISIONAL_REQUIRED_REPEATS: i32 = 3;
+const PROVISIONAL_MIN_EVIDENCE_GROWTH_SECONDS: f64 = 20.0;
+const PROVISIONAL_NEAR_RANGE_MS: f64 = 8_000.0;
+const PROVISIONAL_NEAR_MIN_CUES: i32 = 5;
+const PROVISIONAL_NEAR_MIN_PROMINENCE: f64 = 0.08;
+const PROVISIONAL_NEAR_REQUIRED_REPEATS: i32 = 2;
+const PROVISIONAL_NEAR_MIN_EVIDENCE_GROWTH_SECONDS: f64 = 10.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
@@ -220,7 +194,6 @@ fn all_segments(timeline: &SpeechTimeline, from: i32, to: i32) -> Vec<SpeechSegm
 /// result and watches for a later jump.
 pub struct AudioSyncTracker {
     track: Arc<SubtitleSpeechTrack>,
-    provisional_policy: ProvisionalPolicy,
     /// Confirmed mapping, or None while still searching.
     pub model: Option<SubtitleSyncModel>,
     /// Best unconfirmed mapping so far; superseded by `model` once confirmed.
@@ -244,13 +217,8 @@ pub struct AudioSyncTracker {
 
 impl AudioSyncTracker {
     pub fn new(track: Arc<SubtitleSpeechTrack>) -> Self {
-        Self::with_policy(track, ProvisionalPolicy::default())
-    }
-
-    pub fn with_policy(track: Arc<SubtitleSpeechTrack>, provisional_policy: ProvisionalPolicy) -> Self {
         Self {
             track,
-            provisional_policy,
             model: None,
             provisional_model: None,
             previous_candidate: None,
@@ -294,7 +262,7 @@ impl AudioSyncTracker {
         let track = self.track.clone();
         let segments = all_segments(timeline, 0, i32::MAX);
         let known_frames = known(&segments);
-        let provisional_frames = (self.provisional_policy.min_known_seconds * FRAMES_PER_SECOND) as i32;
+        let provisional_frames = (PROVISIONAL_MIN_KNOWN_SECONDS * FRAMES_PER_SECOND) as i32;
         let min_frames = MIN_KNOWN_FRAMES.min(provisional_frames);
         if known_frames < min_frames {
             self.waiting_reason = format!(
@@ -351,18 +319,15 @@ impl AudioSyncTracker {
                 None => return Outcome::Searching(Some(estimate)),
             }
         };
-        let policy = self.provisional_policy;
-        let near = speech.estimate(&track, &[1.0], Some(-policy.near_range_ms), Some(policy.near_range_ms));
+        let near =
+            speech.estimate(&track, &[1.0], Some(-PROVISIONAL_NEAR_RANGE_MS), Some(PROVISIONAL_NEAR_RANGE_MS));
         let use_near = near.filter(|n| {
             !n.at_search_edge
-                && (candidate.shift_ms.abs() <= policy.near_range_ms || n.peak >= candidate.peak - NEAR_PEAK_TOLERANCE)
+                && (candidate.shift_ms.abs() <= PROVISIONAL_NEAR_RANGE_MS
+                    || n.peak >= candidate.peak - NEAR_PEAK_TOLERANCE)
         });
         let best = use_near.unwrap_or(candidate);
-        if policy.rate_veto_margin >= 0.0
-            && best.scale == 1.0
-            && estimate.scale != 1.0
-            && estimate.peak >= best.peak + policy.rate_veto_margin
-        {
+        if best.scale == 1.0 && estimate.scale != 1.0 && estimate.peak >= best.peak {
             if let Some(outcome) = self.retraction(estimate, estimate) {
                 return outcome;
             }
@@ -424,15 +389,14 @@ impl AudioSyncTracker {
 
     /// Applies the current best guess early when it repeats on consecutive runs.
     fn provisional(&mut self, estimate: Estimate, near: bool) -> Option<Outcome> {
-        let policy = self.provisional_policy;
         let previous = self.previous_candidate.replace(estimate);
-        let min_prominence = if near { policy.near_min_prominence } else { policy.min_prominence };
+        let min_prominence = if near { PROVISIONAL_NEAR_MIN_PROMINENCE } else { PROVISIONAL_MIN_PROMINENCE };
         let credible = !estimate.at_search_edge
-            && estimate.cue_count >= (if near { policy.near_min_cues } else { policy.min_cues })
-            && estimate.speech_seconds >= policy.min_speech_seconds
+            && estimate.cue_count >= (if near { PROVISIONAL_NEAR_MIN_CUES } else { PROVISIONAL_MIN_CUES })
+            && estimate.speech_seconds >= PROVISIONAL_MIN_SPEECH_SECONDS
             && estimate.prominence >= min_prominence;
         let agrees = previous.is_some_and(|p| {
-            p.scale == estimate.scale && (p.shift_ms - estimate.shift_ms).abs() <= policy.agreement_ms
+            p.scale == estimate.scale && (p.shift_ms - estimate.shift_ms).abs() <= PROVISIONAL_AGREEMENT_MS
         });
         self.agreeing_runs = if !credible {
             0
@@ -444,9 +408,12 @@ impl AudioSyncTracker {
         if self.agreeing_runs == 1 {
             self.streak_start_analysed_seconds = estimate.analysed_seconds;
         }
-        let repeats = if near { policy.near_required_repeats } else { policy.required_repeats };
-        let growth =
-            if near { policy.near_min_evidence_growth_seconds } else { policy.min_evidence_growth_seconds };
+        let repeats = if near { PROVISIONAL_NEAR_REQUIRED_REPEATS } else { PROVISIONAL_REQUIRED_REPEATS };
+        let growth = if near {
+            PROVISIONAL_NEAR_MIN_EVIDENCE_GROWTH_SECONDS
+        } else {
+            PROVISIONAL_MIN_EVIDENCE_GROWTH_SECONDS
+        };
         if self.agreeing_runs < repeats {
             return None;
         }
@@ -455,7 +422,7 @@ impl AudioSyncTracker {
         }
         if let Some(current) = self.provisional_model.as_ref().map(|m| m.segments[0]) {
             if current.scale == estimate.scale
-                && (current.shift_ms - estimate.shift_ms).abs() < policy.min_movement_ms
+                && (current.shift_ms - estimate.shift_ms).abs() < PROVISIONAL_MIN_MOVEMENT_MS
             {
                 return None;
             }

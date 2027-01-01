@@ -1,4 +1,4 @@
-//! Port of ClearKeyLavfOptions.kt, MpvErrorLog.kt and PlaybackErrorExplanations.kt.
+//! Port of ClearKeyLavfOptions.kt and PlaybackErrorExplanations.kt.
 
 /// `clear_keys` is comma-separated "kid:key" pairs.
 pub fn clear_key_lavf_options(clear_keys: &str) -> String {
@@ -21,8 +21,6 @@ pub fn clear_key_lavf_options(clear_keys: &str) -> String {
     )
 }
 
-/// MpvErrorLog.kt was already ported, working, in the native area (native/errors.rs); one copy, re-exported here.
-pub use crate::native::errors::{mpv_http_status_code, remember_mpv_error_log, MpvErrorLog};
 /// Kotlin `mpvNonHttpExplanationText` (English).
 pub fn mpv_error_message(file_error: Option<&str>, log_line: Option<&str>) -> String {
     let file = file_error.map(|f| f.trim().to_lowercase()).unwrap_or_default();

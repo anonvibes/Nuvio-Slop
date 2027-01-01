@@ -30,4 +30,4 @@ Pop-Location
 
 Copy `libmpv-2.dll` from `player/native/windows/runtime/` into `engine-rs/native-build/`, next to the player library the script built there.
 
-Set `NUVIO_BRIDGE_RUST_BACKEND` to the full path of `engine-rs/target/debug/nuvio-backend.exe` before starting `desktop-ui/src-tauri/target/debug/nuvio-desktop-shell.exe`; without it the shell still tries to start the removed Kotlin engine. The engine starts in practice mode.
+Set `NUVIO_BRIDGE_RUST_BACKEND` to the full path of `engine-rs/target/debug/nuvio-backend.exe` before starting `desktop-ui/src-tauri/target/debug/nuvio-desktop-shell.exe`; without it the shell starts `resources/backend/nuvio-backend.exe` (`NUVIO_BRIDGE_RUNTIME_DIR` changes that folder). The engine starts in practice mode.

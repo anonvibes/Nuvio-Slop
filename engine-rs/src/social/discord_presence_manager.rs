@@ -70,7 +70,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + Sync> DiscordPipe for T {}
 
 pub type TransportFactory = Box<dyn Fn() -> Option<Box<dyn DiscordPipe>> + Send + Sync>;
 
-#[cfg(windows)]
 fn open_transport() -> Option<Box<dyn DiscordPipe>> {
     use tokio::net::windows::named_pipe::ClientOptions;
     (0..10).find_map(|i| {
@@ -79,32 +78,6 @@ fn open_transport() -> Option<Box<dyn DiscordPipe>> {
             .ok()
             .map(|pipe| Box::new(pipe) as Box<dyn DiscordPipe>)
     })
-}
-
-#[cfg(unix)]
-fn open_transport() -> Option<Box<dyn DiscordPipe>> {
-    let dirs = [
-        std::env::var("XDG_RUNTIME_DIR").ok(),
-        std::env::var("TMPDIR").ok(),
-        Some("/tmp".to_string()),
-        Some("/var/run".to_string()),
-    ];
-    for dir in dirs.into_iter().flatten() {
-        for i in 0..10 {
-            let path = std::path::Path::new(&dir).join(format!("discord-ipc-{i}"));
-            if !path.exists() {
-                continue;
-            }
-            let stream = std::os::unix::net::UnixStream::connect(&path).ok().and_then(|s| {
-                s.set_nonblocking(true).ok()?;
-                tokio::net::UnixStream::from_std(s).ok()
-            });
-            if let Some(stream) = stream {
-                return Some(Box::new(stream));
-            }
-        }
-    }
-    None
 }
 
 async fn write_frame(pipe: &mut Box<dyn DiscordPipe>, opcode: i32, payload: &str) -> anyhow::Result<()> {

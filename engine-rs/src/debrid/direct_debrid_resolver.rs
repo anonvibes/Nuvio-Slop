@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::core::Core;
 use crate::streams::{StreamClientResolve, StreamDebridCacheState, StreamItem};
+use crate::watch::watch_progress_models::non_blank;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DirectDebridPlayableResult { Success(StreamItem), MissingApiKey, NotCached, Stale, Error }
@@ -47,10 +48,6 @@ pub struct DebridDeviceAuthorization {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DebridDeviceAuthorizationTokenResult { Authorized { access_token: String }, Pending, Expired, Unsupported, Failed { message: Option<String> } }
-
-fn non_blank(value: Option<String>) -> Option<String> {
-    value.filter(|v| !v.trim().is_empty())
-}
 
 pub fn premiumize_device_authorization_from_response(
     response: DebridApiResponse<PremiumizeDeviceAuthorizationDto>,
@@ -570,9 +567,6 @@ async fn resolve_uncached(core: &Core, stream: &StreamItem, season: Option<i32>,
     let api_key = settings.api_key_for(Some(&provider_id)).trim().to_string();
     if api_key.is_empty() {
         return R::MissingApiKey;
-    }
-    if DebridProviderApis::api_for(Some(&provider_id)).is_none() {
-        return R::Error;
     }
     resolve_client_stream(core, &provider_id, stream, &api_key, season, episode).await
 }

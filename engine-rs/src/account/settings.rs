@@ -1,5 +1,5 @@
 //! Port of features/settings files owned by account: ThemeSettings*, AppLanguage, NavBarStyle,
-//! DesktopNavigationLayout, AppIcon*, DiscordRichPresence*, SentrySettings*, SupportersContributorsPage
+//! DesktopNavigationLayout, AppIcon*, SupportersContributorsPage
 //! (repository + CommunityConfig). The Plex and Silo sign-in flows are in `servers/`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,21 +49,16 @@ impl NavBarStyle {
     }
 }
 
-const APP_LANGUAGE_CODES: [&str; 31] = [
-    "device", "ar", "bn", "bg", "hr", "cs", "nl", "en", "fr", "de", "el", "he", "hu", "id", "it", "pl", "pt-BR", "pt",
-    "ro", "ru", "sk", "es", "ta", "tr", "uk", "ur", "nb", "ja", "vi", "zh", "zh-Hant",
-];
-
 /// Kotlin enum AppLanguage(code): only the code is needed here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppLanguage { pub code: String }
 impl Default for AppLanguage { fn default() -> Self { Self { code: "device".into() } } }
 impl AppLanguage {
     pub fn from_code(code: Option<&str>) -> AppLanguage {
-        APP_LANGUAGE_CODES
+        super::bridge::LANGUAGES
             .iter()
-            .find(|known| code.is_some_and(|c| c.eq_ignore_ascii_case(known)))
-            .map(|known| AppLanguage { code: (*known).to_string() })
+            .find(|(known, _)| code.is_some_and(|c| c.eq_ignore_ascii_case(known)))
+            .map(|(known, _)| AppLanguage { code: (*known).to_string() })
             .unwrap_or_default()
     }
 }
@@ -132,7 +127,6 @@ pub struct ThemeSettingsRepository {
     pub custom_theme_preference: StateFlow<CustomThemeColors>,
     pub custom_theme_colors: StateFlow<CustomThemeColors>,
     pub amoled_enabled: StateFlow<bool>,
-    pub liquid_glass_native_tab_bar_enabled: StateFlow<bool>,
     pub desktop_navigation_layout: StateFlow<DesktopNavigationLayout>,
     pub selected_app_language: StateFlow<AppLanguage>,
     pub nav_bar_style: StateFlow<NavBarStyle>,
@@ -149,7 +143,6 @@ impl ThemeSettingsRepository {
             custom_theme_preference: StateFlow::new(CustomThemeColors::default()),
             custom_theme_colors: StateFlow::new(CustomThemeColors::solid(CustomThemeColors::default().second)),
             amoled_enabled: StateFlow::new(true),
-            liquid_glass_native_tab_bar_enabled: StateFlow::new(false),
             desktop_navigation_layout: StateFlow::new(DesktopNavigationLayout::default()),
             selected_app_language: StateFlow::new(AppLanguage::default()),
             nav_bar_style: StateFlow::new(NavBarStyle::default()),
@@ -173,7 +166,6 @@ impl ThemeSettingsRepository {
         self.custom_theme_preference.set(CustomThemeColors::default());
         self.custom_theme_colors.set(CustomThemeColors::solid(CustomThemeColors::default().second));
         self.amoled_enabled.set(true);
-        self.liquid_glass_native_tab_bar_enabled.set(false);
         self.desktop_navigation_layout.set(DesktopNavigationLayout::default());
         self.selected_app_language.set(AppLanguage::default());
         self.nav_bar_glow_enabled.set(true);
@@ -196,7 +188,6 @@ impl ThemeSettingsRepository {
         self.apply_profile_theme(self.core.app().account.profile_repository.active_profile_id());
         let store = self.core.storage.store(THEME_STORE);
         self.amoled_enabled.set(store.get_boolean(&self.key(AMOLED_KEY)).unwrap_or(true));
-        self.liquid_glass_native_tab_bar_enabled.set(store.get_boolean(&self.key(LIQUID_GLASS_KEY)).unwrap_or(false));
         self.desktop_navigation_layout
             .set(DesktopNavigationLayout::from_name(store.get_string(&self.key(NAVIGATION_LAYOUT_KEY)).as_deref()));
         self.selected_app_language.set(AppLanguage::from_code(store.get_string(APP_LANGUAGE_KEY).as_deref()));
@@ -410,7 +401,7 @@ impl AppIconRepository {
         });
     }
 
-    /// Saves the choice and, in the real app on Windows, repaints this app's shortcuts. No restart.
+    /// Saves the choice and, in the real app, repaints this app's shortcuts. No restart.
     pub fn set_icon(&self, option: AppIconOption) {
         self.ensure_loaded();
         if self.selected.value() == option {
@@ -420,7 +411,7 @@ impl AppIconRepository {
         store.put_string("selected_icon", option.platform_name());
         store.put_string("selected_icon_key", Some(option.key()));
         self.selected.set(option);
-        if cfg!(windows) && self.core.real {
+        if self.core.real {
             std::thread::spawn(move || {
                 if let Err(error) = update_windows_shortcuts(option) {
                     line("AppIcon", &format!("Unable to update the shortcut icons: {error}"));
@@ -465,7 +456,6 @@ fn update_windows_shortcuts(option: AppIconOption) -> std::io::Result<()> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -483,54 +473,6 @@ fn update_windows_shortcuts(option: AppIconOption) -> std::io::Result<()> {
     Ok(())
 }
 
-pub struct DiscordRichPresenceRepository {
-    core: Arc<Core>,
-    has_loaded: AtomicBool,
-    pub enabled: StateFlow<bool>,
-}
-impl DiscordRichPresenceRepository {
-    pub fn new(core: Arc<Core>) -> Self { Self { core, has_loaded: AtomicBool::new(false), enabled: StateFlow::new(false) } }
-    pub fn ensure_loaded(&self) {
-        if self.has_loaded.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let store = self.core.storage.store("nuvio_discord_rich_presence");
-        self.enabled.set(store.get_boolean("enabled").unwrap_or(false));
-    }
-    pub fn set_enabled(&self, enabled: bool) {
-        self.ensure_loaded();
-        if self.enabled.value() == enabled {
-            return;
-        }
-        self.enabled.set(enabled);
-        self.core.storage.store("nuvio_discord_rich_presence").put_boolean("enabled", enabled);
-    }
-}
-
-pub struct SentrySettingsRepository {
-    core: Arc<Core>,
-    has_loaded: AtomicBool,
-    pub enabled: StateFlow<bool>,
-}
-impl SentrySettingsRepository {
-    pub fn new(core: Arc<Core>) -> Self { Self { core, has_loaded: AtomicBool::new(false), enabled: StateFlow::new(true) } }
-    pub fn ensure_loaded(&self) {
-        if self.has_loaded.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let store = self.core.storage.store("nuvio_sentry_settings");
-        self.enabled.set(store.get_boolean("enabled").unwrap_or(true));
-    }
-    pub fn set_enabled(&self, enabled: bool) {
-        self.ensure_loaded();
-        if self.enabled.value() == enabled {
-            return;
-        }
-        self.enabled.set(enabled);
-        self.core.storage.store("nuvio_sentry_settings").put_boolean("enabled", enabled);
-    }
-}
-
 /// SupportersContributorsPage.kt: `CommunityConfig`, compiled in from local.properties.
 pub struct CommunityConfig;
 
@@ -540,9 +482,6 @@ impl CommunityConfig {
     }
     pub fn supporters_wall_url() -> &'static str {
         option_env!("NUVIO_CFG_SUPPORTERS_WALL_URL").unwrap_or("https://nuvio.tv/api/supporters/wall").trim()
-    }
-    pub fn donations_base_url() -> &'static str {
-        option_env!("NUVIO_CFG_DONATIONS_BASE_URL").unwrap_or("").trim()
     }
     pub fn donations_donate_url() -> &'static str {
         option_env!("NUVIO_CFG_DONATIONS_DONATE_URL").unwrap_or("").trim()

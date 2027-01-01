@@ -41,7 +41,6 @@ impl BridgeSyncLifecycle {
         actions
     }
 
-    /// Kotlin `stop()`.
     pub fn stop(&mut self) -> Vec<SyncAction> {
         self.active = None;
         vec![SyncAction::StopPeriodic]
@@ -77,7 +76,8 @@ mod tests {
         assert_eq!(calls.iter().filter(|c| **c == PullProfile(3)).count(), 2);
         assert_eq!(calls.iter().filter(|c| **c == StartWatchSource).count(), 2);
         let position = |action| calls.iter().position(|c| *c == action);
-        assert!(position(StopPeriodic) < position(PullProfile(3)));
+        let stopped = position(StopPeriodic).expect("the old polling stops");
+        assert!(stopped < position(PullProfile(3)).expect("the new profile is pulled"));
     }
 
     #[test]

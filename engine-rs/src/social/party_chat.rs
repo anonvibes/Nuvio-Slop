@@ -62,7 +62,6 @@ struct ChatState {
     open: bool,
 }
 
-/// Kotlin `object PartyChat`.
 pub struct PartyChat {
     core: Arc<Core>,
     pub messages: StateFlow<Vec<PartyChatMessage>>,

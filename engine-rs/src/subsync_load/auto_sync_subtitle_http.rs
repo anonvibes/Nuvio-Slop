@@ -2,10 +2,8 @@
 //! Dropping the future cancels the network call.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use super::{auto_sync_http_get, AutoSyncHttpClientKind, ReqwestBody, SubtitleCharsetDetector};
-use crate::core::Core;
 
 const READ_BUFFER_BYTES: usize = 32 * 1024;
 const TRUNCATION_SUFFIX: &str = "\n...[truncated]";
@@ -15,13 +13,12 @@ pub struct AutoSyncSubtitleResponse {
     pub body: String,
 }
 
-pub struct AutoSyncSubtitleHttp {
-    core: Arc<Core>,
-}
+#[derive(Default)]
+pub struct AutoSyncSubtitleHttp;
 
 impl AutoSyncSubtitleHttp {
-    pub fn new(core: Arc<Core>) -> Self {
-        Self { core }
+    pub fn new() -> Self {
+        Self
     }
 
     pub async fn get(
@@ -39,7 +36,6 @@ impl AutoSyncSubtitleHttp {
             .collect();
 
         auto_sync_http_get(
-            &self.core,
             url,
             &request_headers,
             AutoSyncHttpClientKind::Subtitle,
@@ -47,7 +43,7 @@ impl AutoSyncSubtitleHttp {
             |mut response| async move {
                 let (bytes, truncated) = read_body_limited(&mut response.body, max_response_body_bytes).await?;
                 // Detect the charset from the bytes: add-on files often use legacy encodings.
-                let mut body = SubtitleCharsetDetector::decode(&bytes, 0, bytes.len(), language_hint);
+                let mut body = SubtitleCharsetDetector::decode(&bytes, language_hint);
                 if truncated {
                     body.push_str(TRUNCATION_SUFFIX);
                 }

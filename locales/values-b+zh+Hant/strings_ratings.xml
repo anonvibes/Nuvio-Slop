@@ -1,9 +1,4 @@
 <resources>
-    <string name="rating_your_rating">你的評分</string>
-    <string name="rating_syncs_to">同步至 %1$s</string>
-    <string name="rating_saved">已儲存評分</string>
-    <string name="rating_removed">已移除評分</string>
-    <string name="rating_failed">無法更新你在 %1$s 上的評分</string>
     <string name="settings_tracking_ratings">評分</string>
     <string name="settings_tracking_ratings_description">儲存及顯示你評分的來源服務</string>
     <string name="settings_tracking_ratings_picker_subtitle">在影片詳情頁面進行評分，你的評分將會儲存並顯示於所選的服務中。</string>

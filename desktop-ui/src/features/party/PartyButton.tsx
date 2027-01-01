@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { Check, Copy, PartyPopper, Users } from 'lucide-react';
@@ -63,12 +63,12 @@ function PartyDialog({ snapshot, onClose }: { snapshot: PartySnapshot; onClose: 
   const [copied, setCopied] = useState(false);
   const party = snapshot.party;
 
-  const run = useCallback(async <T,>(method: string, params: Record<string, unknown> = {}) => {
+  const run = async <T,>(method: string, params: Record<string, unknown> = {}) => {
     setBusy(true); setError(null);
     try { const result = await call<T>(method, params); await refreshFeature<PartySnapshot>('party'); return result; }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Something went wrong.'); return null; }
     finally { setBusy(false); }
-  }, []);
+  };
 
   const join = async (event: FormEvent) => {
     event.preventDefault();

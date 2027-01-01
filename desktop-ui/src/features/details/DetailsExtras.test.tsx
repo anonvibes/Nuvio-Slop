@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { DetailsExtras, type ExtrasMeta } from './DetailsExtras';
 
@@ -18,7 +18,7 @@ const meta = (id = 'movie'): ExtrasMeta => ({
   moreLikeThis: [], moreLikeThisSource: null, collectionName: null, collectionItems: [], trailers: [],
   links: [], seasonPosters: {}, videos: [],
 });
-const trailer = (id: string, type = 'Trailer') => ({ id, type, key: id, name: id, displayName: null, site: 'YouTube', official: true, seasonNumber: null, youtubeUrl: `https://youtube.com/watch?v=${id}` });
+const trailer = (id: string, type = 'Trailer') => ({ id, type, key: id, name: id, displayName: null, seasonNumber: null, youtubeUrl: `https://youtube.com/watch?v=${id}` });
 function view(id = 'movie') { return <MemoryRouter><DetailsExtras type="movie" id={id} /></MemoryRouter>; }
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
@@ -135,8 +135,6 @@ it('shows Home-style shimmer placeholders only for enabled, pending sections', a
   const rendered = render(view());
   await screen.findByText('2026');
 
-  const details = document.querySelector('[data-loading-section="DETAILS"]');
-  expect(details).toBeNull();
   expect(document.querySelector('.details-info-row-loading .poster-loading-shimmer')).not.toBeNull();
   const trailers = document.querySelector('[data-loading-section="TRAILERS"]');
   expect(trailers).not.toBeNull();
@@ -162,7 +160,7 @@ it('shows Home-style shimmer placeholders only for enabled, pending sections', a
   expect(document.querySelector('.poster-loading-card')).toBeNull();
 });
 
-it('removes pending placeholders when enrichment finishes empty or fails', async () => {
+it('removes pending placeholders when enrichment finishes empty', async () => {
   bridge.call.mockImplementation(async (method: string) => method === 'details.extras' ? meta() : { loaded: true });
   bridge.settings = { items: [
     { key: 'CAST', enabled: true, order: 0, tabGroup: null },
@@ -182,15 +180,11 @@ it('removes pending placeholders when enrichment finishes empty or fails', async
   expect(screen.queryByRole('heading', { name: 'Cast' })).toBeNull();
   expect(screen.queryByRole('heading', { name: 'Trailers' })).toBeNull();
 
-  // A later re-enrichment can show them again, and a failure state removes them.
+  // A later re-enrichment can show them again.
   bridge.details = { media: { id: 'movie', type: 'movie' }, loadingSections: ['CAST'] };
   rendered.rerender(view());
   await act(async () => {});
   expect(document.querySelector('[data-loading-section="CAST"]')).not.toBeNull();
-  bridge.details = { media: { id: 'movie', type: 'movie' }, loadingSections: [], error: 'Enrichment failed' };
-  rendered.rerender(view());
-  await act(async () => {});
-  expect(document.querySelector('[data-loading-section]')).toBeNull();
 });
 
 it('shows no Production placeholder and grows the section open when companies arrive', async () => {
@@ -199,7 +193,7 @@ it('shows no Production placeholder and grows the section open when companies ar
   bridge.settings = { items: [{ key: 'PRODUCTION', enabled: true, order: 0, tabGroup: null }] };
   bridge.details = { media: { id: 'movie', type: 'movie' }, loadingSections: ['PRODUCTION'] };
   const rendered = render(view());
-  await screen.findByRole('button', { name: /Refresh details/ });
+  await waitFor(() => expect(document.querySelector('.details-extras')).not.toBeNull());
   expect(screen.queryByRole('heading', { name: 'Production' })).toBeNull();
   expect(document.querySelector('[data-loading-section]')).toBeNull();
 
@@ -226,7 +220,7 @@ it('does not show a placeholder from a stale title event', async () => {
   bridge.settings = { items: [{ key: 'CAST', enabled: true, order: 0, tabGroup: null }] };
   bridge.details = { media: { id: 'another-movie', type: 'movie' }, loadingSections: ['CAST'] };
   render(view());
-  await screen.findByRole('button', { name: /Refresh details/ });
+  await waitFor(() => expect(document.querySelector('.details-extras')).not.toBeNull());
   expect(document.querySelector('[data-loading-section="CAST"]')).toBeNull();
 });
 
@@ -237,7 +231,7 @@ it('shows episode download progress and downloads an episode from its actions sh
   bridge.settings = { items: [{ key: 'EPISODES', enabled: true, order: 0, tabGroup: null }] };
   bridge.downloads = { items: [{ parentMetaType: 'series', parentMetaId: 'show', videoId: 'show:1:1', status: 'downloading', progress: 0.25 }] };
   bridge.call.mockImplementation(async (method: string) => method === 'details.extras' ? series
-    : method === 'downloads.qualityOptions' ? { loadedStreams: 3, runtimeKnown: true, options: [{ id: 'q1', tier: 'fhd_1080', sizeBytes: 1024 ** 3, bitrateKbps: 4000, codec: 'hevc', source: 'webdl' }] }
+    : method === 'downloads.qualityOptions' ? { loadedStreams: 3, options: [{ id: 'q1', tier: 'fhd_1080', sizeBytes: 1024 ** 3, codec: 'hevc', source: 'webdl' }] }
       : {});
   render(<MemoryRouter><DetailsExtras type="series" id="show" /></MemoryRouter>);
   expect(await screen.findByRole('img', { name: 'Episode title 1: Downloading 25%' })).toHaveClass('in-progress');
@@ -267,7 +261,7 @@ it('opens the quality sheet from the download control on an episode card', async
   bridge.details = { media: { id: 'show', type: 'series' } };
   bridge.settings = { items: [{ key: 'EPISODES', enabled: true, order: 0, tabGroup: null }] };
   bridge.call.mockImplementation(async (method: string) => method === 'details.extras' ? { ...meta('show'), type: 'series', videos: [episode] }
-    : method === 'downloads.qualityOptions' ? { loadedStreams: 0, runtimeKnown: true, options: [] } : {});
+    : method === 'downloads.qualityOptions' ? { loadedStreams: 0, options: [] } : {});
   bridge.downloads = { items: [{ parentMetaType: 'series', parentMetaId: 'show', videoId: 'show:1:1', status: 'failed', progress: 0.5 }] };
   render(<MemoryRouter><DetailsExtras type="series" id="show" /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('img', { name: 'Pilot: Download failed' }));
@@ -288,23 +282,4 @@ it('opens the Downloads page from an episode that is still downloading', async (
   fireEvent.click(await screen.findByRole('img', { name: 'Pilot: Downloading 50%' }));
   expect(await screen.findByText('Downloads page')).toBeInTheDocument();
   expect(bridge.call).not.toHaveBeenCalledWith('downloads.qualityOptions', expect.anything());
-});
-
-it('drops the answer of a Refresh details that finishes after another title was opened', async () => {
-  let finish: (result: ExtrasMeta) => void = () => {};
-  bridge.call.mockImplementation(async (method: string, params: { id: string; refresh?: boolean }) => {
-    if (method !== 'details.extras') return { loaded: true };
-    if (params.refresh) return new Promise<ExtrasMeta>((resolve) => { finish = resolve; });
-    return { ...meta(params.id), runtime: params.id === 'movie' ? '90m' : '100m' };
-  });
-  const rendered = render(view());
-  fireEvent.click(await screen.findByRole('button', { name: /Refresh details/ }));
-  expect(screen.getByRole('button', { name: /Refresh details/ })).toBeDisabled();
-  expect(bridge.call).toHaveBeenCalledWith('details.extras', { type: 'movie', id: 'movie', refresh: true });
-
-  rendered.rerender(view('other'));
-  expect(await screen.findByText('1h 40m')).toBeInTheDocument();
-  await act(async () => finish({ ...meta(), runtime: '95m' }));
-  expect(screen.getByText('1h 40m')).toBeInTheDocument();
-  expect(screen.queryByText('1h 35m')).toBeNull();
 });

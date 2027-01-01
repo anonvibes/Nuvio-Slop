@@ -13,7 +13,7 @@ use crate::tracking::TrackingScrobbleAction;
 
 use super::session::PlaybackSession;
 use super::session_fallback::FallbackTried;
-use super::session_host::{open_external_url, sanitize_playback_headers, sanitize_playback_response_headers, youtube_stream_resolver};
+use super::session_host::{open_external_url, sanitize_playback_headers, sanitize_playback_response_headers, stream_link_entry, youtube_stream_resolver};
 use super::session_state::{player_source_identity_key, source_filename_from_url, ActiveSource};
 
 /// What a picked stream needs to become playable.
@@ -162,15 +162,11 @@ impl PlaybackSession {
                 active.initial_progress_fraction = None;
             }
         }
-        self.state_controls_visible();
+        self.set_controls_visible(true);
         app.player_runtime.player_streams_repository.pause_search_for_playback();
         self.bump_token("closeModalsToken");
         self.party_share_source();
         self.restart_player(&previous.url);
-    }
-
-    fn state_controls_visible(&self) {
-        self.set_controls_visible(true);
     }
 
     /// Points the running player at the active source and restarts the per-source work.
@@ -185,7 +181,7 @@ impl PlaybackSession {
         let request = self.attach_request(&app);
         player.replace_source(request);
         self.start_source(&player);
-        self.push_controls_now();
+        self.push_controls();
     }
 
     /// `switchToEpisodeStream`: resolves the stream, then plays it as the new episode.
@@ -270,7 +266,7 @@ impl PlaybackSession {
             apply_stream_fields(&mut active, &stream, &url);
             apply_episode_fields(&mut active, &episode, episode.id.clone(), resume);
         }
-        self.state_controls_visible();
+        self.set_controls_visible(true);
         self.party_publish_episode();
         self.restart_player(&previous.url);
     }
@@ -324,7 +320,7 @@ impl PlaybackSession {
             active.info_hash = None;
             apply_episode_fields(&mut active, &episode, video_id, resume);
         }
-        self.state_controls_visible();
+        self.set_controls_visible(true);
         self.party_publish_episode();
         self.restart_player(&previous.url);
     }
@@ -354,7 +350,6 @@ impl PlaybackSession {
         )
     }
 
-    /// `resolveEpisodeResume`
     fn resolve_episode_resume(&self, app: &Arc<App>, episode: &MetaVideo) -> EpisodeResume {
         let entry = self.episode_progress(app, episode).filter(|e| !e.is_completed);
         EpisodeResume {
@@ -394,34 +389,7 @@ impl PlaybackSession {
         let hints = &stream.behavior_hints;
         app.streams.stream_link_cache_repository.save(
             &key,
-            crate::streams::CachedStreamLink {
-                url: url.to_string(),
-                stream_name: stream.stream_label(),
-                addon_name: stream.addon_name.clone(),
-                addon_id: stream.addon_id.clone(),
-                cached_at_ms: crate::core::time::now_millis(),
-                request_headers: sanitize_playback_headers(hints.proxy_headers.as_ref().and_then(|h| h.request.as_ref())),
-                response_headers: sanitize_playback_response_headers(
-                    hints.proxy_headers.as_ref().and_then(|h| h.response.as_ref()),
-                ),
-                filename: hints.filename.clone(),
-                video_hash: hints.video_hash.clone(),
-                video_size: hints.video_size,
-                info_hash: stream.p2p_info_hash(),
-                file_idx: stream.p2p_file_idx(),
-                sources: Vec::new(),
-                binge_group: hints.binge_group.clone(),
-                stream_type: stream.stream_type.clone(),
-                content_language: self.args.content_language.clone(),
-                addon_logo: stream.addon_logo.clone(),
-                stream_description: stream.stream_subtitle(),
-                clear_keys: hints.clear_keys.clone(),
-                nzb_url: None,
-                release_title: None,
-                published_at: None,
-                usenet_season: None,
-                usenet_episode: None,
-            },
+            stream_link_entry(stream, url.to_string(), self.args.content_language.clone()),
         );
         if let Some(group) = &hints.binge_group {
             app.streams

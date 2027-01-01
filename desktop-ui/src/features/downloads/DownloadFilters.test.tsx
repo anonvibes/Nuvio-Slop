@@ -12,9 +12,10 @@ vi.mock('../../bridge', () => ({
 const GB = 1024 ** 3;
 const filter = (overrides = {}) => ({ filter: {
   maxResolution: 'fhd_1080', maxSizeBytes: 15 * GB, showUnknownSizeStreams: false, allowedSources: ['webdl', 'webrip'], minMaxSizeBytes: 3 * GB, maxMaxSizeBytes: 20 * GB,
-  bitrateLimitEnabled: true, maxBitrateKbps: 6000, scaleBitrateByCodec: true, minMaxBitrateKbps: 1000, maxMaxBitrateKbps: 40000,
+  bitrateLimitEnabled: true, maxBitrateKbps: 6000, scaleBitrateByCodec: true,
   dataUse: 'balanced', resolutions: ['uhd_4k', 'fhd_1080', 'hd_720'], tierLimitsKbps: { uhd_4k: 27000, fhd_1080: 6000, hd_720: 2400 },
-  levelKbps: { low: 4000, balanced: 6000, high: 12000 }, choicesKbps: { uhd_4k: [20000, 27000], fhd_1080: [4000, 6000], hd_720: [2000, 2400] }, ...overrides,
+  levelKbps: { low: 4000, balanced: 6000, high: 12000 }, choicesKbps: { uhd_4k: [20000, 27000], fhd_1080: [4000, 6000], hd_720: [2000, 2400] },
+  releaseBandsKbps: { fhd_1080: [4000, 10000, 20000, 40000], uhd_4k: [10000, 30000, 50000, 90000] }, ...overrides,
 } });
 beforeEach(() => { bridge.snapshot = undefined; bridge.call.mockClear(); });
 afterEach(cleanup);

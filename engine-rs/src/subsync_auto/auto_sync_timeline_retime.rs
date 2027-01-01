@@ -227,12 +227,7 @@ pub struct DelayOnlySearchEvidence {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutoSyncRetimePhaseTimings {
     pub path: String,
-    pub prepare_activity_ms: i64,
-    pub delay_validation_ms: i64,
-    pub activity_search_ms: i64,
     pub dp_ms: i64,
-    pub validation_ms: i64,
-    pub total_ms: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -391,27 +386,17 @@ impl AutoSyncTimelineRetimer {
         timing_observer: Option<&(dyn Fn(AutoSyncRetimePhaseTimings) + Send + Sync)>,
     ) -> anyhow::Result<Option<AutoSyncTimelineRetimeResult>> {
         let timing_enabled = timing_observer.is_some();
-        let total_mark = timing_enabled.then(Instant::now);
-        let mut t = AutoSyncRetimePhaseTimings {
-            path: String::new(),
-            prepare_activity_ms: 0,
-            delay_validation_ms: 0,
-            activity_search_ms: 0,
-            dp_ms: 0,
-            validation_ms: 0,
-            total_ms: 0,
-        };
+        let mut t = AutoSyncRetimePhaseTimings { path: String::new(), dp_ms: 0 };
         let mark = || timing_enabled.then(Instant::now);
         let report = |path: &str, t: &AutoSyncRetimePhaseTimings| {
             if let Some(observer) = timing_observer {
-                observer(AutoSyncRetimePhaseTimings { path: path.to_string(), total_ms: elapsed_ms(total_mark), ..t.clone() });
+                observer(AutoSyncRetimePhaseTimings { path: path.to_string(), ..t.clone() });
             }
         };
 
         if reference.is_empty() || target.is_empty() {
             return Ok(None);
         }
-        let prepare_mark = mark();
         let owned_reference_activity;
         let reference_activity: &PreparedActivity = match prepared_reference_activity {
             Some(a) => a,
@@ -434,7 +419,6 @@ impl AutoSyncTimelineRetimer {
                 None => return Ok(None),
             },
         };
-        t.prepare_activity_ms += elapsed_ms(prepare_mark);
 
         // A precomputed delay can skip affine discovery only when the delay validator already proved a
         // strong, unambiguous, three-segment constant offset.
@@ -452,11 +436,9 @@ impl AutoSyncTimelineRetimer {
             )?;
             t.dp_ms += elapsed_ms(fast_dp_mark);
             if let Some(fast_result) = fast_result {
-                let fast_validation_mark = mark();
                 let validated = finalize_discovered_result(
                     fast_result, reference.len(), target.len(), 1.0, fast.offset_ms, fast.margin, true,
                 );
-                t.validation_ms += elapsed_ms(fast_validation_mark);
                 if validated.confident {
                     let refined_offset_ms =
                         refine_validated_delay_offset(reference, target, &validated.groups, fast.offset_ms);
@@ -502,8 +484,7 @@ impl AutoSyncTimelineRetimer {
             Ok(Some(found))
         };
 
-        let try_sparse_fallback = |t: &mut AutoSyncRetimePhaseTimings,
-                                   active_validation_mark: Option<Instant>|
+        let try_sparse_fallback = |t: &AutoSyncRetimePhaseTimings|
          -> anyhow::Result<Option<AutoSyncTimelineRetimeResult>> {
             if !can_try_sparse_target(reference, target) {
                 return Ok(None);
@@ -513,24 +494,17 @@ impl AutoSyncTimelineRetimer {
             else {
                 return Ok(None);
             };
-            if active_validation_mark.is_some() {
-                t.validation_ms += elapsed_ms(active_validation_mark);
-            }
             report("sparse-target", t);
             Ok(Some(sparse))
         };
 
-        let activity_mark = mark();
         let alignment = discover_activity_alignment(
             reference, target, reference_activity, target_activity, precomputed_delay_only_evidence,
             ACTIVITY_MAX_OFFSET_MS, cancellation_check,
         )?;
-        t.activity_search_ms += elapsed_ms(activity_mark);
-        let Some(alignment) = alignment else { return try_sparse_fallback(&mut t, None) };
+        let Some(alignment) = alignment else { return try_sparse_fallback(&t) };
 
-        let delay_mark = mark();
         let mut delay_only = resolve_delay_only_for(&alignment, precomputed_delay_only)?;
-        t.delay_validation_ms += elapsed_ms(delay_mark);
 
         let mut candidate_scale = if delay_only.is_some() { 1.0 } else { alignment.scale };
         let mut candidate_intercept_ms = delay_only.as_ref().map(|d| d.offset_ms).unwrap_or(alignment.intercept_ms);
@@ -558,16 +532,12 @@ impl AutoSyncTimelineRetimer {
                 cancellation_check,
             )?
         {
-            let wide_activity_mark = mark();
             let wide_alignment = discover_activity_alignment(
                 reference, target, reference_activity, target_activity, None, ACTIVITY_WIDE_MAX_OFFSET_MS,
                 cancellation_check,
             )?;
-            t.activity_search_ms += elapsed_ms(wide_activity_mark);
             if let Some(wide) = wide_alignment {
-                let wide_delay_mark = mark();
                 let wide_delay_only = resolve_delay_only_for(&wide, None)?;
-                t.delay_validation_ms += elapsed_ms(wide_delay_mark);
                 let wide_score = wide_delay_only.as_ref().map(|d| d.score).unwrap_or(wide.score);
                 let wide_margin = wide_delay_only.as_ref().map(|d| d.margin).unwrap_or(wide.margin);
                 let wide_effective_ambiguous = allow_ambiguous_delay_only_margin
@@ -589,7 +559,7 @@ impl AutoSyncTimelineRetimer {
 
         // If the activity gates cannot pass, skip the banded DP (trying sparse-target alignment first).
         if candidate_activity_score < required_activity_score || !activity_margin_accepted {
-            if let Some(sparse) = try_sparse_fallback(&mut t, None)? {
+            if let Some(sparse) = try_sparse_fallback(&t)? {
                 return Ok(Some(sparse));
             }
             let mut reject_reasons: Vec<String> = Vec::new();
@@ -640,9 +610,8 @@ impl AutoSyncTimelineRetimer {
             delay_only.is_some(), cancellation_check,
         )?;
         t.dp_ms += elapsed_ms(dp_mark);
-        let Some(result) = result else { return try_sparse_fallback(&mut t, None) };
+        let Some(result) = result else { return try_sparse_fallback(&t) };
 
-        let validation_mark = mark();
         let refine_groups = result.groups.clone();
         let mut finalized = finalize_discovered_result(
             result,
@@ -692,7 +661,7 @@ impl AutoSyncTimelineRetimer {
             }
         }
         if !finalized.confident {
-            if let Some(sparse) = try_sparse_fallback(&mut t, validation_mark)? {
+            if let Some(sparse) = try_sparse_fallback(&t)? {
                 return Ok(Some(sparse));
             }
         }
@@ -701,7 +670,6 @@ impl AutoSyncTimelineRetimer {
                 reference, target, finalized, reference_estimated_end_starts_ms, cancellation_check,
             )?;
         }
-        t.validation_ms += elapsed_ms(validation_mark);
         report(if delay_only.is_some() { "delay-only" } else { "activity" }, &t);
         Ok(Some(match delay_only {
             Some(delay) if finalized.confident => {
@@ -1365,7 +1333,6 @@ fn finalize_discovered_result(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn retime_with_seed(
     reference: &[SubtitleSyncCue],
     target: &[SubtitleSyncCue],
@@ -1480,7 +1447,7 @@ fn compute_dp_centers(reference: &[SubtitleSyncCue], target_starts: &[f64], targ
         centers[target_index] = center_scan as i64;
     }
     let predicted_end = round_to_long(target_ends[tgt_size - 1]).max(0);
-    centers[tgt_size] = lower_bound_reference(reference, predicted_end) as i64;
+    centers[tgt_size] = reference.partition_point(|c| c.start_time_ms < predicted_end) as i64;
     centers
 }
 
@@ -2457,7 +2424,6 @@ struct ActivityAlignment {
     delay_only_seed: Option<Arc<DelayOnlySearchSeed>>,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn discover_activity_alignment(
     reference: &[SubtitleSyncCue],
     target: &[SubtitleSyncCue],
@@ -2946,10 +2912,6 @@ fn transplant_group_timing(group: &AutoSyncCueGroup, output: &mut [AutoSyncRetim
         cue.start_time_ms = new_start;
         cue.end_time_ms = new_start + duration_ms;
     }
-}
-
-fn lower_bound_reference(reference: &[SubtitleSyncCue], time_ms: i64) -> usize {
-    reference.partition_point(|c| c.start_time_ms < time_ms)
 }
 
 fn transform_time(time_ms: i64, scale: f64, intercept_ms: f64) -> i64 {

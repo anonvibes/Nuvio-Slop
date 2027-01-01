@@ -3,19 +3,6 @@ use super::simkl_projections::{canonical_content_id_with, SimklWatchedProjection
 use super::simkl_anime_id_preference::SimklAnimeIdPreference;
 use super::simkl_sync_models::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SimklRefreshOrigin {
-    Authorization,
-    Library,
-    ManualSync,
-    Mutation,
-    PlaybackRemoval,
-    Progress,
-    Unknown,
-    WatchedItems,
-    WatchedSeries,
-}
-
 fn exact_watched_episode_rows(snapshot: &SimklSyncSnapshot) -> usize {
     snapshot
         .entries

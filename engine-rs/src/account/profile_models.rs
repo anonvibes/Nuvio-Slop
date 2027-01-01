@@ -7,7 +7,7 @@ pub const MAX_PROFILES: i32 = 6;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileCreationResult { Created, Failed, LimitReached, SignInRequired }
 
-fn default_profile_index() -> i32 { 1 }
+pub(super) fn default_profile_index() -> i32 { 1 }
 fn default_avatar_color() -> String { "#1E88E5".into() }
 fn default_kids_rating() -> String { "G".into() }
 

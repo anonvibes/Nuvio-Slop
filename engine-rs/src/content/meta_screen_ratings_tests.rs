@@ -48,7 +48,7 @@ async fn saving_ratings_does_not_change_another_profiles_payload() {
     let app = test_app(None);
     let repository = &app.content.meta_screen_settings_repository;
     let preferences = app.core.storage.store(STORE);
-    let other_key = crate::core::storage::profile_key("meta_screen_settings_payload", 99);
+    let other_key = crate::core::storage::profile_key("meta_screen_settings", 99);
     let other = r#"{"show_overall_ratings":true,"episode_ratings_visibility":"SHOW_ALL"}"#;
     preferences.put_string(&other_key, Some(other));
     repository.set_show_overall_ratings(false);

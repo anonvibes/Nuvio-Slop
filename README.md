@@ -39,11 +39,7 @@ This is an unofficial project. It is not affiliated with or endorsed by NuvioMed
 
 ## How well it has been checked
 
-The screen tests pass. Much of the above has **not** been tried by hand,. It has only been used by hand on one Windows laptop. macOS and Linux have not been tried.
-
-## Download
-
-Unsigned builds for Windows and macOS are on the [Releases page](https://github.com/anonvibes/Nuvio-Slop/releases/latest). Read the notes there before installing. The macOS builds have never been tried on a real Mac.
+The screen tests pass. Much of the above has **not** been tried by hand. It has only been used by hand on one Windows laptop. Only Windows is supported.
 
 ## Building
 

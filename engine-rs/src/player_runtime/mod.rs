@@ -1,10 +1,7 @@
 //! Area `player_runtime`: Kotlin packages `features/player` (runtime parts) and `features/player/skip`.
-//! See engine-rs/PORTING.md before adding code here.
 //!
 //! Compose-only Kotlin files in this area's list (PlayerScreen*, overlays, gesture/layout/badges/panels,
-//! PlatformExoPlayback) have no engine logic to port beyond the pure helpers exposed here; the playback
-//! runtime (source fallback, auto-sync adapter, party controls, still-watching, next-episode auto play,
-//! stream-info polling) is filled in during stage 2.
+//! PlatformExoPlayback) have no engine logic to port beyond the pure helpers exposed here.
 
 use std::sync::Arc;
 
@@ -57,8 +54,6 @@ pub use skip::*;
 pub use sleep_timer::*;
 
 pub struct Service {
-    #[allow(dead_code)]
-    core: Arc<Core>,
     pub skip_intro_api: SkipIntroApi,
     pub skip_intro_repository: SkipIntroRepository,
     pub simkl_id_resolver: SimklIdResolver,
@@ -74,7 +69,6 @@ impl Service {
             simkl_id_resolver: SimklIdResolver::new(core.clone()),
             parental_guide_repository: ParentalGuideRepository::new(core.clone()),
             player_streams_repository: PlayerStreamsRepository::new(core.clone()),
-            core,
         }
     }
 }

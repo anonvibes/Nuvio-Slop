@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::Serialize;
 
 tokio::task_local! {
     /// Set while a bridge call runs: did one of its writes not reach the disk?
@@ -64,36 +64,18 @@ pub const PROFILE_STORES: &[&str] = &[
 /// The folder the Kotlin app uses for its data (`DesktopStorage.resolveAppDataDir`). Not created here.
 pub fn real_data_dir() -> PathBuf {
     let home = PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).unwrap_or_default());
-    if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/Nuvio")
-    } else if cfg!(windows) {
-        match std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
-            Some(appdata) => PathBuf::from(appdata).join("Nuvio"),
-            None => home.join("AppData/Roaming").join("Nuvio"),
-        }
-    } else {
-        match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-            Some(dir) => PathBuf::from(dir).join("nuvio"),
-            None => home.join(".config").join("nuvio"),
-        }
+    match std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+        Some(appdata) => PathBuf::from(appdata).join("Nuvio"),
+        None => home.join("AppData/Roaming").join("Nuvio"),
     }
 }
 
 /// The Kotlin cache folder (`DesktopStorage.resolveCacheDir`). Not created here.
 pub fn real_cache_dir() -> PathBuf {
     let home = PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).unwrap_or_default());
-    if cfg!(target_os = "macos") {
-        home.join("Library/Caches/Nuvio")
-    } else if cfg!(windows) {
-        match std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-            Some(dir) => PathBuf::from(dir).join("Nuvio/Cache"),
-            None => home.join("AppData/Local").join("Nuvio/Cache"),
-        }
-    } else {
-        match std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-            Some(dir) => PathBuf::from(dir).join("nuvio"),
-            None => home.join(".cache").join("nuvio"),
-        }
+    match std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join("Nuvio/Cache"),
+        None => home.join("AppData/Local").join("Nuvio/Cache"),
     }
 }
 
@@ -188,7 +170,32 @@ pub fn profile_key(base: &str, profile_id: i32) -> String {
 #[derive(Default)]
 struct StoreState {
     properties: BTreeMap<String, String>,
+    /// False while the file exists but could not be read: nothing is written over it then.
     loaded: bool,
+    /// Callers were told "empty" because the file could not be read.
+    missed: bool,
+}
+
+/// Further tries when a file cannot be read (a virus scanner or backup may hold it for a moment).
+const READ_RETRIES: u32 = 2;
+const READ_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Writes the whole file or leaves `target` as it was.
+fn replace_file(target: &Path, bytes: &[u8]) -> bool {
+    let Some(parent) = target.parent() else { return false };
+    let _ = fs::create_dir_all(parent);
+    let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("store");
+    let pending = parent.join(format!("{name}{:016x}.tmp", rand::random::<u64>()));
+    let written = fs::File::create(&pending)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|_| fs::rename(&pending, target));
+    if written.is_err() {
+        let _ = fs::remove_file(&pending);
+    }
+    written.is_ok()
 }
 
 /// One `.properties` file. Every write is saved at once (atomically); use `update` to batch.
@@ -206,9 +213,6 @@ pub struct StoreEdit<'a> {
 impl StoreEdit<'_> {
     pub fn get_string(&self, key: &str) -> Option<String> {
         self.properties.get(key).cloned()
-    }
-    pub fn contains(&self, key: &str) -> bool {
-        self.properties.contains_key(key)
     }
     pub fn put_string(&mut self, key: &str, value: Option<&str>) {
         match value {
@@ -232,9 +236,6 @@ impl StoreEdit<'_> {
     pub fn remove(&mut self, key: &str) {
         self.properties.remove(key);
     }
-    pub fn keys(&self) -> Vec<String> {
-        self.properties.keys().cloned().collect()
-    }
 }
 
 impl Store {
@@ -245,10 +246,74 @@ impl Store {
     fn locked(&self) -> parking_lot::MutexGuard<'_, StoreState> {
         let mut state = self.state.lock();
         if !state.loaded {
-            state.loaded = true;
-            state.properties = fs::read(&self.file).map(|bytes| parse_properties(&bytes)).unwrap_or_default();
+            self.load(&mut state);
         }
         state
+    }
+
+    /// Leaves `loaded` false when the file exists but cannot be read, so the next access tries again.
+    fn load(&self, state: &mut StoreState) {
+        let mut read = fs::read(&self.file);
+        for _ in 0..READ_RETRIES {
+            // Only the first access waits: the others may come often.
+            if state.missed || !matches!(&read, Err(error) if error.kind() != std::io::ErrorKind::NotFound) {
+                break;
+            }
+            std::thread::sleep(READ_RETRY_WAIT);
+            read = fs::read(&self.file);
+        }
+        let bytes = match read {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                state.loaded = true;
+                state.missed = false;
+                return;
+            }
+            Err(error) => {
+                if !state.missed {
+                    crate::core::log::line("Storage", &format!("could not read a settings file: {:?}", error.kind()));
+                }
+                state.missed = true;
+                return;
+            }
+        };
+        state.properties = parse_properties(&bytes);
+        // Java and this app escape every control character, so a raw one means the file is damaged.
+        let damaged = bytes.iter().any(|b| b.is_ascii_control() && !matches!(*b, b'\t' | b'\n' | b'\r' | 0x0c));
+        if damaged {
+            state.properties.retain(|key, _| !key.chars().any(|c| c.is_ascii_control()));
+        }
+        // After a missed read a caller may still save what it built from "empty", so the file is copied first.
+        if (damaged || state.missed) && !self.frozen.load(Ordering::SeqCst) && !self.set_aside(&bytes) {
+            state.missed = true;
+            return;
+        }
+        state.loaded = true;
+        state.missed = false;
+    }
+
+    /// Keeps `bytes` next to the file as `<file>.unreadable` (then `-2`, `-3`...); earlier copies stay.
+    fn set_aside(&self, bytes: &[u8]) -> bool {
+        let Some(name) = self.file.file_name().and_then(|n| n.to_str()) else { return false };
+        let mut number = 1;
+        loop {
+            let suffix = if number == 1 { String::new() } else { format!("-{number}") };
+            let copy = self.file.with_file_name(format!("{name}.unreadable{suffix}"));
+            match fs::read(&copy) {
+                Ok(kept) if kept == bytes => return true,
+                Ok(_) => number += 1,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    crate::core::log::line("Storage", "keeping a copy of a settings file that could not be read");
+                    return replace_file(&copy, bytes);
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+
+    /// False while the saved file exists but cannot be read: "nothing saved" is then not the truth.
+    pub fn is_readable(&self) -> bool {
+        self.locked().loaded
     }
 
     /// Saves the file; a failure is also noted on the running bridge call.
@@ -264,21 +329,13 @@ impl Store {
         if self.frozen.load(Ordering::SeqCst) {
             return true;
         }
-        let Some(parent) = self.file.parent() else { return false };
-        let _ = fs::create_dir_all(parent);
-        let name = self.file.file_name().and_then(|n| n.to_str()).unwrap_or("store");
-        let pending = parent.join(format!("{name}{:016x}.tmp", rand::random::<u64>()));
-        let written = fs::File::create(&pending)
-            .and_then(|mut file| {
-                file.write_all(&format_properties(&state.properties, "Nuvio desktop preferences"))?;
-                file.sync_all()
-            })
-            .and_then(|_| fs::rename(&pending, &self.file));
-        if written.is_err() {
-            let _ = fs::remove_file(&pending);
+        // A file that was never read holds data this run does not know about.
+        let written = state.loaded
+            && replace_file(&self.file, &format_properties(&state.properties, "Nuvio desktop preferences"));
+        if !written {
             crate::core::log::line("Storage", "could not save a settings file");
         }
-        written.is_ok()
+        written
     }
 
     /// Commit a complete settings replacement as one file write. If `block` returns Err nothing changes,
@@ -288,7 +345,7 @@ impl Store {
         let previous = state.properties.clone();
         match block(&mut StoreEdit { properties: &mut state.properties }) {
             Ok(result) => {
-                if state.properties != previous && !self.persist(&state) {
+                if (state.properties != previous || !state.loaded) && !self.persist(&state) {
                     state.properties = previous;
                 }
                 Ok(result)
@@ -304,10 +361,6 @@ impl Store {
         self.locked().properties.contains_key(key)
     }
 
-    pub fn keys(&self) -> Vec<String> {
-        self.locked().properties.keys().cloned().collect()
-    }
-
     pub fn get_string(&self, key: &str) -> Option<String> {
         self.locked().properties.get(key).cloned()
     }
@@ -319,7 +372,7 @@ impl Store {
             None => state.properties.remove(key).is_some(),
             Some(value) => state.properties.insert(key.to_string(), value.to_string()).as_deref() != Some(value),
         };
-        if changed {
+        if changed || !state.loaded {
             self.persist(&state);
         }
     }
@@ -328,7 +381,7 @@ impl Store {
     pub fn try_put_string(&self, key: &str, value: Option<&str>) -> bool {
         let mut state = self.locked();
         let previous = state.properties.get(key).cloned();
-        if previous.as_deref() == value {
+        if previous.as_deref() == value && state.loaded {
             return true;
         }
         match value {
@@ -343,6 +396,41 @@ impl Store {
             };
         }
         saved
+    }
+
+    /// `put_strings` for callers that handle a failed save themselves: false, with the old values kept.
+    pub fn try_put_strings(&self, values: &[(&str, Option<&str>)]) -> bool {
+        let mut state = self.locked();
+        let previous = state.properties.clone();
+        for (key, value) in values {
+            match value {
+                Some(value) => state.properties.insert(key.to_string(), value.to_string()),
+                None => state.properties.remove(*key),
+            };
+        }
+        let saved = (state.properties == previous && state.loaded) || self.write_file(&state);
+        if !saved {
+            state.properties = previous;
+        }
+        saved
+    }
+
+    /// Keeps `text`, saved under `key` but not readable, as `unreadable_<key>`: the next save replaces the
+    /// original. Ends like the original key, so clearing a profile removes it too. The first copy stays.
+    /// If the disk refuses it, it stays in memory and goes out together with that next save.
+    pub fn keep_unreadable(&self, key: &str, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        let copy = format!("unreadable_{key}");
+        match self.get_string(&copy) {
+            Some(kept) if kept == text => {}
+            Some(_) => crate::core::log::line("Storage", "saved data could not be read; an earlier copy is already kept"),
+            None => {
+                crate::core::log::line("Storage", "saved data could not be read; keeping a copy of it");
+                quietly(|| self.put_string(&copy, Some(text)));
+            }
+        }
     }
 
     /// Several keys in one file write (`None` removes).
@@ -397,10 +485,6 @@ impl Store {
     }
 
     /// A JSON payload saved under one key (what most Kotlin `*Storage` objects do with kotlinx.serialization).
-    /// Unknown fields are ignored by serde by default, like `ignoreUnknownKeys = true`.
-    pub fn get_json<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        serde_json::from_str(&self.get_string(key)?).ok()
-    }
     pub fn put_json<T: Serialize>(&self, key: &str, value: &T) {
         if let Ok(text) = serde_json::to_string(value) {
             self.put_string(key, Some(&text));
@@ -417,7 +501,7 @@ impl Store {
         for key in keys {
             changed |= state.properties.remove(key).is_some();
         }
-        if changed {
+        if changed || !state.loaded {
             self.persist(&state);
         }
     }
@@ -426,15 +510,14 @@ impl Store {
         let mut state = self.locked();
         let before = state.properties.len();
         state.properties.retain(|key, _| !key.ends_with(suffix));
-        if state.properties.len() != before {
+        if state.properties.len() != before || !state.loaded {
             self.persist(&state);
         }
     }
 
     pub fn clear_in_memory(&self) {
         let mut state = self.state.lock();
-        state.properties.clear();
-        state.loaded = false;
+        *state = StoreState::default();
     }
 }
 
@@ -571,7 +654,7 @@ fn escape(text: &str, escape_space: bool, out: &mut String) {
 
 /// Writes java.util.Properties text exactly as `Properties.store` escapes it (keys sorted).
 pub fn format_properties(properties: &BTreeMap<String, String>, comment: &str) -> Vec<u8> {
-    let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+    let newline = "\r\n";
     let mut out = String::new();
     out.push('#');
     out.push_str(comment);
@@ -738,6 +821,123 @@ mod tests {
         assert_eq!(store.get_string("key").as_deref(), Some("old"));
         let (_, failed) = watch_writes(async { quietly(|| store.remove("key")) }).await;
         assert!(!failed);
+    }
+
+    #[test]
+    fn unreadable_data_is_kept_once_and_cleared_with_its_profile() {
+        let storage = Storage::temporary().unwrap();
+        let store = storage.store("nuvio_library");
+        store.put_strings(&[("library_1", Some("{damaged")), ("library_11", Some("{other"))]);
+        store.keep_unreadable("library_1", "{damaged");
+        store.keep_unreadable("library_1", "{damaged later");
+        store.keep_unreadable("library_11", "{other");
+        store.keep_unreadable("library_2", " ");
+        assert_eq!(store.get_string("library_1").as_deref(), Some("{damaged"));
+        let reread = Store::new(storage.root_dir().join("nuvio_library.properties"));
+        assert_eq!(reread.get_string("unreadable_library_1").as_deref(), Some("{damaged"));
+        assert!(!reread.contains("unreadable_library_2"));
+
+        storage.clear_profile_data(1);
+        assert!(!store.contains("library_1") && !store.contains("unreadable_library_1"));
+        assert!(store.contains("unreadable_library_11"));
+        storage.wipe();
+        assert!(!store.contains("unreadable_library_11"));
+    }
+
+    #[tokio::test]
+    async fn a_copy_the_disk_refused_goes_out_with_the_next_save() {
+        let storage = Storage::temporary().unwrap();
+        let store = storage.store("s");
+        let file = storage.root_dir().join("s.properties");
+        store.put_string("key_1", Some("{damaged"));
+        block_saves(&file);
+        let (_, failed) = watch_writes(async { store.keep_unreadable("key_1", "{damaged") }).await;
+        assert!(!failed);
+        fs::remove_dir_all(&file).unwrap();
+        store.put_string("key_1", Some("{}"));
+        assert_eq!(Store::new(file).get_string("unreadable_key_1").as_deref(), Some("{damaged"));
+    }
+
+    fn is_reported(work: impl FnOnce()) -> bool {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(watch_writes(async { work() })).1
+    }
+
+    /// Another program holds the file: it can be replaced but not read.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_is_locked_is_never_overwritten_and_is_read_once_it_is_free() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_DELETE: u32 = 4;
+        let storage = Storage::temporary().unwrap();
+        let file = storage.root_dir().join("s.properties");
+        Store::new(file.clone()).put_strings(&[("key_1", Some("saved")), ("key_2", Some("kept"))]);
+        let before = fs::read(&file).unwrap();
+        let lock = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_DELETE).open(&file).unwrap();
+
+        let store = storage.store("s");
+        assert!(!store.is_readable());
+        assert_eq!(store.get_string("key_1"), None);
+        assert!(!store.try_put_string("key_1", Some("new")));
+        assert!(!store.try_put_string("key_1", None));
+        assert!(!store.try_put_strings(&[("key_1", None)]));
+        assert!(is_reported(|| store.put_string("key_1", Some("new"))));
+        assert!(is_reported(|| store.remove("missing")));
+        assert!(is_reported(|| store.remove_profile_keys("_1")));
+        assert!(is_reported(|| {
+            let _ = store.update(|edit| {
+                edit.put_string("key_1", Some("new"));
+                Ok::<_, ()>(())
+            });
+        }));
+        drop(lock);
+        assert_eq!(fs::read(&file).unwrap(), before);
+
+        // The next access reads it; refused changes are gone and saving works again.
+        assert_eq!(store.get_string("key_1").as_deref(), Some("saved"));
+        assert!(store.try_put_string("key_1", Some("later")));
+        let reread = Store::new(file);
+        assert_eq!(reread.get_string("key_1").as_deref(), Some("later"));
+        assert_eq!(reread.get_string("key_2").as_deref(), Some("kept"));
+        // Someone may have built a list on "empty", so the original is also kept as a copy.
+        assert_eq!(fs::read(storage.root_dir().join("s.properties.unreadable")).unwrap(), before);
+    }
+
+    #[test]
+    fn a_file_that_is_not_text_is_set_aside_and_every_copy_stays() {
+        let storage = Storage::temporary().unwrap();
+        let file = storage.root_dir().join("s.properties");
+        let first = b"key_1=saved\r\n\0\0\0\0".to_vec();
+        fs::write(&file, &first).unwrap();
+        // Opening it again without a save does not make a second copy.
+        assert!(Store::new(file.clone()).is_readable());
+        let store = Store::new(file.clone());
+        assert_eq!(store.get_string("key_1").as_deref(), Some("saved"));
+        assert!(store.try_put_string("key_2", Some("new")));
+        assert_eq!(parse_properties(&fs::read(&file).unwrap()).len(), 2);
+        let copy = |suffix: &str| storage.root_dir().join(format!("s.properties.unreadable{suffix}"));
+        assert_eq!(fs::read(copy("")).unwrap(), first);
+        assert!(!copy("-2").exists());
+
+        let second = vec![0u8; 64];
+        fs::write(&file, &second).unwrap();
+        let store = Store::new(file);
+        assert_eq!(store.get_string("key_1"), None);
+        assert!(store.try_put_string("key_1", Some("new")));
+        assert_eq!(fs::read(copy("")).unwrap(), first);
+        assert_eq!(fs::read(copy("-2")).unwrap(), second);
+    }
+
+    #[test]
+    fn bytes_that_cannot_be_set_aside_are_not_overwritten() {
+        let storage = Storage::temporary().unwrap();
+        let file = storage.root_dir().join("s.properties");
+        fs::write(&file, b"key=saved\n\0").unwrap();
+        fs::create_dir_all(storage.root_dir().join("s.properties.unreadable")).unwrap();
+        let store = Store::new(file.clone());
+        assert_eq!(store.get_string("key").as_deref(), Some("saved"));
+        assert!(!store.try_put_string("key", Some("new")));
+        assert_eq!(fs::read(&file).unwrap(), b"key=saved\n\0");
     }
 
     #[tokio::test]

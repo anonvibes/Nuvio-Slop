@@ -22,7 +22,6 @@ pub mod subtitle_fonts;
 pub mod subtitle_repository;
 pub mod subtitle_text;
 
-pub use external_playback::{record_external_playback_progress, send_external_playback_event, ExternalPlaybackSample};
 pub use external_player_platform::*;
 pub(crate) use external_player_platform::choose_file;
 pub use playback_helpers::*;
@@ -39,8 +38,6 @@ pub use subtitle_repository::*;
 pub use subtitle_text::*;
 
 pub struct Service {
-    #[allow(dead_code)]
-    core: Arc<Core>,
     pub player_settings_repository: PlayerSettingsRepository,
     pub player_settings_storage: PlayerSettingsStorage,
     pub player_track_preference_storage: PlayerTrackPreferenceStorage,
@@ -63,7 +60,6 @@ impl Service {
             subtitle_cache_provider: SubtitleCacheProvider::new(core.clone()),
             subtitle_fonts: SubtitleFonts::new(core.clone()),
             subtitle_font_resolver: SubtitleFontResolver::new(core.clone()),
-            core,
         }
     }
 }

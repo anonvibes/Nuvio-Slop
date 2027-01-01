@@ -1,4 +1,4 @@
-//! Port of DebridApiModels.kt (only the DTOs other areas use are listed here in stage 1; the rest come in stage 2).
+//! Port of DebridApiModels.kt.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -157,7 +157,6 @@ pub struct PremiumizeDeviceAuthorizationDto {
 #[serde(default)]
 pub struct PremiumizeDeviceTokenDto {
     #[serde(rename = "access_token")] pub access_token: Option<String>,
-    #[serde(rename = "token_type")] pub token_type: Option<String>,
     pub error: Option<String>,
     #[serde(rename = "error_description")] pub error_description: Option<String>,
 }

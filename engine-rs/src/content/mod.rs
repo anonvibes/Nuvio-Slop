@@ -44,8 +44,6 @@ pub use shuffle::*;
 pub use trailer::*;
 
 pub struct Service {
-    #[allow(dead_code)]
-    core: Arc<Core>,
     pub addon_repository: AddonRepository,
     pub addon_manifest_cache: AddonManifestCache,
     pub addon_event_dispatcher: AddonEventDispatcher,
@@ -73,7 +71,6 @@ impl Service {
             trailer_playback_resolver: TrailerPlaybackResolver::new(core.clone()),
             calendar_repository: CalendarRepository::new(core.clone()),
             calendar_storage: CalendarStorage::new(core.clone()),
-            core,
         }
     }
 }

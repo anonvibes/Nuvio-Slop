@@ -57,10 +57,6 @@ pub struct LibraryItem {
 }
 
 impl LibraryItem {
-    /// Kotlin `TrackingAttributedItem.trackingContentId`.
-    pub fn tracking_content_id(&self) -> &str {
-        &self.id
-    }
     /// Kotlin `LibraryItem.toMetaPreview()`.
     pub fn to_meta_preview(&self) -> MetaPreview {
         MetaPreview {
@@ -178,7 +174,6 @@ pub struct LibraryUiState {
     pub source_mode: LibrarySourceMode,
     pub items: Vec<LibraryItem>,
     pub sections: Vec<LibrarySection>,
-    pub is_loaded: bool,
     pub is_loading: bool,
     pub error_message: Option<String>,
 }

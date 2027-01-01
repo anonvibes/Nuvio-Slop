@@ -33,7 +33,7 @@ pub fn record(event: &str, details: &str) {
         line.push_str(" | ");
         line.push_str(&details);
     }
-    line.push_str(if cfg!(windows) { "\r\n" } else { "\n" });
+    line.push_str("\r\n");
 
     // The lock is held over the write so lines do not interleave.
     let directory = DIRECTORY.lock();

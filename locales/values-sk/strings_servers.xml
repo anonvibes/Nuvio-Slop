@@ -1,18 +1,3 @@
 <resources>
-    <string name="servers_error_forbidden">Tento používateľ nemá prístup.</string>
-    <string name="servers_error_failed">Nepodarilo sa pripojiť k serveru.</string>
-    <string name="servers_failure_auth">Prihláste sa k tomuto serveru znova v nastaveniach.</string>
-    <string name="servers_failure_unreachable">Server je nedostupný.</string>
-    <string name="servers_failure_not_found">Tento obsah už nie je na serveri k dispozícii.</string>
-    <string name="servers_playback_failed">Nepodarilo sa spustiť prehrávanie zo servera.</string>
-    <string name="library_server_title_unsupported">Tituly z vášho mediálneho servera nemožno pridať do tejto knižnice. Zapnite možnosť Použiť metadáta z doplnkov pre tento server, aby ste ich sem mohli uložiť.</string>
-    <string name="servers_audio_switch_failed">Nepodarilo sa prepnúť zvukovú stopu.</string>
-    <string name="servers_subtitle_switch_failed">Nepodarilo sa prepnúť stopu titulkov.</string>
-    <string name="servers_play_method_direct_play">Priame prehrávanie</string>
-    <string name="servers_play_method_direct_stream">Priamy stream</string>
-    <string name="servers_play_method_transcode">Transkódovanie</string>
     <string name="servers_watched_failed">Nepodarilo sa aktualizovať stav pozretia na serveri.</string>
-    <string name="servers_resume_row">Pokračovať v sledovaní</string>
-    <string name="servers_failure_unsupported">Server túto položku nepodporuje.</string>
-    <string name="servers_failure_incomplete">Stále prebieha kontrola knižnice tohto servera. Skúste to znova o chvíľu.</string>
 </resources>

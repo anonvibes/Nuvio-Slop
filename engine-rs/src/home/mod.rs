@@ -33,7 +33,7 @@ pub use collection::{
     CollectionMobileSettingsStorage, CollectionMobileSettingsUiState, CollectionRepository, CollectionSource,
     CollectionStorage, CollectionSyncService, FolderDetailRepository, FolderDetailUiState, FolderTab, FolderViewMode,
     ResolvedCollectionCatalog, StoredCollectionMobileSettingsPayload, StoredFolderGifOverride, SupabaseCollectionBlob,
-    TmdbBuilderMode, TmdbCollectionFilters, TmdbCollectionMediaType, TmdbCollectionSearchResult, TmdbCollectionSort,
+    TmdbBuilderMode, TmdbCollectionFilters, TmdbCollectionMediaType, TmdbCollectionSearchResult,
     TmdbCollectionSourceResolver, TmdbCollectionSourceType, TmdbCompanySearchResult, TmdbPresetSource,
     TmdbSourceImportMetadata, ValidationResult,
 };
@@ -58,8 +58,6 @@ pub use search::{
 
 /// Every Kotlin object of this area, as `app.home.<object_in_snake_case>`.
 pub struct Service {
-    #[allow(dead_code)]
-    core: Arc<Core>,
     pub custom_poster_url_repository: CustomPosterUrlRepository,
     pub catalog_repository: CatalogRepository,
     pub collection_repository: CollectionRepository,
@@ -99,7 +97,6 @@ impl Service {
             home_bridge: HomeBridge::new(core.clone()),
             catalog_bridge: CatalogBridge::new(core.clone()),
             collections_bridge: CollectionsBridge::new(core.clone()),
-            core,
         }
     }
 }

@@ -20,7 +20,7 @@ use super::data_use_preset::{DataUsePreset, SETTING_TIERS};
 use super::download_filter_models::{
     bitrate_choices_kbps, release_bands_kbps, DownloadFilterConfig, StreamCodec, StreamResolutionTier, PREVIEW_RESOLUTIONS,
 };
-use super::downloads_models::{DownloadEnqueueResult, DownloadItem, DownloadStatus};
+use super::downloads_models::{logical_content_key, DownloadEnqueueResult, DownloadItem, DownloadStatus};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DownloadEnqueueBridgeResult {
@@ -45,7 +45,7 @@ fn required_i64(params: &Params, key: &str) -> Result<i64, BridgeError> {
 }
 
 /// Kotlin `enum.name.lowercase()`.
-fn lower(value: impl std::fmt::Debug) -> String {
+pub(crate) fn lower(value: impl std::fmt::Debug) -> String {
     format!("{value:?}").to_lowercase()
 }
 
@@ -78,11 +78,6 @@ impl DownloadsBridge {
             }
             "downloads.resumeAll" => {
                 downloads.resume_paused_downloads();
-                self.snapshot()
-            }
-            "downloads.markSeen" => {
-                downloads.ensure_loaded();
-                downloads.mark_completed_seen();
                 self.snapshot()
             }
             "downloads.openFolder" => {
@@ -153,7 +148,6 @@ impl DownloadsBridge {
         let pattern = library_poster_pattern(&app);
         json!({
             "items": items.iter().map(|item| self.item_json(&app, item, &progress, &pattern)).collect::<Vec<_>>(),
-            "hasUnseenCompleted": downloads.has_unseen_completed.value(),
             "filter": self.filter_snapshot(),
         })
     }
@@ -179,8 +173,6 @@ impl DownloadsBridge {
             "bitrateLimitEnabled": config.bitrate_limit_enabled,
             "maxBitrateKbps": config.max_bitrate_kbps,
             "scaleBitrateByCodec": config.scale_bitrate_by_codec,
-            "minMaxBitrateKbps": DownloadFilterConfig::MIN_MAX_BITRATE_KBPS,
-            "maxMaxBitrateKbps": DownloadFilterConfig::MAX_MAX_BITRATE_KBPS,
         });
         // A second literal keeps the macro under its recursion limit.
         let data_use = json!({
@@ -207,10 +199,7 @@ impl DownloadsBridge {
         downloads.ensure_loaded();
         let season = video.and_then(|v| v.season);
         let episode = video.and_then(|v| v.episode);
-        let key = match (season, episode) {
-            (Some(s), Some(e)) => format!("{}|{s}|{e}", meta.id.trim()),
-            _ => format!("{}|movie", meta.id.trim()),
-        };
+        let key = logical_content_key(&meta.id, season, episode);
         let existing = downloads.ui_state.with(|s| s.items.iter().find(|i| i.logical_content_key() == key).cloned());
         if let Some(existing) = existing {
             if !replace_existing_confirmed {
@@ -266,8 +255,7 @@ impl DownloadsBridge {
         }
         match operation {
             "pause" => downloads.pause_download(id),
-            "resume" => downloads.resume_download(id),
-            "retry" => downloads.retry_download(id),
+            "resume" | "retry" => downloads.resume_download(id),
             _ => downloads.cancel_download(id),
         }
         let failed = if operation == "remove" {
@@ -289,21 +277,20 @@ impl DownloadsBridge {
         let speed = self.speeds.lock().speeds.get(&item.id).copied();
         let custom_poster = custom_poster_url(item, poster_pattern);
         let mut json = json!({
-            "id": item.id, "contentType": item.content_type, "parentMetaId": item.parent_meta_id,
+            "id": item.id, "parentMetaId": item.parent_meta_id,
             "parentMetaType": item.parent_meta_type, "videoId": item.video_id, "title": item.title,
             "logo": item.logo, "poster": item.poster, "background": item.background,
             "seasonNumber": item.season_number, "episodeNumber": item.episode_number,
             "episodeTitle": item.episode_title, "episodeThumbnail": item.episode_thumbnail,
-            "streamTitle": item.stream_title, "streamSubtitle": item.stream_subtitle, "providerName": item.provider_name,
         });
         let extra = json!({
-            "fileName": item.file_name, "status": lower(item.status),
+            "status": lower(item.status),
             "downloadedBytes": item.downloaded_bytes, "totalBytes": item.total_bytes,
             "progress": item.progress_fraction() as f64, "error": item.error_message,
             "createdAtEpochMs": item.created_at_epoch_ms, "updatedAtEpochMs": item.updated_at_epoch_ms,
             "playable": item.is_playable(),
             "bytesPerSecond": speed,
-            "watched": watch.is_watched, "watchProgress": watch.progress as f64, "remainingMs": watch.remaining_ms,
+            "watched": watch.is_watched, "watchProgress": watch.progress as f64,
             "customPoster": custom_poster,
         });
         if let (Value::Object(all), Value::Object(extra)) = (&mut json, extra) {

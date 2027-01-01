@@ -13,7 +13,7 @@ vi.mock('../../components/FullscreenButton', () => ({ FullscreenButton: () => nu
 
 const item = (name: string, aired: boolean, extra: Partial<CalendarItem> = {}): CalendarItem => ({
   id: `tt-${name}`, type: 'series', name, poster: null, videoId: `tt-${name}:2:3`, season: 2, episode: 3,
-  episodeTitle: 'Pilot', releasedAt: 0, aired, watched: false, ...extra,
+  episodeTitle: 'Pilot', aired, watched: false, ...extra,
 });
 const snapshot = (days: CalendarSnapshot['days'], extra: Partial<CalendarSnapshot> = {}): CalendarSnapshot =>
   ({ today: '2026-06-10', loading: false, refreshing: false, days, ...extra });

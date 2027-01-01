@@ -1,11 +1,10 @@
-// Plain C interface to the Windows player, for callers without a JVM (the Rust engine in engine-rs/).
-// Included at the end of player_bridge.cpp so it shares that file's internals. Every function mirrors
-// one `external fun` of NativePlayerBridge.kt; the JNI exports above are unchanged.
+// Plain C interface to the Windows player, for the Rust engine in engine-rs/ (src/native/ffi.rs).
+// Included at the end of player_bridge.cpp so it shares that file's internals.
 //
 // Conventions:
 // - Strings in and out are UTF-8. Strings returned by this interface are allocated here and must be
 //   released with nuvio_player_free_string.
-// - Handles are the same values the JNI side uses; a stale or zero handle is a no-op.
+// - A stale or zero handle is a no-op.
 // - Events and logs arrive on player threads through the callbacks given to nuvio_player_create. The
 //   user data must stay valid for as long as the player may call back (keep it alive past dispose).
 
@@ -20,7 +19,7 @@ std::string capiString(const char *value) {
     return value ? std::string(value) : std::string();
 }
 
-// Same filtering as jstringArrayToVector: empty entries are dropped.
+// Empty entries are dropped.
 std::vector<std::string> capiStringArray(const char *const *values, int count) {
     std::vector<std::string> result;
     if (!values || count <= 0) return result;
@@ -56,7 +55,7 @@ float capiPipRatio(float ratio) {
 
 // Version of this C interface. Bump when a signature changes.
 NUVIO_CAPI int nuvio_player_capi_version() {
-    return 1;
+    return 2;
 }
 
 NUVIO_CAPI void nuvio_player_free_string(char *value) {
@@ -77,16 +76,12 @@ NUVIO_CAPI long long nuvio_player_create(
     long long initialPositionMs,
     const char *controlsPageUrl,
     int decoderPriority,
-    int nvidiaRtxSuperResolutionEnabled,
-    int nvidiaRtxHdrEnabled,
     NuvioPlayerEventCallback eventCallback,
     NuvioPlayerLogCallback logCallback,
     void *userData,
     char *errorBuffer,
     int errorBufferLength
 ) {
-    (void)nvidiaRtxSuperResolutionEnabled; // accepted but unused, as on the JNI side
-    (void)nvidiaRtxHdrEnabled;
     try {
         auto player = std::make_shared<WindowsMpvWebPlayer>();
         player->lavfOptions = capiString(lavfOptions);
@@ -102,11 +97,7 @@ NUVIO_CAPI long long nuvio_player_create(
                 playWhenReady != 0,
                 initialPositionMs,
                 capiString(controlsPageUrl),
-                nullptr,
-                decoderPriority,
-                nullptr,
-                nullptr,
-                nullptr
+                decoderPriority
             );
         } catch (const std::exception &error) {
             player->shutdown();
@@ -130,7 +121,7 @@ NUVIO_CAPI long long nuvio_player_create(
 }
 
 NUVIO_CAPI void nuvio_player_dispose(long long handle) {
-    Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_dispose(nullptr, nullptr, (jlong)handle);
+    disposePlayer((jlong)handle);
 }
 
 NUVIO_CAPI void nuvio_player_update_controls(long long handle, const char *controlsJson) {
@@ -171,26 +162,9 @@ NUVIO_CAPI void nuvio_player_seek_thumbnailer_destroy(long long handle) {
     }
 }
 
-// macOS only on the JNI side; a no-op here so callers need no platform check.
-NUVIO_CAPI void nuvio_player_set_now_playing_metadata(long long, const char *, const char *, const char *) {
-}
-
 NUVIO_CAPI void nuvio_player_request_focus(long long handle) {
     auto player = playerFromHandle((jlong)handle);
     if (player) player->requestFocus();
-}
-
-NUVIO_CAPI void nuvio_player_set_window_aspect_ratio(long long windowHwnd, float ratio) {
-    Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setWindowAspectRatio(nullptr, nullptr, (jlong)windowHwnd, ratio);
-}
-
-NUVIO_CAPI void nuvio_player_set_window_resizable(long long windowHwnd, int enabled) {
-    Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setWindowResizable(
-        nullptr, nullptr, (jlong)windowHwnd, enabled ? JNI_TRUE : JNI_FALSE);
-}
-
-NUVIO_CAPI void nuvio_player_exclude_window_from_task_switcher(long long windowHwnd) {
-    Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_excludeWindowFromTaskSwitcher(nullptr, nullptr, (jlong)windowHwnd);
 }
 
 NUVIO_CAPI int nuvio_player_enter_picture_in_picture(long long handle, const char *title, float ratio) {
@@ -208,14 +182,8 @@ NUVIO_CAPI void nuvio_player_close_picture_in_picture(long long handle) {
     if (player) player->closePictureInPicture();
 }
 
-NUVIO_CAPI void nuvio_player_layout_native_subviews(long long handle) {
-    auto player = playerFromHandle((jlong)handle);
-    if (player) player->layoutNativeSubviewsAsync();
-}
-
 NUVIO_CAPI int nuvio_player_reparent_surface(long long handle, long long hostViewPtr) {
-    return Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_reparentSurfaceNative(
-        nullptr, nullptr, (jlong)handle, (jlong)hostViewPtr) == JNI_TRUE ? 1 : 0;
+    return reparentPlayerSurface((jlong)handle, (HWND)(intptr_t)hostViewPtr) ? 1 : 0;
 }
 
 NUVIO_CAPI void nuvio_player_set_paused(long long handle, int paused) {
@@ -273,7 +241,7 @@ NUVIO_CAPI int nuvio_player_is_ended(long long handle) {
     return player && player->isEnded() ? 1 : 0;
 }
 
-// Like the JNI export: a missing player reads as paused.
+// A missing player reads as paused.
 NUVIO_CAPI int nuvio_player_is_paused(long long handle) {
     auto player = playerFromHandle((jlong)handle);
     return !player || player->isPaused() ? 1 : 0;
@@ -336,22 +304,12 @@ NUVIO_CAPI void nuvio_player_apply_window_chrome(
     int borderColorRgb,
     int textColorRgb
 ) {
-    Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_applyWindowChrome(
-        nullptr, nullptr, (jlong)windowHwnd, darkMode ? JNI_TRUE : JNI_FALSE,
-        (jint)captionColorRgb, (jint)borderColorRgb, (jint)textColorRgb);
+    applyWindowChrome((HWND)(intptr_t)windowHwnd, darkMode != 0, captionColorRgb, borderColorRgb, textColorRgb);
 }
 
-// Kotlin declares setWindowBorderlessFullscreen but this DLL never exported it, so the Kotlin call fails
-// and is caught. The C interface implements it: a zero rect means "the window's current monitor".
-// The previous style and placement are kept as window properties and restored on exit.
-NUVIO_CAPI int nuvio_player_set_window_borderless_fullscreen(
-    long long windowHwnd,
-    int fullscreen,
-    int x,
-    int y,
-    int width,
-    int height
-) {
+// Covers the window's current monitor. The previous style and placement are kept as window properties
+// and restored on exit.
+NUVIO_CAPI int nuvio_player_set_window_borderless_fullscreen(long long windowHwnd, int fullscreen) {
     HWND window = (HWND)(intptr_t)windowHwnd;
     if (!window || !IsWindow(window)) return 0;
     const wchar_t *styleProp = L"NuvioCapiFsStyle";
@@ -367,14 +325,11 @@ NUVIO_CAPI int nuvio_player_set_window_borderless_fullscreen(
             SetPropW(window, styleProp, reinterpret_cast<HANDLE>(GetWindowLongPtrW(window, GWL_STYLE) + 1));
             SetPropW(window, exStyleProp, reinterpret_cast<HANDLE>(GetWindowLongPtrW(window, GWL_EXSTYLE)));
         }
-        RECT target = {x, y, x + width, y + height};
-        if (width <= 0 || height <= 0) {
-            MONITORINFO info = {};
-            info.cbSize = sizeof(info);
-            HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
-            if (!monitor || !GetMonitorInfoW(monitor, &info)) return 0;
-            target = info.rcMonitor;
-        }
+        MONITORINFO info = {};
+        info.cbSize = sizeof(info);
+        HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        if (!monitor || !GetMonitorInfoW(monitor, &info)) return 0;
+        RECT target = info.rcMonitor;
         LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
         style &= ~(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MAXIMIZEBOX | WS_MINIMIZEBOX);
         style |= WS_POPUP;

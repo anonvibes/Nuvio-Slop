@@ -4,17 +4,7 @@
 use serde_json::{Map, Value};
 
 use crate::bridge::BridgeError;
-
-/// Kotlin `jsonPrimitive.contentOrNull`: the text of a primitive, None for JSON null.
-/// Kotlin's `jsonPrimitive` throws for arrays/objects; that surfaces as the same error as a missing key here.
-fn content_or_null(value: &Value) -> Option<String> {
-    match value {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
-}
+use crate::content::content;
 
 /// Kotlin `jsonPrimitive.intOrNull`: a string or number that parses as a 32-bit integer.
 fn int_or_null(value: &Value) -> Option<i32> {
@@ -27,12 +17,11 @@ fn int_or_null(value: &Value) -> Option<i32> {
 
 /// Kotlin `JsonObject.str(key)`: "`key` is required" on failure.
 pub fn str(params: &Map<String, Value>, key: &str) -> Result<String, BridgeError> {
-    params.get(key).and_then(content_or_null).ok_or_else(|| BridgeError::failed(format!("{key} is required")))
+    params.get(key).and_then(content).ok_or_else(|| BridgeError::failed(format!("{key} is required")))
 }
 
-/// Kotlin `JsonObject.optionalStr(key)`.
 pub fn optional_str(params: &Map<String, Value>, key: &str) -> Option<String> {
-    params.get(key).filter(|v| !v.is_null()).and_then(content_or_null)
+    params.get(key).filter(|v| !v.is_null()).and_then(content)
 }
 
 /// Kotlin `JsonObject.int(key)`: "`key` must be an integer" on failure.
@@ -40,7 +29,6 @@ pub fn int(params: &Map<String, Value>, key: &str) -> Result<i32, BridgeError> {
     params.get(key).and_then(int_or_null).ok_or_else(|| BridgeError::failed(format!("{key} must be an integer")))
 }
 
-/// Kotlin `JsonObject.optionalInt(key)`.
 pub fn optional_int(params: &Map<String, Value>, key: &str) -> Option<i32> {
     params.get(key).filter(|v| !v.is_null()).and_then(int_or_null)
 }

@@ -19,7 +19,6 @@ pub struct WatchingProgressRecord {
     pub is_completed: bool,
     pub episode_title: Option<String>,
     pub episode_thumbnail: Option<String>,
-    /// Kotlin default = videoId.
     pub identity_key: String,
 }
 
@@ -31,7 +30,6 @@ pub struct WatchingReleasedEpisode {
     pub title: Option<String>,
     pub thumbnail: Option<String>,
     pub released_date: Option<String>,
-    /// Kotlin default true.
     pub available: bool,
 }
 
@@ -50,10 +48,8 @@ pub struct WatchingSeriesPrimaryAction {
 }
 
 // WatchingPolicies.kt
-use super::release_date::{
-    days_until_episode_release, is_episode_release_aired, localized_play_label, localized_resume_label,
-    localized_up_next_label,
-};
+use super::release_date::{days_until_episode_release, is_episode_release_aired, localized_up_next_label};
+pub use super::release_date::{localized_play_label as play_label, localized_resume_label as resume_label};
 
 const COMPLETION_THRESHOLD_FRACTION: f64 = 0.90;
 const PROGRESS_STORE_THRESHOLD_MS: i64 = 1_000;
@@ -82,9 +78,7 @@ pub fn is_short_placeholder_duration(duration_ms: i64) -> bool {
     (1..MIN_REAL_CONTENT_DURATION_MS).contains(&duration_ms)
 }
 
-/// Kotlin defaults: available = true, now_epoch_ms = now.
-pub fn is_released_by(today_iso_date: &str, released_date: Option<&str>, available: bool, now_epoch_ms: i64) -> bool {
-    let _ = today_iso_date;
+pub fn is_released_by(released_date: Option<&str>, available: bool, now_epoch_ms: i64) -> bool {
     if !available {
         return false;
     }
@@ -95,7 +89,7 @@ pub fn is_released_by(today_iso_date: &str, released_date: Option<&str>, availab
 pub fn should_surface_next_episode(watched_season_number: Option<i32>, candidate_season_number: Option<i32>, today_iso_date: &str, released_date: Option<&str>, show_unaired_next_up: bool, available: bool, now_epoch_ms: i64) -> bool {
     let is_season_rollover = normalize_season_number(candidate_season_number) != normalize_season_number(watched_season_number);
     if !available {
-        let Some(days) = days_until_explicit_release(today_iso_date, released_date) else { return false };
+        let Some(days) = days_until_episode_release(today_iso_date, released_date) else { return false };
         if days <= 0 {
             return true;
         }
@@ -108,7 +102,7 @@ pub fn should_surface_next_episode(watched_season_number: Option<i32>, candidate
         if show_unaired_next_up {
             return true;
         }
-        return is_released_by(today_iso_date, released_date, true, now_epoch_ms);
+        return is_released_by(released_date, true, now_epoch_ms);
     }
     if is_episode_release_aired(released_date, now_epoch_ms) == Some(true) {
         return true;
@@ -116,20 +110,14 @@ pub fn should_surface_next_episode(watched_season_number: Option<i32>, candidate
     if !show_unaired_next_up {
         return false;
     }
-    let Some(days) = days_until_explicit_release(today_iso_date, released_date) else { return false };
+    let Some(days) = days_until_episode_release(today_iso_date, released_date) else { return false };
     (0..=UPCOMING_NEXT_SEASON_WINDOW_DAYS).contains(&days)
 }
 
-pub fn days_until_explicit_release(today_iso_date: &str, released_date: Option<&str>) -> Option<i32> {
-    days_until_episode_release(today_iso_date, released_date)
-}
-
-pub fn iso_epoch_day(date: &str) -> i64 { super::release_date::iso_epoch_day(date) }
-
-pub fn released_episodes(episodes: &[WatchingReleasedEpisode], today_iso_date: &str, now_epoch_ms: i64) -> Vec<WatchingReleasedEpisode> {
+pub fn released_episodes(episodes: &[WatchingReleasedEpisode], _today_iso_date: &str, now_epoch_ms: i64) -> Vec<WatchingReleasedEpisode> {
     episodes
         .iter()
-        .filter(|e| is_released_by(today_iso_date, e.released_date.as_deref(), e.available, now_epoch_ms))
+        .filter(|e| is_released_by(e.released_date.as_deref(), e.available, now_epoch_ms))
         .cloned()
         .collect()
 }
@@ -184,19 +172,17 @@ fn recency_cmp(a: &WatchingProgressRecord, b: &WatchingProgressRecord) -> std::c
         .then(a.video_id.cmp(&b.video_id))
 }
 
-/// Kotlin `String?.isSeriesLikeWatchingContentType(includeAnime = false)`.
-pub fn is_series_like_watching_content_type(r#type: Option<&str>, include_anime: bool) -> bool {
+pub fn is_series_like_watching_content_type(r#type: Option<&str>) -> bool {
     let Some(t) = r#type.map(str::trim) else { return false };
     t.eq_ignore_ascii_case("series")
         || t.eq_ignore_ascii_case("tv")
         || t.eq_ignore_ascii_case("show")
         || t.eq_ignore_ascii_case("tvshow")
-        || (include_anime && t.eq_ignore_ascii_case("anime"))
 }
 
 fn matches_watching_content(this: &WatchingContentRef, content: &WatchingContentRef) -> bool {
-    let both = is_series_like_watching_content_type(Some(&this.r#type), false)
-        && is_series_like_watching_content_type(Some(&content.r#type), false);
+    let both = is_series_like_watching_content_type(Some(&this.r#type))
+        && is_series_like_watching_content_type(Some(&content.r#type));
     if both { this.id.trim() == content.id.trim() } else { this == content }
 }
 
@@ -209,7 +195,7 @@ pub fn resume_progress_for_series(content: &WatchingContentRef, progress_records
 pub fn continue_watching_progress_entries(progress_records: &[WatchingProgressRecord], limit: usize, prefer_furthest_episode: bool) -> Vec<WatchingProgressRecord> {
     let (series, non_series): (Vec<&WatchingProgressRecord>, Vec<&WatchingProgressRecord>) = progress_records
         .iter()
-        .partition(|r| is_series_like_watching_content_type(Some(&r.content.r#type), false) || (r.season_number.is_some() && r.episode_number.is_some()));
+        .partition(|r| is_series_like_watching_content_type(Some(&r.content.r#type)) ||(r.season_number.is_some() && r.episode_number.is_some()));
     // groupBy keeps first-seen key order.
     let mut groups: Vec<(String, Vec<WatchingProgressRecord>)> = Vec::new();
     for r in series {
@@ -284,10 +270,10 @@ fn sort_episodes(episodes: &[WatchingReleasedEpisode]) -> Vec<WatchingReleasedEp
 
 pub fn next_released_episode_after(content: &WatchingContentRef, episodes: &[WatchingReleasedEpisode], season_number: Option<i32>, episode_number: Option<i32>, today_iso_date: &str, show_unaired_next_up: bool) -> Option<WatchingReleasedEpisode> {
     let sorted = sort_episodes(episodes);
-    let watched_video_id = build_playback_video_id(content, season_number, episode_number, None);
+    let watched_video_id = build_playback_video_id(&content.id, season_number, episode_number, None);
     let mut watched_index: isize = sorted
         .iter()
-        .position(|e| build_playback_video_id(content, e.season_number, e.episode_number, Some(&e.video_id)) == watched_video_id)
+        .position(|e| build_playback_video_id(&content.id,e.season_number, e.episode_number, Some(&e.video_id)) == watched_video_id)
         .map(|i| i as isize)
         .unwrap_or(-1);
     if watched_index < 0 {
@@ -336,7 +322,7 @@ pub fn decide_series_primary_action(content: &WatchingContentRef, episodes: &[Wa
             let now = super::release_date::now_epoch_ms();
             let released: Vec<WatchingReleasedEpisode> = sort_episodes(episodes)
                 .into_iter()
-                .filter(|e| is_released_by(today_iso_date, e.released_date.as_deref(), e.available, now))
+                .filter(|e| is_released_by(e.released_date.as_deref(), e.available, now))
                 .collect();
             default_video_id
                 .filter(|_| latest.is_none())
@@ -351,7 +337,7 @@ pub fn decide_series_primary_action(content: &WatchingContentRef, episodes: &[Wa
         } else {
             play_label(e.season_number, e.episode_number)
         },
-        video_id: build_playback_video_id(content, e.season_number, e.episode_number, Some(&e.video_id)),
+        video_id: build_playback_video_id(&content.id, e.season_number,e.episode_number, Some(&e.video_id)),
         season_number: e.season_number,
         episode_number: e.episode_number,
         episode_title: e.title.clone(),
@@ -360,15 +346,12 @@ pub fn decide_series_primary_action(content: &WatchingContentRef, episodes: &[Wa
     })
 }
 
-pub fn build_playback_video_id(content: &WatchingContentRef, season_number: Option<i32>, episode_number: Option<i32>, fallback_video_id: Option<&str>) -> String {
+pub fn build_playback_video_id(parent_meta_id: &str, season_number: Option<i32>, episode_number: Option<i32>, fallback_video_id: Option<&str>) -> String {
     match (season_number, episode_number) {
-        (Some(s), Some(e)) => format!("{}:{}:{}", content.id, s, e),
-        _ => fallback_video_id.filter(|v| !v.trim().is_empty()).map(str::to_string).unwrap_or_else(|| content.id.clone()),
+        (Some(s), Some(e)) => format!("{parent_meta_id}:{s}:{e}"),
+        _ => fallback_video_id.filter(|v| !v.trim().is_empty()).map(str::to_string).unwrap_or_else(|| parent_meta_id.to_string()),
     }
 }
-
-pub fn play_label(season_number: Option<i32>, episode_number: Option<i32>) -> String { localized_play_label(season_number, episode_number) }
-pub fn resume_label(season_number: Option<i32>, episode_number: Option<i32>) -> String { localized_resume_label(season_number, episode_number) }
 
 fn to_resume_action(r: &WatchingProgressRecord) -> WatchingSeriesPrimaryAction {
     WatchingSeriesPrimaryAction {
@@ -386,6 +369,7 @@ fn to_resume_action(r: &WatchingProgressRecord) -> WatchingSeriesPrimaryAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::watch::release_date::iso_epoch_day;
 
     fn content(r#type: &str, id: &str) -> WatchingContentRef {
         WatchingContentRef { r#type: r#type.to_string(), id: id.to_string() }
@@ -432,10 +416,9 @@ mod tests {
     fn ids(records: &[WatchingProgressRecord]) -> Vec<&str> { records.iter().map(|r| r.video_id.as_str()).collect() }
 
     #[test]
-    fn series_like_types_include_anime_only_when_requested() {
-        assert!(is_series_like_watching_content_type(Some(" TvShow "), false));
-        assert!(!is_series_like_watching_content_type(Some("anime"), false));
-        assert!(is_series_like_watching_content_type(Some(" ANIME "), true));
+    fn series_like_types_exclude_anime() {
+        assert!(is_series_like_watching_content_type(Some(" TvShow ")));
+        assert!(!is_series_like_watching_content_type(Some("anime")));
     }
 
     #[test]
@@ -568,11 +551,11 @@ mod tests {
     #[test]
     fn release_checks_use_the_exact_instant() {
         let exact = 1_768_489_200_000_i64;
-        assert!(!is_released_by("2026-01-15", Some("2026-01-15T15:00:00Z"), true, exact - 1));
-        assert!(is_released_by("2026-01-15", Some("2026-01-15T15:00:00Z"), true, exact));
+        assert!(!is_released_by(Some("2026-01-15T15:00:00Z"), true, exact - 1));
+        assert!(is_released_by(Some("2026-01-15T15:00:00Z"), true, exact));
         let midnight = 1_768_435_200_000_i64;
-        assert!(!is_released_by("2026-01-14", Some("2026-01-15"), true, midnight - 1));
-        assert!(is_released_by("2026-01-14", Some("2026-01-15"), true, midnight));
+        assert!(!is_released_by(Some("2026-01-15"), true, midnight - 1));
+        assert!(is_released_by(Some("2026-01-15"), true, midnight));
         assert!(should_surface_next_episode(Some(1), Some(1), "2026-07-05", Some("2026-07-12"), true, false, 0));
         assert!(!should_surface_next_episode(Some(1), Some(1), "2026-07-05", Some("2026-07-12"), false, false, 0));
     }
@@ -592,11 +575,11 @@ mod tests {
 
     #[test]
     fn release_day_arithmetic() {
-        assert_eq!(days_until_explicit_release("2026-05-23", Some("2026-05-23")), Some(0));
-        assert_eq!(days_until_explicit_release("2026-05-23", Some("2026-05-30")), Some(7));
-        assert_eq!(days_until_explicit_release("2026-05-23", Some("2026-05-20")), Some(-3));
-        assert_eq!(days_until_explicit_release("invalid", Some("2026-05-23")), None);
-        assert_eq!(days_until_explicit_release("2026-05-23", None), None);
+        assert_eq!(days_until_episode_release("2026-05-23", Some("2026-05-23")), Some(0));
+        assert_eq!(days_until_episode_release("2026-05-23", Some("2026-05-30")), Some(7));
+        assert_eq!(days_until_episode_release("2026-05-23", Some("2026-05-20")), Some(-3));
+        assert_eq!(days_until_episode_release("invalid", Some("2026-05-23")), None);
+        assert_eq!(days_until_episode_release("2026-05-23", None), None);
         assert_eq!(iso_epoch_day("1970-01-01"), 0);
         assert_eq!(iso_epoch_day("2026-05-23"), 20596);
         assert_eq!(iso_epoch_day("2024-02-29"), 19782);

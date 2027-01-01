@@ -17,19 +17,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('shared Kotlin settings rows in Detail Page', () => {
-  it('explains unavailable hero previews and prevents requests from the unsupported switch', () => {
-    bridge.snapshot.heroTrailerPlaybackSupported = false;
-    bridge.snapshot.heroTrailerPlayback = true;
-    page();
-    const toggle = screen.getByRole('checkbox', { name: 'Hero trailer playback' });
-    expect(toggle).toBeDisabled();
-    expect(toggle).not.toBeChecked();
-    expect(screen.getByText(/Hero trailer previews are not available/)).toBeInTheDocument();
-    fireEvent.click(toggle);
-    expect(bridge.call).not.toHaveBeenCalled();
-  });
-  it('saves the hero trailer autoplay switch through the bridge when supported', async () => {
-    bridge.snapshot.heroTrailerPlaybackSupported = true;
+  it('saves the hero trailer autoplay switch through the bridge', async () => {
     bridge.snapshot.heroTrailerPlayback = true;
     page();
     const toggle = screen.getByRole('checkbox', { name: 'Hero trailer playback' });

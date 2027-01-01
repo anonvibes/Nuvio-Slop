@@ -5,8 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::core::StateFlow;
 use crate::subsync_auto::AutoSyncAnalysisOutcome;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutoSyncState {
     InProgress,
     Synced,
@@ -66,7 +65,6 @@ impl AutoSyncSyncedSubtitle {
         status
     }
 
-    /// Kotlin default state = SYNCED.
     pub fn mark(&self, subtitle_url: &str, state: AutoSyncState) {
         self.status.set(Some(new_status(subtitle_url, state)));
     }

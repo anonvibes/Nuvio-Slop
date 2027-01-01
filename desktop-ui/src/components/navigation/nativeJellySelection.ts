@@ -35,7 +35,7 @@ export function playNativeJellySelection(initial: JellyMotion, geometry: Navigat
     const coverage = Math.max(0, 1 - Math.abs(frame.position - (count - 1)));
     return { transform: `scale(${1 + (frame.contentScale - 1) * coverage})` };
   }));
-  const glow = nodes.nav.querySelector<HTMLElement>('.liquid-nav-surface-clip > .liquid-nav-glow, .liquid-nav-surface > .liquid-nav-glow');
+  const glow = nodes.nav.querySelector<HTMLElement>('.liquid-nav-surface-clip > .liquid-nav-glow');
   if (glow) animate(glow, frames.map(frame => ({ opacity: frame.glowOpacity })));
   // Start every layer on the same document timeline, including rapid retargets.
   const timeline = document.timeline?.currentTime;

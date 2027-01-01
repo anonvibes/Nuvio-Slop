@@ -259,10 +259,6 @@ impl PlaybackSession {
     pub(super) fn notify(&self, message: &str) {
         self.set_control_scalar("notificationMessage", json!(message));
         self.bump_token("notificationToken");
-        self.push_controls_now();
-    }
-
-    pub(super) fn push_controls_now(&self) {
         self.push_controls();
     }
 
@@ -350,10 +346,6 @@ impl PlaybackSession {
             state.controls_visible = true;
         }
         state.error_message = message;
-    }
-
-    pub(super) fn schedule_progress_sync_after_seek_now(self: &Arc<Self>) {
-        self.schedule_progress_sync_after_seek();
     }
 
     pub fn set_on_open_party(&self, open: Arc<dyn Fn(serde_json::Value) + Send + Sync>) {
@@ -489,7 +481,7 @@ impl PlaybackSession {
     }
 
     /// NativePlayerController.updateControls: sends the payload when anything but the playback position changed.
-    fn push_controls(&self) {
+    pub(super) fn push_controls(&self) {
         let Some(player) = self.player() else { return };
         let app = self.app();
         let settings = app.as_ref().map(|a| a.player_settings.player_settings_repository.ui_state.value());
@@ -519,7 +511,6 @@ impl PlaybackSession {
             settings.as_ref().is_some_and(|s| s.show_loading_overlay) && !load_completed && error.is_none();
         let opening_message = crate::player_runtime::player_loading_status_message(
             settings.as_ref().is_some_and(|s| s.show_player_loading_status),
-            true,
             &snapshot,
         )
         .unwrap_or_default();
@@ -679,9 +670,6 @@ impl PlaybackSession {
             play_when_ready,
             initial_position_ms: active.initial_position_ms.max(0),
             decoder_priority: settings.decoder_priority,
-            // This fork has no NVIDIA settings. A value synced from another app must not switch them on.
-            nvidia_rtx_super_resolution_enabled: false,
-            nvidia_rtx_hdr_enabled: false,
         }
     }
 
@@ -821,7 +809,7 @@ impl PlaybackSession {
         self.start_chapter_lookup();
         self.start_track_selection(generation);
         self.start_skip_interval_lookup();
-        self.start_next_episode_lookup();
+        self.refresh_next_episode_info();
         self.start_addon_subtitle_fetch();
         self.start_parental_guide_lookup();
         self.start_startup_timeout(generation);
@@ -873,7 +861,7 @@ impl PlaybackSession {
             }
             let generation = self.generation();
             let snapshot: PlayerPlaybackSnapshot = match tokio::task::spawn_blocking(move || player.snapshot()).await {
-                Ok(s) => s.into(),
+                Ok(s) => s,
                 Err(_) => break,
             };
             // A snapshot read before a switch belongs to the previous source.
@@ -1019,7 +1007,7 @@ impl PlaybackSession {
         self.emit_flush_events(app, action);
         let snapshot = self.snapshot();
         let session = self.playback_session();
-        app.watch.watch_progress_repository.flush_playback_progress(&session, &snapshot, true);
+        app.watch.watch_progress_repository.upsert_playback_progress(&session, &snapshot, true);
     }
 
     /// `persistPlaybackProgressTick`
@@ -1038,7 +1026,7 @@ impl PlaybackSession {
     }
 
     /// `scheduleProgressSyncAfterSeek`
-    fn schedule_progress_sync_after_seek(self: &Arc<Self>) {
+    pub(super) fn schedule_progress_sync_after_seek(self: &Arc<Self>) {
         let restart_scrobble = self.should_play_now() || self.snapshot().is_playing;
         let weak = Arc::downgrade(self);
         let job = tokio::spawn(async move {
@@ -1124,7 +1112,7 @@ impl PlaybackSession {
             }
             PlayerEvent::CursorActivity => self.set_controls_visible(true),
             PlayerEvent::PictureInPictureChanged => {
-                self.push_controls_now();
+                self.push_controls();
                 // The main window shows "playing in Picture-in-Picture" and a button to bring the video back.
                 if let Some(app) = self.app() {
                     super::session_host::playback_host().publish_state(&app);
@@ -1142,62 +1130,14 @@ impl PlaybackSession {
         use crate::native::PlayerControlsAction as A;
         let Some(action) = A::from_event(kind) else { return };
         match action {
-            A::ToggleChrome => {
-                let visible = self.controls_visible();
-                self.set_controls_visible(!visible);
-            }
             A::Back => self.request_back(),
-            A::TogglePlayback => self.toggle_playback(true),
-            A::KeyboardTogglePlayback => self.toggle_playback(false),
             A::SeekBack => self.seek_by(-10_000, true),
             A::KeyboardSeekBack => self.seek_by(-10_000, false),
             A::SeekForward => self.seek_by(10_000, true),
             A::KeyboardSeekForward => self.seek_by(10_000, false),
-            A::KeyboardVolumeDown | A::KeyboardVolumeUp => {
-                // The player changes the volume itself; only the shown level follows.
-                if let Some(player) = self.player() {
-                    player.adjust_volume_by(if action == A::KeyboardVolumeUp { 0.05 } else { -0.05 });
-                }
-                self.push_controls();
-            }
             A::ResizeMode => self.cycle_resize_mode(),
-            A::Speed => self.cycle_playback_speed(),
-            A::Subtitles | A::Audio => {
-                self.refresh_tracks();
-                self.push_controls();
-            }
-            A::Sources => self.open_sources_panel(false),
-            A::Episodes => self.open_episodes_panel(),
-            A::SubmitIntro => {
-                self.set_control_scalar("submitIntroStatusMessage", json!(""));
-                self.push_controls();
-            }
             A::PictureInPicture => self.toggle_picture_in_picture(),
-            A::VideoSettings => {}
         }
-    }
-
-    /// `togglePlayback`
-    fn toggle_playback(self: &Arc<Self>, reveal_controls: bool) {
-        let snapshot = self.snapshot();
-        let Some(player) = self.player() else { return };
-        if self.party_toggle(&snapshot) {
-            // The party decides; nothing more here.
-        } else if snapshot.is_playing {
-            self.set_should_play(false);
-            player.pause();
-        } else {
-            if snapshot.is_ended {
-                player.seek_to(0);
-            }
-            self.set_should_play(true);
-            self.end_startup_hold();
-            player.play();
-        }
-        if reveal_controls {
-            self.state.lock().controls_visible = true;
-        }
-        self.push_controls();
     }
 
     /// `applyNativePlaybackState`
@@ -1244,16 +1184,6 @@ impl PlaybackSession {
             player.set_playback_speed(speed);
         }
         self.party_publish_rate(speed);
-    }
-
-    /// `cyclePlaybackSpeed`
-    fn cycle_playback_speed(self: &Arc<Self>) {
-        let current = self.snapshot().playback_speed;
-        let speeds = [1.0_f32, 1.25, 1.5, 2.0];
-        let next = speeds.iter().copied().find(|s| *s > current + 0.01).unwrap_or(speeds[0]);
-        self.select_playback_speed(next);
-        self.state.lock().controls_visible = true;
-        self.notify(&super::session_controls::format_playback_speed_label(next));
     }
 
     fn publish_resize_label(&self, mode: crate::player_runtime::PlayerResizeMode) {

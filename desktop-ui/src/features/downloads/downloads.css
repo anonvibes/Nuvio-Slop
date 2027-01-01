@@ -12,7 +12,6 @@
 .downloads-title h1{overflow:hidden;margin:0;text-overflow:ellipsis;white-space:nowrap}
 .downloads-page .page-heading{align-items:center;gap:16px;margin:0 0 22px}
 .downloads-page .page-heading h1{font-size:28px;letter-spacing:-.025em}
-.downloads-page .page-heading p{font-size:14px;line-height:1.5;margin-top:6px}
 
 .downloads-header-actions{display:flex;align-items:center;gap:8px;flex-shrink:0;margin-left:auto}
 .quality-download-subtitle{margin-top:-6px;color:var(--muted,#a2a4aa);font-size:14px}
@@ -68,7 +67,6 @@
 .downloads-watch-progress{position:absolute;right:4px;bottom:4px;left:4px;width:auto;height:3px;border:0;border-radius:999px;overflow:hidden;appearance:none;background:#00000080}
 .downloads-watch-progress::-webkit-progress-bar{background:#00000080}
 .downloads-watch-progress::-webkit-progress-value{border-radius:999px;background:var(--app-accent,#fff)}
-.downloads-show .downloads-row-copy{flex:1}
 .downloads-empty{display:grid;gap:6px;padding:40px 20px;text-align:center}
 .downloads-empty .downloads-empty-text{padding:0}
 .downloads-empty-message{margin:0;color:#8d9197;font-size:14px}

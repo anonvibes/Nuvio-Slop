@@ -15,7 +15,7 @@ class StartupBoundary extends React.Component<React.PropsWithChildren, { failed:
   static getDerivedStateFromError() { return { failed: true }; }
   render() {
     return this.state.failed
-      ? <div role="alert" style={{ padding: 32 }}>Nuvio could not display the interface. Please restart the preview.</div>
+      ? <div role="alert" style={{ padding: 32 }}>Nuvio could not display the interface. Please restart the app.</div>
       : this.props.children;
   }
 }
@@ -26,6 +26,6 @@ void import('./App').then(({ default: AppRoot }) => {
     <React.StrictMode><StartupBoundary><AppRoot /></StartupBoundary></React.StrictMode>,
   );
 }).catch(() => {
-  root.textContent = 'Nuvio could not load the interface. Please restart the preview.';
+  root.textContent = 'Nuvio could not load the interface. Please restart the app.';
   root.style.padding = '32px';
 });

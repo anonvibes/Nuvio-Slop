@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { HomePage } from './HomePage';
 import { HomeVisibility } from './homeVisibility';
 import { memo } from 'react';
@@ -254,14 +254,16 @@ describe('Continue Watching snapshot loading', () => {
     it('does not open details when a drag settles into a page change', () => {
       bridge.state.session.activeProfile = 9102;
       bridge.state.home.hero = heroes;
-      render(<MemoryRouter><HomePage /></MemoryRouter>);
+      const Address = () => <output data-testid="address">{useLocation().pathname}</output>;
+      render(<MemoryRouter><HomePage /><Address /></MemoryRouter>);
       const hero = screen.getByRole('region', { name: 'Featured titles' });
-      const details = screen.getByRole('button', { name: 'View Details' });
       pointer(hero, 'pointerdown', 300);
       pointer(hero, 'pointermove', 100);
       pointer(hero, 'pointerup', 100);
-      fireEvent.click(details);
       expect(screen.getByRole('region', { name: 'Featured titles' })).toHaveTextContent('Second feature');
+      // The drag replaces the hero copy, so click the button that is there now.
+      fireEvent.click(screen.getByRole('button', { name: 'View Details' }));
+      expect(screen.getByTestId('address').textContent).toBe('/');
     });
 
     it('selects a featured title from the indicator dots', () => {
@@ -281,9 +283,7 @@ describe('Continue Watching snapshot loading', () => {
       bridge.extras = snapshot([item]);
       resolveSnapshot(bridge.extras);
     });
-    const menuButton = screen.getByRole('button', { name: 'More continue watching actions' });
-    fireEvent.click(menuButton);
-    expect(menuButton.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Resume Saved movie' }));
     expect(await screen.findByRole('button', { name: 'Go to details' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Go to details' }));
     expect(screen.queryByRole('button', { name: 'Go to details' })).toBeNull();
@@ -296,12 +296,13 @@ describe('Continue Watching snapshot loading', () => {
       bridge.extras = snapshot([{ ...item, canMarkWatched: true } as typeof item, { ...item, parentMetaId: 'movie-2', videoId: 'movie-2', title: 'Locked movie', canMarkWatched: false } as typeof item]);
       resolveSnapshot(bridge.extras);
     });
-    const [allowed, locked] = screen.getAllByRole('button', { name: 'More continue watching actions' });
-    fireEvent.click(locked);
+    const allowed = screen.getByRole('button', { name: 'Resume Saved movie' });
+    const locked = screen.getByRole('button', { name: 'Resume Locked movie' });
+    fireEvent.contextMenu(locked);
     expect(await screen.findByRole('button', { name: 'Go to details' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Mark as watched' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Go to details' }));
-    fireEvent.click(allowed);
+    fireEvent.contextMenu(allowed);
     fireEvent.click(await screen.findByRole('button', { name: 'Mark as watched' }));
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith('home.continueWatching.markWatched', expect.objectContaining({ parentMetaId: 'movie-1', parentMetaType: 'movie', videoId: 'movie-1' })));
     expect(screen.queryByRole('dialog')).toBeNull();

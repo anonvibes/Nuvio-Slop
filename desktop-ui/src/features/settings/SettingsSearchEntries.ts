@@ -124,8 +124,8 @@ const entries: SettingsSearchEntry[] = [
   page('data-saver', 'Data Saver', 'Smaller streams, auto-pick targets, maximum resolution, data use, allowed file types and no autoplaying trailers.', '/settings/data-saver'),
   ...[
     ['navigation', 'Desktop navigation', '/settings/appearance', 'Choose sidebar or top bar layout.'],
-    ['navigation-style', 'Navigation style', '/settings/appearance/navigation', 'Choose navigation appearance.'],
-    ['accent-glow', 'Accent glow', '/settings/appearance/navigation', 'Glow around the navigation selection.'],
+    ['navigation-style', 'Navigation style', '/settings/appearance', 'Choose navigation appearance.'],
+    ['accent-glow', 'Accent glow', '/settings/appearance','Glow around the navigation selection.'],
     ['custom-theme', 'Custom theme', '/settings/appearance', 'Customize accent colors and gradients.'],
     ['app-icon', 'App Icon', '/settings/appearance', 'Choose application icon branding.'],
     ['hover-enabled', 'Enable Hover Preview', '/settings/appearance/hover-preview', 'Show a larger preview after hovering over a poster.'],
@@ -191,7 +191,6 @@ const entries: SettingsSearchEntry[] = [
   page('supporters', 'Supporters & Contributors', 'Open recognition and project credits', '/settings/community', 'about'),
   page('licenses-attributions', 'Licenses & Attributions', 'Data sources, acknowledgements, and platform licenses', '/settings/licenses', 'about'),
   { key: 'privacy-policy', title: 'Privacy Policy', description: 'Learn how Nuvio handles your data.', page: 'About', section: 'About', category: 'about', route: 'privacy' },
-  { key: 'check-updates', title: 'Check for Updates', description: 'Check for and download the latest release.', page: 'About', section: 'About', category: 'about', route: 'updates' },
   row('nuvio-license', 'Nuvio license', 'Application license and source code.', 'Licenses & Attributions', 'About', '/settings/licenses', 'about'),
   row('tmdb-attribution', 'TMDB', 'Movie and television metadata attribution.', 'Licenses & Attributions', 'About', '/settings/licenses', 'about'),
   row('simkl-attribution', 'Simkl', 'Tracking integration attribution.', 'Licenses & Attributions', 'About', '/settings/licenses', 'about'),
@@ -204,7 +203,6 @@ const entries: SettingsSearchEntry[] = [
   page('advanced', 'Advanced', 'Startup and profile behavior.', '/settings/advanced', 'advanced'),
   row('dns', 'DNS', 'Choose a DNS provider or enter a custom DNS-over-HTTPS URL.', 'Advanced', 'DNS', '/settings/advanced', 'advanced'),
   row('remember-last-profile', 'Remember Last Profile', 'Remember last selected profile at startup.', 'Advanced', 'Startup', '/settings/advanced', 'advanced'),
-  row('sentry-crash-reports', 'Sentry Crash Reports', 'Choose whether to send safe diagnostic crash reports.', 'Advanced', 'Diagnostics', '/settings/advanced', 'advanced'),
   row('clear-cw-cache', 'Clear Continue Watching Cache', 'Remove cached Continue Watching data and refresh watch progress.', 'Advanced', 'Cache', '/settings/advanced', 'advanced'),
 ];
 

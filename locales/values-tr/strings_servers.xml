@@ -1,20 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="servers_error_forbidden">Bu kullanıcının erişim izni yok.</string>
-    <string name="servers_error_failed">Sunucuya bağlanılamadı.</string>
-    <string name="servers_failure_auth">Ayarlar\'da bu sunucuya yeniden giriş yapın.</string>
-    <string name="servers_failure_unreachable">Sunucuya ulaşılamıyor.</string>
-    <string name="servers_failure_not_found">Bu öğe artık sunucuda mevcut değil.</string>
-    <string name="servers_playback_failed">Sunucudan oynatma başlatılamadı.</string>
-    <string name="library_server_title_unsupported">Medya sunucunuzdaki başlıklar bu kütüphaneye eklenemez. Bunları buraya kaydetmek için sunucu ayarlarında Eklenti meta verilerini kullan seçeneğini açın.</string>
-    <string name="servers_audio_switch_failed">Ses parçası değiştirilemedi.</string>
-    <string name="servers_subtitle_switch_failed">Altyazı parçası değiştirilemedi.</string>
-    <string name="servers_play_method_direct_play">Doğrudan oynatma</string>
-    <string name="servers_play_method_direct_stream">Doğrudan akış</string>
-    <string name="servers_play_method_transcode">Kod dönüştürme</string>
     <string name="servers_watched_failed">Sunucudaki izlenme durumu güncellenemedi.</string>
-    <string name="servers_resume_row">İzlemeye devam et</string>
-    <string name="servers_failure_unsupported">Sunucu bu öğeyi desteklemiyor.</string>
-    <string name="servers_failure_incomplete">Bu sunucunun kütüphanesi hala kontrol ediliyor. Birazdan tekrar deneyin.</string>
-    <string name="servers_failure_remote_playback">Plex, bu sunucudan ev ağı dışındayken oynatmaya yalnızca Plex Pass veya Uzaktan İzleme Kartı ile izin verir.</string>
 </resources>

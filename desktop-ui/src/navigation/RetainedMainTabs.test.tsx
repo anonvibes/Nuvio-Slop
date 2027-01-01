@@ -132,7 +132,7 @@ describe('retained main tabs', () => {
     expect(screen.getByTestId('settings-path')).toHaveTextContent('/settings/about');
 
     fireEvent.click(screen.getByRole('link', { name: 'Settings' }));
-    expect(screen.getByTestId('settings-path')).toHaveTextContent('/settings');
+    expect(screen.getByTestId('settings-path')).toHaveTextContent(/^\/settings$/);
     fireEvent.click(screen.getByRole('link', { name: 'Settings advanced' }));
     expect(screen.getByTestId('settings-path')).toHaveTextContent('/settings/advanced');
   });

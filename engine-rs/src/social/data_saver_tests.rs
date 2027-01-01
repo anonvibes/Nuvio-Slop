@@ -2,29 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::json;
-
+use super::tests::{balanced, stream};
 use super::*;
 use crate::core::Core;
 use crate::streams::{StreamAutoPlayMode, StreamAutoPlaySelector, StreamAutoPlaySource};
-
-fn balanced() -> DataSaverPlaybackConfig {
-    DataSaverPlaybackConfig { enabled: true, ..Default::default() }.with_data_use(DataUsePreset::BALANCED)
-}
-
-/// A stream whose file averages `mbps` over an hour.
-fn stream(title: &str, mbps: f64) -> StreamItem {
-    let shared: crate::social::PartyStream = serde_json::from_value(json!({
-        "media_key": "movie|tt1||",
-        "url": format!("https://example.com/{title}.mkv"),
-        "name": title,
-        "addon_name": "Test",
-        "addon_id": "test",
-        "video_size": (mbps * 1_000_000.0 / 8.0 * 3_600.0) as i64,
-    }))
-    .unwrap();
-    shared.to_stream_item()
-}
 
 fn order(streams: &[&StreamItem], max: StreamResolutionTier) -> Vec<Option<String>> {
     let targets = balanced();

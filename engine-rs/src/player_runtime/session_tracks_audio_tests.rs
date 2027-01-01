@@ -1,6 +1,5 @@
 //! OriginalAudioPreferenceTest.kt and ForcedSubtitleAutoSelectionTest.kt, with a recording controller behind
-//! the real auto sync wrapper. Not ported: `fetchedPlayerMetadataSuppliesTheOriginalLanguage` (needs a way to
-//! seed the metadata cache while another title is open).
+//! the real auto sync wrapper.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,7 +15,7 @@ use crate::player_runtime::session::{PlaybackArgs, PlaybackSession};
 use crate::player_runtime::session_engine::SourceEngine;
 use crate::player_runtime::PlayerPlaybackSnapshot;
 use crate::player_settings::{AudioTrack, DeviceLanguagePreferences, SubtitleTrack};
-use crate::subsync_auto::{AutoSyncMpvCoordinator, AutoSyncMpvPlatform};
+use crate::subsync_auto::AutoSyncMpvCoordinator;
 
 const ID: &str = "tt-original-audio-test";
 
@@ -40,12 +39,6 @@ impl Recorder {
 
 #[async_trait::async_trait]
 impl PlayerEngineController for Recorder {
-    fn play(&self) {}
-    fn pause(&self) {}
-    fn seek_to(&self, _position_ms: i64) {}
-    fn seek_by(&self, _offset_ms: i64) {}
-    fn retry(&self) {}
-    fn set_playback_speed(&self, _speed: f32) {}
     fn get_audio_tracks(&self) -> Vec<AudioTrack> {
         self.audio.lock().clone()
     }
@@ -68,7 +61,6 @@ impl PlayerEngineController for Recorder {
     fn set_subtitle_uri(&self, url: &str) {
         self.urls.lock().push(url.to_string());
     }
-    fn clear_external_subtitle(&self) {}
     fn clear_external_subtitle_and_select(&self, track_index: i32) {
         self.select_subtitle_track(track_index);
     }
@@ -100,7 +92,7 @@ fn audio_tracks() -> Vec<AudioTrack> {
 }
 
 pub(super) fn attach(app: &App, session: &PlaybackSession, player: Arc<Recorder>, file_url: &str) {
-    let platform: Arc<dyn AutoSyncMpvPlatform> = app.subsync_auto.desktop_auto_sync_mpv_platform.clone();
+    let platform = app.subsync_auto.desktop_auto_sync_mpv_platform.clone();
     let coordinator = AutoSyncMpvCoordinator::new(
         file_url.to_string(),
         HashMap::new(),

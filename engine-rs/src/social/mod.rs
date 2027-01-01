@@ -6,9 +6,8 @@ use std::sync::Arc;
 
 use crate::app::App;
 use crate::bridge::Bridge;
-use crate::core::{Core, StateFlow};
+use crate::core::{BoolSetting, Core, StateFlow};
 
-pub mod app_updater;
 pub mod appearance;
 pub mod appearance_bridge;
 pub mod controller_sound;
@@ -24,11 +23,9 @@ pub mod party_models;
 pub mod party_repository;
 pub mod party_sync;
 
-pub use app_updater::*;
 pub use appearance::*;
 pub use appearance_bridge::resolve_poster_pattern;
 pub use controller_sound::*;
-pub use data_saver::data_saver_stream_ranking;
 pub use data_saver::*;
 pub use discord_presence_manager::*;
 pub use notifications::*;
@@ -38,8 +35,6 @@ pub use party_repository::*;
 pub use party_sync::*;
 
 pub struct Service {
-    #[allow(dead_code)]
-    core: Arc<Core>,
     pub party_repository: PartyRepository,
     pub party_chat: PartyChat,
     pub data_saver_playback_repository: DataSaverPlaybackRepository,
@@ -50,7 +45,7 @@ pub struct Service {
     pub app_presence_state: AppPresenceState,
     pub episode_release_notifications_repository: EpisodeReleaseNotificationsRepository,
     pub discord_presence_manager: DiscordPresenceManager,
-    pub controller_sound_settings: ControllerSoundSettings,
+    pub controller_sound_settings: BoolSetting,
 }
 
 impl Service {
@@ -66,20 +61,8 @@ impl Service {
             app_presence_state: AppPresenceState::new(),
             episode_release_notifications_repository: EpisodeReleaseNotificationsRepository::new(core.clone()),
             discord_presence_manager: DiscordPresenceManager::new(core.clone()),
-            controller_sound_settings: ControllerSoundSettings::new(core.clone()),
-            core,
+            controller_sound_settings: BoolSetting::new(core, CONTROLLER_SOUND_STORE, true),
         }
-    }
-
-    /// Kotlin `AppearanceBridge.snapshot()` / `DataSaverBridge.snapshot()` / `PartyBridge.snapshot()`.
-    pub fn appearance_snapshot_json(&self) -> serde_json::Value {
-        appearance_bridge::snapshot(&self.core.app())
-    }
-    pub fn data_saver_snapshot_json(&self) -> serde_json::Value {
-        data_saver_bridge::snapshot(&self.core.app())
-    }
-    pub fn party_snapshot_json(&self) -> serde_json::Value {
-        party_bridge::snapshot(&self.core.app())
     }
 }
 
@@ -93,17 +76,17 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
     let a = app.clone();
     bridge.register_snapshot("appearance", move || {
         let app = a.clone();
-        async move { Some(app.social.appearance_snapshot_json()) }
+        async move { Some(appearance_bridge::snapshot(&app)) }
     });
     let a = app.clone();
     bridge.register_snapshot("dataSaver", move || {
         let app = a.clone();
-        async move { Some(app.social.data_saver_snapshot_json()) }
+        async move { Some(data_saver_bridge::snapshot(&app)) }
     });
     let a = app.clone();
     bridge.register_snapshot("party", move || {
         let app = a.clone();
-        async move { Some(app.social.party_snapshot_json()) }
+        async move { Some(party_bridge::snapshot(&app)) }
     });
 
     // Kotlin starts this in DesktopBridgeRuntime; spawned so startup never waits on another area.
@@ -131,11 +114,11 @@ fn on_change<T: Clone + Send + Sync + 'static>(
 }
 
 fn emit_appearance(app: &Arc<App>) {
-    app.core.bridge.emit("appearance", app.social.appearance_snapshot_json());
+    app.core.bridge.emit("appearance", appearance_bridge::snapshot(app));
 }
 
 fn emit_data_saver(app: &Arc<App>) {
-    app.core.bridge.emit("dataSaver", app.social.data_saver_snapshot_json());
+    app.core.bridge.emit("dataSaver", data_saver_bridge::snapshot(app));
 }
 
 fn start_observers(app: &Arc<App>) {

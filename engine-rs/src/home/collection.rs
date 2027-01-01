@@ -62,7 +62,6 @@ pub struct CollectionCatalogSource {
     #[serde(rename = "type")]
     pub r#type: String,
     pub catalog_id: String,
-    #[serde(default)]
     pub genre: Option<String>,
 }
 
@@ -75,29 +74,18 @@ fn default_provider() -> String {
 pub struct CollectionSource {
     #[serde(default = "default_provider")]
     pub provider: String,
-    #[serde(default)]
     pub addon_id: Option<String>,
     #[serde(default, rename = "type")]
     pub r#type: Option<String>,
-    #[serde(default)]
     pub catalog_id: Option<String>,
-    #[serde(default)]
     pub genre: Option<String>,
-    #[serde(default)]
     pub tmdb_source_type: Option<String>,
-    #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
     pub tmdb_id: Option<i32>,
-    #[serde(default)]
     pub trakt_list_id: Option<i64>,
-    #[serde(default)]
     pub media_type: Option<String>,
-    #[serde(default)]
     pub sort_by: Option<String>,
-    #[serde(default)]
     pub sort_how: Option<String>,
-    #[serde(default)]
     pub filters: Option<TmdbCollectionFilters>,
 }
 
@@ -218,29 +206,6 @@ impl TmdbCollectionMediaType {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TmdbCollectionSort {
-    Original,
-    PopularDesc,
-    VoteAverageDesc,
-    VoteCountDesc,
-    ReleaseDateDesc,
-    FirstAirDateDesc,
-}
-
-impl TmdbCollectionSort {
-    pub fn value(&self) -> &'static str {
-        match self {
-            TmdbCollectionSort::Original => "original",
-            TmdbCollectionSort::PopularDesc => "popularity.desc",
-            TmdbCollectionSort::VoteAverageDesc => "vote_average.desc",
-            TmdbCollectionSort::VoteCountDesc => "vote_count.desc",
-            TmdbCollectionSort::ReleaseDateDesc => "primary_release_date.desc",
-            TmdbCollectionSort::FirstAirDateDesc => "first_air_date.desc",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TmdbCollectionFilters {
@@ -291,16 +256,13 @@ fn default_view_mode() -> String {
 pub struct CollectionFolder {
     pub id: String,
     pub title: String,
-    #[serde(default)]
     pub cover_image_url: Option<String>,
-    #[serde(default)]
     pub focus_gif_url: Option<String>,
     #[serde(default = "default_true")]
     pub focus_gif_enabled: bool,
     /// Kotlin `@Transient`: never written or read.
     #[serde(skip, default = "default_true")]
     pub mobile_focus_gif_enabled: bool,
-    #[serde(default)]
     pub cover_emoji: Option<String>,
     #[serde(default = "default_tile_shape")]
     pub tile_shape: String,
@@ -310,11 +272,8 @@ pub struct CollectionFolder {
     pub sources: Vec<CollectionSource>,
     #[serde(default)]
     pub catalog_sources: Vec<CollectionCatalogSource>,
-    #[serde(default)]
     pub hero_backdrop_url: Option<String>,
-    #[serde(default)]
     pub hero_video_url: Option<String>,
-    #[serde(default)]
     pub title_logo_url: Option<String>,
 }
 
@@ -344,7 +303,6 @@ impl CollectionFolder {
 pub struct Collection {
     pub id: String,
     pub title: String,
-    #[serde(default)]
     pub backdrop_image_url: Option<String>,
     #[serde(default)]
     pub pin_to_top: bool,
@@ -388,8 +346,6 @@ pub struct SupabaseCollectionBlob {
 pub struct ValidationResult {
     pub valid: bool,
     pub error: Option<String>,
-    pub collection_count: i32,
-    pub folder_count: i32,
 }
 
 // CollectionCatalogResolver.kt
@@ -637,6 +593,18 @@ impl CollectionStorage {
     pub fn save_payload(&self, payload: &str) {
         self.put("collections", payload);
     }
+    /// Keeps the damaged list and waits for the server's: "waiting" is not "true", so nothing counts as unsent.
+    fn keep_unreadable(&self, payload: &str) {
+        let key = active_profile_key(&self.core, "collections");
+        self.core.storage.store("nuvio_collections").keep_unreadable(&key, payload);
+        crate::core::storage::quietly(|| self.put("collections_unsent", "waiting"));
+    }
+    fn is_readable(&self) -> bool {
+        self.core.storage.store("nuvio_collections").is_readable()
+    }
+    fn waits_for_server_copy(&self) -> bool {
+        self.get("collections_unsent").as_deref() == Some("waiting")
+    }
     pub fn load_unsent(&self) -> bool {
         self.get("collections_unsent").as_deref() == Some("true")
     }
@@ -650,6 +618,8 @@ impl CollectionStorage {
 struct CollectionData {
     raw: Value,
     has_loaded: bool,
+    /// The saved list could not be read: this one is incomplete and must not replace the server's.
+    incomplete: bool,
 }
 
 pub struct CollectionRepository {
@@ -668,7 +638,7 @@ impl CollectionRepository {
             storage: CollectionStorage::new(core.clone()),
             core,
             collections: StateFlow::new(Vec::new()),
-            data: Mutex::new(CollectionData { raw: Value::Array(Vec::new()), has_loaded: false }),
+            data: Mutex::new(CollectionData { raw: Value::Array(Vec::new()), has_loaded: false, incomplete: false }),
             local_change_events: broadcast::channel(16).0,
         }
     }
@@ -680,15 +650,23 @@ impl CollectionRepository {
         if data.has_loaded {
             return;
         }
+        // A file that is only locked for now is tried again at the next use.
+        if !self.storage.is_readable() {
+            data.incomplete = true;
+            return;
+        }
         data.has_loaded = true;
+        data.incomplete = self.storage.waits_for_server_copy();
         let Some(payload) = self.storage.load_payload().filter(|p| !p.trim().is_empty()) else { return };
         let Ok(parsed) = serde_json::from_str::<Value>(&payload) else {
-            crate::core::log::line("CollectionRepository", "Failed to load collections from storage");
+            self.storage.keep_unreadable(&payload);
+            data.incomplete = true;
             return;
         };
         data.raw = parsed.clone();
         let Ok(decoded) = serde_json::from_value::<Vec<Collection>>(parsed) else {
-            crate::core::log::line("CollectionRepository", "Failed to load collections from storage");
+            self.storage.keep_unreadable(&payload);
+            data.incomplete = true;
             return;
         };
         let count = decoded.len();
@@ -710,6 +688,7 @@ impl CollectionRepository {
     pub fn on_profile_changed(&self) {
         let mut data = self.data.lock();
         data.has_loaded = false;
+        data.incomplete = false;
         data.raw = Value::Array(Vec::new());
         self.collections.set(Vec::new());
     }
@@ -763,6 +742,18 @@ impl CollectionRepository {
         let mut data = self.locked();
         self.merged_json(&mut data).to_string()
     }
+    /// The list to upload; None while it is incomplete.
+    fn json_to_push(&self) -> Option<String> {
+        let mut data = self.locked();
+        (!data.incomplete).then(|| self.merged_json(&mut data).to_string())
+    }
+    /// The list is whole again: the server's copy was seen, or the user imported a full one.
+    fn mark_complete(&self, data: &mut CollectionData) {
+        if data.incomplete {
+            data.incomplete = false;
+            self.storage.save_unsent(false);
+        }
+    }
     pub fn import_from_json(&self, json_string: &str) -> anyhow::Result<Vec<Collection>> {
         let validation = self.validate_json(json_string);
         if !validation.valid {
@@ -772,24 +763,20 @@ impl CollectionRepository {
         let imported = deduplicated_by_id(serde_json::from_str::<Vec<Collection>>(json_string)?);
         let mut data = self.data.lock();
         data.raw = raw;
+        self.mark_complete(&mut data);
         self.collections.set(self.decorate_all(&imported));
         self.persist(&mut data, true);
         Ok(imported)
     }
     pub fn validate_json(&self, json_string: &str) -> ValidationResult {
-        let invalid = |error: String| ValidationResult { valid: false, error: Some(error), collection_count: 0, folder_count: 0 };
+        let invalid = |error: String| ValidationResult { valid: false, error: Some(error) };
         if json_string.trim().is_empty() {
             return invalid("JSON is empty.".into());
         }
         match serde_json::from_str::<Vec<Collection>>(json_string) {
             Ok(collections) => match validate_import_model(&collections) {
                 Some(error) => invalid(error),
-                None => ValidationResult {
-                    valid: true,
-                    error: None,
-                    collection_count: collections.len() as i32,
-                    folder_count: collections.iter().map(|c| c.folders.len() as i32).sum(),
-                },
+                None => ValidationResult { valid: true, error: None },
             },
             Err(e) => invalid(format!("Invalid JSON: {e}")),
         }
@@ -820,6 +807,7 @@ impl CollectionRepository {
     pub(crate) fn apply_from_remote(&self, collections: Vec<Collection>, raw_json: Value) {
         let mut data = self.data.lock();
         data.raw = raw_json;
+        self.mark_complete(&mut data);
         self.collections.set(self.decorate_all(&deduplicated_by_id(collections)));
         self.persist(&mut data, false);
     }
@@ -835,7 +823,7 @@ impl CollectionRepository {
         self.storage.save_payload(&merged);
         if sync {
             // Only an account's edits are owed to the server; a guest's must not replace it at sign-in.
-            if signed_in_account(&self.core) {
+            if signed_in_account(&self.core) && !data.incomplete {
                 self.storage.save_unsent(true);
             }
             let _ = self.local_change_events.send(self.core.app().account.profile_repository.active_profile_id());
@@ -1103,16 +1091,26 @@ impl CollectionSyncService {
             return Ok(());
         }
         let blobs: Vec<SupabaseCollectionBlob> = serde_json::from_value(result)?;
+        // Loaded first: a list that cannot be read is not an unsent edit.
+        app.home.collection_repository.initialize();
         // An edit that never uploaded, or was made during this download, wins over the server copy.
         if app.home.collection_repository.storage.load_unsent() {
             self.push_to_remote(profile_id).await;
             return Ok(());
         }
-        let Some(blob) = blobs.into_iter().next() else { return Ok(()) };
+        let Some(blob) = blobs.into_iter().next() else {
+            // The server has no list to protect.
+            app.home.collection_repository.mark_complete(&mut app.home.collection_repository.data.lock());
+            return Ok(());
+        };
         let remote = if blob.collections_json.is_null() { Value::Array(Vec::new()) } else { blob.collections_json };
         let remote_json = remote.to_string();
         let local_json = app.home.collection_repository.export_to_json();
-        if !active() || remote_json == local_json {
+        if !active() {
+            return Ok(());
+        }
+        if remote_json == local_json {
+            app.home.collection_repository.mark_complete(&mut app.home.collection_repository.data.lock());
             return Ok(());
         }
         let collections: Vec<Collection> = serde_json::from_value(remote.clone())?;
@@ -1127,7 +1125,10 @@ impl CollectionSyncService {
         if !active() {
             return;
         }
-        let collections_json = app.home.collection_repository.export_to_json();
+        let Some(collections_json) = app.home.collection_repository.json_to_push() else {
+            crate::core::log::line("CollectionSyncService", "not uploaded: the saved list could not be read");
+            return;
+        };
         if !active() {
             return;
         }
@@ -1188,7 +1189,6 @@ pub struct CollectionEditorUiState {
     pub tmdb_company_results: Vec<TmdbCompanySearchResult>,
     pub tmdb_collection_results: Vec<TmdbCollectionSearchResult>,
     pub tmdb_search_error: Option<String>,
-    pub source_picker_completion_generation: i64,
 }
 
 impl Default for CollectionEditorUiState {
@@ -1213,12 +1213,11 @@ impl Default for CollectionEditorUiState {
             tmdb_title_input: String::new(),
             tmdb_media_type: TmdbCollectionMediaType::Movie,
             tmdb_media_both: false,
-            tmdb_sort_by: TmdbCollectionSort::PopularDesc.value().to_string(),
+            tmdb_sort_by: "popularity.desc".to_string(),
             tmdb_filters: TmdbCollectionFilters::default(),
             tmdb_company_results: Vec::new(),
             tmdb_collection_results: Vec::new(),
             tmdb_search_error: None,
-            source_picker_completion_generation: 0,
         }
     }
 }
@@ -1231,7 +1230,6 @@ const COVER_METADATA_SOURCE_TYPES: [TmdbCollectionSourceType; 5] = [
     TmdbCollectionSourceType::Director,
 ];
 
-/// Kotlin `CollectionFolder.withSources`.
 fn with_sources(folder: &CollectionFolder, sources: Vec<CollectionSource>) -> CollectionFolder {
     CollectionFolder {
         catalog_sources: sources.iter().filter_map(CollectionSource::addon_catalog_source).collect(),
@@ -1270,7 +1268,6 @@ fn title_for_media(title: &str, media: TmdbCollectionMediaType, add_suffix: bool
     format!("{title} {suffix}")
 }
 
-/// Kotlin `object CollectionEditorRepository` (mostly screen state; every Kotlin method kept).
 pub struct CollectionEditorRepository {
     core: Arc<Core>,
     pub ui_state: StateFlow<CollectionEditorUiState>,
@@ -1556,9 +1553,6 @@ impl CollectionEditorRepository {
     pub fn update_tmdb_filters(&self, transform: impl FnOnce(&TmdbCollectionFilters) -> TmdbCollectionFilters) {
         self.edit(|s| s.tmdb_filters = transform(&s.tmdb_filters));
     }
-    pub fn add_tmdb_preset(&self, source: CollectionSource) {
-        self.add_tmdb_source(source);
-    }
     pub fn search_tmdb_companies(&self) {
         let query = self.ui_state.with(|s| s.tmdb_input.trim().to_string());
         if query.is_empty() {
@@ -1568,8 +1562,8 @@ impl CollectionEditorRepository {
         tokio::spawn(async move {
             let result = app.home.tmdb_collection_source_resolver.search_companies(&query).await;
             app.home.collection_editor_repository.edit(|s| {
-                s.tmdb_search_error = result.as_ref().err().map(|e| e.to_string());
-                s.tmdb_company_results = result.unwrap_or_default();
+                s.tmdb_search_error = None;
+                s.tmdb_company_results = result;
             });
         });
     }
@@ -1582,8 +1576,8 @@ impl CollectionEditorRepository {
         tokio::spawn(async move {
             let result = app.home.tmdb_collection_source_resolver.search_collections(&query).await;
             app.home.collection_editor_repository.edit(|s| {
-                s.tmdb_search_error = result.as_ref().err().map(|e| e.to_string());
-                s.tmdb_collection_results = result.unwrap_or_default();
+                s.tmdb_search_error = None;
+                s.tmdb_collection_results = result;
             });
         });
     }
@@ -1736,7 +1730,6 @@ impl CollectionEditorRepository {
             s.tmdb_company_results = Vec::new();
             s.tmdb_collection_results = Vec::new();
             s.tmdb_search_error = None;
-            s.source_picker_completion_generation += 1;
         });
     }
     pub fn save(&self) -> bool {
@@ -1774,7 +1767,6 @@ pub struct FolderTab {
     pub label: String,
     pub type_label: String,
     pub source: Option<CollectionSource>,
-    pub source_key: Option<String>,
     pub manifest_url: Option<String>,
     pub r#type: String,
     pub catalog_id: String,
@@ -1879,7 +1871,6 @@ impl FolderDetailRepository {
                 tabs.push(FolderTab {
                     type_label: "TMDB".into(),
                     source: Some(source.clone()),
-                    source_key: Some(source.catalog_route_key()),
                     r#type: if tv { "series" } else { "movie" }.into(),
                     catalog_id: tmdb_catalog_id(source),
                     supports_pagination: !fixed,
@@ -1893,13 +1884,10 @@ impl FolderDetailRepository {
                     .as_ref()
                     .map(|r| r.catalog.name.clone())
                     .unwrap_or_else(|| readable_catalog_name(&catalog_source.catalog_id));
-                let label = folder_catalog_tab_label(&name, &type_label, catalog_source.genre.as_deref(), show_catalog_type, |n, t| {
-                    format!("{n} - {t}")
-                });
+                let label = folder_catalog_tab_label(&name, &type_label, catalog_source.genre.as_deref(), show_catalog_type);
                 tabs.push(FolderTab {
                     type_label,
                     source: Some(source.clone()),
-                    source_key: Some(source.catalog_route_key()),
                     manifest_url: resolved.as_ref().map(|r| r.addon.manifest_url.clone()),
                     r#type: catalog_source.r#type.clone(),
                     catalog_id: catalog_source.catalog_id.clone(),
@@ -2110,7 +2098,6 @@ fn blank_tab(label: &str) -> FolderTab {
         label: label.to_string(),
         type_label: String::new(),
         source: None,
-        source_key: None,
         manifest_url: None,
         r#type: String::new(),
         catalog_id: String::new(),
@@ -2138,14 +2125,13 @@ pub(crate) fn folder_catalog_tab_label(
     type_label: &str,
     genre: Option<&str>,
     show_catalog_type: bool,
-    with_type: impl Fn(&str, &str) -> String,
 ) -> String {
     let name = match genre {
         Some(genre) => format!("{catalog_name} \u{b7} {genre}"),
         None => catalog_name.to_string(),
     };
     if show_catalog_type && !type_label.trim().is_empty() {
-        with_type(&name, type_label)
+        format!("{name} - {type_label}")
     } else {
         name
     }
@@ -2156,7 +2142,6 @@ pub(crate) fn folder_catalog_tab_label(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TmdbCompanySearchResult {
     pub id: i32,
-    #[serde(default)]
     pub name: Option<String>,
     #[serde(rename = "origin_country", default)]
     pub origin_country: Option<String>,
@@ -2165,7 +2150,6 @@ pub struct TmdbCompanySearchResult {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TmdbCollectionSearchResult {
     pub id: i32,
-    #[serde(default)]
     pub name: Option<String>,
     #[serde(rename = "poster_path", default)]
     pub poster_path: Option<String>,
@@ -2175,74 +2159,45 @@ pub struct TmdbCollectionSearchResult {
 
 pub struct TmdbCollectionSourceResolver {
     core: Arc<Core>,
-    /// Real TMDB base URL by default; tests replace it.
-    pub base_url: String,
 }
 
 #[derive(Default, Deserialize)]
 struct TmdbPage {
-    #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
     page: Option<i32>,
-    #[serde(default)]
     total_pages: Option<i32>,
-    #[serde(default)]
     items: Option<Vec<TmdbListItem>>,
-    #[serde(default)]
     parts: Option<Vec<TmdbListItem>>,
-    #[serde(default)]
     results: Option<Vec<TmdbListItem>>,
-    #[serde(default)]
     cast: Option<Vec<TmdbListItem>>,
-    #[serde(default)]
     crew: Option<Vec<TmdbListItem>>,
-    #[serde(default)]
     poster_path: Option<String>,
-    #[serde(default)]
     backdrop_path: Option<String>,
-    #[serde(default)]
     logo_path: Option<String>,
-    #[serde(default)]
     profile_path: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct TmdbResults<T> {
-    #[serde(default = "Option::default")]
     results: Option<Vec<T>>,
 }
 
 #[derive(Deserialize)]
 struct TmdbListItem {
     id: i32,
-    #[serde(default)]
     media_type: Option<String>,
-    #[serde(default)]
     title: Option<String>,
-    #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
     original_title: Option<String>,
-    #[serde(default)]
     original_name: Option<String>,
-    #[serde(default)]
     overview: Option<String>,
-    #[serde(default)]
     poster_path: Option<String>,
-    #[serde(default)]
     backdrop_path: Option<String>,
-    #[serde(default)]
     release_date: Option<String>,
-    #[serde(default)]
     first_air_date: Option<String>,
-    #[serde(default)]
     vote_average: Option<f64>,
-    #[serde(default)]
     vote_count: Option<i32>,
-    #[serde(default)]
     popularity: Option<f64>,
-    #[serde(default)]
     job: Option<String>,
 }
 
@@ -2357,7 +2312,7 @@ pub(crate) fn build_discover_query(
 
 impl TmdbCollectionSourceResolver {
     pub fn new(core: Arc<Core>) -> Self {
-        Self { core, base_url: "https://api.themoviedb.org/3".to_string() }
+        Self { core }
     }
 
     fn language(&self) -> String {
@@ -2367,7 +2322,7 @@ impl TmdbCollectionSourceResolver {
 
     async fn fetch<T: serde::de::DeserializeOwned>(&self, endpoint: &str, query: &[(String, String)]) -> Option<T> {
         let key = self.core.app().metadata.tmdb_settings_repository.effective_api_key();
-        let url = crate::metadata::tmdb_service::build_tmdb_url_with_base(&self.base_url, endpoint, &key, query);
+        let url = crate::metadata::build_tmdb_url(endpoint, &key, query);
         let parsed = match self.core.http.get_text(&url, &[]).await {
             Ok(text) => serde_json::from_str::<T>(&text).ok(),
             Err(_) => None,
@@ -2378,7 +2333,6 @@ impl TmdbCollectionSourceResolver {
         parsed
     }
 
-    /// Kotlin default `page = 1`.
     pub async fn resolve(&self, source: &CollectionSource, page: i32) -> anyhow::Result<CatalogPage> {
         let language = self.language();
         let source_type = tmdb_type(source);
@@ -2479,24 +2433,24 @@ impl TmdbCollectionSourceResolver {
         Ok(TmdbSourceImportMetadata { title: body.name.filter(|n| !n.trim().is_empty()), cover_image_url })
     }
 
-    pub async fn search_companies(&self, query: &str) -> anyhow::Result<Vec<TmdbCompanySearchResult>> {
+    pub async fn search_companies(&self, query: &str) -> Vec<TmdbCompanySearchResult> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
-            return Ok(Vec::new());
+            return Vec::new();
         }
         let params = [("query".to_string(), trimmed.to_string())];
         let body: Option<TmdbResults<TmdbCompanySearchResult>> = self.fetch("search/company", &params).await;
-        Ok(body.and_then(|b| b.results).unwrap_or_default())
+        body.and_then(|b| b.results).unwrap_or_default()
     }
 
-    pub async fn search_collections(&self, query: &str) -> anyhow::Result<Vec<TmdbCollectionSearchResult>> {
+    pub async fn search_collections(&self, query: &str) -> Vec<TmdbCollectionSearchResult> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
-            return Ok(Vec::new());
+            return Vec::new();
         }
         let params = [("query".to_string(), trimmed.to_string()), ("language".to_string(), self.language())];
         let body: Option<TmdbResults<TmdbCollectionSearchResult>> = self.fetch("search/collection", &params).await;
-        Ok(body.and_then(|b| b.results).unwrap_or_default())
+        body.and_then(|b| b.results).unwrap_or_default()
     }
 
     pub fn parse_tmdb_id(&self, input: &str) -> Option<i32> {
@@ -2548,12 +2502,11 @@ mod tests {
 
     #[test]
     fn the_type_follows_a_dash_only_when_show_catalog_type_is_on() {
-        let with_type = |name: &str, kind: &str| format!("{name} - {kind}");
-        assert_eq!(folder_catalog_tab_label("Popular", "Movies", None, true, with_type), "Popular - Movies");
-        assert_eq!(folder_catalog_tab_label("Popular", "Movies", None, false, with_type), "Popular");
-        assert_eq!(folder_catalog_tab_label("Popular", "Series", Some("Drama"), true, with_type), "Popular \u{b7} Drama - Series");
-        assert_eq!(folder_catalog_tab_label("Popular", "Series", Some("Drama"), false, with_type), "Popular \u{b7} Drama");
-        assert_eq!(folder_catalog_tab_label("Popular", "", None, true, with_type), "Popular");
+        assert_eq!(folder_catalog_tab_label("Popular", "Movies", None, true), "Popular - Movies");
+        assert_eq!(folder_catalog_tab_label("Popular", "Movies", None, false), "Popular");
+        assert_eq!(folder_catalog_tab_label("Popular", "Series", Some("Drama"), true), "Popular \u{b7} Drama - Series");
+        assert_eq!(folder_catalog_tab_label("Popular", "Series", Some("Drama"), false), "Popular \u{b7} Drama");
+        assert_eq!(folder_catalog_tab_label("Popular", "", None, true), "Popular");
     }
 
     #[test]

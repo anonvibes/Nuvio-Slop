@@ -18,9 +18,6 @@
     <symbol id="icon-skip-next" viewBox="0 0 24 24">
       <path d="M5 4.9c0-.78.86-1.26 1.53-.84L15 9.36V5a1 1 0 1 1 2 0v14a1 1 0 1 1-2 0v-4.36l-8.47 5.3A1 1 0 0 1 5 19.1V4.9Z"/>
     </symbol>
-    <symbol id="icon-build" viewBox="0 0 24 24">
-      <path d="M22 19.59 12.41 10 14 8.41l1.17 1.17 2.83-2.83-1.17-1.17L19.66 2.75A6 6 0 0 0 12.2 10.2L2.3 20.1a1 1 0 0 0 0 1.41l.19.19a1 1 0 0 0 1.41 0l9.9-9.9A6 6 0 0 0 21.25 4.34l-2.83 2.83 1.17 1.17-2.83 2.83L15.59 10 14 11.59 20.41 18 22 19.59Z"/>
-    </symbol>
     <symbol id="icon-flag" viewBox="0 0 24 24">
       <path d="M5 21V4.6c0-.38.21-.72.55-.89 2.15-1.08 4.18.32 6.12.32 1.58 0 3.1-.72 5.26-.72.55 0 1 .45 1 1v9.72c0 .41-.25.78-.63.93-2.03.8-3.79.1-5.46.1-1.94 0-3.55 1.13-5.84.38V21H5Z"/>
     </symbol>
@@ -151,17 +148,11 @@
       <div class="opening-content">
         <div class="opening-logo-slot" id="openingLogoSlot" hidden>
           <img class="opening-logo opening-logo-base" id="openingLogoBase" alt="">
-          <div class="opening-logo-fill-clip" id="openingLogoFillClip">
-            <img class="opening-logo-fill" id="openingLogoFill" alt="">
-          </div>
         </div>
         <h1 class="opening-title" id="openingTitle" hidden></h1>
         <canvas class="opening-spinner" id="openingSpinner" aria-hidden="true"></canvas>
         <div class="opening-status" id="openingStatus" hidden>
           <span id="openingMessage"></span>
-        </div>
-        <div class="opening-progress-track" id="openingProgressTrack" hidden>
-          <div class="opening-progress-bar" id="openingProgressBar"></div>
         </div>
       </div>
     </section>
@@ -170,7 +161,6 @@
         <nav class="header-actions" aria-label="Player actions">
           <button class="header-button" id="submitIntroButton" data-command="submitIntro" aria-label="Submit intro"><svg><use href="#icon-flag"></use></svg></button>
           <button class="header-button" id="partyButton" type="button" aria-label="Watch party" hidden><svg><use href="#icon-party"></use></svg></button>
-          <button class="header-button" id="videoSettingsButton" data-command="videoSettings" aria-label="Video settings"><svg><use href="#icon-build"></use></svg></button>
           <button class="header-button pip-lock-button" id="pipLockButton" type="button" aria-pressed="false" aria-label="Lock player controls"><svg><use href="#icon-lock"></use></svg></button>
           <button class="header-button" id="pipButton" data-command="pictureInPicture" aria-label=""><svg><use href="#icon-pip"></use></svg></button>
           <button class="header-button" id="fullscreenButton" data-command="toggleFullscreen" aria-label="Enter fullscreen"><svg><use id="fullscreenIcon" href="#icon-fullscreen"></use></svg></button>
@@ -258,10 +248,6 @@
         <div class="chapter-title" id="chapterTitle" hidden></div>
         <input id="seek" class="scrub" type="range" min="0" max="1000" value="0" aria-label="Seek">
         <div class="chapter-marks" id="chapterMarks" aria-hidden="true"></div>
-        <div class="time-row">
-          <span class="time-pill" id="position">00:00</span>
-          <span class="time-pill" id="duration">00:00</span>
-        </div>
         <div class="action-row">
           <div class="action-pill">
             <button class="action playback-action" id="toggle" data-command="toggle" aria-label="Play">
@@ -592,21 +578,6 @@
               <button class="party-button" id="partyConfirmCancel" type="button">Cancel</button>
               <button class="party-button danger" id="partyConfirmAccept" type="button"></button>
             </div>
-          </div>
-        </div>
-      </section>
-      <section class="modal-layer" id="p2pConsentModal" aria-label="P2P streaming consent" hidden>
-        <div class="track-panel submit">
-          <div class="track-header-row">
-            <div class="track-title" id="p2pConsentTitle">P2P Streaming</div>
-            <div class="panel-actions">
-              <button class="panel-button" id="p2pConsentCloseButton" type="button">Cancel</button>
-            </div>
-          </div>
-          <div class="consent-body" id="p2pConsentBody"></div>
-          <div class="modal-actions">
-            <button class="panel-button" id="p2pConsentCancelButton" type="button">Cancel</button>
-            <button class="panel-button primary" id="p2pConsentEnableButton" type="button">Enable P2P</button>
           </div>
         </div>
       </section>

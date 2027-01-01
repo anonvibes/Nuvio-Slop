@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 use crate::app::App;
 use crate::audiosync::AudioSamplingMode;
 use crate::bridge::{Bridge, BridgeError, BridgeResult, MethodOptions, Params};
+use crate::content::content;
 use crate::player_runtime::{
     AutoSkipSegmentType, NextEpisodeThresholdMode, MAX_STILL_WATCHING_EPISODE_THRESHOLD,
     MIN_STILL_WATCHING_EPISODE_THRESHOLD,
@@ -39,26 +40,12 @@ const METHODS: [&str; 5] = [
 ];
 const CHOOSE_EXTERNAL_PLAYER: &str = "playbackSettings.chooseExternalPlayer";
 
-fn error(code: &str, message: impl Into<String>) -> BridgeError {
-    BridgeError::new(code, message)
-}
-
 fn argument(message: impl Into<String>) -> BridgeError {
-    error("INVALID_ARGUMENT", message)
+    BridgeError::new("INVALID_ARGUMENT", message)
 }
 
 fn invalid(key: &str) -> BridgeError {
     argument(format!("Invalid value for {key}"))
-}
-
-/// Kotlin `jsonPrimitive.contentOrNull`.
-fn content(value: &Value) -> Option<String> {
-    match value {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
 }
 
 fn as_string(value: &Value, key: &str) -> Result<String, BridgeError> {
@@ -211,7 +198,6 @@ pub fn snapshot(app: &Arc<App>) -> Value {
     }
     put!("chaptersEnabled", state.android_exo_chapters_enabled);
     put!("chapterTitleEnabled", state.chapter_title_enabled);
-    put!("rememberAudioDelayPerDevice", state.remember_audio_delay_per_device);
     put!("streamAutoPlayFallbackOnFailure", state.stream_auto_play_fallback_on_failure);
     put!("streamAutoPlayFallbackMaxSources", state.stream_auto_play_fallback_max_sources);
     put!("streamAutoPlayFallbackStartupTimeoutSeconds", state.stream_auto_play_fallback_startup_timeout_seconds);
@@ -269,7 +255,6 @@ pub fn snapshot(app: &Arc<App>) -> Value {
     put!("nextEpisodeThresholdMinutesBeforeEnd", state.next_episode_threshold_minutes_before_end);
     put!("preloadNextEpisodeSources", state.preload_next_episode_sources);
     put!("useLibass", state.use_libass);
-    put!("externalPlayerSupported", true);
     put!("externalPlayerEnabled", state.external_player_enabled);
     put!("externalPlayerForwardSubtitles", state.external_player_forward_subtitles);
     put!("externalPlayerId", state.external_player_id);
@@ -345,7 +330,6 @@ fn set(app: &Arc<App>, params: &Params) -> BridgeResult {
     match key {
         "chaptersEnabled" => repository.set_android_exo_chapters_enabled(flag()?),
         "chapterTitleEnabled" => repository.set_chapter_title_enabled(flag()?),
-        "rememberAudioDelayPerDevice" => repository.set_remember_audio_delay_per_device(flag()?),
         "streamAutoPlayFallbackOnFailure" => repository.set_stream_auto_play_fallback_on_failure(flag()?),
         "streamAutoPlayFallbackMaxSources" => {
             let count = int()?;
@@ -367,7 +351,7 @@ fn set(app: &Arc<App>, params: &Params) -> BridgeResult {
         "subtitleAutoSyncAggressiveMode" => auto_sync.set_aggressive_mode(flag()?),
         "subtitleAutoSyncToleranceMs" => {
             let tolerance = int()?;
-            if !auto_sync.sync_tolerance_options_ms().contains(&tolerance) {
+            if !crate::subsync_load::SYNC_TOLERANCE_OPTIONS_MS.contains(&tolerance) {
                 return Err(invalid(key));
             }
             auto_sync.set_sync_tolerance_ms(tolerance);
@@ -529,7 +513,7 @@ fn set(app: &Arc<App>, params: &Params) -> BridgeResult {
             }
             repository.set_external_player_id(Some(id));
         }
-        _ => return Err(error("UNKNOWN_SETTING", format!("Unknown playback setting: {key}"))),
+        _ => return Err(BridgeError::new("UNKNOWN_SETTING", format!("Unknown playback setting: {key}"))),
     }
     // Without this marker an edit made offline is overwritten by the older cloud copy.
     if repository.ui_state.value() != before {
@@ -550,7 +534,7 @@ async fn save_skip_credential(app: &Arc<App>, params: &Params) -> BridgeResult {
                 && value != previous
                 && !app.player_runtime.skip_intro_repository.verify_intro_db_api_key(&value).await
             {
-                return Err(error("INVALID_API_KEY", "Invalid API Key or connection failed"));
+                return Err(BridgeError::new("INVALID_API_KEY", "Invalid API Key or connection failed"));
             }
             repository.set_intro_db_api_key(value);
         }

@@ -35,7 +35,6 @@ use crate::core::Core;
 
 /// Every Kotlin object of this area, as `app.streams.<object_name>`.
 pub struct Service {
-    core: Arc<Core>,
     pub streams_repository: StreamsRepository,
     pub stream_search_sessions: StreamSearchSessions,
     pub plugin_repository: PluginRepository,
@@ -52,13 +51,9 @@ impl Service {
             plugin_repository: PluginRepository::new(core.clone()),
             stream_badge_settings_repository: StreamBadgeSettingsRepository::new(core.clone()),
             stream_link_cache_repository: StreamLinkCacheRepository::new(core.clone()),
-            binge_group_cache_repository: BingeGroupCacheRepository::new(core.clone()),
-            core,
+            binge_group_cache_repository: BingeGroupCacheRepository::new(core),
         }
     }
-
-    /// StreamSelectionBridge snapshot (topic "streams"); stage 2.
-    pub fn streams_snapshot_json(&self) -> serde_json::Value { selection_snapshot(&self.core.app()) }
 }
 
 /// Called once at startup, inside the tokio runtime, before the bridge accepts calls.

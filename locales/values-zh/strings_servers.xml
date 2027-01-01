@@ -1,18 +1,3 @@
 <resources>
-    <string name="servers_error_forbidden">该用户没有访问权限。</string>
-    <string name="servers_error_failed">无法连接到服务器。</string>
-    <string name="servers_failure_auth">请在设置中重新登录该服务器。</string>
-    <string name="servers_failure_unreachable">服务器当前不可用。</string>
-    <string name="servers_failure_not_found">该内容已不在服务器上。</string>
-    <string name="servers_playback_failed">无法从服务器开始播放。</string>
-    <string name="library_server_title_unsupported">媒体服务器上的作品无法添加到此媒体库。请为该服务器开启“使用扩展元数据”后再保存。</string>
-    <string name="servers_audio_switch_failed">无法切换音轨。</string>
-    <string name="servers_subtitle_switch_failed">无法切换字幕轨道。</string>
-    <string name="servers_play_method_direct_play">直接播放</string>
-    <string name="servers_play_method_direct_stream">直接串流</string>
-    <string name="servers_play_method_transcode">转码</string>
     <string name="servers_watched_failed">无法更新服务器上的已看状态。</string>
-    <string name="servers_resume_row">继续观看</string>
-    <string name="servers_failure_unsupported">该服务器不支持此内容。</string>
-    <string name="servers_failure_incomplete">仍在检查该服务器的媒体库，请稍后再试。</string>
 </resources>

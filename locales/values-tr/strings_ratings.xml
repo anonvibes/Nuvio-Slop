@@ -1,10 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="rating_your_rating">Puanınız</string>
-    <string name="rating_syncs_to">%1$s ile senkronize edilir</string>
-    <string name="rating_saved">Puan kaydedildi</string>
-    <string name="rating_removed">Puan kaldırıldı</string>
-    <string name="rating_failed">%1$s üzerindeki puanınız güncellenemedi</string>
     <string name="settings_tracking_ratings">Puanlar</string>
     <string name="settings_tracking_ratings_description">Puanlarınızın kaydedildiği ve gösterildiği yer</string>
     <string name="settings_tracking_ratings_picker_subtitle">Başlıkları detay sayfasından puanlayın. Puanlarınız seçtiğiniz hizmete kaydedilir ve oradan gösterilir.</string>

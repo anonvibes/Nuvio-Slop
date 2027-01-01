@@ -59,15 +59,12 @@ pub fn onnx_upstream_name(name: &str) -> &str {
     }
 }
 
-pub fn provider_settings(format: Format, low_memory: bool) -> Vec<&'static str> {
+pub fn provider_settings(format: Format) -> Vec<&'static str> {
     let mut settings = Vec::new();
     if format == Format::Ort {
         settings.push("GraphOptimizationLevel=0");
         settings.push("SessionConfig.session.use_memory_mapped_ort_model=1");
         settings.push("SessionConfig.session.use_ort_model_bytes_for_initializers=1");
-    }
-    if low_memory {
-        settings.push("EnableCpuMemArena=0");
     }
     settings
 }

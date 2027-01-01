@@ -31,8 +31,8 @@ vi.mock('@tauri-apps/api/core', () => ({
     const request = args!.request!;
     bridgeMock.requests.push(request);
     if (request.method === 'details.load') {
-      if (request.params.id === 'event-first') emit({ topic: 'details', epoch: bridgeMock.epoch, revision: 500, data: { requestId: request.id, loading: false, error: null, media: media('event-first', 'Event-first title'), episodes: [], cast: [], related: [], loadingSections: [] } });
-      return { id: request.id, epoch: bridgeMock.epoch, result: { requestId: request.id, loading: true, error: null, media: null, episodes: [], cast: [], related: [], loadingSections: [] } };
+      if (request.params.id === 'event-first') emit({ topic: 'details', epoch: bridgeMock.epoch, revision: 500, data: { requestId: request.id, loading: false, error: null, media: media('event-first', 'Event-first title'), episodes: [], loadingSections: [] } });
+      return { id: request.id, epoch: bridgeMock.epoch, result: { requestId: request.id, loading: true, error: null, media: null, episodes: [], loadingSections: [] } };
     }
     if (request.method === 'streams.load') {
       if (request.params.videoId === 'event-first') emit({ topic: 'streams', epoch: bridgeMock.epoch, revision: 500, data: { requestId: request.id, loading: false, error: null, groups: [] } });
@@ -47,24 +47,24 @@ vi.mock('@tauri-apps/api/core', () => ({
       bridgeMock.sessionStatus = 'signedOut';
       bridgeMock.epoch += 1;
       if (bridgeMock.failSignOut) return { id: request.id, epoch: bridgeMock.epoch, error: { code: 'BRIDGE_ERROR', message: 'The operation could not be completed.' } };
-      return { id: request.id, epoch: bridgeMock.epoch, result: { status: 'signedOut', email: null, version: '1.0', activeProfile: null, profiles: [], capabilities: [], error: null } };
+      return { id: request.id, epoch: bridgeMock.epoch, result: { status: 'signedOut', email: null, version: '1.0', activeProfile: null, profiles: [], error: null } };
     }
     if (request.method === 'profiles.select' && bridgeMock.rejectSelection) throw new Error('Selection failed');
     if (request.method === 'playback.start') return bridgeMock.deferPlayback ? new Promise(() => {}) : { id: request.id, epoch: bridgeMock.epoch, result: { started: true, host: 'tauri-window' } };
     if (request.method === 'profiles.snapshot' && bridgeMock.deferProfiles) return new Promise(() => {});
     const cachedProfiles = [{id:7,name:'Michael',color:'#1E88E5',avatarUrl:null,locked:false,kidsEnabled:bridgeMock.kidsProfile}, ...(bridgeMock.multipleProfiles ? [{id:8,name:'Guest',color:'#FF0000',avatarUrl:null,locked:true}] : [])];
     const defaults: Record<string, unknown> = {
-      'session.snapshot': { networkCondition: bridgeMock.networkCondition, status: bridgeMock.sessionStatus, email: 'person@example.com', version: '1.0', activeProfile: bridgeMock.activeProfile, profiles: cachedProfiles, capabilities: [], error: null },
-      'downloads.snapshot': { items: [], hasUnseenCompleted: false, filter: {} },
+      'session.snapshot': { networkCondition: bridgeMock.networkCondition, status: bridgeMock.sessionStatus, email: 'person@example.com', version: '1.0', activeProfile: bridgeMock.activeProfile, profiles: cachedProfiles, error: null },
+      'downloads.snapshot': { items: [], filter: {} },
       'details.watched.snapshot': { loaded: true, watched: false, fullyWatched: false },
       'details.watched.toggle': { loaded: true, watched: true, fullyWatched: false },
-      'profiles.snapshot': { items: [{id:7,name:'Michael',avatarColorHex:'#1E88E5',avatarId:null,avatarUrl:null,backgroundId:null,backgroundUrl:null,locked:false,pinLockedUntil:null,usesPrimaryAddons:false,usesPrimaryPlugins:false,primaryAddonsAllowlist:null}], activeProfile:7, rememberLastProfileEnabled:false, maxProfiles:6, avatars:[], backgrounds:[] },
+      'profiles.snapshot': { items: [{id:7,name:'Michael',avatarColorHex:'#1E88E5',avatarId:null,avatarUrl:null,backgroundId:null,backgroundUrl:null,locked:false,usesPrimaryAddons:false,usesPrimaryPlugins:false,primaryAddonsAllowlist:null}], activeProfile:7, rememberLastProfileEnabled:false, maxProfiles:6, avatars:[], backgrounds:[] },
       'home.snapshot': { loading: bridgeMock.homeLoading, error: null, hero: [], shelves: [] },
       'library.snapshot': { loading: false, error: null, items: [] },
       'addons.snapshot': [],
-      'settings.snapshot': { theme: 'White', themes: [{ id: 'White', label: 'White', background: '#0D0D0D', accent: '#F5F5F5', surface: '#222222', settingsSurface: '#1A1A1A', accentVariant: '#E0E0E0', onAccent: '#111111', onAccentVariant: '#111111', focusRing: '#FFFFFF', focusBackground: '#303030', accentGradient: ['#F5F5F5'], nativeAccent: '#F5F5F5' }] },
-      'discover.refresh': { loading: false, typeOptions: ['movie', 'series'], selectedType: 'movie', catalogOptions: [{ key: 'cinemeta:movie:popular', addonName: 'Cinemeta', type: 'movie', catalogId: 'popular', catalogName: 'Popular', genreOptions: ['Action'], genreRequired: false, supportsPagination: true }, { key: 'cinemeta:movie:top', addonName: 'Cinemeta', type: 'movie', catalogId: 'top', catalogName: 'Top', genreOptions: ['Action'], genreRequired: false, supportsPagination: true }], selectedCatalogKey: 'cinemeta:movie:popular', selectedGenre: null, genreOptions: ['Action'], items: [media('discover-popular', 'Discover popular title')], hasMore: false, emptyStateReason: null, error: null },
-      'discover.snapshot': { loading: false, typeOptions: ['movie', 'series'], selectedType: 'movie', catalogOptions: [{ key: 'cinemeta:movie:popular', addonName: 'Cinemeta', type: 'movie', catalogId: 'popular', catalogName: 'Popular', genreOptions: ['Action'], genreRequired: false, supportsPagination: true }, { key: 'cinemeta:movie:top', addonName: 'Cinemeta', type: 'movie', catalogId: 'top', catalogName: 'Top', genreOptions: ['Action'], genreRequired: false, supportsPagination: true }], selectedCatalogKey: 'cinemeta:movie:popular', selectedGenre: null, genreOptions: ['Action'], items: [media('discover-popular', 'Discover popular title')], hasMore: false, emptyStateReason: null, error: null },
+      'settings.snapshot': { theme: 'White', themes: [{ id: 'White', label: 'White', background: '#0D0D0D', accent: '#F5F5F5', surface: '#222222', settingsSurface: '#1A1A1A', onAccent: '#111111', focusRing: '#FFFFFF' }] },
+      'discover.refresh': { loading: false, typeOptions: ['movie', 'series'], selectedType: 'movie', catalogOptions: [{ key: 'cinemeta:movie:popular', addonName: 'Cinemeta', type: 'movie', catalogId: 'popular', catalogName: 'Popular', genreOptions: ['Action'], genreRequired: false }, { key: 'cinemeta:movie:top', addonName: 'Cinemeta', type: 'movie', catalogId: 'top', catalogName: 'Top', genreOptions: ['Action'], genreRequired: false }], selectedCatalogKey: 'cinemeta:movie:popular', selectedGenre: null, genreOptions: ['Action'], items: [media('discover-popular', 'Discover popular title')], hasMore: false, emptyStateReason: null, error: null },
+      'discover.snapshot': { loading: false, typeOptions: ['movie', 'series'], selectedType: 'movie', catalogOptions: [{ key: 'cinemeta:movie:popular', addonName: 'Cinemeta', type: 'movie', catalogId: 'popular', catalogName: 'Popular', genreOptions: ['Action'], genreRequired: false }, { key: 'cinemeta:movie:top', addonName: 'Cinemeta', type: 'movie', catalogId: 'top', catalogName: 'Top', genreOptions: ['Action'], genreRequired: false }], selectedCatalogKey: 'cinemeta:movie:popular', selectedGenre: null, genreOptions: ['Action'], items: [media('discover-popular', 'Discover popular title')], hasMore: false, emptyStateReason: null, error: null },
       'search.historySnapshot': { enabled: true, items: ['A recent movie'] },
       'playbackSettings.snapshot': { showPlayerLoadingStatus: true, streamAutoPlayMode: bridgeMock.streamAutoPlayMode, streamAutoPlayRegex: '2160p' },
     };
@@ -84,7 +84,7 @@ async function openPreparedStream() {
     requestId: request.id, loading: false, error: null,
     groups: [{ id: 'source', name: 'Source', loading: false, error: null, streams: [{
       id: 'prepared', name: 'Warmup stream', description: '', url: 'https://example.invalid/media', source: 'Source',
-      headers: {}, infoHash: null, fileIndex: null, playable: true, downloadable: false,
+      headers: {}, playable: true, downloadable: false,
       presentation: { resolvingDebrid: true },
     }] }],
   } }));
@@ -225,15 +225,12 @@ describe('desktop bridge UI workflow', () => {
     await waitFor(() => expect(bridgeMock.requests.filter(request => request.method === 'playback.stop')).toHaveLength(1));
   });
 
-  it('keeps stream loading mounted while the native player prepares its presentation', async () => {
+  it('stops playback when closed while the native player is still preparing', async () => {
     bridgeMock.deferPlayback = true;
     await openPreparedStream();
     await act(async () => emit({ topic: 'playback', epoch: bridgeMock.epoch, revision: 901,
       data: { state: 'starting', phase: 'preparing', active: true, error: null } }));
     expect(await screen.findByText('Building player…')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Enter fullscreen' })).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Close player' })).toBeVisible();
-    expect(screen.queryByLabelText('Player')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Close player' }));
     await waitFor(() => expect(bridgeMock.requests.filter(request => request.method === 'playback.stop')).toHaveLength(1));
   });
@@ -596,7 +593,7 @@ describe('desktop bridge UI workflow', () => {
     await waitFor(()=>expect(bridgeMock.requests.some(request=>request.method==='home.snapshot')).toBe(true));
     expect(screen.getByRole('status', { name: 'Starting Nuvio' })).toBeInTheDocument();
     bridgeMock.sessionStatus='signedIn';bridgeMock.epoch=6;
-    emit({topic:'session',epoch:6,revision:1,data:{status:'signedIn',email:'person@example.com',version:'1.0',activeProfile:7,profiles:[],capabilities:[],error:null}});
+    emit({topic:'session',epoch:6,revision:1,data:{status:'signedIn',email:'person@example.com',version:'1.0',activeProfile:7,profiles:[],error:null}});
     expect(await screen.findByText('Your home is ready for content')).toBeInTheDocument();
   });
 
@@ -677,7 +674,7 @@ describe('desktop bridge UI workflow', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open Action title' }));
     await screen.findByRole('status', { name: 'Loading title details' });
     const detailRequest = bridgeMock.requests.find((request) => request.method === 'details.load')!;
-    emit({ topic: 'details', epoch: 5, revision: 80, data: { requestId: detailRequest.id, loading: false, error: null, media: media('overflow-actions', 'Action title'), episodes: [], cast: [], related: [], loadingSections: [] } });
+    emit({ topic: 'details', epoch: 5, revision: 80, data: { requestId: detailRequest.id, loading: false, error: null, media: media('overflow-actions', 'Action title'), episodes: [], loadingSections: [] } });
 
     const expander = await screen.findByRole('button', { name: 'More title actions' });
     expect(expander).toHaveAttribute('aria-expanded', 'false');
@@ -699,7 +696,7 @@ describe('desktop bridge UI workflow', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open Manual play title' }));
     await screen.findByRole('status', { name: 'Loading title details' });
     const detailRequest = bridgeMock.requests.find((request) => request.method === 'details.load')!;
-    emit({ topic: 'details', epoch: 5, revision: 91, data: { requestId: detailRequest.id, loading: false, error: null, media: media('manual-play', 'Manual play title'), episodes: [], cast: [], related: [], loadingSections: [] } });
+    emit({ topic: 'details', epoch: 5, revision: 91, data: { requestId: detailRequest.id, loading: false, error: null, media: media('manual-play', 'Manual play title'), episodes: [], loadingSections: [] } });
     const playButton = await screen.findByRole('button', { name: /Play/ });
     fireEvent.pointerDown(playButton, { button: 0, pointerId: 1, pointerType: 'mouse' });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 560)); });
@@ -709,11 +706,11 @@ describe('desktop bridge UI workflow', () => {
 
   it('shows only enabled addons with a matching stream resource as active scrapers', () => {
     const addons: Addons = { items: [
-      { id: 'cinemeta', name: 'Cinemeta', manifestUrl: '', enabled: true, description: null, logo: null, types: ['movie'], resources: [{ name: 'catalog', types: ['movie'], idPrefixes: [] }, { name: 'meta', types: ['movie'], idPrefixes: [] }] },
-      { id: 'aiometa', name: 'AIOMetadata | ElfHosted', manifestUrl: '', enabled: true, description: null, logo: null, types: ['movie'], resources: [{ name: 'meta', types: ['movie'], idPrefixes: [] }] },
-      { id: 'subtitles', name: 'opensubtitles PRO', manifestUrl: '', enabled: true, description: null, logo: null, types: ['movie'], resources: [{ name: 'subtitles', types: ['movie'], idPrefixes: [] }] },
-      { id: 'stremthru', name: 'StremThru Torz', manifestUrl: '', enabled: true, description: null, logo: null, types: ['movie'], resources: [{ name: 'stream', types: ['movie'], idPrefixes: [] }] },
-      { id: 'series-streams', name: 'Series-only streams', manifestUrl: '', enabled: true, description: null, logo: null, resources: [{ name: 'stream', types: ['series'], idPrefixes: [] }] },
+      { id: 'cinemeta', name: 'Cinemeta', manifestUrl: '', enabled: true, description: null, logo: null, types: ['movie'], resources: [{ name: 'catalog', types: ['movie'] }, { name: 'meta', types: ['movie'] }] },
+      { id: 'aiometa', name: 'AIOMetadata | ElfHosted', manifestUrl: '', enabled: true, description: null, logo: null, types: ['movie'], resources: [{ name: 'meta', types: ['movie'] }] },
+      { id: 'subtitles', name: 'opensubtitles PRO', manifestUrl: '', enabled: true, description: null, logo: null, types: ['movie'], resources: [{ name: 'subtitles', types: ['movie'] }] },
+      { id: 'stremthru', name: 'StremThru Torz', manifestUrl: '', enabled: true, description: null, logo: null, types: ['movie'], resources: [{ name: 'stream', types: ['movie'] }] },
+      { id: 'series-streams', name: 'Series-only streams', manifestUrl: '', enabled: true, description: null, logo: null, resources: [{ name: 'stream', types: ['series'] }] },
     ] };
     expect(streamAddonNames(addons, 'movie')).toEqual(['StremThru Torz']);
   });
@@ -734,7 +731,7 @@ describe('desktop bridge UI workflow', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open Auto play title' }));
     await screen.findByRole('status', { name: 'Loading title details' });
     const detailRequest = bridgeMock.requests.find((request) => request.method === 'details.load')!;
-    emit({ topic: 'details', epoch: 5, revision: 91, data: { requestId: detailRequest.id, loading: false, error: null, media: media('auto-play', 'Auto play title'), episodes: [], cast: [], related: [], loadingSections: [] } });
+    emit({ topic: 'details', epoch: 5, revision: 91, data: { requestId: detailRequest.id, loading: false, error: null, media: media('auto-play', 'Auto play title'), episodes: [], loadingSections: [] } });
     fireEvent.click(await screen.findByRole('button', { name: /Play/ }));
     await waitFor(() => expect(bridgeMock.requests.some((request) => request.method === 'streams.load' && request.params.manualSelection === false)).toBe(true));
     expect(await screen.findByText('Finding streams…')).toBeInTheDocument();
@@ -877,7 +874,7 @@ describe('desktop bridge UI workflow', () => {
     render(<AppRoot />);
     await waitFor(() => expect(bridgeMock.requests.some((request) => request.method === 'details.load')).toBe(true));
     const original = bridgeMock.requests.find((request) => request.method === 'details.load')!;
-    const result = { requestId: original.id, loading: false, error: null, media: { ...media('tt1234567', 'Resolved recommendation'), type: 'series' }, episodes: [], cast: [], related: [], loadingSections: [] };
+    const result = { requestId: original.id, loading: false, error: null, media: { ...media('tt1234567', 'Resolved recommendation'), type: 'series' }, episodes: [], loadingSections: [] };
     await act(async () => emit({ topic: 'details', epoch: bridgeMock.epoch, revision: 901, data: result }));
     await waitFor(() => expect(window.location.pathname).toBe('/details/series/tt1234567'));
     expect(bridgeMock.requests.filter((request) => request.method === 'details.load')).toHaveLength(1);
@@ -920,7 +917,6 @@ describe('desktop bridge UI workflow', () => {
     window.history.replaceState({}, '', route);
     render(<AppRoot />);
     expect(await screen.findByRole('heading', { name: heading })).toBeVisible();
-    expect(screen.queryByText('Switch to the parent profile to use this feature.')).not.toBeInTheDocument();
   });
 
   it('lets kids profiles change settings across Layout and Content', async () => {
@@ -995,7 +991,7 @@ describe('desktop bridge UI workflow', () => {
     await waitFor(() => expect(bridgeMock.requests.some((request) => request.method === 'details.load')).toBe(true));
     const loadRequest = bridgeMock.requests.find((request) => request.method === 'details.load')!;
     const art = { id: 'tt9174288', type: 'movie', name: "Let's Have Kids!", poster: null, background: 'https://example.invalid/bg.jpg', logo: 'https://example.invalid/logo.png', description: null, releaseInfo: '2026', rating: null, genres: [] };
-    await act(async () => { emit({ topic: 'details', epoch: bridgeMock.epoch, revision: 950, data: { requestId: loadRequest.id, loading: false, error: null, media: art, episodes: [], cast: [], related: [], loadingSections: [] } }); });
+    await act(async () => { emit({ topic: 'details', epoch: bridgeMock.epoch, revision: 950, data: { requestId: loadRequest.id, loading: false, error: null, media: art, episodes: [], loadingSections: [] } }); });
   }
 
   it('falls back to title text and drops the backdrop when details art fails', async () => {

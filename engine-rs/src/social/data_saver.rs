@@ -279,7 +279,6 @@ impl DataSaverSettingsStorage {
     }
 }
 
-/// Kotlin `internal object DataSaverStreamRanking`.
 pub mod data_saver_stream_ranking {
     use super::*;
     use crate::library::{download_quality_picker, stream_quality_classifier};
@@ -318,7 +317,6 @@ pub mod data_saver_stream_ranking {
     }
 }
 
-/// Kotlin `object DataSaverDesktopAccess`.
 pub struct DataSaverDesktopAccess {
     core: Arc<Core>,
 }
@@ -342,12 +340,12 @@ impl DataSaverDesktopAccess {
 mod tests {
     use super::*;
 
-    fn balanced() -> DataSaverPlaybackConfig {
+    pub(super) fn balanced() -> DataSaverPlaybackConfig {
         DataSaverPlaybackConfig { enabled: true, ..Default::default() }.with_data_use(DataUsePreset::BALANCED)
     }
 
     /// A stream whose file averages `mbps` over an hour.
-    fn stream(title: &str, mbps: f64) -> StreamItem {
+    pub(super) fn stream(title: &str, mbps: f64) -> StreamItem {
         let party: crate::social::PartyStream = serde_json::from_value(serde_json::json!({
             "media_key": "movie|tt1||",
             "url": format!("https://example.com/{title}.mkv"),

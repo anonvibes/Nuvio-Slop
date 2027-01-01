@@ -1,21 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="meta_section_actions_description">இயக்க மற்றும் சேமிப்பு கட்டுப்பாடுகள்.</string>
-    <string name="meta_section_actions_title">செயல்கள்</string>
-    <string name="meta_section_cast_description">முக்கிய நடிகர்கள் பட்டியல்.</string>
-    <string name="meta_section_collection_description">தொடர்புடைய தொகுப்பு அல்லது திரைப்படத் தொடரின் வரிசை.</string>
-    <string name="meta_section_collection_title">தொகுப்பு</string>
-    <string name="meta_section_details_description">இயங்கும் நேரம், நிலை, வெளியீடு, மொழி மற்றும் தொடர்புடைய தகவல்கள்.</string>
-    <string name="meta_section_details_title">விவரங்கள்</string>
-    <string name="meta_section_episodes_description">தொடர்களுக்கான சீசன்கள் மற்றும் எபிசோடு பட்டியல்.</string>
-    <string name="meta_section_more_like_this_description">பரிந்துரைப் பட்டை.</string>
-    <string name="meta_section_more_like_this_title">இதைப் போன்ற மேலும்</string>
-    <string name="meta_section_overview_description">கதைச்சுருக்கம், மதிப்பீடுகள், வகைகள் மற்றும் முக்கியப் பங்களிப்பாளர்கள்.</string>
-    <string name="meta_section_overview_title">கண்ணோட்டம்</string>
-    <string name="meta_section_production_description">ஸ்டுடியோக்கள் மற்றும் நெட்வொர்க்குகள்.</string>
-    <string name="meta_section_production_title">தயாரிப்பு</string>
-    <string name="meta_section_trailers_description">டிரெய்லர் வரிசை மற்றும் பிளேபேக் குறுக்குவழிகள்.</string>
-    <string name="pin_incorrect">தவறான PIN</string>
-    <string name="streams_open_external_player">வெளிப்புற பிளேயரில் திற</string>
     <string name="streams_episode_fallback_title">எபிசோடு</string>
 </resources>

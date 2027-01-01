@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { call, useSelector } from '../../bridge';
 import { Dialog } from '../../components/Dialog';
+import { playbackRoute } from '../streams/playbackRoute';
 import './launchResume.css';
 
 export type LaunchResumeItem = {
@@ -39,15 +40,8 @@ export function LaunchResumePrompt() {
       void call('cloud.play', { itemKey: item.parentMetaId, videoId: item.videoId }).then(dismiss, cause => setError(cause instanceof Error ? cause.message : String(cause)));
       return;
     }
-    const query = new URLSearchParams();
-    for (const [key, value] of Object.entries({
-      title: item.title, poster: item.poster, background: item.background, logo: item.logo,
-      episodeTitle: item.episodeTitle, episodeThumbnail: item.episodeThumbnail,
-      seasonNumber: item.seasonNumber, episodeNumber: item.episodeNumber, resumeMs: item.resumePositionMs,
-      resumeProgress: item.resumeProgressFraction,
-    })) if (value != null && value !== '') query.set(key, String(value));
     dismiss();
-    navigate(`/details/${encodeURIComponent(item.parentMetaType)}/${encodeURIComponent(item.parentMetaId)}/streams/${encodeURIComponent(item.videoId)}?${query}`);
+    navigate(playbackRoute(item, 'resume', item.resumeProgressFraction));
   };
   return <Dialog label="Continue watching?" onClose={dismiss} className="launch-resume-dialog">
     {(item.poster || item.imageUrl) && <img className="launch-resume-poster" src={item.poster || item.imageUrl || undefined} alt="" />}

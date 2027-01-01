@@ -1,7 +1,6 @@
 //! Loader for the plain C interface of player_bridge.dll
 //! (player/native/windows/player_bridge_capi.inc). Port of the loading half of
 //! NativePlayerBridge.kt: find the DLL, load its runtime neighbours first, then resolve every symbol.
-#![cfg(windows)]
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
@@ -16,7 +15,7 @@ type StrArray = *const *const c_char;
 type OwnedStr = *mut c_char;
 
 /// The C interface version this loader was written against (`nuvio_player_capi_version`).
-pub const CAPI_VERSION: c_int = 1;
+pub const CAPI_VERSION: c_int = 2;
 
 pub const LIBRARY_NAME: &str = "player_bridge.dll";
 
@@ -57,7 +56,7 @@ bridge_fns! {
     capi_version = "nuvio_player_capi_version": fn() -> c_int;
     free_string = "nuvio_player_free_string": fn(OwnedStr);
     create = "nuvio_player_create": fn(
-        i64, Str, StrArray, c_int, Str, Str, Str, c_int, c_int, i64, Str, c_int, c_int, c_int,
+        i64, Str, StrArray, c_int, Str, Str, Str, c_int, c_int, i64, Str, c_int,
         Option<EventCallback>, Option<LogCallback>, *mut c_void, *mut c_char, c_int
     ) -> i64;
     dispose = "nuvio_player_dispose": fn(i64);
@@ -67,15 +66,10 @@ bridge_fns! {
     seek_thumbnailer_create = "nuvio_player_seek_thumbnailer_create": fn(Str, StrArray, c_int) -> i64;
     seek_thumbnailer_frame = "nuvio_player_seek_thumbnailer_frame": fn(i64, i64, Str, i64) -> i64;
     seek_thumbnailer_destroy = "nuvio_player_seek_thumbnailer_destroy": fn(i64);
-    set_now_playing_metadata = "nuvio_player_set_now_playing_metadata": fn(i64, Str, Str, Str);
     request_focus = "nuvio_player_request_focus": fn(i64);
-    set_window_aspect_ratio = "nuvio_player_set_window_aspect_ratio": fn(i64, f32);
-    set_window_resizable = "nuvio_player_set_window_resizable": fn(i64, c_int);
-    exclude_window_from_task_switcher = "nuvio_player_exclude_window_from_task_switcher": fn(i64);
     enter_picture_in_picture = "nuvio_player_enter_picture_in_picture": fn(i64, Str, f32) -> c_int;
     update_picture_in_picture = "nuvio_player_update_picture_in_picture": fn(i64, Str, f32);
     close_picture_in_picture = "nuvio_player_close_picture_in_picture": fn(i64);
-    layout_native_subviews = "nuvio_player_layout_native_subviews": fn(i64);
     reparent_surface = "nuvio_player_reparent_surface": fn(i64, i64) -> c_int;
     set_paused = "nuvio_player_set_paused": fn(i64, c_int);
     seek_to = "nuvio_player_seek_to": fn(i64, i64);
@@ -100,7 +94,7 @@ bridge_fns! {
     clear_external_subtitles = "nuvio_player_clear_external_subtitles": fn(i64);
     clear_external_subtitles_and_select = "nuvio_player_clear_external_subtitles_and_select": fn(i64, c_int);
     apply_window_chrome = "nuvio_player_apply_window_chrome": fn(i64, c_int, c_int, c_int, c_int);
-    set_window_borderless_fullscreen = "nuvio_player_set_window_borderless_fullscreen": fn(i64, c_int, c_int, c_int, c_int, c_int) -> c_int;
+    set_window_borderless_fullscreen = "nuvio_player_set_window_borderless_fullscreen": fn(i64, c_int) -> c_int;
     set_subtitle_visible = "nuvio_player_set_subtitle_visible": fn(i64, c_int);
     set_subtitle_delay_ms = "nuvio_player_set_subtitle_delay_ms": fn(i64, c_int);
     apply_subtitle_style = "nuvio_player_apply_subtitle_style": fn(i64, Str, Str, Str, f32, c_int, f32, c_int, c_int, c_int);

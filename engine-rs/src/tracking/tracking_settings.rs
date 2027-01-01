@@ -64,7 +64,6 @@ fn default_days_cap() -> i32 { 60 }
 
 /// Kotlin `object TrackingSettingsRepository`; `app.tracking.tracking_settings_repository`.
 pub struct TrackingSettingsRepository {
-    #[allow(dead_code)]
     core: Arc<Core>,
     pub ui_state: StateFlow<TrackingSettingsUiState>,
     local: Mutex<LocalSettings>,
@@ -91,8 +90,7 @@ impl TrackingSettingsRepository {
         self.ui_state.set(TrackingSettingsUiState::default());
     }
 
-    /// Kotlin default `profileId = ProfileRepository.activeProfileId` -> pass None.
-    pub fn set_watch_progress_source(&self, source: WatchProgressSource, _profile_id: Option<i32>) {
+    pub fn set_watch_progress_source(&self, source: WatchProgressSource) {
         self.ensure_loaded();
         let mut local = self.local.lock();
         let current = self.ui_state.value();

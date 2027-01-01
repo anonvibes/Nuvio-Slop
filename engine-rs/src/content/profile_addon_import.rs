@@ -1,5 +1,4 @@
-//! ProfileAddonImport.kt (stage 1: signatures).
-
+//! ProfileAddonImport.kt.
 
 use super::addon_models::AddonRow;
 

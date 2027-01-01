@@ -21,7 +21,6 @@ pub struct WatchedItem {
 }
 
 impl WatchedItem {
-    pub fn tracking_content_id(&self) -> &str { &self.id }
     pub fn is_episode(&self) -> bool { self.season.is_some() && self.episode.is_some() }
     pub fn normalized_marked_at(&self) -> WatchedItem {
         let normalized = normalize_watched_marked_at_epoch_ms(self.marked_at_epoch_ms);
@@ -98,7 +97,6 @@ pub fn watched_item_keys(r#type: &str, id: &str, season: Option<i32>, episode: O
     out
 }
 
-// WatchedEpisodeActions.kt (Kotlin extension functions on MetaDetails).
 use crate::content::{MetaDetails, MetaVideo};
 pub fn to_series_watched_item(meta: &MetaDetails, marked_at_epoch_ms: i64) -> WatchedItem {
     WatchedItem {
@@ -173,10 +171,5 @@ pub fn has_watched_all_main_season_episodes(meta: &MetaDetails, today_iso_date: 
     })
 }
 pub fn episode_playback_id(meta: &MetaDetails, video: &MetaVideo) -> String {
-    super::watching_domain::build_playback_video_id(
-        &super::watching_domain::WatchingContentRef { r#type: meta.type_.clone(), id: meta.id.clone() },
-        video.season,
-        video.episode,
-        Some(&video.id),
-    )
+    super::watching_domain::build_playback_video_id(&meta.id, video.season, video.episode, Some(&video.id))
 }

@@ -11,21 +11,19 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 base64 = "0.22"
-dunce = "1.0"
 futures-util = "0.3"
 rand = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "system-proxy"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-single-instance = "2"
-tauri-plugin-updater = "2"
 tauri-plugin-window-state = "2"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = "0.26"
 tokio-util = { version = "0.7", features = ["rt"] }
 
 [profile.release]
-# Local rebuilds reuse the last one. On GitHub the step that installs Rust sets CARGO_INCREMENTAL=0, which wins over this.
+# Local rebuilds reuse the last one.
 # If a local build misbehaves, delete target/release/incremental.
 incremental = true

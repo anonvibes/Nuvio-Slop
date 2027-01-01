@@ -8,7 +8,7 @@ use tokio::task::{AbortHandle, JoinSet};
 
 use crate::app::App;
 use crate::core::log::line;
-use crate::core::{Core, StateFlow};
+use crate::core::{time::now_millis, Core, StateFlow};
 use crate::debrid::DebridSettings;
 use crate::player_settings::PlayerSettingsUiState;
 
@@ -197,37 +197,21 @@ pub fn plugin_result_to_stream_item(
     };
     StreamItem {
         name: Some(result.name.clone().unwrap_or_else(|| result.title.clone())),
-        title: None,
         description: (!description.trim().is_empty()).then_some(description),
         url: Some(result.url.clone()),
         info_hash: result.info_hash.clone(),
-        file_idx: None,
-        external_url: None,
-        yt_id: None,
-        sources: Vec::new(),
         source_name: Some(scraper.name.clone()),
         addon_name: addon_name.to_string(),
         addon_id: addon_id.to_string(),
-        addon_logo: None,
         stream_type: normalize_stream_type(result.type_.as_deref()),
         behavior_hints,
-        client_resolve: None,
-        debrid_cache_status: None,
         external_subtitles: result.subtitles.iter().flatten().map(|s| StreamSubtitle {
             url: s.url.clone(),
             language: s.language.clone(),
             name: s.name.clone(),
             headers: s.headers.clone(),
         }).collect(),
-        badges: Vec::new(),
-        server_target: None,
-        debrid_resolved: false,
-        nzb_url: None,
-        nzb_servers: Vec::new(),
-        file_must_include: None,
-        published_at: None,
-        usenet_season: None,
-        usenet_episode: None,
+        ..Default::default()
     }
 }
 
@@ -481,7 +465,7 @@ impl StreamSearchSessions {
 
     fn acquire(&self, app: Arc<App>, key: &StreamSearchKey, targets: StreamSearchTargets, force_refresh: bool) -> Arc<Session> {
         let mut sessions = self.sessions.lock();
-        let now = epoch_ms();
+        let now = now_millis();
         remove_where(&mut sessions, |_, s| s.completed_at_ms.lock().is_some_and(|at| now - at >= COMPLETED_TTL_MS));
         // Another profile's searches, and searches for the same episode with an older setup.
         remove_where(&mut sessions, |existing, _| {
@@ -517,7 +501,7 @@ impl StreamSearchSessions {
                 StreamLoadCompletion::PluginScraper { streams, .. } => !streams.is_empty(),
             }));
             if has_results {
-                *running.completed_at_ms.lock() = Some(epoch_ms());
+                *running.completed_at_ms.lock() = Some(now_millis());
             } else {
                 sessions.remove(index);
             }
@@ -824,18 +808,13 @@ impl StreamsRepository {
         let app = self.core.app();
         let plugins = &app.streams.plugin_repository;
         plugins.set_local_plugin_search_paused(false);
-        let plugin_state = if PLUGINS_ENABLED {
-            plugins.initialize();
-            plugins.ui_state.value()
-        } else {
-            PluginsUiState { plugins_enabled: false, ..Default::default() }
-        };
+        plugins.initialize();
+        let plugin_state = plugins.ui_state.value();
         let request_token = Self::request_token(type_, video_id, season, episode, manual_selection);
         let generation = self.cancel_active();
         *self.reused_link.lock() = None;
         self.ui_state.set(StreamsUiState {
             request_token: Some(request_token.clone()),
-            content_video_id: Some(video_id.to_string()),
             ..Self::fresh_state(&app)
         });
 
@@ -864,7 +843,6 @@ impl StreamsRepository {
             self.ui_state.set(StreamsUiState {
                 request_token: Some(request_token.clone()),
                 is_direct_auto_play_flow: true,
-                auto_play_decided: true,
                 show_direct_auto_play_overlay: true,
                 ..Self::fresh_state(&app)
             });
@@ -877,8 +855,6 @@ impl StreamsRepository {
             self.ui_state.set(StreamsUiState {
                 request_token: Some(request_token),
                 groups: vec![group],
-                auto_play_decided: true,
-                active_addon_ids: BTreeSet::from(["embedded".to_string()]),
                 is_any_loading: false,
                 ..Self::fresh_state(&app)
             });
@@ -893,13 +869,12 @@ impl StreamsRepository {
         } else {
             crate::content::enabled_addons(&app.content.addon_repository.ui_state.value().addons)
         };
-        let scrapers = if PLUGINS_ENABLED && !native { plugins.get_enabled_scrapers_for_type(type_) } else { Vec::new() };
+        let scrapers = if !native { plugins.get_enabled_scrapers_for_type(type_) } else { Vec::new() };
         let provider_groups = to_plugin_provider_groups(&scrapers, &plugin_state.repositories, plugin_state.group_streams_by_repository);
         let empty = |reason: StreamsEmptyStateReason| StreamsUiState {
             request_token: Some(request_token.clone()),
             is_any_loading: false,
             empty_state_reason: Some(reason),
-            auto_play_decided: true,
             ..Self::fresh_state(&app)
         };
         if installed.is_empty() && provider_groups.is_empty() && server_sources.is_empty() {
@@ -929,12 +904,10 @@ impl StreamsRepository {
         let reused = self.reused_link.lock().as_ref().map(|(s, _)| s.clone());
         self.ui_state.set(StreamsUiState {
             request_token: Some(request_token.clone()),
-            active_addon_ids: initial.iter().map(|g| g.addon_id.clone()).collect(),
             is_any_loading: initial.iter().any(|g| g.is_loading),
             groups: initial.clone(),
             empty_state_reason: None,
             is_direct_auto_play_flow: direct_flow || reused.is_some(),
-            auto_play_decided: true,
             show_direct_auto_play_overlay: direct_flow || reused.is_some(),
             auto_play_stream: reused.clone(),
             auto_play_candidates: reused.clone().into_iter().collect(),
@@ -954,7 +927,7 @@ impl StreamsRepository {
         };
         let installed_ids: BTreeSet<String> = stream_addons.iter().map(|a| a.addon_id.clone()).collect();
         let runtime_seconds = app.content.meta_details_repository.peek(type_, parent_meta_id.unwrap_or(video_id))
-            .and_then(|meta| crate::library::DownloadRuntimeResolver::runtime_seconds(Some(&meta), Some(video_id)));
+            .and_then(|meta| crate::library::download_runtime_resolver::runtime_seconds(Some(&meta), Some(video_id)));
         let mut auto = AutoPlay {
             app: app.clone(),
             video_id: video_id.to_string(),
@@ -1146,7 +1119,6 @@ impl StreamsRepository {
             current.auto_play_candidates = remaining;
             current.is_direct_auto_play_flow = has_next;
             current.show_direct_auto_play_overlay = has_next;
-            current.overlay_message = None;
         });
         has_next
     }

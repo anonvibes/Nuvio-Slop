@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::storage::profile_key;
 use crate::core::Core;
+pub(crate) use crate::servers::http_util::encode_parameter as encode_url_parameter;
 use crate::tracking::tracking_reads::TrackingRefreshIntent;
 
 pub const SIMKL_API_BASE_URL: &str = "https://api.simkl.com";
@@ -19,19 +20,6 @@ impl SimklConfig {
 pub fn simkl_app_version() -> String {
     let version = crate::core::config::VERSION_NAME;
     if version.trim().is_empty() { "dev".into() } else { version.into() }
-}
-
-/// ktor `encodeURLParameter`: everything but unreserved characters is percent-encoded.
-pub fn encode_url_parameter(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 pub fn build_simkl_api_url(base_url: &str, path: &str, query: &[(String, String)]) -> String {
@@ -62,8 +50,6 @@ pub fn simkl_request_headers(access_token: Option<&str>, content_type_json: bool
     headers
 }
 
-pub fn simkl_now_epoch_ms() -> i64 { crate::core::time::now_millis() }
-
 // ---- SimklAuthStorage (desktop) ----
 
 const AUTH_STORE: &str = "nuvio_simkl_auth";
@@ -86,7 +72,6 @@ impl SimklAuthStorage {
     pub fn save_metadata_payload(core: &Core, payload: &str) { Self::save(core, METADATA_KEY, Some(payload)) }
     pub fn load_access_token(core: &Core) -> Option<String> { Self::load(core, ACCESS_TOKEN_KEY) }
     pub fn save_access_token(core: &Core, value: Option<&str>) { Self::save(core, ACCESS_TOKEN_KEY, value) }
-    pub fn save_code_verifier(core: &Core, value: Option<&str>) { Self::save(core, CODE_VERIFIER_KEY, value) }
     pub fn remove_profile(core: &Core, profile_id: i32) {
         let keys = [METADATA_KEY, ACCESS_TOKEN_KEY, CODE_VERIFIER_KEY].map(|k| profile_key(k, profile_id));
         core.storage.store(AUTH_STORE).remove_all(keys.iter().map(String::as_str));
@@ -115,7 +100,6 @@ impl SimklSyncStorage {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct SimklPinResponse {
     pub result: Option<String>,
-    pub message: Option<String>,
     pub device_code: Option<String>,
     pub user_code: Option<String>,
     pub verification_uri: Option<String>,
@@ -248,7 +232,6 @@ mod pin_tests {
         assert!(authorized == SimklPinPollResult::Authorized("token".to_string()));
         let waiting = response(|r| {
             r.result = text("KO");
-            r.message = text("Authorization pending");
         });
         assert!(waiting.to_poll_result() == SimklPinPollResult::Pending);
         assert!(response(|_| {}).to_poll_result() == SimklPinPollResult::Failed);

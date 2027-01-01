@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 use tokio::task::JoinHandle;
 
+use crate::content::content;
 use crate::core::log;
 use crate::core::storage::profile_key;
 use crate::core::time::{iso_to_millis, now_millis};
@@ -25,7 +26,6 @@ use crate::tracking::{
 
 pub const DESKTOP_SYNC_PLATFORM: &str = "desktop";
 pub const MOBILE_SYNC_PLATFORM: &str = "mobile";
-pub const HOME_CATALOG_SHARED_SYNC_PLATFORM: &str = "home_catalog_shared";
 
 const CLIENT_ID_LENGTH: usize = 32;
 const CLIENT_ID_PREFIX: &str = "nuvio-mobile-";
@@ -105,15 +105,6 @@ fn sync_value<'a>(obj: &'a Map<String, Value>, key: &str, kind: &str) -> Option<
     }
     entry.get("value")
 }
-/// kotlinx `contentOrNull`: any primitive's text, but not null.
-fn content(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) => Some(text.clone()),
-        Value::Bool(flag) => Some(flag.to_string()),
-        Value::Number(number) => Some(number.to_string()),
-        _ => None,
-    }
-}
 pub fn decode_sync_string(obj: &Map<String, Value>, key: &str) -> Option<String> {
     sync_value(obj, key, "string").and_then(content)
 }
@@ -169,7 +160,6 @@ impl ProfileSettingsGuard {
         }
         Some(block())
     }
-    pub fn invalidate(&self) { self.switching(|| ()) }
 }
 impl Default for ProfileSettingsGuard { fn default() -> Self { Self::new() } }
 
@@ -682,14 +672,14 @@ impl ProfileSettingsSync {
         ];
         let shared = tmdb_settings_with_preferences(remote.clone(), preferences);
         // The Kotlin engine's "shared_tmdb_v1" bucket belongs to the parent fork's own server and is
-        // switched off (OFFICIAL_NUVIO_SERVER), so nothing is written there.
+        // switched off on the official service, so nothing is written there.
         if let Some(own) = &own_blob {
             self.push_settings_blob(profile_id, &with_shared_tmdb_settings(own, &shared), DESKTOP_SYNC_PLATFORM).await?;
         }
         if let Some(other) = self.fetch_platform_settings_json(profile_id, MOBILE_SYNC_PLATFORM).await? {
             self.push_settings_blob(profile_id, &with_shared_tmdb_settings(&other, &shared), MOBILE_SYNC_PLATFORM).await?;
         }
-        storage.save_kids_profile_settings(profile_id, None, Some(enabled), Some(use_credits), Some(use_productions), Some(use_networks));
+        storage.save_kids_profile_settings(profile_id, Some(enabled), Some(use_credits), Some(use_productions), Some(use_networks));
         if active {
             app.metadata.tmdb_settings_repository.on_profile_changed();
         }
@@ -723,7 +713,6 @@ impl ProfileSettingsSync {
         watch_flow!(theme.selected_theme_preference);
         watch_flow!(theme.custom_theme_preference);
         watch_flow!(theme.amoled_enabled);
-        watch_flow!(theme.liquid_glass_native_tab_bar_enabled);
         watch_flow!(theme.desktop_navigation_layout);
         watch_flow!(theme.nav_bar_glow_enabled);
         watch_flow!(theme.nav_bar_style);
@@ -733,7 +722,6 @@ impl ProfileSettingsSync {
         watch_flow!(app.social.card_depth_style_repository.ui_state);
         watch_flow!(app.player_settings.player_settings_repository.ui_state);
         watch_flow!(app.streams.stream_badge_settings_repository.ui_state);
-        watch_flow!(app.debrid.p2p_settings_repository.ui_state);
         watch_flow!(app.debrid.debrid_settings_repository.ui_state);
         watch_flow!(app.metadata.tmdb_settings_repository.ui_state);
         watch_flow!(app.metadata.mdb_list_settings_repository.ui_state);
@@ -1048,7 +1036,6 @@ impl ProfileSettingsSync {
             format!("{:?}", theme.selected_theme_preference.value()),
             format!("{:?}", theme.custom_theme_preference.value()),
             format!("{:?}", theme.amoled_enabled.value()),
-            format!("{:?}", theme.liquid_glass_native_tab_bar_enabled.value()),
             format!("{:?}", theme.desktop_navigation_layout.value()),
             format!("{:?}", theme.nav_bar_glow_enabled.value()),
             format!("{:?}", theme.nav_bar_style.value()),
@@ -1058,7 +1045,6 @@ impl ProfileSettingsSync {
             format!("{:?}", app.social.card_depth_style_repository.ui_state.value()),
             format!("{:?}", app.player_settings.player_settings_repository.ui_state.value()),
             format!("{:?}", app.streams.stream_badge_settings_repository.ui_state.value()),
-            format!("{:?}", app.debrid.p2p_settings_repository.ui_state.value()),
             format!("{:?}", app.debrid.debrid_settings_repository.ui_state.value()),
             format!("{:?}", app.metadata.tmdb_settings_repository.ui_state.value()),
             format!("{:?}", app.metadata.mdb_list_settings_repository.ui_state.value()),
@@ -1074,7 +1060,7 @@ impl ProfileSettingsSync {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ProfileSyncStep {
-    Addons, Plugins, ProfileSettings, ProviderCredentials, Library, WatchSource, Collections, HomeCatalogSettings, MediaServers, WatchActivity,
+    Plugins, ProviderCredentials, WatchSource, Collections, HomeCatalogSettings, MediaServers,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -1154,7 +1140,7 @@ async fn run_ordered_profile_sync(app: &crate::app::App, profile_id: i32) -> Pro
     app.account.profile_settings_sync.pull(profile_id).await;
     let credentials = app.account.provider_credential_sync.sync_from_remote(profile_id).await.map(|_| ());
     record_step(&mut failed, ProfileSyncStep::ProviderCredentials, credentials);
-    record_step(&mut failed, ProfileSyncStep::Addons, app.content.addon_repository.pull_from_server(profile_id).await);
+    app.content.addon_repository.pull_from_server(profile_id).await;
     record_step(&mut failed, ProfileSyncStep::Plugins, app.streams.plugin_repository.pull_from_server(profile_id).await);
     let (_, watch, collections, home, servers) = tokio::join!(
         app.library.library_repository.pull_from_server(profile_id, TrackingRefreshIntent::Automatic),
@@ -1384,14 +1370,13 @@ struct ProviderCredentialSnapshot {
 impl ProviderCredentialSnapshot {
     fn with_values(&self, values: Vec<ProviderCredentialValue>) -> Self { Self { profile_id: self.profile_id, values } }
 
-    fn merge_remote(&self, rows: &[SupabaseProviderCredential], preserve_missing: bool) -> anyhow::Result<Self> {
+    fn merge_remote(&self, rows: &[SupabaseProviderCredential]) -> anyhow::Result<Self> {
         let mut values = Vec::with_capacity(self.values.len());
         for local in &self.values {
             let remote = rows.iter().rev().find(|row| row.provider.to_lowercase() == local.provider.to_lowercase());
             let mut next = local.clone();
             match remote {
-                None if preserve_missing => {}
-                None => next.value = String::new(),
+                None => {}
                 Some(remote) => {
                     let element = remote
                         .credential_json
@@ -1622,7 +1607,7 @@ impl ProviderCredentialSync {
         if self.current_snapshot(profile_id).as_ref() != Some(&local) {
             return Ok(false);
         }
-        let remote = local.merge_remote(&rows, true)?;
+        let remote = local.merge_remote(&rows)?;
         let applied = remote != local;
         if applied {
             let unchanged = guard.run_if_current(token, || app.account.profile_repository.active_profile_id(), || -> anyhow::Result<bool> {
@@ -2138,14 +2123,13 @@ mod tests {
             row("animeskip", json!({"client_id": "remote"})),
             row("unsupported", json!({"api_key": "ignored"})),
         ];
-        assert_eq!(values(&local.merge_remote(&rows, false).unwrap()), ["remote", "remote"]);
-        assert_eq!(values(&local.merge_remote(&rows[..1], false).unwrap()), ["remote", ""]);
-        assert_eq!(values(&local.merge_remote(&[], false).unwrap()), ["", ""]);
+        assert_eq!(values(&local.merge_remote(&rows).unwrap()), ["remote", "remote"]);
+        assert_eq!(values(&local.merge_remote(&rows[..1]).unwrap()), ["remote", "local-anime"]);
         // A blank remote value is a clear tombstone.
         let cleared = [row("debrid:torbox", json!({"api_key": ""}))];
-        assert_eq!(values(&local.merge_remote(&cleared, true).unwrap()), ["", "local-anime"]);
+        assert_eq!(values(&local.merge_remote(&cleared).unwrap()), ["", "local-anime"]);
         // Desktop keeps saved keys when the cloud has no row at all.
-        assert_eq!(local.merge_remote(&[], true).unwrap(), local);
+        assert_eq!(local.merge_remote(&[]).unwrap(), local);
     }
 }
 
@@ -2406,8 +2390,8 @@ mod manager_tests {
         let _ = slot.set(app.clone());
         switch_to_profile(&app, 1);
         let tmdb_storage = &app.metadata.tmdb_settings_storage;
-        tmdb_storage.save_kids_profile_settings(1, None, Some(true), None, None, None);
-        tmdb_storage.save_kids_profile_settings(2, None, Some(false), None, None, None);
+        tmdb_storage.save_kids_profile_settings(1, Some(true), None, None, None);
+        tmdb_storage.save_kids_profile_settings(2, Some(false), None, None, None);
 
         assert!(app.account.profile_settings_sync.push_current_profile_to_remote_locked(1).await);
 
@@ -2736,7 +2720,7 @@ mod offline_retry_tests {
 
         repo.unmark_watched(movie.clone());
         wait_for("the refused delete", || !bodies(&server, "/sync_delete_watched_items").is_empty()).await;
-        repo.force_snapshot_refresh_from_server(1).await;
+        repo.refresh_for_source(WatchProgressSource::NuvioSync, 1, true).await;
         assert!(!bodies(&server, "/sync_pull_watched_items").is_empty());
         assert!(!repo.is_watched(&movie.id, &movie.r#type, None, None));
 
@@ -2774,7 +2758,7 @@ mod offline_retry_tests {
 
         repo.remove_progress(ID, None, None);
         wait_for("the refused delete", || !bodies(&server, "/sync_delete_watch_progress").is_empty()).await;
-        repo.force_snapshot_refresh_from_server(1).await;
+        repo.refresh_for_source_changed(WatchProgressSource::NuvioSync, 1, false, true).await;
         assert!(!bodies(&server, "/sync_pull_watch_progress").is_empty());
         assert!(!repo.ui_state.value().entries.iter().any(|e| e.parent_meta_id == ID));
 
@@ -2791,7 +2775,7 @@ mod offline_retry_tests {
         let app = signed_in_app(&server.url);
         let repo = &app.library.library_repository;
 
-        repo.save(blank_library_item("tt-offline-library", "movie", "Movie", 1));
+        repo.toggle_saved(blank_library_item("tt-offline-library", "movie", "Movie", 1), Default::default()).await.unwrap();
         wait_for("the refused upload", || !bodies(&server, "/sync_push_library_items").is_empty()).await;
 
         online.store(true, Ordering::SeqCst);
@@ -2808,6 +2792,45 @@ mod offline_retry_tests {
             serde_json::from_value(json!({ "id": "offline-collection", "title": "Offline" })).expect("collection"),
         );
         assert!(collections.storage.load_unsent());
+    }
+
+    #[tokio::test]
+    async fn a_damaged_collection_list_is_never_uploaded_and_the_server_copy_comes_back() {
+        let pulled = json!([{ "collections_json": [{ "id": "good", "title": "Good" }] }]);
+        let online = Arc::new(AtomicBool::new(true));
+        let accepted = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let server = server("/sync_push_collections", online, accepted.clone(), pulled, "/sync_pull_collections").await;
+        let app = signed_in_app(&server.url);
+        let profile = app.account.profile_repository.active_profile_id();
+        let store = app.core.storage.store("nuvio_collections");
+        store.put_strings(&[
+            (format!("collections_{profile}").as_str(), Some("[{damaged")),
+            (format!("collections_unsent_{profile}").as_str(), Some("true")),
+        ]);
+        let collections = &app.home.collection_repository;
+        let add = |id: &str| {
+            collections.add_collection(serde_json::from_value(json!({ "id": id, "title": id })).expect("collection"));
+        };
+        collections.on_profile_changed();
+        add("added-to-the-damaged-list");
+        // Also after a restart, when the damaged record has been replaced by the short list.
+        collections.on_profile_changed();
+        add("added-after-a-restart");
+        assert!(!collections.storage.load_unsent());
+
+        app.home.collection_sync_service.pull_from_server(profile).await.unwrap();
+        assert!(accepted.lock().is_empty(), "{:?}", accepted.lock());
+        let ids: Vec<String> = collections.collections.value().into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["good"]);
+        let kept = store.get_string(&format!("unreadable_collections_{profile}"));
+        assert_eq!(kept.as_deref(), Some("[{damaged"));
+
+        // With the list whole again, edits are uploaded as usual.
+        add("later");
+        assert!(collections.storage.load_unsent());
+        app.home.collection_sync_service.pull_from_server(profile).await.unwrap();
+        let pushed = accepted.lock().join("\n");
+        assert!(pushed.contains("good") && pushed.contains("later"), "{pushed}");
     }
 }
 

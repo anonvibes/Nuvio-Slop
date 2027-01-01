@@ -9,9 +9,10 @@ use anyhow::anyhow;
 use regex::Regex;
 use serde_json::{Map, Value};
 
+use crate::metadata::mdblist::values::is_imdb_id;
 use crate::streams::{subtitles, StreamBehaviorHints, StreamItem};
 use crate::watch::release_date::{is_episode_release_aired, now_epoch_ms, parse_episode_release_epoch_ms};
-use crate::watch::watching_domain::{self as domain, WatchingContentRef};
+use crate::watch::watching_domain::{self as domain, normalize_season_number, WatchingContentRef};
 use crate::watch::{WatchProgressEntry, WatchedItem};
 
 use super::json::*;
@@ -221,10 +222,6 @@ fn whole_number(obj: &Map<String, Value>, name: &str) -> Option<i32> {
     text.parse::<f64>().ok().filter(|v| v % 1.0 == 0.0 && *v >= 0.0 && *v <= i32::MAX as f64).map(|v| v as i32)
 }
 
-fn is_imdb_id(value: &str) -> bool {
-    value.strip_prefix("tt").is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-}
-
 fn videos(meta: &Map<String, Value>) -> Vec<MetaVideo> {
     array(meta, "videos")
         .iter()
@@ -377,29 +374,13 @@ fn embedded_streams(video: &Map<String, Value>) -> Vec<StreamItem> {
                     video_size: hints.and_then(|h| long(h, "videoSize")),
                     filename: hints.and_then(|h| string(h, "filename")),
                     proxy_headers,
-                    video_hash: None,
-                    clear_keys: None,
+                    ..Default::default()
                 },
-                title: None,
-                source_name: None,
-                addon_logo: None,
-                client_resolve: None,
-                debrid_cache_status: None,
-                badges: Vec::new(),
-                server_target: None,
-                debrid_resolved: false,
-                nzb_url: None,
-                nzb_servers: Vec::new(),
-                file_must_include: None,
-                published_at: None,
-                usenet_season: None,
-                usenet_episode: None,
+                ..Default::default()
             })
         })
         .collect()
 }
-
-pub type SeriesPrimaryAction = crate::watch::WatchingSeriesPrimaryAction;
 
 impl MetaDetails {
     /// `Some(true)` unreleased, `Some(false)` released, `None` when the loaded data cannot tell.
@@ -459,10 +440,7 @@ impl MetaDetails {
     }
 
     pub fn sorted_playable_episodes(&self) -> Vec<MetaVideo> {
-        let mut out: Vec<MetaVideo> =
-            self.videos.iter().filter(|v| v.season.is_some() || v.episode.is_some()).cloned().collect();
-        out.sort_by(meta_video_season_episode_cmp);
-        out
+        numbered_episodes_in_viewing_order(&self.videos).into_iter().map(|(_, v)| v).collect()
     }
 
     fn content_ref(&self) -> WatchingContentRef {
@@ -476,10 +454,9 @@ impl MetaDetails {
         today_iso_date: &str,
     ) -> Option<MetaVideo> {
         let sorted = self.sorted_playable_episodes();
-        let content = self.content_ref();
-        let watched_video_id = domain::build_playback_video_id(&content, season_number, episode_number, None);
+        let watched_video_id = domain::build_playback_video_id(&self.id, season_number, episode_number, None);
         let mut watched_index = sorted.iter().position(|e| {
-            domain::build_playback_video_id(&content, e.season, e.episode, Some(&e.id)) == watched_video_id
+            domain::build_playback_video_id(&self.id, e.season, e.episode, Some(&e.id)) == watched_video_id
         });
         // Anime with absolute numbering on a tracking service against a multi-season add-on.
         if watched_index.is_none() {
@@ -521,7 +498,7 @@ impl MetaDetails {
         show_unaired_next_up: bool,
         watched_keys: &BTreeSet<String>,
         allow_rewatch: bool,
-    ) -> Option<SeriesPrimaryAction> {
+    ) -> Option<crate::watch::WatchingSeriesPrimaryAction> {
         let mut effective: Vec<WatchedItem> = watched_items
             .iter()
             .filter(|w| w.r#type.eq_ignore_ascii_case(&self.type_) && w.id.eq_ignore_ascii_case(&self.id))
@@ -579,7 +556,7 @@ impl MetaDetails {
         prefer_furthest_episode: bool,
         show_unaired_next_up: bool,
         allow_rewatch: bool,
-    ) -> Option<SeriesPrimaryAction> {
+    ) -> Option<crate::watch::WatchingSeriesPrimaryAction> {
         let episodes: Vec<_> = self
             .videos
             .iter()
@@ -649,8 +626,8 @@ impl MetaDetails {
 }
 
 impl MetaVideo {
-    pub fn is_released_by(&self, today_iso_date: &str) -> bool {
-        domain::is_released_by(today_iso_date, self.released.as_deref(), self.available, now_epoch_ms())
+    pub fn is_released_by(&self, _today_iso_date: &str) -> bool {
+        domain::is_released_by(self.released.as_deref(), self.available, now_epoch_ms())
     }
 
     pub fn to_domain_released_episode(&self) -> crate::watch::WatchingReleasedEpisode {
@@ -714,10 +691,6 @@ pub fn meta_video_season_episode_cmp(a: &MetaVideo, b: &MetaVideo) -> Ordering {
         .then_with(|| a.episode.unwrap_or(i32::MAX).cmp(&b.episode.unwrap_or(i32::MAX)))
         .then_with(|| a.released.as_deref().unwrap_or("").cmp(b.released.as_deref().unwrap_or("")))
         .then_with(|| a.title.cmp(&b.title))
-}
-
-pub fn normalize_season_number(season_number: Option<i32>) -> i32 {
-    season_number.filter(|s| *s > SPECIALS_SEASON_NUMBER).unwrap_or(SPECIALS_SEASON_NUMBER)
 }
 
 pub fn season_sort_key(season_number: Option<i32>) -> i32 {

@@ -112,9 +112,8 @@ impl TmdbSettingsStorage {
     pub fn load_use_networks_for_profile(&self, profile_id: i32) -> Option<bool> {
         self.store().get_boolean(&profile_key(USE_NETWORKS_KEY, profile_id))
     }
-    pub fn save_kids_profile_settings(&self, profile_id: i32, api_key: Option<&str>, enabled: Option<bool>, use_credits: Option<bool>, use_productions: Option<bool>, use_networks: Option<bool>) {
+    pub fn save_kids_profile_settings(&self, profile_id: i32, enabled: Option<bool>, use_credits: Option<bool>, use_productions: Option<bool>, use_networks: Option<bool>) {
         let store = self.store();
-        if let Some(v) = api_key { store.put_string(&profile_key(API_KEY_KEY, profile_id), Some(v)); }
         if let Some(v) = enabled { store.put_boolean(&profile_key(ENABLED_KEY, profile_id), v); }
         if let Some(v) = use_credits { store.put_boolean(&profile_key(USE_CREDITS_KEY, profile_id), v); }
         if let Some(v) = use_productions { store.put_boolean(&profile_key(USE_PRODUCTIONS_KEY, profile_id), v); }
@@ -234,7 +233,7 @@ impl TmdbSettingsRepository {
         if validated_api_key.trim().is_empty() { return; }
         let off = enable_by_default.then_some(false);
         self.core.app().metadata.tmdb_settings_storage.save_kids_profile_settings(
-            profile_id, None, enable_by_default.then_some(true), off, off, off,
+            profile_id, enable_by_default.then_some(true), off, off, off,
         );
         if self.active() == profile_id { self.on_profile_changed(); }
     }
@@ -394,12 +393,9 @@ impl TmdbTransport {
         self.has_proxy_access() || !self.core.app().metadata.tmdb_settings_repository.effective_api_key().trim().is_empty()
     }
 
-    /// `api_key = None` is Kotlin's default, the effective key. A bad status is an `HttpError`.
-    pub async fn get(&self, endpoint: &str, query: &[(String, String)], api_key: Option<&str>) -> anyhow::Result<String> {
-        let key = match api_key {
-            Some(k) => k.to_string(),
-            None => self.core.app().metadata.tmdb_settings_repository.effective_api_key(),
-        };
+    /// Uses the effective key. A bad status is an `HttpError`.
+    pub async fn get(&self, endpoint: &str, query: &[(String, String)]) -> anyhow::Result<String> {
+        let key = self.core.app().metadata.tmdb_settings_repository.effective_api_key();
         let profile = self.active_profile();
         let Some(proxy) = kids_tmdb_proxy_url(profile.as_ref()) else {
             anyhow::ensure!(!key.trim().is_empty(), "Configure a TMDB API key to use enrichment.");

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use reqwest::Method;
 
 use crate::core::{config, Core};
-use crate::servers::http_util::{build_url, read_bounded};
+use crate::servers::http_util::{build_url, header_value, read_bounded};
 use crate::servers::mediabrowser::server_failure_for;
 use crate::servers::server_models::{ServerException, ServerFailure};
 use crate::servers::server_provider::ServerResult;
@@ -34,10 +34,6 @@ pub(crate) struct PlexClient {
     core: Arc<Core>,
 }
 
-fn header_value(value: &str) -> String {
-    value.chars().filter(|c| (' '..='~').contains(c)).collect()
-}
-
 impl PlexClient {
     pub fn new(core: Arc<Core>) -> Self {
         Self { core }
@@ -48,7 +44,7 @@ impl PlexClient {
     }
 
     pub fn headers(&self) -> Vec<(&'static str, String)> {
-        let platform = if cfg!(windows) { "Windows" } else { "macOS" };
+        let platform = "Windows";
         vec![
             ("X-Plex-Product", PRODUCT.to_string()),
             ("X-Plex-Version", config::VERSION_NAME.chars().take(MAX_HEADER).collect()),

@@ -1,4 +1,4 @@
 .catalog-back,.folder-back{position:fixed;z-index:30;top:16px;left:20px}
 .catalog-grid{align-items:start;margin-top:18px}
-.catalog-sentinel,.discover-sentinel{height:1px}
+.catalog-sentinel{height:1px}
 .discover-end{padding:18px 0 4px;color:var(--muted,#85878d);text-align:center;font-size:13px}

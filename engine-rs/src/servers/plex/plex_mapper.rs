@@ -4,7 +4,8 @@ use regex::Regex;
 
 use crate::content::{MetaDetails, MetaVideo};
 use crate::home::MetaPreview;
-use crate::servers::http_util::{new_details, new_person, new_preview, new_video};
+use crate::library::cloud_library_repository::path_basename;
+use crate::servers::http_util::{format_rating, new_details, new_person, new_preview, new_video};
 use crate::servers::server_models::*;
 use crate::servers::server_provider::{ServerIndexEntry, ServerResult};
 use crate::servers::silo::silo_mapper::{imdb_id, leading_digits};
@@ -40,7 +41,7 @@ fn logo(item: &MetadataWire) -> Option<&String> {
 }
 
 fn rating(item: &MetadataWire) -> Option<String> {
-    item.audience_rating.or(item.rating).map(|v| format!("{:?}", (v * 10.0).round() / 10.0))
+    item.audience_rating.or(item.rating).map(format_rating)
 }
 
 fn tags(list: &[TagWire]) -> Vec<String> {
@@ -207,10 +208,7 @@ impl PlexMapper<'_> {
                     target: ServerPlaybackTarget { item: item_ref.clone(), media_source_id: Some(part.id.to_string()) },
                     title: version.filter(|_| several).unwrap_or_else(|| media_label(media)),
                     description: Some(description).filter(|d| !d.trim().is_empty()),
-                    filename: part.file.as_ref().map(|f| {
-                        let name = f.rsplit('/').next().unwrap_or(f);
-                        name.rsplit('\\').next().unwrap_or(name).to_string()
-                    }),
+                    filename: part.file.as_ref().map(|f| path_basename(f).to_string()),
                     size_bytes: part.size.filter(|s| *s > 0),
                 })
             })

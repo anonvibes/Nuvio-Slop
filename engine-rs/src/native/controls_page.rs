@@ -1,5 +1,5 @@
-//! The player's HTML controls page (NativePlayerBridge.exportControlsPageAssets): the same files from
-//! composeApp's resources, written once per content version under `<cache>/player-ui/<hash>/`, and the
+//! The player's HTML controls page (NativePlayerBridge.exportControlsPageAssets): the files of
+//! `player/ui`, written once per content version under `<cache>/player-ui/<hash>/`, and the
 //! file:// URL of controls.html that the native player loads into WebView2.
 
 use std::path::{Path, PathBuf};

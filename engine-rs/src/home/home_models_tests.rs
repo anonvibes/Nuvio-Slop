@@ -32,7 +32,7 @@ fn omits_the_type_suffix_when_disabled() {
     assert_eq!(definition().title_for(false), "Popular");
 }
 
-fn managed(url: &str, manifest: Option<AddonManifest>) -> ManagedAddon {
+pub(crate) fn managed(url: &str, manifest: Option<AddonManifest>) -> ManagedAddon {
     ManagedAddon {
         manifest_url: url.into(),
         manifest,

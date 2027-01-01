@@ -1,8 +1,9 @@
 import './integrationSettings.css';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ArrowLeft, Check, ChevronDown, Cloud, Eye, EyeOff, Film, KeyRound, Link2, LoaderCircle, RotateCcw, ShieldCheck } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
-import { call, refreshFeature, useFeatureSnapshot } from '../../bridge';
+import { SwitchRow as Toggle } from '../downloads/FilterSettingsShared';
+import { LoadingPage, Select, SettingsSubPage, useSettingsDomain } from './settingsShared';
 import { Dialog } from '../../components/Dialog';
 import { DebridAccountDialog } from './DebridAccountDialog';
 import { SavedCredentialCard } from '../../components/SavedCredentialCard';
@@ -10,30 +11,10 @@ import { useActiveProfileId } from '../../navigation/scrollStore';
 import { InlineError } from '../../components/Status';
 import { PageHeader } from '../../components/ui';
 
-type Domain = 'tmdb' | 'mdblist' | 'debrid' | 'trackingSettings';
-function useDomain<T>(topic: Domain) {
-  const snapshot = useFeatureSnapshot<T>(topic);
-  const [loading, setLoading] = useState(!snapshot);
-  const [error, setError] = useState('');
-  const refresh = useCallback(async () => { setLoading(true); try { await refreshFeature<T>(topic); setError(''); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load these settings.'); } finally { setLoading(false); } }, [topic]);
-  useEffect(() => { if (!snapshot) void refresh(); }, [snapshot, refresh]);
-  const run = useCallback(async (method: string, params: Record<string, unknown> = {}) => { setError(''); try { const result = await call(method, params); await refreshFeature<T>(topic); return result; } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save this setting.'); throw cause; } }, [topic]);
-  return { snapshot, loading, error, refresh, run };
-}
-
-function SubPage({ title, children }: { title: string; children: ReactNode }) { return <div className="page settings-page"><Link to="/settings/integrations" className="back-button settings-page-back" aria-label="Integrations"><ArrowLeft size={15} /></Link><PageHeader title={title} />{children}</div>; }
-function Toggle({ title, description, checked, onChange, disabled = false }: { title: string; description?: string; checked: boolean; onChange: (value: boolean) => void; disabled?: boolean }) { return <div className="settings-control-row"><span className="settings-control-copy"><strong>{title}</strong>{description && <span>{description}</span>}</span><label className="switch"><input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /><span /></label></div>; }
-function Select({ title, value, values, labels, description, onChange, disabled = false, disabledValues = [] }: { title: string; value: string; values: string[]; labels?: string[]; description?: string; onChange: (value: string) => void; disabled?: boolean; disabledValues?: string[] }) {
-  const [open, setOpen] = useState(false);
-  const selected = values.indexOf(value);
-  return <>
-    <button type="button" className="settings-control-row settings-value-row" disabled={disabled} onClick={() => setOpen(true)}><span className="settings-control-copy"><strong>{title}</strong>{description && <span>{description}</span>}<span className="settings-value-current">{labels?.[selected] ?? value}</span></span><span className="settings-value-chevron">›</span></button>
-    {open && <div className="consent-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}><div className="consent-card settings-choice-dialog" role="dialog" aria-modal="true" aria-label={title}><div className="dialog-head"><strong>{title}</strong><button className="icon-button" onClick={() => setOpen(false)} aria-label="Close"><ArrowLeft size={15} /></button></div><div className="settings-radio-list">{values.map((option, index) => <label className="settings-radio-option" key={option}><span><strong>{labels?.[index] ?? option}</strong></span><input type="radio" name={`settings-${title}`} value={option} checked={value === option} disabled={disabledValues.includes(option)} onChange={() => { onChange(option); setOpen(false); }} /></label>)}</div></div></div>}
-  </>;
-}
+function SubPage({ title, children }: { title: string; children: ReactNode }) { return <SettingsSubPage title={title} back="/settings/integrations" backLabel="Integrations">{children}</SettingsSubPage>; }
 function NumberField({ title, value, min, max, onSave }: { title: string; value: number; min: number; max: number; onSave: (value: number) => void }) { const [draft, setDraft] = useState(String(value)); useEffect(() => setDraft(String(value)), [value]); return <div className="settings-control-row"><span className="settings-control-copy"><strong>{title}</strong></span><input className="settings-inline-number" type="number" value={draft} min={min} max={max} onChange={(event) => setDraft(event.target.value)} onBlur={() => { const next = Number(draft); if (Number.isInteger(next) && next >= min && next <= max && next !== value) onSave(next); else setDraft(String(value)); }} /></div>; }
 function SettingsError({ error, refresh }: { error: string; refresh: () => void }) { return error ? <InlineError message={error} onRetry={() => void refresh()} /> : null; }
-function Loading({ title }: { title: string }) { return <SubPage title={title}><div className="loading-block"><LoaderCircle size={17} className="spin" /> Loading settings…</div></SubPage>; }
+function Loading({ title }: { title: string }) { return <LoadingPage title={title} back="/settings/integrations" backLabel="Integrations" />; }
 
 export function IntegrationsLanding() {
   return <div className="page settings-page"><Link to="/settings" className="back-button settings-page-back" aria-label="Settings"><ArrowLeft size={15} /></Link><PageHeader title="Integrations" /><h2 className="settings-group-title">INTEGRATIONS</h2><div className="settings-nav-card">
@@ -44,11 +25,11 @@ export function IntegrationsLanding() {
   </div></div>;
 }
 function IntegrationLink({ to, icon, logoSrc, title, detail }: { to: string; icon?: ReactNode; logoSrc?: string; title: string; detail: string }) { return <Link className="settings-nav-row" to={`/settings/integrations/${to}`}>{(logoSrc || icon) && <span className="settings-nav-icon">{logoSrc ? <img src={logoSrc} alt="" className="integration-brand-logo" /> : icon}</span>}<span className="settings-nav-copy"><strong>{title}</strong><span>{detail}</span></span></Link>; }
-type Tmdb = { enabled: boolean; hasApiKey: boolean; hasEffectiveApiKey: boolean; proxyAccess: boolean; language: string; useTrailers: boolean; useArtwork: boolean; useBasicInfo: boolean; useDetails: boolean; useCredits: boolean; useProductions: boolean; useNetworks: boolean; useEpisodes: boolean; useSeasonPosters: boolean; useMoreLikeThis: boolean; useCollections: boolean };
+type Tmdb = { enabled: boolean; hasApiKey: boolean;proxyAccess: boolean; language: string; useTrailers: boolean; useArtwork: boolean; useBasicInfo: boolean; useDetails: boolean; useCredits: boolean; useProductions: boolean; useNetworks: boolean; useEpisodes: boolean; useSeasonPosters: boolean; useMoreLikeThis: boolean; useCollections: boolean };
 export function TmdbSettingsPage() {
   const navigate = useNavigate();
   const profileId = useActiveProfileId();
-  const { snapshot: s, loading, error, refresh, run } = useDomain<Tmdb>('tmdb');
+  const { snapshot: s, loading, error, refresh, run } = useSettingsDomain<Tmdb>('tmdb');
   const set = (key: string, value: unknown) => void run('tmdb.set', { key, value }).catch(() => {});
   if (loading && !s) return <Loading title="TMDB Enrichment" />;
   if (!s) return <SubPage title="TMDB Enrichment"><SettingsError error={error} refresh={refresh} /></SubPage>;
@@ -78,9 +59,9 @@ export function IntegrationApiKeyField({ title, description, inputLabel, configu
 }
 function LanguageField({ value, onSave }: { value: string; onSave: (value: string) => void }) { const [draft, setDraft] = useState(value || 'en'); const [focused, setFocused] = useState(false); useEffect(() => setDraft(value || 'en'), [value]); const normalized = draft.trim(); return <div className="settings-language-row"><div className="settings-language-copy"><strong>Language</strong><span>TMDB metadata language for title, logo, and enabled fields</span></div><label className={`settings-language-input settings-outlined-field ${focused || draft ? 'field-floating' : ''}`}><span>Language code</span><input value={draft} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onChange={(event) => setDraft(event.target.value)} /></label><button className="button primary" disabled={!normalized || normalized === value} onClick={() => { setDraft(normalized); onSave(normalized); }}>Save</button></div>; }
 
-type Mdb = { listOptions?: { key: string; name: string; visible: boolean }[]; enabled: boolean; hasApiKey: boolean; hasAccount: boolean; hasCredentials: boolean; isActive: boolean; useImdb: boolean; useTmdb: boolean; useTomatoes: boolean; useMetacritic: boolean; useTrakt: boolean; useLetterboxd: boolean; useAudience: boolean; useMal: boolean; showOnHero?: boolean; account: { connected: boolean; username: string | null; userId: string | null; isSupporter: boolean; mode: string | null; userCode: string | null; verificationUrl: string | null; verificationUrlComplete: string | null; expiresAtEpochMs: number | null; pollIntervalSeconds: number; isBusy: boolean; error: string | null; revokeFailed: boolean } };
+type Mdb = { listOptions?: { key: string; name: string; visible: boolean }[]; enabled: boolean; hasApiKey: boolean; hasAccount: boolean; hasCredentials: boolean; isActive: boolean; useImdb: boolean; useTmdb: boolean; useTomatoes: boolean; useMetacritic: boolean; useTrakt: boolean; useLetterboxd: boolean; useAudience: boolean; useMal: boolean; showOnHero?: boolean; account: { connected: boolean; username: string | null; mode: string | null; userCode: string | null; verificationUrl: string | null; isBusy: boolean; error: string | null; revokeFailed: boolean } };
 export function MdbListSettingsPage() {
-  const { snapshot: s, loading, error, refresh, run } = useDomain<Mdb>('mdblist');
+  const { snapshot: s, loading, error, refresh, run } = useSettingsDomain<Mdb>('mdblist');
   const set = (key: string, value: unknown) => void run('mdblist.set', { key, value }).catch(() => {});
   if (loading && !s) return <Loading title="MDBList Ratings" />;
   if (!s) return <SubPage title="MDBList Ratings"><SettingsError error={error} refresh={refresh} /></SubPage>;
@@ -101,9 +82,9 @@ export function MdbListSettingsPage() {
   </SubPage>;
 }
 
-type DebridProvider = { id: string; displayName: string; shortName: string; authMethod: string; hasApiKey: boolean; configured: boolean; supportsCloudLibrary: boolean };
+type DebridProvider = { id: string; displayName: string; shortName: string; authMethod: string; hasApiKey: boolean; configured: boolean };
 type DebridPreferences = { preferMatchingReleaseTitles: boolean; maxResults: number; maxPerResolution: number; maxPerQuality: number; sizeMinGb: number; sizeMaxGb: number; preferredResolutions: string[]; requiredResolutions: string[]; excludedResolutions: string[]; preferredQualities: string[]; requiredQualities: string[]; excludedQualities: string[]; preferredVisualTags: string[]; requiredVisualTags: string[]; excludedVisualTags: string[]; preferredAudioTags: string[]; requiredAudioTags: string[]; excludedAudioTags: string[]; preferredAudioChannels: string[]; requiredAudioChannels: string[]; excludedAudioChannels: string[]; preferredEncodes: string[]; requiredEncodes: string[]; excludedEncodes: string[]; preferredLanguages: string[]; requiredLanguages: string[]; excludedLanguages: string[]; requiredReleaseGroups: string[]; excludedReleaseGroups: string[] };
-type Debrid = { enabled: boolean; cloudLibraryEnabled: boolean; hasAnyApiKey: boolean; hasResolverProvider: boolean; canResolvePlayableLinks: boolean; hasCloudLibraryProvider: boolean; preferredResolverProviderId: string | null; instantPlaybackPreparationLimit: number; streamMaxResults: number; streamSortMode: string; streamMinimumQuality: string; streamDolbyVisionFilter: string; streamHdrFilter: string; streamCodecFilter: string; streamNameTemplate: string; streamDescriptionTemplate: string; providers: DebridProvider[]; streamPreferences: DebridPreferences; limits: { instantPlaybackMin: number; instantPlaybackMax: number; streamMaxResultsMin: number; streamMaxResultsMax: number } };
+type Debrid = { enabled: boolean; cloudLibraryEnabled: boolean; hasResolverProvider: boolean; canResolvePlayableLinks: boolean; hasCloudLibraryProvider: boolean; preferredResolverProviderId: string | null; instantPlaybackPreparationLimit: number; streamMaxResults: number; streamSortMode: string; streamMinimumQuality: string; streamDolbyVisionFilter: string; streamHdrFilter: string; streamCodecFilter: string; streamNameTemplate: string; streamDescriptionTemplate: string; providers: DebridProvider[]; streamPreferences: DebridPreferences; limits: { instantPlaybackMax: number } };
 type PreferenceListKey = Exclude<keyof DebridPreferences, 'preferMatchingReleaseTitles' | 'maxResults' | 'maxPerResolution' | 'maxPerQuality' | 'sizeMinGb' | 'sizeMaxGb'>;
 const debridPreferenceGroups: Array<{ title: string; description: string; field: PreferenceListKey; choices: string[] }> = [
   { title: 'Preferred resolutions', description: 'Sort selected resolutions first, in default order.', field: 'preferredResolutions', choices: ['P2160', 'P1440', 'P1080', 'P720', 'P576', 'P480', 'P360', 'UNKNOWN'] },
@@ -117,7 +98,7 @@ const debridPreferenceGroups: Array<{ title: string; description: string; field:
   ...(['preferredLanguages', 'requiredLanguages', 'excludedLanguages'] as const).map((field) => ({ title: ({ preferredLanguages: 'Preferred languages', requiredLanguages: 'Required languages', excludedLanguages: 'Excluded languages' } as const)[field], description: ({ preferredLanguages: 'Sort preferred audio languages first.', requiredLanguages: 'Only show results with selected languages.', excludedLanguages: 'Hide results where every language is excluded.' } as const)[field], field, choices: ['EN', 'HI', 'IT', 'ES', 'FR', 'DE', 'PT', 'PL', 'CS', 'LA', 'JA', 'KO', 'ZH', 'HU', 'HE', 'RU', 'UK', 'AR', 'TR', 'TA', 'TE', 'ML', 'KN', 'NL', 'SV', 'NO', 'DA', 'FI', 'EL', 'RO', 'TH', 'VI', 'ID', 'MULTI', 'UNKNOWN'] })),
 ];
 export function DebridSettingsPage() {
-  const { snapshot: s, loading, error, refresh, run } = useDomain<Debrid>('debrid');
+  const { snapshot: s, loading, error, refresh, run } = useSettingsDomain<Debrid>('debrid');
   const [activeProviderId, setActiveProviderId] = useState<string | null>(null);
   const [replacingProviderKey, setReplacingProviderKey] = useState(false);
   const set = (key: string, value: unknown, providerId?: string) => void run('debrid.set', { key, value, ...(providerId ? { providerId } : {}) }).catch(() => {});
@@ -209,7 +190,6 @@ function DebridPreferenceRow({ title, description, value, enabled, onClick }: { 
 
 function DebridPreferenceDialogs({ active, setActive, preferences, onSave }: { active: DebridResultRowKey | null; setActive: (key: DebridResultRowKey | null) => void; preferences: DebridPreferences; onSave: (value: DebridPreferences) => void }) {
   const optionGroup = debridPreferenceGroups.find((group) => group.field === active);
-  const isReleaseGroups = active === 'requiredReleaseGroups' || active === 'excludedReleaseGroups';
   if (!active) return null;
 
   if (active === 'maxResults' || active === 'maxPerResolution' || active === 'maxPerQuality') {
@@ -233,11 +213,8 @@ function DebridPreferenceDialogs({ active, setActive, preferences, onSave }: { a
     }} />;
   }
 
-  if (isReleaseGroups) {
-    const title = active === 'requiredReleaseGroups' ? 'Required release groups' : 'Excluded release groups';
-    return <DebridReleaseGroupDialog title={title} values={preferences[active]} onClose={() => setActive(null)} onSave={(values) => onSave({ ...preferences, [active]: values })} />;
-  }
-  return null;
+  const title = active === 'requiredReleaseGroups' ? 'Required release groups' : 'Excluded release groups';
+  return <DebridReleaseGroupDialog title={title} values={preferences[active]} onClose={() => setActive(null)} onSave={(values) => onSave({ ...preferences, [active]: values })} />;
 }
 
 function DebridSingleChoiceDialog<T extends string | number>({ title, options, selected, onClose, onSelect }: { title: string; options: Array<{ value: T; label: string }>; selected: T; onClose: () => void; onSelect: (value: T) => void }) {

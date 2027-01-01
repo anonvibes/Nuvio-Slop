@@ -11,7 +11,7 @@ import './calendar.css';
 
 export type CalendarItem = {
   id: string; type: string; name: string; poster: string | null; videoId: string;
-  season: number; episode: number; episodeTitle: string | null; releasedAt: number; aired: boolean; watched: boolean;
+  season: number; episode: number; episodeTitle: string | null; aired: boolean; watched: boolean;
 };
 export type CalendarSnapshot = { today: string; loading: boolean; refreshing: boolean; days: { date: string; items: CalendarItem[] }[] };
 

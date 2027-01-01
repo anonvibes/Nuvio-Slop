@@ -3,7 +3,7 @@
 Fork-specific issues that are understood well enough to describe but not yet fixed. This is not the
 upstream issue tracker.
 
-## Watch parties: backend is live, desktop React flow is not built
+## Watch parties: backend is live
 
 Updated 2026-11-13. The `watch_party_*` RPCs, Realtime channel policies and cleanup job are deployed
 from the `nuvio_backend` repository (`20261113100000_watch_party.sql`), so
@@ -49,8 +49,6 @@ Added 2026-11-22. Studio and decade folders from a shared collection point at AI
 
 Added 2026-11-27.
 
-- **JDK 25 private runtime.** Upstream packages with JDK 25 and adds `--enable-native-access=ALL-UNNAMED`. The rewrite still jlinks its private runtime from the CI JDK 17 (`scripts/desktop-ui/bundle-java.mjs`, `desktop-release.yml`), and `supervisor.rs` does not pass the flag. Move both together and recheck native loading (player bridge, JNA, Skiko) on all three platforms.
-- **Bridge JVM heap flags.** Upstream's `-Xms128m -Xmx2g`, G1 free-ratio and periodic-GC flags only reach the Compose launcher. The Kotlin bridge started by `supervisor.rs` still sizes its heap from machine RAM. Measure the bridge's idle and peak memory before adopting them.
 - **Device-language Traditional Chinese.** A saved `zh-Hant` choice now resolves correctly, but `pickLocale` maps device languages such as `zh-TW` or `zh-HK` to Simplified `zh` (it only matches the base language).
 
 ## Upstream 0.1.38 features not yet in the React shell
@@ -61,7 +59,6 @@ Added 2026-11-22.
 
 ## Upstream 0.1.37 features not yet in the React shell
 
-Added 2026-11-17. The Kotlin code is merged and compiled, but these have no bridge or React flow:
+Added 2026-11-17. These have no engine or React flow:
 
 - **Audio amplification, audio delay and center mix.** The player runtime supports them; the native overlay and React settings were not checked for controls, so assume they are missing.
-- **Mpv subtitle auto-sync.** The coordinator is wired into the desktop player surface; the rewrite's auto-sync settings and result messaging were not re-reviewed against it.

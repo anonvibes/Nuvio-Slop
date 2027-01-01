@@ -14,6 +14,7 @@ use super::speech_analyzer::ChunkListener;
 use super::speech_timeline::{SpeechSegment, FRAME_DURATION_MS};
 use super::subtitle_audio_aligner::{estimate, speech_starts, DETECTOR_BIAS_MS};
 use super::subtitle_speech_track::SubtitleSpeechTrack;
+use crate::core::random::KotlinRandom;
 use crate::subsync_auto::SubtitleTimeMapping;
 use crate::subsync_load::AutoSyncSubtitleTextRetimer;
 
@@ -166,18 +167,13 @@ fn line_starts_are_short_intervals_around_each_start() {
 
 #[test]
 fn line_starts_find_the_offset_where_dense_dialogue_overlap_is_ambiguous() {
-    // A fixed pseudo-random sequence in place of Kotlin's Random(4).
-    let mut seed = 4u64;
-    let mut next = |bound: u64| {
-        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-        ((seed >> 33) % bound) as i64
-    };
+    let mut random = KotlinRandom::new(4);
     let mut t = 20_000i64;
     let cues: Vec<(i64, i64, String)> = (0..120)
         .map(|_| {
-            let length = 2_400 + next(400);
+            let length = 2_400 + random.long(400);
             let cue = (t, t + length, "line".to_string());
-            t += length + 300 + next(900);
+            t += length + 300 + random.long(900);
             cue
         })
         .collect();

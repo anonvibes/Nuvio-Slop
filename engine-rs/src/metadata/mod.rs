@@ -1,5 +1,4 @@
 //! Area `metadata` (Kotlin features/mdblist, features/tmdb, bridge MetadataSettingsBridge).
-//! See engine-rs/PORTING.md before adding code here.
 
 use std::sync::Arc;
 
@@ -25,8 +24,6 @@ pub use tmdb_service::{build_tmdb_url, TmdbEntityBrowseData, TmdbEntityHeader, T
 pub use tmdb_settings::*;
 
 pub struct Service {
-    #[allow(dead_code)]
-    core: Arc<Core>,
     pub tmdb_settings_storage: TmdbSettingsStorage,
     pub tmdb_settings_repository: TmdbSettingsRepository,
     pub tmdb_transport: TmdbTransport,
@@ -50,7 +47,6 @@ impl Service {
             mdb_list_settings_repository: MdbListSettingsRepository::new(core.clone()),
             mdb_list_metadata_service: MdbListMetadataService::new(core.clone()),
             mdb_list_tracker: MdbListTracker::new(core.clone()),
-            core,
         }
     }
 }

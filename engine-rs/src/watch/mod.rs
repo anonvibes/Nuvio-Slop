@@ -39,8 +39,6 @@ pub use watched_models::{
 pub use watched_repository::*;
 pub use watching_actions::*;
 pub use watching_domain::*;
-// Kotlin watchprogress.buildPlaybackVideoId (String id); the domain one is watching_domain::build_playback_video_id.
-pub use watch_progress_models::build_playback_video_id;
 
 /// Kotlin objects of this area, as `app.watch.<object_name>`.
 pub struct Service {
@@ -74,7 +72,7 @@ impl Service {
 }
 
 /// Called once at startup, inside the tokio runtime, before the bridge accepts calls.
-/// Registers `watched.snapshot`, `watched.setSort`, `watched.loadMore`, `watched.artwork` (stage 2).
+/// Registers `watched.snapshot`, `watched.setSort`, `watched.loadMore`, `watched.artwork`.
 pub fn register(app: &Arc<App>, bridge: &Bridge) {
     bridge::register_methods(app, bridge);
 }

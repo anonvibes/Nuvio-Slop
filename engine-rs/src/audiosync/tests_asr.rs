@@ -8,12 +8,11 @@ use parking_lot::Mutex;
 
 use super::asr::subtitle_bridge;
 use super::asr::{AsrLock, AsrSyncEngine, BridgeFit, HeardWord, ReferenceSubtitle, SpeechToText, WordAnchorMatcher};
-use super::asr::word_anchor_matcher::MAX_SHIFT_SEC;
 use super::silero_vad::CHUNK_SAMPLES;
 use super::speech_timeline::{SpeechTimeline, FRAME_DURATION_MS};
 use super::subtitle_audio_aligner::DETECTOR_BIAS_MS;
 use super::subtitle_speech_track::{Cue, SubtitleSpeechTrack};
-use super::test_random::KotlinRandom;
+use crate::core::random::KotlinRandom;
 
 struct Fake<F>(F);
 
@@ -167,7 +166,7 @@ fn votes_built_once_give_the_same_fits_as_the_words() {
     let matcher = WordAnchorMatcher::new(&cues);
     let heard = hear(&cues, -4.1, &mut random, 400);
     let votes = matcher.votes(&heard);
-    let fit = matcher.fit_votes(&votes, MAX_SHIFT_SEC).expect("a fit");
+    let fit = matcher.fit_votes(&votes).expect("a fit");
     assert!(fit.is_confident() && (fit.shift_sec + 4.1).abs() < 0.3, "{fit:?}");
     assert_eq!(matcher.fit(&heard), Some(fit));
 }

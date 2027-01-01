@@ -137,7 +137,6 @@ export function createGpuAshRenderer(bitmap: HTMLCanvasElement, field: AshField)
     const intactProgress = gl.getUniformLocation(intact, 'uProgress'), grainProgress = gl.getUniformLocation(grains, 'uProgress');
     gl.viewport(0, 0, canvas.width, canvas.height); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.clearColor(0, 0, 0, 0);
     if (gl.getError() !== gl.NO_ERROR) throw new Error('Ash graphics unavailable');
-    canvas.dataset.ashRenderer = 'webgl2';
     return { canvas, dispose, draw: progress => {
       if (gl.isContextLost()) throw new Error('Ash context lost');
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -167,7 +166,6 @@ export function createCanvasAshRenderer(bitmap: HTMLCanvasElement, field: AshFie
     });
   }
   const grainFrame = { x: 0, y: 0, scale: 0, alpha: 0 };
-  canvas.dataset.ashRenderer = 'canvas2d';
   return { canvas, dispose: () => {}, draw: p => {
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.save(); context.translate(width * .2, height * 2.6);

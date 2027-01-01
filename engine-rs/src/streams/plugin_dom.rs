@@ -1,9 +1,8 @@
 //! Port of DomBridge.kt. Ksoup's CSS selectors (jsoup syntax, including `:contains`, `:has`, `:eq`)
 //! are matched here over the tree the `scraper` crate parses.
-use std::any::Any;
 use std::collections::HashMap;
-use std::rc::Rc;
 
+use ego_tree::NodeId;
 use regex::Regex;
 use scraper::{ElementRef, Html};
 
@@ -413,15 +412,11 @@ fn select<'a>(root: ElementRef<'a>, selector: &str) -> Option<Vec<ElementRef<'a>
         .collect())
 }
 
-/// (document id, node id). The node id type belongs to a crate that is not a direct dependency,
-/// so it is kept type-erased and recovered with a witness value of the same type.
-type NodeKey = (String, Rc<dyn Any>);
+/// (document id, node id).
+type NodeKey = (String, NodeId);
 
-fn same_type<T: Any + Copy>(any: &dyn Any, _witness: T) -> Option<T> { any.downcast_ref::<T>().copied() }
-
-fn node_of<'a>(doc: &'a Html, node: &dyn Any) -> Option<ElementRef<'a>> {
-    let id = same_type(node, doc.tree.root().id())?;
-    doc.tree.get(id).and_then(ElementRef::wrap)
+fn node_of(doc: &Html, node: NodeId) -> Option<ElementRef<'_>> {
+    doc.tree.get(node).and_then(ElementRef::wrap)
 }
 
 /// Kotlin `class DomBridge`: parsed documents and the element ids handed to the plugin.
@@ -434,13 +429,12 @@ pub struct DomBridge {
 }
 
 fn id_array(ids: &[String]) -> String {
-    let quoted: Vec<String> = ids.iter().map(|i| format!("\"{}\"", i.replace('"', "\\\""))).collect();
-    format!("[{}]", quoted.join(","))
+    serde_json::json!(ids).to_string()
 }
 
 fn lookup<'a>(documents: &'a HashMap<String, Html>, elements: &HashMap<String, NodeKey>, id: &str) -> Option<ElementRef<'a>> {
     let (doc, node) = elements.get(id)?;
-    node_of(documents.get(doc)?, node.as_ref())
+    node_of(documents.get(doc)?, *node)
 }
 
 impl DomBridge {
@@ -457,20 +451,20 @@ impl DomBridge {
         id
     }
 
-    fn remember<I: Any + Copy + std::fmt::Debug>(&mut self, prefix: &str, doc: &str, nodes: &[I]) -> String {
+    fn remember(&mut self, prefix: &str, doc: &str, nodes: &[NodeId]) -> String {
         let ids: Vec<String> = nodes.iter().enumerate().map(|(index, node)| {
             let id = format!("{prefix}:{index}:{node:?}");
-            self.elements.insert(id.clone(), (doc.to_string(), Rc::new(*node) as Rc<dyn Any>));
+            self.elements.insert(id.clone(), (doc.to_string(), *node));
             id
         }).collect();
         id_array(&ids)
     }
 
-    fn cache<I: Any + Copy>(&mut self, doc_id: &str, doc: &str, nodes: &[I]) -> String {
+    fn cache(&mut self, doc_id: &str, doc: &str, nodes: &[NodeId]) -> String {
         let ids: Vec<String> = nodes.iter().map(|node| {
             let id = format!("{doc_id}:node:{}", self.counter);
             self.counter += 1;
-            self.elements.insert(id.clone(), (doc.to_string(), Rc::new(*node) as Rc<dyn Any>));
+            self.elements.insert(id.clone(), (doc.to_string(), *node));
             id
         }).collect();
         id_array(&ids)
@@ -514,7 +508,7 @@ impl DomBridge {
         let Some(doc) = self.documents.get(doc_id) else { return false };
         let Some((element_doc, node)) = self.elements.get(element_id) else { return false };
         if element_doc != doc_id { return false; }
-        let Some(element) = node_of(doc, node.as_ref()) else { return false };
+        let Some(element) = node_of(doc, *node) else { return false };
         select(doc.root_element(), selector).is_some_and(|found| found.iter().any(|e| e.id() == element.id()))
     }
 
@@ -555,7 +549,7 @@ impl DomBridge {
         let Some(found) = (if forward { next_sibling(element) } else { prev_sibling(element) }) else { return none() };
         let node = found.id();
         let id = format!("{doc_id}:{}:{node:?}", if forward { "next" } else { "prev" });
-        self.elements.insert(id.clone(), (doc, Rc::new(node) as Rc<dyn Any>));
+        self.elements.insert(id.clone(), (doc, node));
         id
     }
 }

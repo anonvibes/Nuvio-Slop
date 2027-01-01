@@ -7,7 +7,7 @@ use reqwest::Method;
 use serde::Deserialize;
 
 use crate::core::{config, Core};
-use crate::servers::http_util::{build_url, send, ApiResponse};
+use crate::servers::http_util::{build_url, header_value, send, ApiResponse};
 use crate::servers::mediabrowser::server_failure_for;
 use crate::servers::server_models::{ServerException, ServerFailure};
 use crate::servers::server_provider::ServerResult;
@@ -44,10 +44,6 @@ fn problem_from(response: &ApiResponse) -> ServerException {
     silo_problem(response.status, code.as_deref())
 }
 
-fn header_value(value: &str) -> String {
-    value.chars().filter(|c| (' '..='~').contains(c)).collect()
-}
-
 pub(crate) struct SiloClient {
     core: Arc<Core>,
 }
@@ -63,11 +59,7 @@ impl SiloClient {
 
     /// As Silo's own apps name their platform.
     pub fn platform(&self) -> &'static str {
-        if cfg!(windows) {
-            "windows"
-        } else {
-            "macos"
-        }
+        "windows"
     }
 
     pub fn form_factor(&self) -> &'static str {
@@ -80,11 +72,7 @@ impl SiloClient {
 
     /// The name the server shows for this device in its list of signed-in devices.
     pub fn device_name(&self) -> &'static str {
-        if cfg!(windows) {
-            "Nuvio on Windows"
-        } else {
-            "Nuvio on Mac"
-        }
+        "Nuvio on Windows"
     }
 
     pub fn device_headers(&self) -> Vec<(&'static str, String)> {

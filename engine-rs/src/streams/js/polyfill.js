@@ -240,7 +240,6 @@ if (typeof btoa === 'undefined') {
         return output;
     };
 }
-            var __native_parse_url = typeof __parse_url !== 'undefined' ? __parse_url : function(u) { return JSON.stringify({ protocol: '', host: '', hostname: '', port: '', pathname: '/', search: '', hash: '' }); };
 var URL = function(urlString, base) {
     var fullUrl = urlString;
     if (base && !/^https?:\/\//i.test(urlString)) {
@@ -254,7 +253,7 @@ var URL = function(urlString, base) {
             fullUrl = b.replace(/\/[^\/]*$/, '/') + urlString;
         }
     }
-    var parsed = __native_parse_url(fullUrl);
+    var parsed = __parse_url(fullUrl);
     var data = JSON.parse(parsed);
     var self = this;
     Object.defineProperty(this, 'href', {
@@ -500,7 +499,6 @@ function __nativePbkdf2Bytes(passwordBytes, saltBytes, iterations, keySizeBits, 
 
 function __nativeAesBytes(encrypt, mode, keyBytes, ivBytes, dataBytes) {
     var fn = encrypt ? __crypto_aes_encrypt_hex : __crypto_aes_decrypt_hex;
-    if (typeof fn === 'undefined') throw new Error('Native AES bridge is unavailable');
     return __hexToBytes(fn(mode, __bytesToHex(keyBytes), __bytesToHex(ivBytes), __bytesToHex(dataBytes)));
 }
 

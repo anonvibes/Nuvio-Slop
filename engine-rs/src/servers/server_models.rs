@@ -219,8 +219,6 @@ pub struct ServerPlaybackRequest {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServerPlayerCapabilities {
-    pub direct_play_all: bool,
-    /// Kotlin default true.
     pub allow_direct_play: bool,
 }
 

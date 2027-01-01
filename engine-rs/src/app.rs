@@ -23,7 +23,7 @@ pub struct App {
     pub social: social::Service,
     pub player_settings: player_settings::Service,
     pub player_runtime: player_runtime::Service,
-    /// A library area with no bridge methods of its own (so no `register`); Arc because its API needs it.
+    /// Registers no bridge methods of its own; Arc because its API needs it.
     pub native: Arc<native::Service>,
     pub subsync_auto: subsync_auto::Service,
     pub subsync_load: subsync_load::Service,
@@ -84,8 +84,6 @@ impl App {
         native::register(self, &bridge);
         player_runtime::register(self, &bridge);
         subsync_auto::register(self, &bridge);
-        subsync_load::register(self, &bridge);
-        audiosync::register(self, &bridge);
         runtime::register(self, &bridge);
     }
 }

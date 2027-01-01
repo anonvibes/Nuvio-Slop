@@ -1,4 +1,4 @@
-/** Library labels resolved from the generated Kotlin string catalog (`library_*`, `media_*`). */
+/** Library labels resolved from the generated string catalog (`library_*`, `media_*`). */
 
 export type Translate = (key: string, params?: ReadonlyArray<string | number>) => string;
 

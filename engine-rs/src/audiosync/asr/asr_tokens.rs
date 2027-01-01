@@ -1,5 +1,3 @@
-//! Port of AsrTokens.kt.
-
 pub fn merge(tokens: &[String], timestamps: &[f64]) -> Vec<(f64, String)> {
     let mut words = Vec::new();
     let mut current = String::new();

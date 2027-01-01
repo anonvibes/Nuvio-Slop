@@ -13,7 +13,7 @@ vi.mock('../../bridge', () => ({
 beforeEach(() => {
   bridge.profile = 1;
   bridge.call.mockReset().mockResolvedValue({}); bridge.refresh.mockReset().mockResolvedValue({});
-  bridge.snapshot = { cloudSync: false, providers: [{ id: 'jellyfin', name: 'Jellyfin' }], connections: [{ id: 'one', name: 'Home server', address: 'https://server.test', username: 'user', enabled: true, useCatalogMetadata: false, importWatchState: false, libraries: [{ id: 'movies', name: 'Movies', selected: true }] }] };
+  bridge.snapshot = { providers: [{ id: 'jellyfin', name: 'Jellyfin' }], connections: [{ id: 'one', name: 'Home server', address: 'https://server.test', username: 'user', enabled: true, useCatalogMetadata: false, importWatchState: false, libraries: [{ id: 'movies', name: 'Movies', selected: true }] }] };
 });
 afterEach(cleanup);
 const page = () => <MemoryRouter><MediaServersSettings /></MemoryRouter>;

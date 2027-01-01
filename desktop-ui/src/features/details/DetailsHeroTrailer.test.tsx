@@ -5,7 +5,7 @@ const bridge = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock('../../bridge', () => ({ call: (...args: unknown[]) => bridge.call(...args) }));
 vi.mock('../../navigation/scrollStore', () => ({ mainScroller: () => null }));
 
-import { DetailsHeroTrailer, PAUSE_VIEWPORT_FRACTION, prefetchHeroTrailer, shouldPauseHeroTrailer, isDetailsFlowPath, resetFinishedHeroTrailers } from './DetailsHeroTrailer';
+import { DetailsHeroTrailer, prefetchHeroTrailer, shouldPauseHeroTrailer, isDetailsFlowPath, resetFinishedHeroTrailers } from './DetailsHeroTrailer';
 
 beforeEach(() => {
   bridge.call.mockReset();
@@ -17,7 +17,6 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('shouldPauseHeroTrailer', () => {
   it('holds once the anchor passes the 60% viewport line, resumes above it', () => {
-    expect(PAUSE_VIEWPORT_FRACTION).toBe(0.6);
     expect(shouldPauseHeroTrailer(896, 0, 1124)).toBe(false);
     expect(shouldPauseHeroTrailer(700, 196, 1124)).toBe(false);
     expect(shouldPauseHeroTrailer(674, 222, 1124)).toBe(true);

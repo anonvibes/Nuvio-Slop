@@ -43,9 +43,10 @@ describe('pattern formatting', () => {
     expect(formatPattern('100%% ready')).toBe('100% ready');
   });
 
-  it('falls back visibly for missing keys and parameters', () => {
+  it('falls back visibly for missing keys and parameters', async () => {
     expect(translate('en', 'action_cancel')).toBe('Cancel');
-    expect(translate('es', 'action_cancel')).not.toBe('');
+    await loadLocale('es');
+    expect(translate('es', 'action_cancel')).toBe('Cancelar');
     expect(translate('en', 'missing_key_xyz')).toBe('missing_key_xyz');
     expect(translate('en', 'settings_tracking_disconnect_title')).toBe('Disconnect %1$s?');
   });
@@ -58,7 +59,7 @@ describe('plurals and catalog', () => {
     expect(translatePlural('en', 'missing_plural_xyz', 3)).toBe('missing_plural_xyz');
   });
 
-  it('generates the catalog from canonical Kotlin resources', () => {
+  it('generates the catalog from the files in locales', () => {
     expect((manifest as { locales: string[] }).locales).toContain('ar');
     expect((arTables as { strings: Record<string, string> }).strings['action_back']).toBe('رجوع');
   });

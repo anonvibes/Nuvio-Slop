@@ -27,7 +27,6 @@
     const keyName = code.startsWith("Key") ? code.slice(3).toLowerCase() : code === "Space" ? " " : code;
     const event = new KeyboardEvent(type, { key: keyName, code, bubbles: true, cancelable: true });
     target().dispatchEvent(event);
-    return event;
   };
   const tap = code => { key("keydown", code); key("keyup", code); };
   const modalOpen = () => Boolean(activeModal);
@@ -45,13 +44,9 @@
 
   // B closes a panel or goes back, but never leaves fullscreen (Escape on the keyboard still does).
   const pressB = () => {
-    let canSend = false;
-    try { canSend = typeof send === "function"; } catch (_) { canSend = false; }
-    let fullscreen = false; let pip = false; let confirmOpen = false;
-    try { fullscreen = Boolean(state && state.isFullscreen); pip = Boolean(state && state.isInPip); } catch (_) { /* no state yet */ }
-    try { confirmOpen = typeof isPartyConfirmOpen === "function" && isPartyConfirmOpen(); } catch (_) { confirmOpen = false; }
-    if (fullscreen && !pip && !confirmOpen && !modalOpen() && canSend) {
-      try { if (typeof clearSpaceHoldTimerAndStopSpeedBoost === "function") clearSpaceHoldTimerAndStopSpeedBoost(); } catch (_) { /* optional */ }
+    const confirmOpen = typeof isPartyConfirmOpen === "function" && isPartyConfirmOpen();
+    if (state.isFullscreen && !state.isInPip && !confirmOpen && !modalOpen()) {
+      if (typeof clearSpaceHoldTimerAndStopSpeedBoost === "function") clearSpaceHoldTimerAndStopSpeedBoost();
       send("back", 0);
       return;
     }

@@ -31,17 +31,3 @@ impl AutoSyncCandidateScope {
         *self == AutoSyncCandidateScope::StartupSearch
     }
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AutoSyncStartAction {
-    Run,
-    AttachOriginal,
-}
-
-pub fn decide_auto_sync_start(enabled: bool) -> AutoSyncStartAction {
-    if enabled {
-        AutoSyncStartAction::Run
-    } else {
-        AutoSyncStartAction::AttachOriginal
-    }
-}

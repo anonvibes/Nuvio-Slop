@@ -1,20 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="subtitle_appearance">தோற்றம்</string>
-    <string name="subtitle_font">எழுத்துரு</string>
-    <string name="subtitle_font_default">இயல்புநிலை</string>
-    <string name="subtitle_font_sans">Sans serif</string>
-    <string name="subtitle_font_serif">Serif</string>
-    <string name="subtitle_font_mono">Monospace</string>
-    <string name="subtitle_font_import">எழுத்துருவை இறக்குமதி செய்</string>
-    <string name="subtitle_font_import_hint">10 MB வரை .ttf அல்லது .otf கோப்பைத் தேர்ந்தெடுக்கவும். இறக்குமதி செய்யப்பட்ட எழுத்துருக்கள் இந்தச் சாதனத்தில் மட்டுமே இருக்கும்.</string>
-    <string name="subtitle_font_import_error">இந்த எழுத்துருவை இறக்குமதி செய்ய முடியவில்லை. 10 MB-க்கு குறைவான சரியான .ttf அல்லது .otf கோப்பைத் தேர்ந்தெடுக்கவும்.</string>
-    <string name="subtitle_font_missing">இந்தச் சாதனத்தில் எழுத்துரு கிடைக்கவில்லை. இயல்புநிலை எழுத்துரு பயன்படுத்தப்படுகிறது.</string>
-    <string name="subtitle_font_remove">%1$s-ஐ அகற்று</string>
-    <string name="subtitle_background_opacity">பின்னணி ஒளிபுகாமை</string>
-    <string name="subtitle_background_roundness">மூலை வளைவு</string>
-    <string name="subtitle_shadow">நிழல்</string>
-    <string name="subtitle_shadow_opacity">நிழல் ஒளிபுகாமை</string>
-    <string name="subtitle_shadow_size">நிழல் அளவு</string>
-    <string name="subtitle_reset_appearance">தோற்றத்தை மீட்டமை</string>
 </resources>

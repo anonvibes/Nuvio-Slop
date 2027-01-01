@@ -1,4 +1,4 @@
-//! features/shuffle/*.kt (stage 1: types and signatures).
+//! features/shuffle/*.kt.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -254,7 +254,6 @@ fn season_episode(video: &MetaVideo) -> Option<(i32, i32)> {
 }
 
 impl RandomEpisodePicker {
-    /// Kotlin defaults: random = Random.Default, todayIsoDate = today.
     pub fn new(
         content_id: &str,
         videos: &[MetaVideo],

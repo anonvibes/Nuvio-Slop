@@ -4,10 +4,9 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { SettingsLanding } from './SettingsLanding';
 import { searchSettings, settingsResultDescription, settingsResultRoute, settingsSearchEntries, type SettingsSearchEntry } from './SettingsSearchEntries';
 import { SettingsSearchTarget } from './SettingsSearchTarget';
+import { call } from '../../bridge';
 
-const updater = vi.hoisted(() => ({ check: vi.fn().mockResolvedValue('You are up to date.') }));
 vi.mock('./SettingsLayout', () => ({ settingsCategory: () => 'general' }));
-vi.mock('../updater/updater', () => ({ checkForUpdates: updater.check }));
 vi.mock('../../bridge', () => ({ call: vi.fn(), useSelector: () => undefined, useFeatureSnapshot: () => undefined, actions: {} }));
 afterEach(cleanup);
 
@@ -80,11 +79,10 @@ it('jumps from a search result to the actual control without changing it', async
   expect(change).not.toHaveBeenCalled();
 });
 
-it('executes the update action from search instead of treating it as a route', async () => {
+it('opens the privacy policy from search instead of treating it as a route', () => {
   render(<MemoryRouter><SettingsLanding /></MemoryRouter>);
   fireEvent.click(screen.getByRole('button', { name: 'Search settings' }));
-  fireEvent.change(screen.getByRole('textbox', { name: 'Search settings' }), { target: { value: 'check updates' } });
-  fireEvent.click(screen.getByRole('button', { name: /Check for Updates/ }));
-  expect(await screen.findByText('You are up to date.')).toBeInTheDocument();
-  expect(updater.check).toHaveBeenCalledOnce();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search settings' }), { target: { value: 'privacy policy' } });
+  fireEvent.click(screen.getByRole('button', { name: /Privacy Policy/ }));
+  expect(call).toHaveBeenCalledWith('app.openExternal', { url: 'https://nuvio.tv/privacy-policy' });
 });

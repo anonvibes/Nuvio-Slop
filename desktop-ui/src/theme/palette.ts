@@ -20,9 +20,7 @@ export function resolveThemeEntry(themes: ThemeEntry[], themeId: string): ThemeE
  *
  * The bridge projects Kotlin's derived `ThemeColorPalette` (see
  * `ThemeColors.getColorPalette` / `CustomThemeColors.toColorPalette`), so the
- * frontend must not re-derive surfaces from raw custom colors. Raw
- * `customThemeColors` are only a fallback when the backend predates the full
- * palette projection (e.g. a custom entry missing from the entitled list).
+ * frontend must not re-derive surfaces from raw custom colors.
  * AMOLED only overrides the page background, matching Kotlin's
  * `buildColorScheme(palette, amoled)` which keeps elevated/card surfaces.
  *
@@ -31,16 +29,13 @@ export function resolveThemeEntry(themes: ThemeEntry[], themeId: string): ThemeE
  */
 export function themeCssVars(
   entry: ThemeEntry | undefined,
-  options: { amoled?: boolean; customColors?: string[] } = {},
+  options: { amoled?: boolean } = {},
 ): CSSProperties {
-  const { amoled = true, customColors } = options;
-  const fallbackBg = customColors?.[0] ?? FALLBACK_THEME.background;
-  const fallbackAccent = customColors?.[1] ?? FALLBACK_THEME.accent;
-  const fallbackSurface = customColors?.[2] ?? FALLBACK_THEME.surface;
-  const background = amoled ? '#000000' : (entry?.background ?? fallbackBg);
-  const accent = entry?.accent ?? fallbackAccent;
-  const surface = entry?.surface ?? fallbackSurface;
-  const settingsSurface = entry?.settingsSurface ?? entry?.surface ?? fallbackSurface;
+  const { amoled = true } = options;
+  const background = amoled ? '#000000' : (entry?.background ?? FALLBACK_THEME.background);
+  const accent = entry?.accent ?? FALLBACK_THEME.accent;
+  const surface = entry?.surface ?? FALLBACK_THEME.surface;
+  const settingsSurface = entry?.settingsSurface ?? entry?.surface ?? FALLBACK_THEME.surface;
   const onAccent = entry?.onAccent ?? '#111111';
   const focusRing = entry?.focusRing ?? accent;
   return {

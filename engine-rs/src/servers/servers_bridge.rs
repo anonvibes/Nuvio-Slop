@@ -50,10 +50,9 @@ fn operation_failed() -> BridgeError {
     )
 }
 
-/// Kotlin `ServersBridge.snapshot()`.
 pub fn snapshot(app: &Arc<App>) -> Value {
     if kids_active(app) {
-        return json!({ "cloudSync": false, "providers": [], "connections": [], "signIn": null });
+        return json!({ "providers": [], "connections": [], "signIn": null });
     }
     app.servers.server_repository.ensure_loaded();
     let providers: Vec<Value> = app
@@ -87,9 +86,7 @@ pub fn snapshot(app: &Arc<App>) -> Value {
             })
         })
         .collect();
-    // The official configuration has media server sync switched off (OfficialServerMode).
     json!({
-        "cloudSync": false,
         "providers": providers,
         "connections": connections,
         "signIn": app.servers.server_sign_in_bridge.snapshot(app),
@@ -107,7 +104,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: &Params) -> Result<(), B
         "servers.snapshot" => {}
         "servers.connect" => {
             let provider =
-                app.servers.server_providers.for_id(Some(&text("provider")?)).ok_or_else(operation_failed)?;
+                app.servers.server_providers.for_id(&text("provider")?).ok_or_else(operation_failed)?;
             // Plex and Silo sign in through their own guided flows (servers.signIn.*), never with a password here.
             if guided(provider.id()) {
                 return Err(operation_failed());

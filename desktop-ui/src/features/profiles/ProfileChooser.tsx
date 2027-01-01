@@ -21,15 +21,15 @@ export function ProfileChooser({ onSelected, onBack, saved }: { onSelected?:()=>
   const live = session.status === 'signedIn' && session.profiles.length > 0;
   const profiles = live || !saved ? session.profiles : saved.profiles;
   useEffect(() => { if (live && saved) void refresh(); }, [live]);
-  async function choose(profile: (typeof session.profiles)[number], pinValue?: string) {
+  async function choose(profile: (typeof session.profiles)[number]) {
     setBusy(true); setError('');
     try {
       await whenSignedIn();
       // The saved copy can be out of date: act on the live profile.
       const current = getSnapshot().session.profiles.find(item => item.id === profile.id);
       if (!current) throw new Error('This profile no longer exists.');
-      if (current.locked && !pinValue) { setLockedProfile(current); return; }
-      await actions.selectProfile(profile.id, pinValue); setLockedProfile(null); onSelected?.();
+      if (current.locked) { setLockedProfile(current); return; }
+      await actions.selectProfile(profile.id); setLockedProfile(null); onSelected?.();
     }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not open this profile.'); }
     finally { setBusy(false); }

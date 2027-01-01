@@ -5,7 +5,7 @@ use regex::Regex;
 use crate::content::{MetaDetails, MetaVideo};
 use crate::core::time::iso_to_millis;
 use crate::home::MetaPreview;
-use crate::servers::http_util::{new_details, new_person, new_preview, new_video, origin, web_url};
+use crate::servers::http_util::{format_rating, new_details, new_person, new_preview, new_video, origin, web_url};
 use crate::servers::server_models::*;
 use crate::servers::server_provider::{ServerIndexEntry, ServerResult};
 use crate::tracking::TrackingExternalIds;
@@ -97,10 +97,6 @@ pub(crate) fn episode_content_id(series_id: &str, season: i32, episode: i32) -> 
     Some(format!("episode-{rest}-{season}-{episode}"))
 }
 
-fn one_decimal(value: f64) -> String {
-    format!("{:?}", (value * 10.0).round() / 10.0)
-}
-
 fn seconds(value: Option<f64>) -> i64 {
     value.filter(|v| *v > 0.0).map(|v| (v * 1_000.0) as i64).unwrap_or(0)
 }
@@ -165,7 +161,7 @@ impl SiloMapper {
                 .as_ref()
                 .or(item.first_air_date.as_ref())
                 .map(|d| d.chars().take(10).collect()),
-            imdb_rating: item.rating_imdb.map(one_decimal),
+            imdb_rating: item.rating_imdb.map(format_rating),
             genres: item.genres.clone(),
             ..base
         })
@@ -206,7 +202,7 @@ impl SiloMapper {
             release_info: release_info(item, kind),
             last_air_date: item.last_air_date.clone(),
             status: item.show_status.clone(),
-            imdb_rating: item.rating_imdb.map(one_decimal),
+            imdb_rating: item.rating_imdb.map(format_rating),
             age_rating: item.content_rating.clone(),
             runtime: item.runtime.filter(|r| *r > 0).map(|r| format!("{r} min")),
             genres: item.genres.clone(),

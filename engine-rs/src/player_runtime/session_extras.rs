@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::player_runtime::{normalize_chapters, PlayerChapter};
+use crate::player_runtime::normalize_chapters;
 
 use super::session::PlaybackSession;
 
@@ -24,12 +24,10 @@ impl PlaybackSession {
                 if kind == "setPlaybackState" {
                     self.set_controls_visible(true);
                 }
-                self.push_controls_now();
+                self.push_controls();
             }
             "selectChapter" => self.select_chapter(value as i32),
             "skipInterval" => self.skip_active_interval(),
-            // Torrent playback is not part of this app.
-            "enableP2pForPlayerControls" | "cancelP2pForPlayerControls" => {}
             _ => {
                 return self.handle_sources_control(kind, value)
                     || self.handle_episodes_control(kind, value)
@@ -63,7 +61,7 @@ impl PlaybackSession {
                 player.seek_to(start_ms);
             }
         }
-        self.schedule_progress_sync_after_seek_now();
+        self.schedule_progress_sync_after_seek();
         self.set_controls_visible(true);
     }
 }
@@ -88,8 +86,7 @@ async fn load_chapters(session: Weak<PlaybackSession>) {
             Ok(raw) => raw,
             Err(_) => return,
         };
-        let chapters: Vec<PlayerChapter> = raw.into_iter().map(|c| PlayerChapter { start_ms: c.start_ms, title: c.title }).collect();
-        let normalized = normalize_chapters(&chapters);
+        let normalized = normalize_chapters(&raw);
         if !normalized.is_empty() || attempts >= CHAPTER_RETRIES {
             break normalized;
         }
@@ -108,5 +105,5 @@ async fn load_chapters(session: Weak<PlaybackSession>) {
     };
     me.set_control_scalar("chapterTitleEnabled", json!(settings.chapter_title_enabled));
     me.set_control_array("chapters", json!(shown));
-    me.push_controls_now();
+    me.push_controls();
 }

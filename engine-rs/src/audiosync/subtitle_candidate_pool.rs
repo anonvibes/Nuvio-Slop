@@ -160,9 +160,6 @@ impl SubtitleCandidatePool {
 
     /// Scores the candidates on the evidence so far.
     pub fn update(&self, timeline: &SpeechTimeline, words: Option<&[HeardWord]>, now_ms: i64) -> Option<Winner> {
-        if self.finished() {
-            return None;
-        }
         let version = timeline.version();
         let word_count = words.map_or(0, <[HeardWord]>::len);
         if !self.has_pending_work(version, word_count) {

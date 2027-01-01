@@ -31,7 +31,6 @@ pub mod party_sync {
     pub const REJOIN_GAP_MS: i64 = 2_000;
     pub const BEHIND_STEP_MS: i64 = 5_000;
 
-    /// Kotlin default `durationMs = 0`.
     pub fn expected_position_ms(playback: &PartyPlayback, now_ms: i64, duration_ms: i64) -> i64 {
         let position = if playback.paused {
             playback.position_ms

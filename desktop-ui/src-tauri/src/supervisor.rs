@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
     env,
-    ffi::OsStr,
     io::Write,
     path::{Path, PathBuf},
     process::Stdio,
@@ -15,7 +14,6 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use crate::cds;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -78,11 +76,6 @@ enum BridgeTopic {
     SearchHistory,
     Profiles,
     Appearance,
-    Posters,
-    #[serde(rename = "homePreferences")]
-    HomePreferences,
-    #[serde(rename = "continueWatching")]
-    ContinueWatching,
     Downloads,
     #[serde(rename = "dataSaver")]
     DataSaver,
@@ -98,11 +91,9 @@ enum BridgeTopic {
     MetadataSettings,
     #[serde(rename = "homeExtras")]
     HomeExtras,
-    P2p,
     #[serde(rename = "authOptions")]
     AuthOptions,
     Party,
-    Integrations,
     Tmdb,
     Mdblist,
     Debrid,
@@ -127,7 +118,6 @@ enum BridgeTopic {
 struct Api {
     port: u16,
     token: String,
-    generation: u64,
 }
 
 struct Worker {
@@ -148,9 +138,7 @@ pub struct BridgeManager {
     diagnostic_log: PathBuf,
     state: Mutex<State>,
     worker: Mutex<Option<Worker>>,
-    archive_build: Mutex<Option<JoinHandle<()>>>,
     operation: Mutex<()>,
-    #[cfg(windows)]
     fullscreen_sync: Mutex<Option<(u64, bool)>>,
     generation: AtomicU64,
     shutting_down: AtomicBool,
@@ -254,9 +242,7 @@ impl BridgeManager {
                 api: None,
             }),
             worker: Mutex::new(None),
-            archive_build: Mutex::new(None),
             operation: Mutex::new(()),
-            #[cfg(windows)]
             fullscreen_sync: Mutex::new(None),
             generation: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
@@ -278,25 +264,7 @@ impl BridgeManager {
         self.start_locked().await
     }
 
-    // Only the updater calls this after its installer returned an error.
-    // Normal shutdown remains terminal; an aborted update must restore browsing.
-    pub async fn recover_failed_update(self: &Arc<Self>) -> Result<(), String> {
-        self.shutting_down.store(false, Ordering::Release);
-        self.restart().await
-    }
-
     async fn start_locked(self: &Arc<Self>) -> Result<(), String> {
-        let mut retry = false;
-        let result = self.launch_locked(&mut retry).await;
-        if !retry {
-            return result;
-        }
-        self.log_diagnostic("startup", "class archive deleted; starting again without it");
-        self.launch_locked(&mut false).await
-    }
-
-    /// Sets `retry` when Java failed to start with a class archive, which is then gone.
-    async fn launch_locked(self: &Arc<Self>, retry: &mut bool) -> Result<(), String> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err("The application is shutting down.".into());
         }
@@ -307,31 +275,25 @@ impl BridgeManager {
             }
             state.status = BridgeStatus::Starting;
             state.message = None;
-            state.api = None;
         }
         self.emit_status(BridgeStatus::Starting, None);
         self.log_diagnostic("startup", "bridge startup requested");
 
-        // Opt-in while the Rust engine replaces the Kotlin one: the path of nuvio-backend.
-        let rust_engine = env::var_os("NUVIO_BRIDGE_RUST_BACKEND").map(PathBuf::from);
+        // NUVIO_BRIDGE_RUST_BACKEND overrides the packaged engine with another nuvio-backend.
+        let engine = env::var_os("NUVIO_BRIDGE_RUST_BACKEND")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                self.runtime_dir
+                    .join("nuvio-backend.exe")
+            });
         let token = new_token();
-        let (mut command, archive) = match &rust_engine {
-            Some(engine) => {
-                self.log_diagnostic(
-                    "startup",
-                    &format!("launching Rust engine {}", engine.display()),
-                );
-                let mut command = Command::new(engine);
-                command.env("NUVIO_PLAYER_BRIDGE_DIR", self.runtime_dir.join("native"));
-                (command, None)
-            }
-            None => self.kotlin_command()?,
-        };
-        let used_archive = archive.as_ref().is_some_and(|a| !a.options().is_empty());
-        let discard_archive =
-            || used_archive && archive.as_ref().is_some_and(cds::Archive::discard);
+        self.log_diagnostic(
+            "startup",
+            &format!("launching Rust engine {}", engine.display()),
+        );
+        let mut command = Command::new(&engine);
+        command.env("NUVIO_PLAYER_BRIDGE_DIR", self.runtime_dir.join("native"));
         // Preserve piped handshake/logging without opening a Windows console.
-        #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         let mut child = match command
             .current_dir(&self.work_dir)
@@ -343,7 +305,7 @@ impl BridgeManager {
         {
             Ok(child) => child,
             Err(error) => {
-                let message = format!("could not start the desktop bridge: {error}");
+                let message = start_failure_message(&engine, &error);
                 self.log_diagnostic("startup", &message);
                 return Err(message);
             }
@@ -384,7 +346,7 @@ impl BridgeManager {
                     match lines.next_line().await {
                         Ok(Some(line)) => append_diagnostic(
                             &stderr_log,
-                            "kotlin stderr",
+                            "engine stderr",
                             &redact_diagnostic_text(&line, &stderr_token),
                         ),
                         Ok(None) => break,
@@ -392,7 +354,7 @@ impl BridgeManager {
                             append_diagnostic(
                                 &stderr_log,
                                 "diagnostics",
-                                &format!("could not read Kotlin stderr: {error}"),
+                                &format!("could not read engine stderr: {error}"),
                             );
                             break;
                         }
@@ -437,7 +399,6 @@ impl BridgeManager {
             Ok(Ok(Err(message))) => {
                 self.log_diagnostic("startup", &format!("bridge handshake failed: {message}"));
                 self.stop_worker_locked().await;
-                *retry = discard_archive();
                 return Err(message);
             }
             Ok(Err(_)) => {
@@ -446,12 +407,10 @@ impl BridgeManager {
                     "bridge supervisor stopped before startup completed",
                 );
                 self.stop_worker_locked().await;
-                *retry = discard_archive();
                 return Err("bridge supervisor stopped before startup completed".into());
             }
             Err(_) => {
                 self.stop_worker_locked().await;
-                *retry = discard_archive();
                 let message = "desktop bridge did not become ready within 30 seconds";
                 self.log_diagnostic("startup", message);
                 self.set_status_for(generation, BridgeStatus::Disconnected, Some(message.into()))
@@ -460,8 +419,7 @@ impl BridgeManager {
             }
         };
         let mut state = self.state.lock().await;
-        if generation == api.generation
-            && !self.shutting_down.load(Ordering::Acquire)
+        if !self.shutting_down.load(Ordering::Acquire)
             && state.status == BridgeStatus::Ready
         {
             self.log_diagnostic(
@@ -469,101 +427,10 @@ impl BridgeManager {
                 &format!("bridge ready (generation={generation}, port={})", api.port),
             );
             state.api = Some(api);
-            drop(state);
-            // Only after a good start: the next launch's archive.
-            self.build_archive(archive).await;
             Ok(())
         } else {
             Err("desktop bridge exited during startup".into())
         }
-    }
-
-    fn kotlin_command(&self) -> Result<(Command, Option<cds::Archive>), String> {
-        let (java, classpath) = match self.resolve_runtime() {
-            Ok(runtime) => runtime,
-            Err(error) => {
-                self.log_diagnostic("startup", &format!("runtime resolution failed: {error}"));
-                return Err(error);
-            }
-        };
-        self.log_diagnostic(
-            "startup",
-            &format!("launching Kotlin bridge using {}", java.display()),
-        );
-        let compose_resources = dunce::canonicalize(&self.runtime_dir)
-            .unwrap_or_else(|_| self.runtime_dir.clone())
-            .join("native");
-        // Local data: the archive is large, rebuildable and only good on this computer.
-        let archive = self.app.path().app_local_data_dir().ok().and_then(|data| {
-            cds::Archive::new(&self.runtime_dir, &java, &classpath, &data.join("cds"))
-        });
-        let cds_options = archive.as_ref().map(cds::Archive::options).unwrap_or_default();
-        let mut command = Command::new(&java);
-        command
-            .args(cds_options)
-            // Keep the backend's AWT access consistent with the upstream Compose
-            // Desktop launcher. Native playback resolves the AWT peer/HWND through
-            // reflection (java.awt.Component.peer and sun.awt.windows.WComponentPeer).
-            // Without these module opens, the native player attach fails before JNI.
-            .arg("--add-opens=java.desktop/java.awt=ALL-UNNAMED")
-            .arg("--add-opens=java.desktop/sun.lwawt=ALL-UNNAMED")
-            .arg("--add-opens=java.desktop/sun.lwawt.macosx=ALL-UNNAMED")
-            .arg("--add-opens=java.desktop/sun.awt.windows=ALL-UNNAMED")
-            .arg(format!(
-                "-Dcompose.application.resources.dir={}",
-                compose_resources.to_string_lossy()
-            ))
-            // Same memory limits as the upstream Compose launcher. Without them Java may grow
-            // to a quarter of the PC's RAM and keep what it no longer uses.
-            .arg("-Xmx2g")
-            .arg("-XX:MinHeapFreeRatio=15")
-            .arg("-XX:MaxHeapFreeRatio=50")
-            .arg("-XX:G1PeriodicGCInterval=15000")
-            .arg("-Dswing.defaultlaf=javax.swing.plaf.metal.MetalLookAndFeel")
-            .arg("-Dfile.encoding=UTF-8")
-            .arg("-Dstdout.encoding=UTF-8")
-            .arg("-Dstderr.encoding=UTF-8")
-            .arg("-cp")
-            .arg(classpath)
-            .arg("com.nuvio.desktop.bridge.MainKt");
-        Ok((command, archive))
-    }
-
-    fn resolve_runtime(&self) -> Result<(PathBuf, PathBuf), String> {
-        let classpath_file = self.runtime_dir.join("classpath.txt");
-        let classpath = std::fs::read_to_string(&classpath_file).map_err(|_| {
-            format!(
-                "bridge runtime is missing {}; run the stageBridgeRuntime Gradle task",
-                classpath_file.display()
-            )
-        })?;
-        let classpath = validated_classpath(&self.runtime_dir, &classpath)?;
-        let bundled_java = self
-            .runtime_dir
-            .join("runtime")
-            .join("bin")
-            .join(if cfg!(windows) { "Nuvio.exe" } else { "java" });
-        let java = if !cfg!(debug_assertions) {
-            if !bundled_java.is_file() {
-                return Err(
-                    "bundled backend launcher is missing from the staged bridge resources; run bundle-java.mjs".into(),
-                );
-            }
-            bundled_java
-        } else if let Some(explicit) = env::var_os("NUVIO_BRIDGE_JAVA") {
-            PathBuf::from(explicit)
-        } else if bundled_java.is_file() {
-            bundled_java
-        } else if let Some(java_home) = env::var_os("JAVA_HOME") {
-            PathBuf::from(java_home).join("bin").join(if cfg!(windows) {
-                "java.exe"
-            } else {
-                "java"
-            })
-        } else {
-            PathBuf::from(if cfg!(windows) { "java.exe" } else { "java" })
-        };
-        Ok((java, classpath))
     }
 
     pub async fn request(
@@ -604,8 +471,8 @@ impl BridgeManager {
         if request.method == "downloads.qualityOptions" {
             post = post.timeout(ADDON_SEARCH_TIMEOUT);
         }
-        let response = self
-            .authorized(post, &api)
+        let response = post
+            .bearer_auth(&api.token)
             .json(&body)
             .send()
             .await
@@ -628,10 +495,6 @@ impl BridgeManager {
             });
         }
         Ok((envelope.epoch, envelope.result.unwrap_or(Value::Null)))
-    }
-
-    fn authorized(&self, request: reqwest::RequestBuilder, api: &Api) -> reqwest::RequestBuilder {
-        request.bearer_auth(&api.token)
     }
 
     pub async fn status(&self) -> (BridgeStatus, Option<String>) {
@@ -657,7 +520,6 @@ impl BridgeManager {
         self.request(&request).await.map(|_| ())
     }
 
-    #[cfg(windows)]
     pub async fn sync_host_fullscreen(&self) -> Result<(), BridgeCallError> {
         // Read at send time and serialize acknowledgements so a resize cannot
         // overwrite a newer toggle with a stale mode.
@@ -687,10 +549,6 @@ impl BridgeManager {
 
     pub async fn shutdown(self: &Arc<Self>) {
         self.shutting_down.store(true, Ordering::Release);
-        if let Some(build) = self.archive_build.lock().await.take() {
-            build.abort();
-            let _ = build.await;
-        }
         let _operation = self.operation.lock().await;
         let shutdown = crate::BridgeRequest {
             id: "app-shutdown".into(),
@@ -719,25 +577,9 @@ impl BridgeManager {
         .await;
     }
 
-    /// Prepares the next launch's class archive, once per run.
-    async fn build_archive(&self, archive: Option<cds::Archive>) {
-        let mut build = self.archive_build.lock().await;
-        let (Some(archive), None) = (archive, build.as_ref()) else {
-            return;
-        };
-        let log = self.diagnostic_log.clone();
-        *build = Some(tokio::spawn(async move {
-            match archive.build_if_missing().await {
-                Ok(true) => append_diagnostic(&log, "startup", "class archive built"),
-                Ok(false) => {}
-                Err(error) => append_diagnostic(&log, "startup", &error),
-            }
-        }));
-    }
-
     async fn stop_worker_locked(&self) {
         if let Some(worker) = self.worker.lock().await.take() {
-            self.log_diagnostic("shutdown", "stopping Kotlin bridge worker");
+            self.log_diagnostic("shutdown", "stopping engine bridge worker");
             worker.cancellation.cancel();
             let _ = timeout(SHUTDOWN_TIMEOUT, worker.task).await;
         }
@@ -844,7 +686,7 @@ async fn run_worker(
                     // Only the handshake is protocol data and must be valid UTF-8.
                     if line.starts_with(READY_PREFIX.as_bytes()) {
                         let line = std::str::from_utf8(&line).map_err(|_| "invalid bridge handshake encoding".to_string())?;
-                        return parse_ready(line.trim_end().strip_prefix(READY_PREFIX).unwrap(), &expected_token, generation);
+                        return parse_ready(line.trim_end().strip_prefix(READY_PREFIX).unwrap(), &expected_token);
                     }
                 }
             }
@@ -904,7 +746,7 @@ async fn run_worker(
     }
     let _ = ready_tx.send(Ok(api));
 
-    // Keep draining repository logs so a full pipe cannot freeze the Kotlin runtime.
+    // Keep draining repository logs so a full pipe cannot freeze the engine.
     let drain_cancel = cancellation.clone();
     let stdout_log = diagnostic_log.clone();
     let stdout_token = expected_token.clone();
@@ -915,10 +757,10 @@ async fn run_worker(
                 _ = drain_cancel.cancelled() => break,
                 result = lines.next_line() => {
                     match result {
-                        Ok(Some(line)) if is_diagnostic_line(&line) => append_diagnostic(&stdout_log, "kotlin stdout error", &redact_diagnostic_text(&line, &stdout_token)),
+                        Ok(Some(line)) if is_diagnostic_line(&line) => append_diagnostic(&stdout_log, "engine stdout error", &redact_diagnostic_text(&line, &stdout_token)),
                         Ok(Some(_)) => {}
                         Ok(None) => break,
-                        Err(error) => { append_diagnostic(&stdout_log, "diagnostics", &format!("could not read Kotlin stdout: {error}")); break; }
+                        Err(error) => { append_diagnostic(&stdout_log, "diagnostics", &format!("could not read engine stdout: {error}")); break; }
                     }
                 }
             }
@@ -930,7 +772,7 @@ async fn run_worker(
             terminate_child(&mut child).await;
         }
         status = child.wait() => {
-            append_diagnostic(&diagnostic_log, "shutdown", &format!("Kotlin bridge exited (generation={generation}, status={status:?})"));
+            append_diagnostic(&diagnostic_log, "shutdown", &format!("Engine bridge exited (generation={generation}, status={status:?})"));
         }
     }
     cancellation.cancel();
@@ -997,13 +839,12 @@ async fn event_loop(
                         Some(Ok(Message::Text(text))) => {
                             if let Ok(event) = serde_json::from_str::<BridgeEvent>(&text) {
                                 if event.epoch <= MAX_SAFE_JS_INTEGER && event.revision <= MAX_SAFE_JS_INTEGER {
-                                    #[cfg(windows)]
                                     if event.topic == BridgeTopic::Playback
                                         && event.data.get("toggleHostFullscreen").and_then(Value::as_bool) == Some(true)
                                     {
                                         if let Some(window) = app.get_webview_window("main") {
                                             // Tauri owns fullscreen and its windowed restore bounds.
-                                            // JNI must not independently change this HWND's styles.
+                                            // The player must not independently change this HWND's styles.
                                             if let Ok(fullscreen) = window.is_fullscreen() {
                                                 let _ = window.set_fullscreen(!fullscreen);
                                                 if let Some(manager) = manager.upgrade() {
@@ -1036,38 +877,6 @@ async fn event_loop(
         }
         backoff = (backoff * 2).min(Duration::from_secs(10));
     }
-}
-
-fn validated_classpath(runtime_dir: &Path, contents: &str) -> Result<PathBuf, String> {
-    // Java's Windows class loader cannot open Rust's verbatim (\\?\) paths.
-    // Resolve symlinks for containment, then retain ordinary Win32 paths for Java.
-    let root = dunce::canonicalize(runtime_dir)
-        .map_err(|_| "staged bridge runtime directory is missing".to_string())?;
-    let contents = contents.trim();
-    if contents.is_empty() {
-        return Err("bridge runtime classpath is empty".into());
-    }
-    let entries: Vec<PathBuf> = env::split_paths(OsStr::new(contents)).collect();
-    if entries.is_empty() || entries.iter().any(|entry| entry.as_os_str().is_empty()) {
-        return Err("bridge runtime classpath is invalid".into());
-    }
-    let mut canonical_entries = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let candidate = if entry.is_absolute() {
-            entry
-        } else {
-            root.join(entry)
-        };
-        let resolved = dunce::canonicalize(&candidate)
-            .map_err(|_| "bridge runtime classpath entry is missing".to_string())?;
-        if !resolved.starts_with(&root) || !resolved.is_file() {
-            return Err("bridge runtime classpath entry is outside staged resources".into());
-        }
-        canonical_entries.push(resolved);
-    }
-    env::join_paths(canonical_entries)
-        .map(PathBuf::from)
-        .map_err(|_| "bridge runtime classpath is invalid".into())
 }
 
 fn safe_error_code(code: &str) -> String {
@@ -1229,6 +1038,17 @@ async fn update_event_stream_status(
     }
 }
 
+fn start_failure_message(engine: &Path, error: &std::io::Error) -> String {
+    if engine.is_file() {
+        format!("could not start the desktop bridge: {error}")
+    } else {
+        format!(
+            "Nuvio's engine is missing. This file was not found: {}",
+            engine.display()
+        )
+    }
+}
+
 fn new_token() -> String {
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
@@ -1245,7 +1065,7 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
         == 0
 }
 
-fn parse_ready(payload: &str, expected_token: &str, generation: u64) -> Result<Api, String> {
+fn parse_ready(payload: &str, expected_token: &str) -> Result<Api, String> {
     let ready: ReadyMessage = serde_json::from_str(payload)
         .map_err(|_| "desktop bridge sent an invalid ready message".to_string())?;
     if ready.protocol != 1 || ready.port == 0 || !constant_time_eq(&ready.token, expected_token) {
@@ -1254,7 +1074,6 @@ fn parse_ready(payload: &str, expected_token: &str, generation: u64) -> Result<A
     Ok(Api {
         port: ready.port,
         token: expected_token.into(),
-        generation,
     })
 }
 
@@ -1341,33 +1160,38 @@ fn is_diagnostic_line(message: &str) -> bool {
 mod tests {
     use super::{
         constant_time_eq, is_diagnostic_line, parse_ready, redact_diagnostic_text, safe_error_code,
-        safe_error_message, validate_response, validated_classpath, BackendResponse, BridgeEvent,
+        safe_error_message, start_failure_message, validate_response, BackendResponse, BridgeEvent,
         MAX_SAFE_JS_INTEGER,
     };
     use serde_json::{Map, Value};
-    use std::{fs, time::SystemTime};
+
+    #[test]
+    fn a_missing_engine_is_named_in_the_start_error() {
+        let engine = std::path::Path::new("no-such-folder").join("nuvio-backend.exe");
+        let error = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let message = start_failure_message(&engine, &error);
+        assert!(message.starts_with("Nuvio's engine is missing."));
+        assert!(message.contains("nuvio-backend.exe"));
+    }
 
     #[test]
     fn ready_handshake_requires_v1_nonzero_port_and_matching_token() {
         let token = "f".repeat(64);
         let valid = format!(r#"{{"protocol":1,"port":4312,"token":"{token}"}}"#);
-        let api = parse_ready(&valid, &token, 9).expect("valid handshake");
+        let api = parse_ready(&valid, &token).expect("valid handshake");
         assert_eq!(api.port, 4312);
-        assert_eq!(api.generation, 9);
         assert!(parse_ready(
             &format!(r#"{{"protocol":2,"port":4312,"token":"{token}"}}"#),
-            &token,
-            9
+            &token
         )
         .is_err());
         assert!(parse_ready(
             &format!(r#"{{"protocol":1,"port":0,"token":"{token}"}}"#),
-            &token,
-            9
+            &token
         )
         .is_err());
-        assert!(parse_ready(r#"{"protocol":1,"port":4312,"token":"wrong"}"#, &token, 9).is_err());
-        assert!(parse_ready(r#"{"protocol":1,"token":"wrong"}"#, &token, 9).is_err());
+        assert!(parse_ready(r#"{"protocol":1,"port":4312,"token":"wrong"}"#, &token).is_err());
+        assert!(parse_ready(r#"{"protocol":1,"token":"wrong"}"#, &token).is_err());
     }
 
     #[test]
@@ -1462,33 +1286,6 @@ mod tests {
             &request
         )
         .is_err());
-    }
-
-    #[test]
-    fn staged_classpath_rejects_files_outside_the_runtime_directory() {
-        let unique = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("nuvio-runtime-{unique}"));
-        let runtime = root.join("backend");
-        fs::create_dir_all(&runtime).unwrap();
-        let inside = runtime.join("bridge.jar");
-        let outside = root.join("other.jar");
-        fs::write(&inside, b"runtime").unwrap();
-        fs::write(&outside, b"outside").unwrap();
-        let inside_classpath = std::env::join_paths([inside.as_os_str()]).unwrap();
-        let validated = validated_classpath(&runtime, inside_classpath.to_str().unwrap()).unwrap();
-        #[cfg(windows)]
-        for entry in std::env::split_paths(&validated) {
-            assert!(!entry.to_string_lossy().starts_with(r"\\?\"));
-        }
-        #[cfg(not(windows))]
-        assert!(!validated.as_os_str().is_empty());
-        let outside_classpath = std::env::join_paths([outside.as_os_str()]).unwrap();
-        assert!(validated_classpath(&runtime, outside_classpath.to_str().unwrap()).is_err());
-        assert!(validated_classpath(&runtime, "").is_err());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

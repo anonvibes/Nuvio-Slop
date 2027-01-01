@@ -49,7 +49,7 @@ impl AutoSyncNoFitTracker {
 #[cfg(test)]
 mod tests {
     //! Ported from `AutoSyncNoFitTrackerTest.kt`. The two cases that need a real
-    //! `AutoSyncTimelineRetimer.retime` result use a hand-made result until `retime` is ported.
+    //! `AutoSyncTimelineRetimer.retime` result use a hand-made result.
     use super::*;
     use crate::player_settings::SubtitleSyncCue;
     use crate::subsync_auto::AutoSyncTimelineRetimer;

@@ -51,7 +51,6 @@ it.each(['/', '/library', '/catalog/trending', '/search', '/search?q=movie', '/d
   expect(dialog.querySelector('.home-actions-poster')).toHaveAttribute('src', 'poster.jpg');
   expect(within(dialog).getByRole('button', { name: 'Remove from library' })).toBeInTheDocument();
   expect(within(dialog).getByRole('button', { name: 'Mark as watched' })).toBeInTheDocument();
-  expect(within(dialog).queryByRole('button', { name: 'Manage lists' })).toBeNull();
   expect(within(dialog).queryByRole('button', { name: 'View details' })).toBeNull();
   expect(document.querySelector('.poster-frame[data-source-key]')).not.toBeNull();
 });
@@ -76,7 +75,6 @@ it.each(['vertical', 'horizontal'])('renders the Library layout toggle without p
   bridge.layout = layout;
   render(<MemoryRouter initialEntries={['/library']}><LibraryPage /></MemoryRouter>);
   expect(screen.getByRole('button', { name: 'Open Saved Movie' })).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: /manage lists/i })).toBeNull();
   expect(screen.queryByRole('button', { name: /^Actions for / })).toBeNull();
   expect(screen.getByRole('button', { name: layout === 'vertical' ? 'Show horizontal shelves' : 'Show vertical grid' })).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Downloads' })).toHaveTextContent('Downloads');

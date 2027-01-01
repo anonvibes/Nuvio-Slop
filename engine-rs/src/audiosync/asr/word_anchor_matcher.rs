@@ -50,17 +50,15 @@ pub fn tokenize(text: &str) -> Vec<String> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeardWord {
     pub time_sec: f64,
-    pub text: String,
     pub segment: i32,
-    /// `text` as the matcher compares it.
+    /// The word as the matcher compares it.
     pub key: String,
 }
 
 impl HeardWord {
     pub fn new(time_sec: f64, text: impl Into<String>, segment: i32) -> Self {
-        let text = text.into();
-        let key = normalize(&text);
-        Self { time_sec, text, segment, key }
+        let key = normalize(&text.into());
+        Self { time_sec, segment, key }
     }
 }
 
@@ -250,15 +248,15 @@ impl WordAnchorMatcher {
     }
 
     pub fn fit(&self, heard: &[HeardWord]) -> Option<AnchorFit> {
-        self.fit_votes(&self.votes(heard), MAX_SHIFT_SEC)
+        self.fit_votes(&self.votes(heard))
     }
 
-    pub fn fit_votes(&self, votes: &Votes, max_shift_sec: f64) -> Option<AnchorFit> {
+    pub fn fit_votes(&self, votes: &Votes) -> Option<AnchorFit> {
         if votes.all.is_empty() {
             return None;
         }
         let anchors: Vec<usize> = (0..votes.all.len()).collect();
-        let unit = cluster(votes, &anchors, 1.0, max_shift_sec, None);
+        let unit = cluster(votes, &anchors, 1.0, None);
         let mut min_media = f64::INFINITY;
         let mut max_media = f64::NEG_INFINITY;
         for vote in &votes.all {
@@ -274,7 +272,7 @@ impl WordAnchorMatcher {
         let mut best = unit;
         let mut replaced = false;
         for scale in rate_candidates() {
-            let Some(fit) = cluster(votes, &anchors, scale, max_shift_sec, None) else { continue };
+            let Some(fit) = cluster(votes, &anchors, scale, None) else { continue };
             // A rate change drifts further every minute: it needs words from several places.
             if fit.segments < MIN_RATE_SEGMENTS {
                 continue;
@@ -289,10 +287,10 @@ impl WordAnchorMatcher {
         }
         // Counted place by place (each part of the film a capped vote), a rate that words from
         // several far-apart places agree on can still be seen.
-        let unit_by_place = cluster(votes, &anchors, 1.0, max_shift_sec, Some(PLACE_CAP_UNITS));
+        let unit_by_place = cluster(votes, &anchors, 1.0, Some(PLACE_CAP_UNITS));
         let mut by_place: Option<AnchorFit> = None;
         for scale in rate_candidates() {
-            let Some(fit) = cluster(votes, &anchors, scale, max_shift_sec, Some(PLACE_CAP_UNITS)) else { continue };
+            let Some(fit) = cluster(votes, &anchors, scale, Some(PLACE_CAP_UNITS)) else { continue };
             if fit.segments < MIN_RATE_SEGMENTS || fit.span_sec < MIN_RATE_SPAN_SEC || !fit.is_confident() {
                 continue;
             }
@@ -317,7 +315,7 @@ impl WordAnchorMatcher {
         }
         let mut fits: Vec<AnchorFit> = regions
             .iter()
-            .filter_map(|r| cluster(votes, &r.1, scale, MAX_SHIFT_SEC, None).filter(AnchorFit::is_confident))
+            .filter_map(|r| cluster(votes, &r.1, scale, None).filter(AnchorFit::is_confident))
             .collect();
         fits.sort_by(|a, b| a.anchor_sec.total_cmp(&b.anchor_sec));
         fits
@@ -329,7 +327,7 @@ impl WordAnchorMatcher {
             return None;
         }
         let anchors: Vec<usize> = (0..votes.all.len()).collect();
-        cluster(votes, &anchors, scale, MAX_SHIFT_SEC, Some(PLACE_CAP_UNITS)).filter(AnchorFit::is_confident)
+        cluster(votes, &anchors, scale, Some(PLACE_CAP_UNITS)).filter(AnchorFit::is_confident)
     }
 }
 
@@ -338,13 +336,12 @@ fn cluster(
     votes: &Votes,
     anchors: &[usize],
     scale: f64,
-    max_shift_sec: f64,
     place_cap_units: Option<i64>,
 ) -> Option<AnchorFit> {
     let mut kept: Vec<(usize, f64)> = anchors
         .iter()
         .map(|&a| (a, votes.all[a].media_sec - scale * votes.all[a].sub_sec))
-        .filter(|(_, s)| s.abs() <= max_shift_sec)
+        .filter(|(_, s)| s.abs() <= MAX_SHIFT_SEC)
         .collect();
     if kept.is_empty() {
         return None;

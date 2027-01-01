@@ -77,7 +77,7 @@ impl PlaybackSession {
         self.set_control_scalar("subtitleAutoSyncCapturedPositionMs", json!(captured.unwrap_or(-1)));
         self.set_control_scalar("subtitleAutoSyncIsLoading", json!(is_loading));
         self.set_control_scalar("subtitleAutoSyncErrorMessage", json!(error.unwrap_or_default()));
-        self.push_controls_now();
+        self.push_controls();
     }
 
     pub(super) fn publish_subtitle_fonts(&self) {
@@ -96,7 +96,7 @@ impl PlaybackSession {
     /// `updateActiveSubtitleStyle`: the ASS style while an ASS subtitle shows, the plain one otherwise.
     fn update_active_subtitle_style(self: &Arc<Self>, transform: impl FnOnce(SubtitleStyleState) -> SubtitleStyleState) {
         let Some(app) = self.app() else { return };
-        let Some((style, _)) = self.active_subtitle_style() else { return };
+        let Some(style) = self.active_subtitle_style() else { return };
         let updated = transform(style);
         let settings = &app.player_settings.player_settings_repository;
         if self.is_ass_subtitle_style_active() {
@@ -105,7 +105,7 @@ impl PlaybackSession {
             settings.set_subtitle_style(updated);
         }
         self.apply_subtitle_style_to_player(false);
-        self.push_controls_now();
+        self.push_controls();
     }
 
     /// Returns true when `kind` was a subtitle style or manual sync event.
@@ -239,7 +239,7 @@ impl PlaybackSession {
         let Some(app) = self.app() else { return };
         self.tracks.lock().font_import_failed = false;
         self.publish_subtitle_fonts();
-        self.push_controls_now();
+        self.push_controls();
         let weak = Arc::downgrade(self);
         self.spawn_session_task(async move {
             let imported = tokio::task::spawn_blocking(move || {
@@ -265,7 +265,7 @@ impl PlaybackSession {
                 None => return,
             }
             me.publish_subtitle_fonts();
-            me.push_controls_now();
+            me.push_controls();
         });
     }
 
@@ -294,7 +294,7 @@ impl PlaybackSession {
         }
         self.publish_subtitle_fonts();
         self.apply_subtitle_style_to_player(false);
-        self.push_controls_now();
+        self.push_controls();
     }
 
     /// `loadSubtitleAutoSyncCues`
@@ -306,8 +306,9 @@ impl PlaybackSession {
         if !force && !self.tracks.lock().cues.cues.is_empty() {
             return;
         }
+        let local = ps::is_local_subtitle_uri(&subtitle.url);
         // Offline the download would only hang.
-        if app.core.network_status.ui_state.value().condition == crate::core::network::status::NetworkCondition::NoInternet {
+        if !local && app.core.network_status.ui_state.value().condition == crate::core::network::status::NetworkCondition::NoInternet {
             return;
         }
         {
@@ -326,17 +327,21 @@ impl PlaybackSession {
             super::session_host::sanitize_playback_headers(Some(&headers)).into_iter().collect();
         let weak = Arc::downgrade(self);
         self.spawn_item_task(async move {
-            let response = app
-                .subsync_load
-                .auto_sync_subtitle_http
-                .get(&subtitle.url, &headers, SUBTITLE_SYNC_MAX_BYTES, Some(subtitle.language.as_str()))
-                .await;
-            let result = match response {
-                Ok(response) if (200..300).contains(&response.status) => {
-                    Ok(ps::PlayerSubtitleCueParser::parse(&response.body, Some(subtitle.url.as_str())))
-                }
-                _ => Err(LINES_LOAD_ERROR),
+            let body = if local {
+                crate::library::downloads_platform_downloader::to_local_file(&subtitle.url)
+                    .and_then(|file| std::fs::read_to_string(file).ok())
+            } else {
+                app.subsync_load
+                    .auto_sync_subtitle_http
+                    .get(&subtitle.url, &headers, SUBTITLE_SYNC_MAX_BYTES, Some(subtitle.language.as_str()))
+                    .await
+                    .ok()
+                    .filter(|response| (200..300).contains(&response.status))
+                    .map(|response| response.body)
             };
+            let result = body
+                .map(|body| ps::PlayerSubtitleCueParser::parse(&body, Some(subtitle.url.as_str())))
+                .ok_or(LINES_LOAD_ERROR);
             let Some(me) = weak.upgrade() else { return };
             // Another subtitle picked meanwhile has its own lines.
             let addons = me.addon_subtitles_merged();

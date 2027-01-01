@@ -54,9 +54,4 @@ impl Params {
     pub fn opt_array(&self, key: &str) -> Option<&Vec<Value>> {
         self.get(key)?.as_array()
     }
-
-    /// Decodes the whole params object into a typed struct.
-    pub fn decode<T: serde::de::DeserializeOwned>(&self) -> Result<T, BridgeError> {
-        serde_json::from_value(Value::Object(self.0.clone())).map_err(|e| BridgeError::failed(e.to_string()))
-    }
 }

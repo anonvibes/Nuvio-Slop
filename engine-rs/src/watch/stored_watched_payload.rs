@@ -62,7 +62,7 @@ pub struct StoredWatchedPayload {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub provider_payloads: BTreeMap<String, StoredProviderWatchedPayload>,
 }
 
-/// Kotlin saves with `encodeDefaults = false`, which keeps the payload under the restore limit.
+/// Kotlin saves with `encodeDefaults = false`, which keeps the payload small.
 fn is_zero(value: &i64) -> bool {
     *value == 0
 }

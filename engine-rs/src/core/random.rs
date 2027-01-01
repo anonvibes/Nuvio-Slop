@@ -1,4 +1,4 @@
-//! Kotlin `Random(seed)` (XorWow), so ported tests generate the same films and noise as the Kotlin ones.
+//! Kotlin `Random(seed)` (XorWow): the Home banner picks, and the same films and noise in ported tests.
 
 pub(crate) struct KotlinRandom {
     x: i32,
@@ -16,6 +16,7 @@ impl KotlinRandom {
     }
 
     /// `Random(seed: Long)`.
+    #[cfg(test)]
     pub(crate) fn from_long(seed: i64) -> Self {
         Self::seeded(seed as i32, (seed >> 32) as i32)
     }
@@ -59,6 +60,7 @@ impl KotlinRandom {
     }
 
     /// `nextLong(until)`.
+    #[cfg(test)]
     pub(crate) fn long(&mut self, until: i64) -> i64 {
         let n = until;
         if n & n.wrapping_neg() == n {
@@ -102,12 +104,21 @@ impl KotlinRandom {
         self.int(0, until as i32) as usize
     }
 
+    pub(crate) fn shuffle<T>(&mut self, items: &mut [T]) {
+        for i in (1..items.len()).rev() {
+            let j = self.index(i + 1);
+            items.swap(i, j);
+        }
+    }
+
     /// `nextFloat()`.
+    #[cfg(test)]
     pub(crate) fn float(&mut self) -> f32 {
         self.next_bits(24) as f32 / (1 << 24) as f32
     }
 
     /// `nextDouble(from, until)`.
+    #[cfg(test)]
     pub(crate) fn double(&mut self, from: f64, until: f64) -> f64 {
         let high = self.next_bits(26) as i64;
         let low = self.next_bits(27) as i64;

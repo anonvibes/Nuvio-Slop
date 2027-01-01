@@ -19,7 +19,7 @@ import './person.css';
 
 type EntityRail = {
   mediaType: string; railType: string; currentPage: number; hasMore: boolean;
-  loading: boolean; items: Media[];
+  items: Media[];
 };
 type EntityBrowse = {
   header: { id: number; kind: string; name: string; logo: string | null; originCountry: string | null; secondaryLabel: string | null; description: string | null };

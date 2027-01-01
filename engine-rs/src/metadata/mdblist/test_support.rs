@@ -10,7 +10,6 @@ use parking_lot::Mutex;
 use super::auth::*;
 use super::http::*;
 use super::sync::{MdbListHttpSyncRemote, MdbListSyncRemote};
-use super::values::*;
 use super::tracker::MdbListTracker;
 use crate::app::App;
 use crate::core::time::{now_millis, test_clock};

@@ -4,15 +4,12 @@
 
 use super::player_models::PlayerPlaybackSnapshot;
 
-pub const PLAYER_LOADING_BUILDING: &str = "Building player\u{2026}";
 pub const PLAYER_LOADING_STARTING: &str = "Starting stream\u{2026}";
 pub const PLAYER_LOADING_BUFFERING: &str = "Buffering\u{2026}";
 
-pub fn player_loading_status_message(show_status: bool, controller_ready: bool, snapshot: &PlayerPlaybackSnapshot) -> Option<String> {
+pub fn player_loading_status_message(show_status: bool, snapshot: &PlayerPlaybackSnapshot) -> Option<String> {
     let text = if !show_status {
         return None;
-    } else if !controller_ready {
-        PLAYER_LOADING_BUILDING
     } else if snapshot.is_loading && snapshot.is_opening {
         PLAYER_LOADING_STARTING
     } else {
@@ -37,20 +34,17 @@ mod tests {
 
     #[test]
     fn a_disabled_status_hides_every_step() {
-        for controller_ready in [false, true] {
-            for state in [PlayerPlaybackSnapshot::default(), snapshot(true), snapshot(false)] {
-                assert_eq!(player_loading_status_message(false, controller_ready, &state), None);
-            }
+        for state in [PlayerPlaybackSnapshot::default(), snapshot(true), snapshot(false)] {
+            assert_eq!(player_loading_status_message(false, &state), None);
         }
     }
 
     #[test]
     fn the_status_follows_the_start_up_steps() {
-        let message = |ready: bool, state: PlayerPlaybackSnapshot| player_loading_status_message(true, ready, &state);
-        assert_eq!(message(false, snapshot(true)).as_deref(), Some(PLAYER_LOADING_BUILDING));
-        assert_eq!(message(true, snapshot(true)).as_deref(), Some(PLAYER_LOADING_STARTING));
-        assert_eq!(message(true, snapshot(false)).as_deref(), Some(PLAYER_LOADING_BUFFERING));
+        let message = |state: PlayerPlaybackSnapshot| player_loading_status_message(true, &state);
+        assert_eq!(message(snapshot(true)).as_deref(), Some(PLAYER_LOADING_STARTING));
+        assert_eq!(message(snapshot(false)).as_deref(), Some(PLAYER_LOADING_BUFFERING));
         // A fresh snapshot is still opening the stream.
-        assert_eq!(message(true, PlayerPlaybackSnapshot::default()).as_deref(), Some(PLAYER_LOADING_STARTING));
+        assert_eq!(message(PlayerPlaybackSnapshot::default()).as_deref(), Some(PLAYER_LOADING_STARTING));
     }
 }

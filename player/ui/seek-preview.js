@@ -1,7 +1,7 @@
 // Seek-bar thumbnails: a picture above the timeline while the pointer rests on it.
-// Hover-only on purpose (modest laptops): nothing is asked of Kotlin until the pointer has rested for
+// Hover-only on purpose (modest laptops): nothing is asked of the engine until the pointer has rested for
 // restDelayMs, then only for the place it rests on. No warm-up and no preloading.
-// Kotlin (SeekPreviewThumbnailer) answers through window.seekPreviewFrame.
+// The engine answers through window.seekPreviewFrame.
 window.createSeekPreview = ({ seek, container, send, formatTime, getState }) => {
   const restDelayMs = 250;
   const maxFrames = 60;
@@ -83,7 +83,7 @@ window.createSeekPreview = ({ seek, container, send, formatTime, getState }) => 
     shown = false;
     root.hidden = true;
     if (requested === null) return;
-    // Tells Kotlin the picture is no longer wanted.
+    // Tells the engine the picture is no longer wanted.
     requested = null;
     send("seekPreviewEnd", 0);
   };

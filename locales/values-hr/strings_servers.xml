@@ -1,18 +1,3 @@
 <resources>
-    <string name="servers_error_forbidden">Ovaj korisnik nema pristup.</string>
-    <string name="servers_error_failed">Povezivanje s poslužiteljem nije uspjelo.</string>
-    <string name="servers_failure_auth">Ponovno se prijavite na ovaj poslužitelj u Postavkama.</string>
-    <string name="servers_failure_unreachable">Poslužitelj je nedostupan.</string>
-    <string name="servers_failure_not_found">Ova stavka više nije dostupna na poslužitelju.</string>
-    <string name="servers_playback_failed">Pokretanje reprodukcije s poslužitelja nije uspjelo.</string>
-    <string name="library_server_title_unsupported">Naslovi s vašeg medijskog poslužitelja ne mogu se dodati u ovu medijateku. Uključite Koristi metapodatke dodataka za poslužitelj da biste ih ovdje spremili.</string>
-    <string name="servers_audio_switch_failed">Prebacivanje zvučnog zapisa nije uspjelo.</string>
-    <string name="servers_subtitle_switch_failed">Prebacivanje titla nije uspjelo.</string>
-    <string name="servers_play_method_direct_play">Izravna reprodukcija</string>
-    <string name="servers_play_method_direct_stream">Izravni stream</string>
-    <string name="servers_play_method_transcode">Transkodiranje</string>
     <string name="servers_watched_failed">Ažuriranje stanja pogledanog na poslužitelju nije uspjelo.</string>
-    <string name="servers_resume_row">Nastavi gledati</string>
-    <string name="servers_failure_unsupported">Poslužitelj ne podržava ovu stavku.</string>
-    <string name="servers_failure_incomplete">Još se provjerava biblioteka ovog poslužitelja. Pokušajte ponovno za trenutak.</string>
 </resources>

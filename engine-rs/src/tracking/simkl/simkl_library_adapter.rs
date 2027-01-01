@@ -8,13 +8,11 @@ use parking_lot::Mutex;
 use crate::core::{Core, StateFlow};
 use crate::library::LibraryItem;
 use crate::tracking::tracking_library_membership::*;
-use crate::tracking::tracking_list_manager::TrackingListManager;
 use crate::tracking::tracking_provider::TrackingProviderId;
 use crate::tracking::tracking_reads::*;
 use crate::tracking::tracking_writes::*;
 
 use super::simkl_anime_id_preference::SimklAnimeIdPreference;
-use super::simkl_diagnostics::SimklRefreshOrigin;
 use super::simkl_mutation_repository::SimklMutationPort;
 use super::simkl_projections::*;
 use super::simkl_sync_models::*;
@@ -31,7 +29,6 @@ fn simkl_library_tabs() -> Vec<TrackingLibraryTab> {
             key: definition.key,
             title: definition.title,
             provider_id: Some(TrackingProviderId::Simkl),
-            selection_group: Some(SIMKL_STATUS_SELECTION_GROUP.to_string()),
             supported_content_types: Some(definition.supported_content_types.into_iter().collect()),
             is_membership_destination: definition.is_membership_destination,
             description: None,
@@ -85,7 +82,7 @@ impl SimklLibraryRepository {
     }
 
     pub async fn refresh(&self, intent: TrackingRefreshIntent) {
-        self.core.app().tracking.simkl_sync_repository.refresh_from(intent, SimklRefreshOrigin::Library).await;
+        self.core.app().tracking.simkl_sync_repository.refresh(intent).await;
         self.publish();
     }
 
@@ -112,10 +109,10 @@ impl SimklLibraryRepository {
         item: &LibraryItem,
         desired_membership: &BTreeMap<String, bool>,
         destructive_removal_confirmed: bool,
-    ) -> anyhow::Result<Option<TrackingMembershipResolution>> {
+    ) -> anyhow::Result<()> {
         let app = self.core.app();
         if profile_id != app.account.profile_repository.active_profile_id() {
-            return Ok(None);
+            return Ok(());
         }
         self.ensure_loaded();
         let mut desired: Vec<_> = simkl_library_status_definitions()
@@ -137,7 +134,7 @@ impl SimklLibraryRepository {
             .as_ref()
             .and_then(|c| c.list_keys.iter().find_map(|k| simkl_library_status_definition_for_key(k)));
         if desired.as_ref().map(|d| d.status) == current_status.as_ref().map(|d| d.status) {
-            return Ok(None);
+            return Ok(());
         }
         let preference = self.preference();
         let (media, confirmation_needed) = app.tracking.simkl_sync_repository.state.with(|s| {
@@ -150,7 +147,6 @@ impl SimklLibraryRepository {
                     release_info: item.release_info.as_deref(),
                     season: None,
                     episode: None,
-                    episode_title: None,
                     video_id: None,
                     poster_url: item.poster.as_deref(),
                 },
@@ -161,7 +157,7 @@ impl SimklLibraryRepository {
         });
         let port = SimklMutationPort::new(self.core.clone());
         let result = if let Some(d) = &desired {
-            port.move_to_list(profile_id, &[media], d.tracking_status).await?
+            port.move_to_list(profile_id, &[media], d.status).await?
         } else if current_status.is_some() {
             anyhow::ensure!(
                 !confirmation_needed || destructive_removal_confirmed,
@@ -169,7 +165,7 @@ impl SimklLibraryRepository {
             );
             TrackingHistoryWriter::remove_from_history(&port, profile_id, &[media]).await?
         } else {
-            return Ok(None);
+            return Ok(());
         };
         anyhow::ensure!(
             result.is_complete(),
@@ -177,17 +173,7 @@ impl SimklLibraryRepository {
             result.not_found_count,
             result.attempted_count
         );
-        let Some(requested) = desired else { return Ok(None) };
-        let mut statuses = result.resolved_list_statuses().into_iter();
-        let resolved = match (statuses.next(), statuses.next()) {
-            (Some(status), None) => simkl_library_status_definitions().into_iter().find(|d| d.tracking_status == status),
-            _ => None,
-        };
-        Ok(resolved.map(|resolved| TrackingMembershipResolution {
-            provider_id: TrackingProviderId::Simkl,
-            requested_list_key: requested.key,
-            resolved_list_key: resolved.key,
-        }))
+        Ok(())
     }
 
     pub fn membership_removal_confirmation(
@@ -278,9 +264,7 @@ impl SimklTrackingLibraryProvider {
 #[async_trait]
 impl TrackingLibraryProvider for SimklTrackingLibraryProvider {
     fn provider_id(&self) -> TrackingProviderId { TrackingProviderId::Simkl }
-    fn list_manager(&self) -> Option<Arc<dyn TrackingListManager>> { None }
     fn changes(&self) -> ChangeSignal { self.core.app().tracking.simkl_library_repository.changes.clone() }
-    fn connection_refresh_intent(&self) -> TrackingRefreshIntent { TrackingRefreshIntent::Automatic }
     fn ensure_loaded(&self) { self.core.app().tracking.simkl_library_repository.ensure_loaded(); }
     fn on_profile_changed(&self) { self.core.app().tracking.simkl_library_repository.ensure_loaded(); }
 
@@ -333,7 +317,7 @@ impl TrackingLibraryProvider for SimklTrackingLibraryProvider {
         item: &LibraryItem,
         desired_membership: &BTreeMap<String, bool>,
         destructive_removal_confirmed: bool,
-    ) -> anyhow::Result<Option<TrackingMembershipResolution>> {
+    ) -> anyhow::Result<()> {
         self.core
             .app()
             .tracking

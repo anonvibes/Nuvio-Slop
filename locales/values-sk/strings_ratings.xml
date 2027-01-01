@@ -1,9 +1,4 @@
 <resources>
-    <string name="rating_your_rating">Vaše hodnotenie</string>
-    <string name="rating_syncs_to">Synchronizuje sa s %1$s</string>
-    <string name="rating_saved">Hodnotenie uložené</string>
-    <string name="rating_removed">Hodnotenie odstránené</string>
-    <string name="rating_failed">Nepodarilo sa aktualizovať vaše hodnotenie v %1$s</string>
     <string name="settings_tracking_ratings">Hodnotenia</string>
     <string name="settings_tracking_ratings_description">Kde sa vaše hodnotenia ukladajú a odkiaľ sa zobrazujú</string>
     <string name="settings_tracking_ratings_picker_subtitle">Hodnoťte tituly priamo z ich detailov. Vaše hodnotenia sa ukladajú do služby, ktorú si vyberiete, a z nej sa aj zobrazujú.</string>

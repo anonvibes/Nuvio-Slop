@@ -199,7 +199,6 @@ pub fn looks_like_error_clip(duration_ms: i64, source_url: &str, advertised_size
     !host.is_empty() && host != "localhost" && !host.starts_with("127.") && host != "::1" && host != "0.0.0.0"
 }
 
-/// `findCredentialRefreshCandidate`
 fn find_credential_refresh_candidate(
     streams: &[StreamItem],
     failed_url: &str,
@@ -315,17 +314,7 @@ impl PlaybackSession {
 
     fn remove_failed_stream_from_cache(&self) {
         let Some(app) = self.app() else { return };
-        let active = self.active();
-        if active.video_id.trim().is_empty() {
-            return;
-        }
-        let key = crate::streams::StreamLinkCacheRepository::content_key(
-            &self.content_type(),
-            &active.video_id,
-            Some(self.args.parent_meta_id.as_str()),
-            active.season,
-            active.episode,
-        );
+        let Some(key) = self.active_stream_cache_key() else { return };
         app.streams.stream_link_cache_repository.remove(&key);
     }
 
@@ -335,7 +324,7 @@ impl PlaybackSession {
             return;
         }
         self.set_error(message);
-        self.push_controls_now();
+        self.push_controls();
     }
 
     /// Plays `stream` at `url` in place of the current source. Before playback has started the pending
@@ -433,7 +422,7 @@ impl PlaybackSession {
         }
         crate::core::log::line(
             "PlayerSourceFallback",
-            &format!("A source played a {}s clip; treating it as an error video", duration_ms / 1000),
+            &format!("A source played a {}s clip (host={}); treating it as an error video", duration_ms / 1000, source_host(&active.url)),
         );
         let message = ERROR_CLIP_MESSAGE.to_string();
         self.set_should_play(false);
@@ -485,7 +474,6 @@ impl PlaybackSession {
                 episode,
                 false,
                 Some(title.as_str()),
-                Some(parent_meta_id.as_str()),
             );
             let mut polls = 0;
             loop {
@@ -567,7 +555,7 @@ impl PlaybackSession {
             // The last source that failed may have been saved for reuse.
             me.remove_failed_stream_from_cache();
             me.set_error(message);
-            me.push_controls_now();
+            me.push_controls();
         });
         self.fallback.lock().fallback_job = Some(job);
     }
@@ -618,7 +606,6 @@ impl PlaybackSession {
 
         let title = self.args.title.clone();
         let content_type = self.content_type();
-        let parent_meta_id = self.args.parent_meta_id.clone();
         let video_id = active.video_id.clone();
         let (season, episode) = (active.season, active.episode);
         let message = message.to_string();
@@ -632,7 +619,6 @@ impl PlaybackSession {
                 episode,
                 true,
                 Some(title.as_str()),
-                Some(parent_meta_id.as_str()),
             );
             let mut found = None;
             let mut polls = 0;

@@ -8,7 +8,6 @@
 #include <shlobj.h>
 #include <wrl.h>
 #include <WebView2.h>
-#include <jni.h>
 
 #include <algorithm>
 #include <atomic>
@@ -34,6 +33,9 @@
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
+
+// Player and thumbnailer handles.
+using jlong = long long;
 
 extern "C" {
 typedef struct mpv_handle mpv_handle;
@@ -178,9 +180,7 @@ bool setDisplaySleepInhibited(bool inhibited) {
         request->condition.notify_all();
     }
     if (threadToJoin != nullptr) {
-        if (threadToJoin->joinable()) {
-            threadToJoin->join();
-        }
+        threadToJoin->join();
         delete threadToJoin;
     }
     return true;
@@ -204,44 +204,6 @@ std::string toUtf8(const std::wstring &value) {
     return result;
 }
 
-std::string jstringToUtf8(JNIEnv *env, jstring value) {
-    if (!value) return std::string();
-    jsize length = env->GetStringLength(value);
-    const jchar *chars = env->GetStringChars(value, nullptr);
-    if (!chars) return std::string();
-    std::wstring wide(reinterpret_cast<const wchar_t *>(chars), (size_t)length);
-    env->ReleaseStringChars(value, chars);
-    return toUtf8(wide);
-}
-
-jstring newJavaStringUtf8(JNIEnv *env, const std::string &value) {
-    std::wstring wide = toWide(value);
-    return env->NewString(reinterpret_cast<const jchar *>(wide.data()), (jsize)wide.size());
-}
-
-std::vector<std::string> jstringArrayToVector(JNIEnv *env, jobjectArray values) {
-    std::vector<std::string> result;
-    if (!values) return result;
-    jsize count = env->GetArrayLength(values);
-    result.reserve((size_t)count);
-    for (jsize index = 0; index < count; index++) {
-        jstring item = (jstring)env->GetObjectArrayElement(values, index);
-        std::string value = jstringToUtf8(env, item);
-        if (!value.empty()) {
-            result.push_back(value);
-        }
-        env->DeleteLocalRef(item);
-    }
-    return result;
-}
-
-void throwJavaError(JNIEnv *env, const std::string &message) {
-    jclass exceptionClass = env->FindClass("java/lang/IllegalStateException");
-    if (exceptionClass) {
-        env->ThrowNew(exceptionClass, message.c_str());
-    }
-}
-
 std::string trim(const std::string &value) {
     const char *spaces = " \t\r\n";
     size_t start = value.find_first_not_of(spaces);
@@ -257,7 +219,7 @@ std::string lowerCopy(std::string value) {
     return value;
 }
 
-COLORREF rgbIntToColorRef(jint rgb) {
+COLORREF rgbIntToColorRef(int rgb) {
     BYTE red = (BYTE)((rgb >> 16) & 0xFF);
     BYTE green = (BYTE)((rgb >> 8) & 0xFF);
     BYTE blue = (BYTE)(rgb & 0xFF);
@@ -360,7 +322,7 @@ std::wstring localAppDataDirectory(const wchar_t *name) {
 }
 
 std::wstring webViewUserDataDirectory(HWND host = nullptr) {
-    // WebView2 cannot share a browser process across JVM/Tauri DPI awareness modes.
+    // WebView2 cannot share a browser process across DPI awareness modes.
     auto context = host ? GetWindowDpiAwarenessContext(host) : GetThreadDpiAwarenessContext();
     auto awareness = GetAwarenessFromDpiAwarenessContext(context);
     auto name = L"WebView2\\controls-dpi-" + std::to_wstring(static_cast<int>(awareness));
@@ -782,7 +744,7 @@ public:
     // initialize() starts the UI thread that reads it. Never logged.
     std::string lavfOptions;
 
-    // C interface only (player_bridge_capi.inc): call before initialize(). The JNI path never sets these.
+    // Call before initialize().
     void setCCallbacks(NuvioPlayerEventCallback eventCallback, NuvioPlayerLogCallback logCallback, void *userData) {
         cEventCallback = eventCallback;
         cLogCallback = logCallback;
@@ -799,20 +761,12 @@ public:
         bool playWhenReady,
         long long initialPositionMs,
         const std::string &controlsUrl,
-        JavaVM *vm,
-        int decoderPriority,
-        jobject sink,
-        jmethodID method,
-        jmethodID logMethodId
+        int decoderPriority
     ) {
         if (!host || !IsWindow(host)) {
             throw std::runtime_error("Unable to resolve the AWT host HWND for native playback.");
         }
 
-        javaVm = vm;
-        eventSink = sink;
-        eventMethod = method;
-        logMethod = logMethodId;
         hostHwnd = host;
 
         auto initState = std::make_shared<InitializationState>();
@@ -861,7 +815,7 @@ public:
 
         // Hide the player's window immediately, asynchronously, before anything below can block.
         // If the UI thread has stopped pumping, the steps after this can stall and the window is
-        // then never destroyed, leaving a zombie child sitting over the AWT host that swallows
+        // then never destroyed, leaving a zombie child sitting over the host window that swallows
         // every mouse and key event while video keeps playing. SWP_ASYNCWINDOWPOS posts rather
         // than sends, so it cannot block on the stalled thread.
         if (containerHwnd && IsWindow(containerHwnd)) {
@@ -899,21 +853,6 @@ public:
         if (GetCurrentThreadId() != uiThreadId) {
             joinOrDetach(uiThread);
         }
-
-        if (eventSink) {
-            bool didAttach = false;
-            JNIEnv *env = jniEnvDidAttach(&didAttach);
-            if (env) {
-                env->DeleteGlobalRef(eventSink);
-            }
-            if (didAttach) {
-                javaVm->DetachCurrentThread();
-            }
-            eventSink = nullptr;
-        }
-        eventMethod = nullptr;
-        logMethod = nullptr;
-        javaVm = nullptr;
     }
 
     void processUiTasks() {
@@ -1039,7 +978,7 @@ public:
         auto entered = std::make_shared<std::atomic_bool>(false);
         sendUiTask([self = shared_from_this(), handle, title, ratio, entered]() {
             if (self->shuttingDown.load() || self->pipHwnd) return;
-            // AWT and Tauri can have different DPI modes. Windows rejects an
+            // The shell and player windows can have different DPI modes. Windows rejects an
             // in-process SetParent between those modes (ERROR_INVALID_STATE).
             // Create PiP on this thread, in the same mode as the video container.
             MONITORINFO monitor = {sizeof(MONITORINFO)};
@@ -1490,11 +1429,7 @@ private:
     std::string appliedSubtitleAssStyleOverride;
     bool appliedSubtitleStripSdh = false;
 
-    JavaVM *javaVm = nullptr;
-    jobject eventSink = nullptr;
-    jmethodID eventMethod = nullptr;
-    jmethodID logMethod = nullptr;
-    // Set only by the C interface, before initialize(); null for the JNI path.
+    // Set before initialize().
     NuvioPlayerEventCallback cEventCallback = nullptr;
     NuvioPlayerLogCallback cLogCallback = nullptr;
     void *cCallbackUserData = nullptr;
@@ -1593,14 +1528,14 @@ private:
         LONG width = std::max<LONG>(1, bounds.right - bounds.left);
         LONG height = std::max<LONG>(1, bounds.bottom - bounds.top);
 
-        // The host may be the Tauri top-level HWND (rather than an AWT Canvas).
+        // The host may be the Tauri top-level HWND.
         // Keep parent repaints from drawing over the native player child surface.
         LONG_PTR hostStyle = GetWindowLongPtrW(hostHwnd, GWL_STYLE);
         if ((hostStyle & WS_CLIPCHILDREN) == 0) {
             SetWindowLongPtrW(hostHwnd, GWL_STYLE, hostStyle | WS_CLIPCHILDREN);
         }
 
-        // Tauri owns a top-level host; the Compose player uses a child Canvas.
+        // Tauri owns a top-level host.
         // Leave React's loading screen exposed while the native controls load.
         deferPresentation = GetAncestor(hostHwnd, GA_ROOT) == hostHwnd;
         containerHwnd = CreateWindowExW(
@@ -1709,7 +1644,7 @@ private:
         }
         // Both of these were unbounded, so a UI thread that had stopped pumping (already quit, or
         // stuck inside WebView2 teardown) blocked the caller forever. During shutdown that left the
-        // player's windows alive on top of the AWT host, swallowing all input while video kept
+        // player's windows alive on top of the host window, swallowing all input while video kept
         // playing. Bound both: a stalled UI thread now costs a short delay, not a permanent hang.
         DWORD_PTR sendResult = 0;
         SendMessageTimeoutW(
@@ -1722,7 +1657,7 @@ private:
     }
 
     void failControlsInitialization(HRESULT result) {
-        // The Kotlin host owns cleanup. Stop audio while it unwinds the failed
+        // The engine owns cleanup. Stop audio while it unwinds the failed
         // start instead of continuing invisible playback until the timeout.
         setPaused(true);
         sendPlayerEvent("nativeControlsFailed", static_cast<double>(result));
@@ -1776,67 +1711,65 @@ private:
                                     settings->put_IsStatusBarEnabled(FALSE);
                                 }
 
-                                if (controllerSelf->webView) {
-                                    controllerSelf->controller->add_AcceleratorKeyPressed(
-                                        Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
-                                            [weakSelf](ICoreWebView2Controller *, ICoreWebView2AcceleratorKeyPressedEventArgs *args) -> HRESULT {
-                                                auto acceleratorSelf = weakSelf.lock();
-                                                if (!acceleratorSelf || acceleratorSelf->shuttingDown.load() || !args) return S_OK;
+                                controllerSelf->controller->add_AcceleratorKeyPressed(
+                                    Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+                                        [weakSelf](ICoreWebView2Controller *, ICoreWebView2AcceleratorKeyPressedEventArgs *args) -> HRESULT {
+                                            auto acceleratorSelf = weakSelf.lock();
+                                            if (!acceleratorSelf || acceleratorSelf->shuttingDown.load() || !args) return S_OK;
 
-                                                COREWEBVIEW2_KEY_EVENT_KIND keyEventKind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
-                                                UINT virtualKey = 0;
-                                                args->get_KeyEventKind(&keyEventKind);
-                                                args->get_VirtualKey(&virtualKey);
-                                                if (
-                                                    virtualKey == VK_F11 &&
-                                                    (
-                                                        keyEventKind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN ||
-                                                        keyEventKind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
-                                                    )
-                                                ) {
-                                                    args->put_Handled(TRUE);
-                                                    acceleratorSelf->sendPlayerEvent("toggleFullscreen", 0.0);
-                                                }
-                                                return S_OK;
+                                            COREWEBVIEW2_KEY_EVENT_KIND keyEventKind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+                                            UINT virtualKey = 0;
+                                            args->get_KeyEventKind(&keyEventKind);
+                                            args->get_VirtualKey(&virtualKey);
+                                            if (
+                                                virtualKey == VK_F11 &&
+                                                (
+                                                    keyEventKind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN ||
+                                                    keyEventKind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                                                )
+                                            ) {
+                                                args->put_Handled(TRUE);
+                                                acceleratorSelf->sendPlayerEvent("toggleFullscreen", 0.0);
                                             }
-                                        ).Get(),
-                                        &controllerSelf->acceleratorToken
-                                    );
+                                            return S_OK;
+                                        }
+                                    ).Get(),
+                                    &controllerSelf->acceleratorToken
+                                );
 
-                                    controllerSelf->webView->add_WebMessageReceived(
-                                        Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                                            [weakSelf](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *args) -> HRESULT {
-                                                auto messageSelf = weakSelf.lock();
-                                                if (!messageSelf || messageSelf->shuttingDown.load() || !args) return S_OK;
-                                                PWSTR messageJson = nullptr;
-                                                if (SUCCEEDED(args->get_WebMessageAsJson(&messageJson)) && messageJson) {
-                                                    messageSelf->handleWebMessage(std::wstring(messageJson));
-                                                    CoTaskMemFree(messageJson);
-                                                }
-                                                return S_OK;
+                                controllerSelf->webView->add_WebMessageReceived(
+                                    Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                                        [weakSelf](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *args) -> HRESULT {
+                                            auto messageSelf = weakSelf.lock();
+                                            if (!messageSelf || messageSelf->shuttingDown.load() || !args) return S_OK;
+                                            PWSTR messageJson = nullptr;
+                                            if (SUCCEEDED(args->get_WebMessageAsJson(&messageJson)) && messageJson) {
+                                                messageSelf->handleWebMessage(std::wstring(messageJson));
+                                                CoTaskMemFree(messageJson);
                                             }
-                                        ).Get(),
-                                        &controllerSelf->messageToken
-                                    );
-                                    controllerSelf->layoutNativeSubviews();
-                                    controllerSelf->webView->add_NavigationCompleted(
-                                        Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                                            [weakSelf](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *args) -> HRESULT {
-                                                auto self = weakSelf.lock();
-                                                if (!self || self->shuttingDown.load() || !args) return S_OK;
-                                                BOOL success = FALSE;
-                                                COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
-                                                args->get_IsSuccess(&success);
-                                                args->get_WebErrorStatus(&status);
-                                                self->sendPlayerEvent("bridgeControlsNavigation", success ? 0.0 : static_cast<double>(status));
-                                                return S_OK;
-                                            }
-                                        ).Get(), &controllerSelf->controlsNavigationToken
-                                    );
-                                    std::wstring url = toWide(controlsUrl);
-                                    controllerSelf->webView->Navigate(url.c_str());
-                                    controllerSelf->focusNativeControls();
-                                }
+                                            return S_OK;
+                                        }
+                                    ).Get(),
+                                    &controllerSelf->messageToken
+                                );
+                                controllerSelf->layoutNativeSubviews();
+                                controllerSelf->webView->add_NavigationCompleted(
+                                    Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                                        [weakSelf](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *args) -> HRESULT {
+                                            auto self = weakSelf.lock();
+                                            if (!self || self->shuttingDown.load() || !args) return S_OK;
+                                            BOOL success = FALSE;
+                                            COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                                            args->get_IsSuccess(&success);
+                                            args->get_WebErrorStatus(&status);
+                                            self->sendPlayerEvent("bridgeControlsNavigation", success ? 0.0 : static_cast<double>(status));
+                                            return S_OK;
+                                        }
+                                    ).Get(), &controllerSelf->controlsNavigationToken
+                                );
+                                std::wstring url = toWide(controlsUrl);
+                                controllerSelf->webView->Navigate(url.c_str());
+                                controllerSelf->focusNativeControls();
                                 return S_OK;
                             }
                         ).Get()
@@ -1866,8 +1799,7 @@ private:
         {
             std::lock_guard<std::mutex> lock(mpvMutex);
             // libmpv requires LC_NUMERIC=C: non-"C" locales that use comma
-            // decimals make mpv_create fail. The JVM formats numbers through
-            // java.util.Locale, so this C-level change does not affect Java.
+            // decimals make mpv_create fail.
             if (setlocale(LC_NUMERIC, "C") == nullptr) {
                 throw std::runtime_error("setlocale(LC_NUMERIC, \"C\") failed.");
             }
@@ -1914,8 +1846,8 @@ private:
             setMpvOptionStringLocked("demuxer-max-back-bytes", "50MiB");
             setMpvOptionStringLocked("demuxer-seekable-cache", "yes");
             // Fork: multiple_requests=1 keeps one HTTP connection for the open/index/resume
-            // requests mpv makes at start-up instead of reconnecting for each (see
-            // StreamStartupWarmup.kt and docs/FORK_CHANGES.md).
+            // requests mpv makes at start-up instead of reconnecting for each. Start-up time is mostly
+            // those sequential requests to a remote file (header, index at the end, back, resume point).
             // Not for a YouTube stream's HLS playlist: with these options mpv never starts one. Segment
             // reads end in "Will reconnect at <n> ... error=End of file" with backoff up to 15 s for each
             // quality level the HLS demuxer opens while probing, so the player sits on "Starting stream...".
@@ -2303,64 +2235,12 @@ private:
         }
     }
 
-    JNIEnv *jniEnvDidAttach(bool *didAttach) {
-        if (didAttach) *didAttach = false;
-        if (!javaVm) return nullptr;
-        JNIEnv *env = nullptr;
-        jint status = javaVm->GetEnv((void **)&env, JNI_VERSION_1_6);
-        if (status == JNI_OK) return env;
-        if (status != JNI_EDETACHED) return nullptr;
-        if (javaVm->AttachCurrentThread((void **)&env, nullptr) != JNI_OK) {
-            return nullptr;
-        }
-        if (didAttach) *didAttach = true;
-        return env;
-    }
-
     void sendPlayerEvent(const std::string &type, double value) {
-        if (cEventCallback) {
-            cEventCallback(cCallbackUserData, type.c_str(), value);
-            return;
-        }
-        if (!eventSink || !eventMethod) return;
-        bool didAttach = false;
-        JNIEnv *env = jniEnvDidAttach(&didAttach);
-        if (!env) return;
-
-        jstring eventType = newJavaStringUtf8(env, type);
-        env->CallVoidMethod(eventSink, eventMethod, eventType, (jdouble)value);
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-        }
-        if (eventType) {
-            env->DeleteLocalRef(eventType);
-        }
-        if (didAttach) {
-            javaVm->DetachCurrentThread();
-        }
+        if (cEventCallback) cEventCallback(cCallbackUserData, type.c_str(), value);
     }
 
     void sendPlayerLog(const char *prefix, int level, const char *text) {
-        if (cLogCallback) {
-            if (text) cLogCallback(cCallbackUserData, prefix ? prefix : "", level, text);
-            return;
-        }
-        if (!eventSink || !logMethod || !text) return;
-        bool didAttach = false;
-        JNIEnv *env = jniEnvDidAttach(&didAttach);
-        if (!env) return;
-
-        jstring prefixText = newJavaStringUtf8(env, prefix ? prefix : "");
-        jstring messageText = newJavaStringUtf8(env, text);
-        env->CallVoidMethod(eventSink, logMethod, prefixText, (jint)level, messageText);
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-        }
-        if (prefixText) env->DeleteLocalRef(prefixText);
-        if (messageText) env->DeleteLocalRef(messageText);
-        if (didAttach) {
-            javaVm->DetachCurrentThread();
-        }
+        if (cLogCallback && text) cLogCallback(cCallbackUserData, prefix ? prefix : "", level, text);
     }
 
     void setMpvOptionStringLocked(const char *name, const char *value) {
@@ -2658,9 +2538,9 @@ LRESULT CALLBACK containerWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPA
     }
 }
 
-// Tracks handles that point at live holder allocations. Guards the JNI boundary
-// against use-after-free: the snapshot polling loop calls player methods from a
-// coroutine thread while dispose() may free the holder on the EDT. Looking the
+// Tracks handles that point at live holder allocations. Guards the C interface
+// against use-after-free: the snapshot polling loop calls player methods from one
+// thread while dispose may free the holder on another. Looking the
 // handle up under this lock (and copying out the shared_ptr) keeps the player
 // object alive for the duration of the call and turns a stale handle into a
 // null result instead of a dereference of freed memory.
@@ -2687,106 +2567,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     return TRUE;
 }
 
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
-    JNIEnv *env,
-    jobject,
-    jlong hostViewPtr,
-    jstring sourceUrl,
-    jobjectArray headerLines,
-    jstring lavfOptions,
-    jstring preferredAudioLanguages,
-    jstring preferredSubtitleLanguages,
-    jboolean subtitlesDisabledAtStartup,
-    jboolean playWhenReady,
-    jlong initialPositionMs,
-    jstring controlsPageUrl,
-    jint decoderPriority,
-    jboolean nvidiaRtxSuperResolutionEnabled,
-    jboolean nvidiaRtxHdrEnabled,
-    jobject eventSink
-) {
-    HWND hostHwnd = (HWND)(intptr_t)hostViewPtr;
-    std::string sourceUrlText = jstringToUtf8(env, sourceUrl);
-    std::vector<std::string> headerLineValues = jstringArrayToVector(env, headerLines);
-    std::string preferredAudioLanguagesText = jstringToUtf8(env, preferredAudioLanguages);
-    std::string preferredSubtitleLanguagesText = jstringToUtf8(env, preferredSubtitleLanguages);
-    std::string controlsPageUrlText = jstringToUtf8(env, controlsPageUrl);
-    JavaVM *javaVm = nullptr;
-    env->GetJavaVM(&javaVm);
-
-    jobject eventSinkRef = nullptr;
-    jmethodID eventMethod = nullptr;
-    jmethodID logMethod = nullptr;
-    if (eventSink) {
-        eventSinkRef = env->NewGlobalRef(eventSink);
-        jclass eventSinkClass = env->GetObjectClass(eventSink);
-        eventMethod = env->GetMethodID(eventSinkClass, "onPlayerEvent", "(Ljava/lang/String;D)V");
-        logMethod = env->GetMethodID(eventSinkClass, "onPlayerLog", "(Ljava/lang/String;ILjava/lang/String;)V");
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-            logMethod = nullptr;
-        }
-        env->DeleteLocalRef(eventSinkClass);
-        if (!eventMethod) {
-            if (eventSinkRef) env->DeleteGlobalRef(eventSinkRef);
-            throwJavaError(env, "Native player event sink is missing onPlayerEvent(String, Double).");
-            return 0;
-        }
-    }
-
-    auto player = std::make_shared<WindowsMpvWebPlayer>();
-    player->lavfOptions = jstringToUtf8(env, lavfOptions);
-    try {
-        player->initialize(
-            hostHwnd,
-            sourceUrlText,
-            headerLineValues,
-            preferredAudioLanguagesText,
-            preferredSubtitleLanguagesText,
-            subtitlesDisabledAtStartup == JNI_TRUE,
-            playWhenReady == JNI_TRUE,
-            initialPositionMs,
-            controlsPageUrlText,
-            javaVm,
-            decoderPriority,
-            eventSinkRef,
-            eventMethod,
-            logMethod
-        );
-    } catch (const std::exception &error) {
-        player->shutdown();
-        throwJavaError(env, error.what());
-        return 0;
-    }
-
-    auto *holder = new std::shared_ptr<WindowsMpvWebPlayer>(player);
-    jlong handle = (jlong)(intptr_t)holder;
-    {
-        std::lock_guard<std::mutex> lock(gLivePlayersMutex);
-        gLivePlayers.insert(handle);
-    }
-    return handle;
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_warmupWebView2(JNIEnv *env, jobject, jstring controlsPageUrl) {
-    std::string controlsPageUrlText = jstringToUtf8(env, controlsPageUrl);
-    return startWebView2Warmup(controlsPageUrlText) ? JNI_TRUE : JNI_FALSE;
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_shutdownWebView2Warmup(JNIEnv *, jobject) {
-    stopWebView2Warmup();
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setWindowsDisplaySleepInhibited(JNIEnv *, jobject, jboolean inhibited) {
-    return setDisplaySleepInhibited(inhibited == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_dispose(JNIEnv *, jobject, jlong handle) {
+static void disposePlayer(jlong handle) {
     if (handle == 0) return;
     std::shared_ptr<WindowsMpvWebPlayer> player;
     {
@@ -2802,32 +2583,6 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_dispose(JNIEnv *, 
         delete holder;
     }
     if (player) player->shutdown();
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_updateControls(JNIEnv *env, jobject, jlong handle, jstring controlsJson) {
-    auto player = playerFromHandle(handle);
-    std::string controlsJsonText = jstringToUtf8(env, controlsJson);
-    if (player) player->updateControlsJson(controlsJsonText);
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_refreshLayout(JNIEnv *, jobject, jlong handle) {
-    auto player = playerFromHandle(handle);
-    if (player) player->refreshLayout();
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_evaluateControlsScript(JNIEnv *env, jobject, jlong handle, jstring script) {
-    auto player = playerFromHandle(handle);
-    if (!player) return;
-    player->evaluateControlsScript(jstringToUtf8(env, script));
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_requestFocus(JNIEnv *, jobject, jlong handle) {
-    auto player = playerFromHandle(handle);
-    if (player) player->requestFocus();
 }
 
 static std::shared_ptr<WindowsMpvWebPlayer> playerForPipWindow(HWND hwnd) {
@@ -2867,7 +2622,7 @@ static LRESULT CALLBACK pipWindowSubclassProc(HWND hwnd, UINT message, WPARAM wP
         return HTCLIENT;
     }
 
-    if (message == WM_SIZING) {
+    if (message == WM_SIZING && wParam >= WMSZ_LEFT && wParam <= WMSZ_BOTTOMRIGHT) {
         PRECT rc = reinterpret_cast<PRECT>(lParam);
         float ratio = 16.0f / 9.0f;
         HANDLE prop = GetPropW(hwnd, L"NuvioPipRatio");
@@ -2882,90 +2637,28 @@ static LRESULT CALLBACK pipWindowSubclassProc(HWND hwnd, UINT message, WPARAM wP
         int currentW = std::max<int>(1, rc->right - rc->left);
         int currentH = std::max<int>(1, rc->bottom - rc->top);
 
-        switch (wParam) {
-            case WMSZ_LEFT: {
-                int winW = std::max<int>(minWinW, currentW);
-                int winH = std::max<int>(minWinH, static_cast<int>(std::round(winW / ratio)));
-                rc->left = rc->right - winW;
-                rc->top = rc->bottom - winH;
-                return TRUE;
-            }
-            case WMSZ_RIGHT: {
-                int winW = std::max<int>(minWinW, currentW);
-                int winH = std::max<int>(minWinH, static_cast<int>(std::round(winW / ratio)));
-                rc->right = rc->left + winW;
-                rc->bottom = rc->top + winH;
-                return TRUE;
-            }
-            case WMSZ_TOP: {
-                int winH = std::max<int>(minWinH, currentH);
-                int winW = std::max<int>(minWinW, static_cast<int>(std::round(winH * ratio)));
-                rc->top = rc->bottom - winH;
-                rc->right = rc->left + winW;
-                return TRUE;
-            }
-            case WMSZ_BOTTOM: {
-                int winH = std::max<int>(minWinH, currentH);
-                int winW = std::max<int>(minWinW, static_cast<int>(std::round(winH * ratio)));
-                rc->bottom = rc->top + winH;
-                rc->right = rc->left + winW;
-                return TRUE;
-            }
-            case WMSZ_BOTTOMRIGHT: {
-                int winW, winH;
-                if ((float)currentW / (float)currentH > ratio) {
-                    winW = std::max<int>(minWinW, currentW);
-                    winH = std::max<int>(minWinH, static_cast<int>(std::round(winW / ratio)));
-                } else {
-                    winH = std::max<int>(minWinH, currentH);
-                    winW = std::max<int>(minWinW, static_cast<int>(std::round(winH * ratio)));
-                }
-                rc->right = rc->left + winW;
-                rc->bottom = rc->top + winH;
-                return TRUE;
-            }
-            case WMSZ_BOTTOMLEFT: {
-                int winW, winH;
-                if ((float)currentW / (float)currentH > ratio) {
-                    winW = std::max<int>(minWinW, currentW);
-                    winH = std::max<int>(minWinH, static_cast<int>(std::round(winW / ratio)));
-                } else {
-                    winH = std::max<int>(minWinH, currentH);
-                    winW = std::max<int>(minWinW, static_cast<int>(std::round(winH * ratio)));
-                }
-                rc->left = rc->right - winW;
-                rc->bottom = rc->top + winH;
-                return TRUE;
-            }
-            case WMSZ_TOPRIGHT: {
-                int winW, winH;
-                if ((float)currentW / (float)currentH > ratio) {
-                    winW = std::max<int>(minWinW, currentW);
-                    winH = std::max<int>(minWinH, static_cast<int>(std::round(winW / ratio)));
-                } else {
-                    winH = std::max<int>(minWinH, currentH);
-                    winW = std::max<int>(minWinW, static_cast<int>(std::round(winH * ratio)));
-                }
-                rc->right = rc->left + winW;
-                rc->top = rc->bottom - winH;
-                return TRUE;
-            }
-            case WMSZ_TOPLEFT: {
-                int winW, winH;
-                if ((float)currentW / (float)currentH > ratio) {
-                    winW = std::max<int>(minWinW, currentW);
-                    winH = std::max<int>(minWinH, static_cast<int>(std::round(winW / ratio)));
-                } else {
-                    winH = std::max<int>(minWinH, currentH);
-                    winW = std::max<int>(minWinW, static_cast<int>(std::round(winH * ratio)));
-                }
-                rc->left = rc->right - winW;
-                rc->top = rc->bottom - winH;
-                return TRUE;
-            }
-            default:
-                break;
+        const bool sideEdge = wParam == WMSZ_LEFT || wParam == WMSZ_RIGHT;
+        const bool flatEdge = wParam == WMSZ_TOP || wParam == WMSZ_BOTTOM;
+        int winW, winH;
+        if (sideEdge || (!flatEdge && (float)currentW / (float)currentH > ratio)) {
+            winW = std::max<int>(minWinW, currentW);
+            winH = std::max<int>(minWinH, static_cast<int>(std::round(winW / ratio)));
+        } else {
+            winH = std::max<int>(minWinH, currentH);
+            winW = std::max<int>(minWinW, static_cast<int>(std::round(winH * ratio)));
         }
+
+        if (wParam == WMSZ_LEFT || wParam == WMSZ_TOPLEFT || wParam == WMSZ_BOTTOMLEFT) {
+            rc->left = rc->right - winW;
+        } else {
+            rc->right = rc->left + winW;
+        }
+        if (wParam == WMSZ_LEFT || wParam == WMSZ_TOP || wParam == WMSZ_TOPLEFT || wParam == WMSZ_TOPRIGHT) {
+            rc->top = rc->bottom - winH;
+        } else {
+            rc->bottom = rc->top + winH;
+        }
+        return TRUE;
     }
 
     if (message == WM_GETMINMAXINFO) {
@@ -3045,42 +2738,27 @@ static LRESULT CALLBACK pipWindowSubclassProc(HWND hwnd, UINT message, WPARAM wP
     return DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setWindowResizable(
-    JNIEnv *, jobject, jlong windowHwnd, jboolean enabled
-) {
-    HWND window = (HWND)(intptr_t)windowHwnd;
+static void makeWindowResizable(HWND window) {
     if (!window || !IsWindow(window)) return;
     LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
-    if (enabled == JNI_TRUE) {
-        style |= (WS_THICKFRAME | WS_CLIPCHILDREN);
-        style &= ~(WS_CAPTION | WS_SYSMENU | WS_MAXIMIZEBOX | WS_MINIMIZEBOX);
-        if (!GetPropW(window, L"NuvioPipOldProc")) {
-            WNDPROC oldProc = reinterpret_cast<WNDPROC>(
-                SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(pipWindowSubclassProc))
-            );
-            if (oldProc) {
-                SetPropW(window, L"NuvioPipOldProc", reinterpret_cast<HANDLE>(oldProc));
-            }
-        }
-        MARGINS margins = { 1, 1, 1, 1 };
-        DwmExtendFrameIntoClientArea(window, &margins);
-        DWORD cornerPreference = kDwmwcpRound;
-        setDwmWindowAttribute(window, kDwmwaWindowCornerPreference, &cornerPreference, sizeof(cornerPreference));
-        COLORREF borderColor = RGB(65, 65, 65);
-        setDwmWindowAttribute(window, kDwmwaBorderColor, &borderColor, sizeof(borderColor));
-        COLORREF captionColor = RGB(0, 0, 0);
-        setDwmWindowAttribute(window, kDwmwaCaptionColor, &captionColor, sizeof(captionColor));
-    } else {
-        style &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX);
-        WNDPROC oldProc = reinterpret_cast<WNDPROC>(GetPropW(window, L"NuvioPipOldProc"));
+    style |= (WS_THICKFRAME | WS_CLIPCHILDREN);
+    style &= ~(WS_CAPTION | WS_SYSMENU | WS_MAXIMIZEBOX | WS_MINIMIZEBOX);
+    if (!GetPropW(window, L"NuvioPipOldProc")) {
+        WNDPROC oldProc = reinterpret_cast<WNDPROC>(
+            SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(pipWindowSubclassProc))
+        );
         if (oldProc) {
-            SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(oldProc));
-            RemovePropW(window, L"NuvioPipOldProc");
+            SetPropW(window, L"NuvioPipOldProc", reinterpret_cast<HANDLE>(oldProc));
         }
-        RemovePropW(window, L"NuvioPipPlayer");
-        RemovePropW(window, L"NuvioPipRatio");
     }
+    MARGINS margins = { 1, 1, 1, 1 };
+    DwmExtendFrameIntoClientArea(window, &margins);
+    DWORD cornerPreference = kDwmwcpRound;
+    setDwmWindowAttribute(window, kDwmwaWindowCornerPreference, &cornerPreference, sizeof(cornerPreference));
+    COLORREF borderColor = RGB(65, 65, 65);
+    setDwmWindowAttribute(window, kDwmwaBorderColor, &borderColor, sizeof(borderColor));
+    COLORREF captionColor = RGB(0, 0, 0);
+    setDwmWindowAttribute(window, kDwmwaCaptionColor, &captionColor, sizeof(captionColor));
     SetWindowLongPtrW(window, GWL_STYLE, style);
     SetWindowPos(window, nullptr, 0, 0, 0, 0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
@@ -3088,8 +2766,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setWindowResizable
 
 namespace {
 void configureNativePipWindow(HWND window, jlong handle, float ratio) {
-    Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setWindowResizable(nullptr, nullptr,
-        static_cast<jlong>(reinterpret_cast<intptr_t>(window)), JNI_TRUE);
+    makeWindowResizable(window);
     SetPropW(window, L"NuvioNativePip", reinterpret_cast<HANDLE>(1));
     SetPropW(window, L"NuvioPipPlayer", reinterpret_cast<HANDLE>(static_cast<intptr_t>(handle)));
     SetPropW(window, L"NuvioPipRatio",
@@ -3097,232 +2774,30 @@ void configureNativePipWindow(HWND window, jlong handle, float ratio) {
 }
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_enterPictureInPicture(
-    JNIEnv *env, jobject, jlong handle, jstring title, jfloat ratio
-) {
-    auto player = playerFromHandle(handle);
-    return player && player->enterPictureInPicture(handle, toWide(jstringToUtf8(env, title)),
-        std::isfinite(ratio) && ratio > 0.05f ? ratio : 16.0f / 9.0f) ? JNI_TRUE : JNI_FALSE;
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_updatePictureInPicture(
-    JNIEnv *env, jobject, jlong handle, jstring title, jfloat ratio
-) {
-    auto player = playerFromHandle(handle);
-    if (player) player->updatePictureInPicture(toWide(jstringToUtf8(env, title)),
-        std::isfinite(ratio) && ratio > 0.05f ? ratio : 16.0f / 9.0f);
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_closePictureInPicture(JNIEnv *, jobject, jlong handle) {
-    auto player = playerFromHandle(handle);
-    if (player) player->closePictureInPicture();
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setWindowAspectRatio(
-    JNIEnv *, jobject, jlong windowHwnd, jfloat ratio
-) {
-    HWND window = (HWND)(intptr_t)windowHwnd;
-    if (!window || !IsWindow(window)) return;
-    if (ratio <= 0.05f) return;
-    uintptr_t ratioInt = static_cast<uintptr_t>(std::round(ratio * 10000.0f));
-    SetPropW(window, L"NuvioPipRatio", reinterpret_cast<HANDLE>(ratioInt));
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_layoutNativeSubviews(
-    JNIEnv *, jobject, jlong handle
-) {
+static bool reparentPlayerSurface(jlong handle, HWND host) {
     auto player = playerFromHandle(handle);
     if (player) {
-        player->layoutNativeSubviewsAsync();
-    }
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_reparentSurfaceNative(JNIEnv *, jobject, jlong handle, jlong hostViewPtr) {
-    auto player = playerFromHandle(handle);
-    if (player) {
-        HWND host = (HWND)(intptr_t)hostViewPtr;
         if (host && IsWindow(host)) {
             HWND rootWindow = GetAncestor(host, GA_ROOT);
             if (rootWindow && IsWindow(rootWindow) && GetPropW(rootWindow, L"NuvioPipOldProc")) {
                 SetPropW(rootWindow, L"NuvioPipPlayer", reinterpret_cast<HANDLE>(static_cast<intptr_t>(handle)));
             }
         }
-        return player->reparentSurface(host) ? JNI_TRUE : JNI_FALSE;
+        return player->reparentSurface(host);
     }
-    return JNI_FALSE;
+    return false;
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setPaused(JNIEnv *, jobject, jlong handle, jboolean paused) {
-    auto player = playerFromHandle(handle);
-    if (player) player->setPaused(paused == JNI_TRUE);
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekTo(JNIEnv *, jobject, jlong handle, jlong positionMs) {
-    auto player = playerFromHandle(handle);
-    if (player) player->seekToMilliseconds(positionMs);
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekBy(JNIEnv *, jobject, jlong handle, jlong offsetMs) {
-    auto player = playerFromHandle(handle);
-    if (player) player->seekByMilliseconds(offsetMs);
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSpeed(JNIEnv *, jobject, jlong handle, jfloat speed) {
-    auto player = playerFromHandle(handle);
-    if (player) player->setSpeed(speed);
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setVolume(JNIEnv *, jobject, jlong handle, jfloat level) {
-    auto player = playerFromHandle(handle);
-    if (player) player->setVolume(level);
-}
-
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_durationMs(JNIEnv *, jobject, jlong handle) {
-    auto player = playerFromHandle(handle);
-    return player ? player->durationMs() : 0;
-}
-
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_positionMs(JNIEnv *, jobject, jlong handle) {
-    auto player = playerFromHandle(handle);
-    return player ? player->positionMs() : 0;
-}
-
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_bufferedPositionMs(JNIEnv *, jobject, jlong handle) {
-    auto player = playerFromHandle(handle);
-    return player ? player->bufferedPositionMs() : 0;
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_isLoading(JNIEnv *, jobject, jlong handle) {
-    auto player = playerFromHandle(handle);
-    return player && player->isLoading() ? JNI_TRUE : JNI_FALSE;
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_isEnded(JNIEnv *, jobject, jlong handle) {
-    auto player = playerFromHandle(handle);
-    return player && player->isEnded() ? JNI_TRUE : JNI_FALSE;
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_isPaused(JNIEnv *, jobject, jlong handle) {
-    auto player = playerFromHandle(handle);
-    return !player || player->isPaused() ? JNI_TRUE : JNI_FALSE;
-}
-
-extern "C" JNIEXPORT jfloat JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_speed(JNIEnv *, jobject, jlong handle) {
-    auto player = playerFromHandle(handle);
-    return player ? (jfloat)player->speed() : 1.0f;
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setResizeMode(JNIEnv *, jobject, jlong handle, jint mode) {
-    auto player = playerFromHandle(handle);
-    if (player) player->setResizeMode(mode);
-}
-
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_audioTracksJson(JNIEnv *env, jobject, jlong handle) {
-    auto player = playerFromHandle(handle);
-    return newJavaStringUtf8(env, player ? player->audioTracksJson() : "[]");
-}
-
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_stringProperty(JNIEnv *env, jobject, jlong handle, jstring name) {
-    auto player = playerFromHandle(handle);
-    return newJavaStringUtf8(env, player ? player->mpvStringProperty(jstringToUtf8(env, name).c_str()) : "");
-}
-
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_subtitleTracksJson(JNIEnv *env, jobject, jlong handle) {
-    auto player = playerFromHandle(handle);
-    return newJavaStringUtf8(env, player ? player->subtitleTracksJson() : "[]");
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_selectAudioTrack(JNIEnv *, jobject, jlong handle, jint trackId) {
-    auto player = playerFromHandle(handle);
-    if (player) player->selectAudioTrackId(trackId);
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setAudioLanguages(JNIEnv *env, jobject, jlong handle, jstring languages) {
-    auto player = playerFromHandle(handle);
-    if (player) player->setAudioLanguages(jstringToUtf8(env, languages));
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_selectSubtitleTrack(JNIEnv *, jobject, jlong handle, jint trackId) {
-    auto player = playerFromHandle(handle);
-    if (player) player->selectSubtitleTrackId(trackId);
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_addSubtitleUrl(JNIEnv *env, jobject, jlong handle, jstring url) {
-    auto player = playerFromHandle(handle);
-    if (player) player->addSubtitleUrl(jstringToUtf8(env, url));
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_clearExternalSubtitles(JNIEnv *, jobject, jlong handle) {
-    auto player = playerFromHandle(handle);
-    if (player) player->removeExternalSubtitlesAndSelect(-1);
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_clearExternalSubtitlesAndSelect(JNIEnv *, jobject, jlong handle, jint trackId) {
-    auto player = playerFromHandle(handle);
-    if (player) player->removeExternalSubtitlesAndSelect(trackId);
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_excludeWindowFromTaskSwitcher(
-    JNIEnv *, jobject, jlong windowHwnd
-) {
-    HWND window = reinterpret_cast<HWND>(static_cast<intptr_t>(windowHwnd));
-    if (!window || !IsWindow(window)) return;
-    LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
-    style = (style & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-    SetWindowLongPtrW(window, GWL_EXSTYLE, style);
-    SetWindowPos(window, nullptr, 0, 0, 0, 0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_applyWindowChrome(
-    JNIEnv *,
-    jobject,
-    jlong windowHwnd,
-    jboolean darkMode,
-    jint captionColorRgb,
-    jint borderColorRgb,
-    jint textColorRgb
-) {
-    HWND hwnd = (HWND)(intptr_t)windowHwnd;
+static void applyWindowChrome(HWND hwnd, bool darkMode, int captionColorRgb, int borderColorRgb, int textColorRgb) {
     applyDwmWindowChrome(
         hwnd,
-        darkMode == JNI_TRUE,
+        darkMode,
         rgbIntToColorRef(captionColorRgb),
         rgbIntToColorRef(borderColorRgb),
         rgbIntToColorRef(textColorRgb)
     );
 
-    // The window's default class brush is white, so any region Windows erases before Skia
+    // The window's default class brush is white, so any region Windows erases before the UI
     // repaints it flashes white. Erase to black instead; against the near-black UI it is
     // invisible even if a repaint lags.
     if (hwnd && IsWindow(hwnd)) {
@@ -3330,72 +2805,8 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_applyWindowChrome(
     }
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSubtitleVisible(JNIEnv *, jobject, jlong handle, jboolean visible) {
-    auto player = playerFromHandle(handle);
-    if (player) player->setSubtitleVisible(visible == JNI_TRUE);
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSubtitleDelayMs(JNIEnv *, jobject, jlong handle, jint delayMs) {
-    auto player = playerFromHandle(handle);
-    if (player) player->setSubtitleDelayMs(delayMs);
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_applySubtitleStyle(
-    JNIEnv *env,
-    jobject,
-    jlong handle,
-    jstring textColor,
-    jstring backgroundColor,
-    jstring outlineColor,
-    jfloat outlineSize,
-    jboolean bold,
-    jfloat fontSize,
-    jint subPos,
-    jboolean useLibass,
-    jboolean stripSdh
-) {
-    auto player = playerFromHandle(handle);
-    if (!player) return;
-    player->applySubtitleStyle(
-        jstringToUtf8(env, textColor),
-        jstringToUtf8(env, backgroundColor),
-        jstringToUtf8(env, outlineColor),
-        outlineSize,
-        bold == JNI_TRUE,
-        fontSize,
-        subPos,
-        useLibass == JNI_TRUE,
-        stripSdh == JNI_TRUE
-    );
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSubtitleAppearance(
-    JNIEnv *env,
-    jobject,
-    jlong handle,
-    jstring font,
-    jstring fontsDir,
-    jstring shadowColor,
-    jfloat shadowOffset,
-    jfloat shadowBlur
-) {
-    auto player = playerFromHandle(handle);
-    if (!player) return;
-    player->applySubtitleAppearance(
-        jstringToUtf8(env, font),
-        jstringToUtf8(env, fontsDir),
-        jstringToUtf8(env, shadowColor),
-        shadowOffset,
-        shadowBlur
-    );
-}
-
 // Seek-bar thumbnails: a second, headless mpv per player.
 #include "seek_thumbnailer.h"
 
-// Plain C interface for callers without a JVM (the Rust engine).
+// Plain C interface for the Rust engine.
 #include "player_bridge_capi.inc"

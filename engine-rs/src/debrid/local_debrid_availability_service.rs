@@ -17,7 +17,6 @@ pub struct LocalDebridCachedItem {
 
 type CachedMap = BTreeMap<String, LocalDebridCachedItem>;
 
-/// Kotlin `object LocalDebridService`.
 pub struct LocalDebridService;
 impl LocalDebridService {
     pub async fn check_cached(core: &Core, account: &DebridServiceCredential, hashes: &[String]) -> Option<CachedMap> {
@@ -172,7 +171,6 @@ fn with_status(stream: &StreamItem, account: &DebridServiceCredential, state: St
     out
 }
 
-/// Kotlin `object LocalDebridAvailabilityService`.
 pub struct LocalDebridAvailabilityService { core: Arc<Core> }
 impl LocalDebridAvailabilityService {
     pub fn new(core: Arc<Core>) -> Self { Self { core } }

@@ -16,9 +16,9 @@ use super::seekr::{SeekrFirstSource, SeekrLookup, SeekrSession};
 use super::thumbnails::{self, SeekPreviewThumbnailer};
 use super::user_agent::{self, Headers};
 use super::{Library, NativeError};
+use crate::player_runtime::{PlayerChapter, PlayerPlaybackSnapshot};
+use crate::player_settings::{SUBTITLE_DELAY_MAX_MS, SUBTITLE_DELAY_MIN_MS};
 
-pub const SUBTITLE_DELAY_MIN_MS: i32 = -60_000;
-pub const SUBTITLE_DELAY_MAX_MS: i32 = 60_000;
 pub const MAX_VOLUME_LEVEL: f32 = 2.0;
 
 pub fn coerce_volume(level: f32) -> f32 {
@@ -45,8 +45,6 @@ pub struct AttachRequest {
     pub play_when_ready: bool,
     pub initial_position_ms: i64,
     pub decoder_priority: i32,
-    pub nvidia_rtx_super_resolution_enabled: bool,
-    pub nvidia_rtx_hdr_enabled: bool,
 }
 
 /// controlsState.seekPreview: what the player runtime wants of the seek bar, and can change while playing.
@@ -141,39 +139,6 @@ pub enum PlayerEvent {
 
 pub type PlayerEventSink = Arc<dyn Fn(PlayerEvent) + Send + Sync>;
 
-/// PlayerPlaybackSnapshot.
-#[derive(Debug, Clone, Default, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct PlaybackSnapshot {
-    pub is_loading: bool,
-    pub is_playing: bool,
-    pub is_ended: bool,
-    pub duration_ms: i64,
-    pub position_ms: i64,
-    pub buffered_position_ms: i64,
-    pub playback_speed: f32,
-    pub video_width: i32,
-    pub video_height: i32,
-}
-
-impl From<PlaybackSnapshot> for crate::player_runtime::PlayerPlaybackSnapshot {
-    fn from(s: PlaybackSnapshot) -> Self {
-        Self {
-            is_loading: s.is_loading,
-            // Kotlin default: isOpening = isLoading.
-            is_opening: s.is_loading,
-            is_playing: s.is_playing,
-            is_ended: s.is_ended,
-            duration_ms: s.duration_ms,
-            position_ms: s.position_ms,
-            buffered_position_ms: s.buffered_position_ms,
-            playback_speed: s.playback_speed,
-            video_width: s.video_width,
-            video_height: s.video_height,
-        }
-    }
-}
-
 /// AudioTrack / SubtitleTrack as the player screens use them.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -185,13 +150,6 @@ pub struct Track {
     pub is_selected: bool,
     pub is_forced: bool,
     pub codec: String,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Chapter {
-    pub start_ms: i64,
-    pub title: Option<String>,
 }
 
 #[derive(Clone)]
@@ -343,6 +301,15 @@ impl PlayerSession {
         }
     }
 
+    /// Handles something the bare host window saw as if the controls page had sent it.
+    pub(crate) fn post_page_event(&self, kind: &str) {
+        let generation = self.inner.generation.load(Ordering::Acquire) as u64;
+        let sender = self.inner.work.lock().clone();
+        if let Some(sender) = sender {
+            let _ = sender.send(Work::Raw { generation, event: RawPlayerEvent::Event { kind: kind.to_string(), value: 0.0 } });
+        }
+    }
+
     /// The handler the session calls for ToggleFullscreen before reporting it (window mode / shell).
     pub fn set_fullscreen_handler(&self, handler: Option<Arc<dyn Fn() + Send + Sync>>) {
         *self.inner.fullscreen_handler.lock() = handler;
@@ -379,8 +346,6 @@ impl PlayerSession {
             initial_position_ms: source.initial_position_ms,
             controls_page_url: self.inner.controls_page_url.clone(),
             decoder_priority: source.request.decoder_priority,
-            nvidia_rtx_super_resolution_enabled: source.request.nvidia_rtx_super_resolution_enabled,
-            nvidia_rtx_hdr_enabled: source.request.nvidia_rtx_hdr_enabled,
         };
         *self.inner.source.lock() = Some(source);
         let created = NativePlayer::create(self.inner.library.clone(), self.inner.host_hwnd, &options, sink)?;
@@ -534,15 +499,6 @@ impl PlayerSession {
     // ---- controls page ----
 
     /// Sends the controls payload (PlayerControlsState.toControlsJson, built by the player runtime).
-    /// NativePlayerController.retry: opens the current source again.
-    pub fn retry(&self) {
-        let request = self.inner.source.lock().as_ref().map(|s| s.request.clone());
-        if let Some(mut request) = request {
-            request.play_when_ready = self.inner.play_intent.lock().unwrap_or(request.play_when_ready);
-            self.replace_source(request);
-        }
-    }
-
     pub fn update_controls(&self, controls_json: &str) {
         if let Some(p) = self.player() {
             p.update_controls(controls_json);
@@ -608,8 +564,8 @@ impl PlayerSession {
         }
     }
 
-    pub fn snapshot(&self) -> PlaybackSnapshot {
-        let Some(p) = self.player() else { return PlaybackSnapshot { is_loading: true, ..Default::default() } };
+    pub fn snapshot(&self) -> PlayerPlaybackSnapshot {
+        let Some(p) = self.player() else { return PlayerPlaybackSnapshot::default() };
         let is_loading = p.is_loading();
         let is_ended = p.is_ended();
         let (video_width, video_height) = player::mpv_video_size(|name| p.string_property(name));
@@ -619,16 +575,15 @@ impl PlayerSession {
                 user_agent::remember_fallback_user_agent_host(&url);
             }
         }
-        PlaybackSnapshot {
+        PlayerPlaybackSnapshot {
             is_loading,
+            is_opening: is_loading,
             is_playing: !p.is_paused() && !is_loading && !is_ended,
             is_ended,
             duration_ms: p.duration_ms(),
             position_ms: p.position_ms(),
             buffered_position_ms: p.buffered_position_ms(),
             playback_speed: p.speed(),
-            video_width,
-            video_height,
         }
     }
 
@@ -638,13 +593,13 @@ impl PlayerSession {
     }
 
     /// getChapters (the caller checks the chapters setting).
-    pub fn chapters(&self) -> Vec<Chapter> {
+    pub fn chapters(&self) -> Vec<PlayerChapter> {
         let count: i32 = self.string_property("chapter-list/count").parse().unwrap_or(0);
         (0..count)
             .filter_map(|index| {
                 let seconds: f64 = self.string_property(&format!("chapter-list/{index}/time")).parse().ok()?;
                 let title = self.string_property(&format!("chapter-list/{index}/title"));
-                Some(Chapter { start_ms: (seconds * 1000.0) as i64, title: (!title.trim().is_empty()).then_some(title) })
+                Some(PlayerChapter { start_ms: (seconds * 1000.0) as i64, title: (!title.trim().is_empty()).then_some(title) })
             })
             .collect()
     }
@@ -670,10 +625,6 @@ impl PlayerSession {
             (self.inner.on_volume_saved)(next);
         }
         p.set_volume(next);
-    }
-
-    pub fn adjust_volume_by(&self, delta_fraction: f32) {
-        self.set_volume(self.volume() + delta_fraction, true);
     }
 
     /// setVolumeFade: sleep-timer fade; the slider and saved level stay.
@@ -773,16 +724,6 @@ impl PlayerSession {
         self.set_picture_in_picture_active(false);
     }
 
-    pub fn host_hwnd(&self) -> isize {
-        self.inner.host_hwnd
-    }
-
-    pub fn set_now_playing_metadata(&self, title: &str, subtitle: &str, artwork_url: &str) {
-        if let Some(p) = self.player() {
-            p.set_now_playing_metadata(title, subtitle, artwork_url);
-        }
-    }
-
     // ---- tracks ----
 
     pub fn audio_tracks(&self) -> Vec<Track> {
@@ -875,13 +816,6 @@ impl PlayerSession {
         if let Some(p) = self.player() {
             p.clear_external_subtitles();
             p.add_subtitle_url(path_or_url);
-        }
-    }
-
-    pub fn clear_external_subtitle(&self) {
-        self.inner.subtitle_request.fetch_add(1, Ordering::AcqRel);
-        if let Some(p) = self.player() {
-            p.clear_external_subtitles();
         }
     }
 
@@ -1030,14 +964,8 @@ impl PlayerSession {
     }
 }
 
-#[cfg(windows)]
 fn open_native_frame_source(library: &Arc<Library>, url: &str, headers: &[String]) -> Option<Arc<dyn thumbnails::FrameSource>> {
     thumbnails::NativeFrameSource::open(library.clone(), url, headers).map(|s| Arc::new(s) as Arc<dyn thumbnails::FrameSource>)
-}
-
-#[cfg(not(windows))]
-fn open_native_frame_source(_: &Arc<Library>, _: &str, _: &[String]) -> Option<Arc<dyn thumbnails::FrameSource>> {
-    None
 }
 
 /// file: URLs become plain paths for mpv (createPlayer's resolvedSource).
@@ -1133,50 +1061,26 @@ mod tests {
 /// PlayerControlsAction (toPlayerControlsAction): the controls-page event names that are actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayerControlsAction {
-    ToggleChrome,
     Back,
-    TogglePlayback,
-    KeyboardTogglePlayback,
     SeekBack,
     KeyboardSeekBack,
     SeekForward,
     KeyboardSeekForward,
-    KeyboardVolumeDown,
-    KeyboardVolumeUp,
     PictureInPicture,
     ResizeMode,
-    Speed,
-    Subtitles,
-    Audio,
-    Sources,
-    Episodes,
-    SubmitIntro,
-    VideoSettings,
 }
 
 impl PlayerControlsAction {
     pub fn from_event(kind: &str) -> Option<Self> {
         use PlayerControlsAction::*;
         Some(match kind {
-            "toggleChrome" => ToggleChrome,
             "back" => Back,
-            "toggle" => TogglePlayback,
-            "keyboardToggle" => KeyboardTogglePlayback,
             "seekBack" => SeekBack,
             "keyboardSeekBack" => KeyboardSeekBack,
             "seekForward" => SeekForward,
             "keyboardSeekForward" => KeyboardSeekForward,
-            "keyboardVolumeDown" => KeyboardVolumeDown,
-            "keyboardVolumeUp" => KeyboardVolumeUp,
             "pictureInPicture" | "pip" => PictureInPicture,
             "resize" => ResizeMode,
-            "speed" => Speed,
-            "subtitles" => Subtitles,
-            "audio" => Audio,
-            "sources" => Sources,
-            "episodes" => Episodes,
-            "submitIntro" => SubmitIntro,
-            "videoSettings" => VideoSettings,
             _ => return None,
         })
     }

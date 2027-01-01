@@ -23,7 +23,7 @@ pub enum DeviceLinkAuthState {
     #[default]
     Idle,
     Starting,
-    AwaitingApproval { code: String, web_url: String, expires_at_millis: i64 },
+    AwaitingApproval { code: String, web_url: String },
     Approved,
     Expired,
     Error { message: String },
@@ -78,11 +78,9 @@ impl DeviceLinkAuthRepository {
             return;
         };
         let interval = session.poll_interval_seconds.clamp(2, 10);
-        let expires_at_millis = crate::core::time::now_millis() + (interval * u64::from(MAX_POLL_ATTEMPTS)) as i64 * 1000;
         self.state.set(DeviceLinkAuthState::AwaitingApproval {
             code: format_device_link_code(&session.user_code),
             web_url: session.verification_url.clone(),
-            expires_at_millis,
         });
         let next = self.poll_and_complete(&session, &nonce, Duration::from_secs(interval)).await;
         self.state.set(next);
@@ -208,7 +206,6 @@ fn device_platform(os_name: &str, os_version: &str) -> String {
 }
 
 /// Java's `os.name` and `os.version` on Windows.
-#[cfg(any(windows, test))]
 fn java_windows_os(major: u32, minor: u32, build: u32, workstation: bool) -> (String, String) {
     let name = match (major, minor) {
         (10, _) if workstation => if build >= 22000 { "Windows 11" } else { "Windows 10" },
@@ -224,7 +221,6 @@ fn java_windows_os(major: u32, minor: u32, build: u32, workstation: bool) -> (St
     (name.to_string(), format!("{major}.{minor}"))
 }
 
-#[cfg(windows)]
 fn os_name_and_version() -> (String, String) {
     /// `OSVERSIONINFOEXW`.
     #[repr(C)]
@@ -254,22 +250,6 @@ fn os_name_and_version() -> (String, String) {
     }
     // VER_NT_WORKSTATION is 1.
     java_windows_os(info.major, info.minor, info.build, info.product_type == 1)
-}
-
-#[cfg(target_os = "macos")]
-fn os_name_and_version() -> (String, String) {
-    let version = std::process::Command::new("/usr/bin/sw_vers")
-        .arg("-productVersion")
-        .output()
-        .ok()
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .unwrap_or_default();
-    ("Mac OS X".to_string(), version.trim().to_string())
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-fn os_name_and_version() -> (String, String) {
-    ("Desktop".to_string(), String::new())
 }
 
 /// Kotlin `buildDeviceRegistrationParams`; the last argument is (client name, device name, platform).
@@ -354,9 +334,7 @@ mod tests {
         let platform = params["p_platform"].as_str().expect("platform");
         let (os_name, os_version) = os_name_and_version();
         assert_eq!(platform, device_platform(&os_name, &os_version));
-        if cfg!(windows) {
-            assert!(platform.starts_with("Windows ") && platform.ends_with(".0"), "{platform}");
-        }
+        assert!(platform.starts_with("Windows ") && platform.ends_with(".0"), "{platform}");
         assert_eq!(params["p_device_name"], current_device_metadata().1);
     }
 }
@@ -370,7 +348,7 @@ mod platform_tests {
         assert_eq!(java_windows_os(10, 0, 26300, true), ("Windows 11".to_string(), "10.0".to_string()));
         assert_eq!(java_windows_os(10, 0, 19045, true).0, "Windows 10");
         assert_eq!(java_windows_os(10, 0, 20348, false).0, "Windows Server 2022");
-        assert_eq!(device_platform("Mac OS X", "15.5"), "Mac OS X 15.5");
+        assert_eq!(device_platform("Windows 11", "10.0"), "Windows 11 10.0");
         assert_eq!(device_platform("Desktop", " "), "Desktop");
     }
 }

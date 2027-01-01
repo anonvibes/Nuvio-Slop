@@ -287,7 +287,7 @@ describe('gamepad navigation in the React shell', () => {
     expect(document.activeElement).toBe(slider);
     press(1); // B lets go and stays on the page
     expect(slider).not.toHaveAttribute('data-gamepad-adjusting');
-    expect(screen.getByTestId('path')).toHaveTextContent('/');
+    expect(screen.getByTestId('path')).toHaveTextContent(/^\/$/);
     press(12);
     expect(document.activeElement).not.toBe(slider);
   });

@@ -104,7 +104,7 @@ fn is_complete(directory: &Path, assets: &[Asset]) -> bool {
 }
 
 fn provider(directory: &Path, format: Format) -> String {
-    let settings = files::provider_settings(format, false);
+    let settings = files::provider_settings(format);
     if settings.is_empty() {
         return "cpu".to_string();
     }
@@ -145,7 +145,7 @@ impl Model {
     }
 
     fn publish(&self, progress: f32, error: Option<String>) {
-        self.core.app().audiosync.subtitle_sync_status.publish_speech_model(SpeechModelState {
+        self.core.app().audiosync.subtitle_sync_status.speech_model.set(SpeechModelState {
             supported: true,
             size_mb: files::DOWNLOAD_MB,
             downloaded: self.ready_directory().is_some(),
@@ -208,9 +208,7 @@ impl Model {
             if self.cancelled() {
                 return Some("cancelled".to_string());
             }
-            let complete =
-                std::fs::metadata(directory.join(asset.name)).is_ok_and(|m| m.is_file() && m.len() == asset.size);
-            if !complete {
+            if !is_complete(directory, std::slice::from_ref(asset)) {
                 let base = done_bytes;
                 let report = |bytes: u64| {
                     let progress = ((base + bytes) as f32 / total_bytes as f32).clamp(0.0, 1.0);
@@ -232,35 +230,14 @@ impl Model {
         asset: &Asset,
         on_bytes: &(dyn Fn(u64) + Send + Sync),
     ) -> Option<String> {
-        let mut location = match url::Url::parse(url) {
-            Ok(location) => location,
-            Err(error) => return Some(error.to_string()),
-        };
-        let mut redirects = 0;
-        let response = loop {
-            let request = self.core.http.raw().get(location.clone()).timeout(Duration::from_secs(24 * 3600));
-            let response = match tokio::time::timeout(CONNECT_TIMEOUT + READ_TIMEOUT, request.send()).await {
-                Ok(Ok(response)) => response,
-                Ok(Err(error)) => {
-                    crate::core::log::line(TAG, "model download failed");
-                    return Some(error.without_url().to_string());
-                }
-                Err(_) => return Some("timed out".to_string()),
-            };
-            if !response.status().is_redirection() {
-                break response;
+        let request = self.core.http.raw_following().get(url).timeout(Duration::from_secs(24 * 3600));
+        let response = match tokio::time::timeout(CONNECT_TIMEOUT + READ_TIMEOUT, request.send()).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) => {
+                crate::core::log::line(TAG, "model download failed");
+                return Some(error.without_url().to_string());
             }
-            redirects += 1;
-            if redirects > 5 {
-                return Some("too many redirects".to_string());
-            }
-            let Some(next) = response.headers().get("Location").and_then(|v| v.to_str().ok()) else {
-                return Some("missing redirect location".to_string());
-            };
-            location = match location.join(next) {
-                Ok(next) => next,
-                Err(error) => return Some(error.to_string()),
-            };
+            Err(_) => return Some("timed out".to_string()),
         };
         let status = response.status().as_u16();
         if status != 200 {

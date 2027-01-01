@@ -1,5 +1,3 @@
-//! Port of the Kotlin package `features/audiosync/asr`.
-
 pub mod asr_model_files;
 pub mod asr_sync_engine;
 pub mod asr_tokens;

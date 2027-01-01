@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="cw_action_go_to_details">விவரங்களுக்குச் செல்</string>
-    <string name="detail_btn_play">இயக்கு</string>
     <string name="downloads_empty_title">இதுவரை பதிவிறக்கங்கள் இல்லை</string>
     <string name="downloads_open_directory">பதிவிறக்கக் கோப்புறையைத் திற</string>
     <string name="downloads_section_active">செயலில் உள்ளவை</string>
@@ -13,12 +12,4 @@
     <string name="episodes_unavailable">கிடைக்கவில்லை</string>
     <string name="episodes_season">சீசன் %1$d</string>
     <string name="episodes_specials">சிறப்பு எபிசோடுகள்</string>
-    <string name="home_view_all">அனைத்தையும் காண்க</string>
-    <string name="poster_logo_content_description">%1$s லோகோ</string>
-    <string name="settings_appearance_app_language">பயன்பாட்டு மொழி</string>
-    <string name="settings_appearance_app_language_device">சாதன மொழி</string>
-    <string name="settings_nav_bar_style_adaptive">தகவமைப்பு</string>
-    <string name="settings_nav_bar_style_expanded">எப்போதும் விரிவாக</string>
-    <string name="settings_nav_bar_style_compact">எப்போதும் சுருக்கமாக</string>
-    <string name="settings_nav_bar_style_classic">பாரம்பரியம்</string>
 </resources>

@@ -50,8 +50,6 @@ pub use silo::*;
 
 /// Every Kotlin `object` of the area, as `app.servers.<snake_case_name>`.
 pub struct Service {
-    #[allow(dead_code)]
-    core: Arc<Core>,
     pub server_repository: ServerRepository,
     pub server_storage: ServerStorage,
     pub server_providers: ServerProviders,
@@ -64,8 +62,8 @@ pub struct Service {
     pub server_matcher: ServerMatcher,
     pub plex_provider: Arc<PlexProvider>,
     pub silo_provider: Arc<SiloProvider>,
-    pub jellyfin_provider: Arc<JellyfinProvider>,
-    pub emby_provider: Arc<EmbyProvider>,
+    pub jellyfin_provider: Arc<MediaBrowserProvider>,
+    pub emby_provider: Arc<MediaBrowserProvider>,
     pub server_sign_in_bridge: ServerSignInBridge,
     pub plex_art_proxy: PlexArtProxy,
 }
@@ -98,7 +96,6 @@ impl Service {
             emby_provider,
             server_sign_in_bridge: ServerSignInBridge::default(),
             plex_art_proxy: PlexArtProxy::default(),
-            core,
         }
     }
 }

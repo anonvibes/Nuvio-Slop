@@ -132,3 +132,48 @@ impl ServerConnectionController {
         self.state.update(|s| ServerConnectionState { switching: false, switch_failure: Some(failure), ..s.clone() });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::network::server_configuration::official_configuration;
+    use crate::core::supabase::FileSessionStore;
+
+    /// Connects to a made-up server and waits for the switch to fail.
+    async fn failed_switch(app: &Arc<App>) -> Option<ServerSwitchFailure> {
+        let controller = &app.account.server_connection_controller;
+        let server = ServerConfiguration {
+            backend_url: "https://example.invalid".into(),
+            publishable_key: "key".into(),
+            is_custom: true,
+            ..official_configuration()
+        };
+        controller.state.set(ServerConnectionState { discovered: Some(server), ..Default::default() });
+        let mut states = controller.state.subscribe();
+        controller.connect_discovered();
+        let ended = states.wait_for(|s| !s.switching);
+        let failure = tokio::time::timeout(std::time::Duration::from_secs(10), ended).await.expect("in time").expect("state").switch_failure;
+        failure
+    }
+
+    #[tokio::test]
+    async fn the_server_stays_when_the_sign_in_cannot_be_removed() {
+        let app = crate::testing::test_app(None);
+        let before = app.core.server_configuration.active.value();
+        let stuck = app.core.storage.cache_dir().join("stuck_session");
+        std::fs::create_dir_all(stuck.join("in-the-way")).unwrap();
+        app.core.supabase.reset(None, Some(Box::new(FileSessionStore(stuck)))).expect("reset");
+        assert_eq!(failed_switch(&app).await, Some(ServerSwitchFailure::SessionClear));
+        assert_eq!(app.core.server_configuration.active.value(), before);
+    }
+
+    #[tokio::test]
+    async fn the_server_stays_when_the_new_one_cannot_be_saved() {
+        let app = crate::testing::test_app(None);
+        let before = app.core.server_configuration.active.value();
+        let file = app.core.storage.root_dir().join("server_configuration.properties");
+        std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+        assert_eq!(failed_switch(&app).await, Some(ServerSwitchFailure::Save));
+        assert_eq!(app.core.server_configuration.active.value(), before);
+    }
+}

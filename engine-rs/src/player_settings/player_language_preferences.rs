@@ -326,7 +326,6 @@ pub fn resolve_content_language(language: Option<&str>, country: Option<&str>) -
 }
 
 /// The user's display language as a tag such as "en-US" (Java `Locale.getDefault()`).
-#[cfg(windows)]
 fn device_language_tag() -> Option<String> {
     #[link(name = "kernel32")]
     extern "system" {
@@ -339,13 +338,6 @@ fn device_language_tag() -> Option<String> {
         LCIDToLocaleName(u32::from(GetUserDefaultUILanguage()), buffer.as_mut_ptr(), buffer.len() as i32, 0)
     };
     (length > 1).then(|| String::from_utf16_lossy(&buffer[..length as usize - 1]))
-}
-
-#[cfg(not(windows))]
-fn device_language_tag() -> Option<String> {
-    let lang = std::env::var("LC_ALL").or_else(|_| std::env::var("LANG")).ok()?;
-    let tag = lang.split(['.', '@']).next()?.replace('_', "-");
-    (!tag.is_empty() && tag != "C" && tag != "POSIX").then_some(tag)
 }
 
 /// Kotlin `DeviceLanguagePreferences` (desktop actual).

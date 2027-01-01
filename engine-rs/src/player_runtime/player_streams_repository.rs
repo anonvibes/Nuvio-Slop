@@ -8,14 +8,13 @@ use parking_lot::Mutex;
 use tokio::task::JoinHandle;
 
 use crate::content::enabled_addons;
-use crate::core::build::AppFeaturePolicy;
 use crate::core::{Core, StateFlow};
 use crate::servers::ServerStreams;
 use crate::streams::streams_repository::{stream_addon_targets, stream_loading_groups};
 use crate::streams::{
     embedded_stream_group, prepare_direct_debrid_streams, present_stream_group,
     to_plugin_provider_groups, with_group_updated, without_pending_groups, AddonStreamGroup,
-    PluginResultMerger, PluginsUiState, StreamAutoPlaySelector, StreamLoadCompletion, StreamSearchTargets, StreamsEmptyStateReason,
+    PluginResultMerger,StreamAutoPlaySelector, StreamLoadCompletion, StreamSearchTargets, StreamsEmptyStateReason,
     StreamsUiState,
 };
 
@@ -82,9 +81,8 @@ impl PlayerStreamsRepository {
         episode: Option<i32>,
         force_refresh: bool,
         content_title: Option<&str>,
-        parent_meta_id: Option<&str>,
     ) {
-        self.fetch_streams(r#type, video_id, season, episode, force_refresh, content_title, parent_meta_id, Panel::Sources);
+        self.fetch_streams(r#type, video_id, season, episode, force_refresh, content_title, Panel::Sources);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -96,9 +94,8 @@ impl PlayerStreamsRepository {
         episode: Option<i32>,
         force_refresh: bool,
         content_title: Option<&str>,
-        parent_meta_id: Option<&str>,
     ) {
-        self.fetch_streams(r#type, video_id, season, episode, force_refresh, content_title, parent_meta_id, Panel::EpisodeStreams);
+        self.fetch_streams(r#type, video_id, season, episode, force_refresh, content_title, Panel::EpisodeStreams);
     }
 
     pub fn stop_sources_loading(&self) {
@@ -159,17 +156,12 @@ impl PlayerStreamsRepository {
         episode: Option<i32>,
         force_refresh: bool,
         content_title: Option<&str>,
-        _parent_meta_id: Option<&str>,
         panel: Panel,
     ) {
         let app = self.core.app();
         let (state_flow, request_key_holder, job_holder) = self.panel(panel);
-        let plugin_ui_state = if AppFeaturePolicy::PLUGINS_ENABLED {
-            app.streams.plugin_repository.initialize();
-            app.streams.plugin_repository.ui_state.value()
-        } else {
-            PluginsUiState { plugins_enabled: false, ..PluginsUiState::default() }
-        };
+        app.streams.plugin_repository.initialize();
+        let plugin_ui_state = app.streams.plugin_repository.ui_state.value();
         let request_key = format!(
             "{}::{}::{}::{}::pluginsGrouped={}::title={}::titlePreference={}",
             r#type,
@@ -208,7 +200,6 @@ impl PlayerStreamsRepository {
             );
             state_flow.set(StreamsUiState {
                 groups: vec![presented_group],
-                active_addon_ids: BTreeSet::from(["embedded".to_string()]),
                 is_any_loading: false,
                 ..StreamsUiState::default()
             });
@@ -225,7 +216,7 @@ impl PlayerStreamsRepository {
         };
         app.player_settings.player_settings_repository.ensure_loaded();
         let player_settings = app.player_settings.player_settings_repository.ui_state.value();
-        let plugin_scrapers = if AppFeaturePolicy::PLUGINS_ENABLED && !is_native_server_request {
+        let plugin_scrapers = if !is_native_server_request {
             app.streams.plugin_repository.get_enabled_scrapers_for_type(r#type)
         } else {
             Vec::new()
@@ -258,7 +249,6 @@ impl PlayerStreamsRepository {
         let initial_groups = StreamAutoPlaySelector::order_addon_streams(&loading_groups, &installed_addon_order, &preferred_group_ids);
         let is_initially_loading = initial_groups.iter().any(|it| it.is_loading);
         state_flow.set(StreamsUiState {
-            active_addon_ids: initial_groups.iter().map(|it| it.addon_id.clone()).collect(),
             groups: initial_groups,
             is_any_loading: is_initially_loading,
             ..StreamsUiState::default()
