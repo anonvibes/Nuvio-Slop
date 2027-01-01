@@ -1,0 +1,132 @@
+namespace nuvio.player_runtime
+
+// Port of session_sleep.rs: the sleep timer of the headless player runtime. The host performs the returned
+// effects in order.
+
+pub struct SleepSession {
+    pub timer: SleepTimerState = SleepTimerState {}
+    /// The video the timer last saw.
+    pub episode: Option<str> = .None
+}
+
+/// What the timer reads about the playback at this moment.
+@derive(Copy)
+pub struct SleepContext {
+    pub now_epoch_ms: i64
+    pub position_ms: i64
+    pub duration_ms: i64
+    pub is_playing: bool
+    pub is_ended: bool
+    pub should_play: bool
+    pub next_episode_is_automatic: bool
+}
+
+@derive(Copy, std.Eq)
+pub enum SleepEffect {
+    SetVolumeFade(f32)
+    /// Set the playing intent to false and pause.
+    Pause
+    /// `flush_watch_progress` with the pause scrobble.
+    SaveProgress
+    /// Cancel the next episode auto play and publish its fields.
+    CancelNextEpisodeAutoPlay
+    PublishToParty
+    PushControls
+}
+
+fn text_of(controls: ControlFields, key: str) -> str {
+    let .Some(json) = controls.scalar(key) else { return "" }
+    try { std.json.decode<str>(json)? } catch {
+        std.json.Bad { .. } => ""
+    }
+}
+
+/// The sleep timer fields of PlayerControlsState. `remaining` None keeps the clock text as it is.
+fn publish_sleep_timer_fields(s: SleepSession, mut controls: ControlFields, remaining: Option<str>) {
+    let timer = s.timer
+    let label: str = match remaining {
+        .Some(text) => text.clone(),
+        .None => if timer.phase == .Idle { "" } else { text_of(controls, "sleepTimerRemainingLabel") },
+    }
+    let clock: str = if label.is_empty() && timer.stop_after_episode {
+        text_of(controls, "sleepTimerStopAfterLabel")
+    } else {
+        label
+    }
+    controls.set_text("sleepTimerOption", timer.option.wire())
+    controls.set_bool("sleepTimerStopAfter", timer.stop_after_episode)
+    controls.set_text("sleepTimerRemainingLabel", clock)
+    controls.set_bool("sleepTimerFading", timer.phase == .Fading)
+    controls.set_bool("sleepTimerActive", timer.phase != .Idle || timer.stop_after_episode)
+}
+
+fn cancel_blocked(s: SleepSession, context: SleepContext, mut out: Vec<SleepEffect>) {
+    if s.timer.blocks_automatic_next_episode() && context.next_episode_is_automatic {
+        out.push(.CancelNextEpisodeAutoPlay)
+    }
+}
+
+fn advance(mut s: SleepSession, mut controls: ControlFields, context: SleepContext, mut out: Vec<SleepEffect>) {
+    let was_fading = s.timer.phase == .Fading
+    let step = s.timer.step(context.now_epoch_ms, context.position_ms, context.duration_ms,
+        context.should_play || context.is_playing, context.is_ended)
+    s.timer = step.state
+    if step.pause && was_fading {
+        out.push(.SetVolumeFade(0.0f32))
+    } else if !step.pause {
+        if step.volume_fraction is .Some(fraction) { out.push(.SetVolumeFade(fraction)) }
+    }
+    let remaining: str = match step.remaining_ms {
+        .Some(ms) => if ms > 0i64 { format_sleep_timer_clock(ms) } else { "" },
+        .None => "",
+    }
+    publish_sleep_timer_fields(s, mut controls, .Some(remaining))
+    if step.pause {
+        out.push(.Pause)
+        if was_fading { out.push(.SetVolumeFade(1.0f32)) }
+    }
+    if step.save_progress { out.push(.SaveProgress) }
+    cancel_blocked(s, context, mut out)
+    if step.pause { out.push(.PublishToParty) }
+}
+
+/// None when `kind` is not a sleep timer event.
+pub fn SleepSession.handle_control(mut s: SleepSession, mut controls: ControlFields, kind: str, value: f64,
+    context: SleepContext) -> Option<Vec<SleepEffect>> {
+    let out: Vec<SleepEffect> = []
+    if kind == "sleepTimerOption" {
+        let .Some(option) = sleep_timer_option_from_control(value) else { return .Some(out) }
+        let leaving_fade = s.timer.phase == .Fading
+        s.timer = s.timer.select_option(option, context.now_epoch_ms)
+        if leaving_fade { out.push(.SetVolumeFade(1.0f32)) }
+        advance(mut s, mut controls, context, mut out)
+    } else if kind == "toggleStopAfterEpisode" {
+        s.timer = s.timer.toggle_stop_after_episode()
+        cancel_blocked(s, context, mut out)
+        publish_sleep_timer_fields(s, mut controls, .None)
+        out.push(.PushControls)
+    } else {
+        return .None
+    }
+    .Some(out)
+}
+
+/// When the source changes: a fired timer and "stop after this episode" apply to one episode.
+pub fn SleepSession.note_episode(mut s: SleepSession, mut controls: ControlFields, video_id: str) {
+    let changed = match s.episode {
+        .Some(last) => last != video_id,
+        .None => false,
+    }
+    s.episode = .Some(video_id.clone())
+    if !changed { return }
+    s.timer = s.timer.on_episode_changed()
+    publish_sleep_timer_fields(s, mut controls, .None)
+}
+
+/// The snapshot poll's tick: nothing to do while the timer is off.
+pub fn SleepSession.tick(mut s: SleepSession, mut controls: ControlFields, context: SleepContext) -> Vec<SleepEffect> {
+    let out: Vec<SleepEffect> = []
+    if s.timer.phase == .Idle && !s.timer.stop_after_episode { return out }
+    advance(mut s, mut controls, context, mut out)
+    out
+}

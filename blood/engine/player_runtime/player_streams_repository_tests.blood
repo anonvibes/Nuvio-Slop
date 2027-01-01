@@ -1,0 +1,43 @@
+namespace nuvio.player_runtime
+
+fn loading_panel() -> StreamPanel {
+    let p = StreamPanel {}
+    let started = p.begin("k", false)
+    assert started
+    p.running = true
+    p.state.is_any_loading = true
+    p.state.groups.push(nuvio.streams.AddonStreamGroup { addon_name: "A", addon_id: "a", streams: [], is_loading: true })
+    p
+}
+
+test "the request key writes every part" {
+    let key = stream_panel_request_key("series", "tt1:1:2", .Some(1), .None, true, .None, false)
+    assert key == "series::tt1:1:2::1::null::pluginsGrouped=true::title=null::titlePreference=false"
+}
+
+test "the same request is answered from the panel unless forced" {
+    let p = loading_panel()
+    assert !p.begin("k", false)
+    assert p.begin("k", true)
+    assert p.begin("other", false)
+    assert p.state.groups.len() == 0
+}
+
+test "stopping the sources search forgets the key and stops the spinners" {
+    let p = loading_panel()
+    assert p.cancel_source()
+    assert p.request_key.is_none()
+    assert !p.state.is_any_loading
+    assert !p.state.groups[0].is_loading
+    assert !p.cancel_source()
+}
+
+test "a finished episode search survives cancelling" {
+    let p = loading_panel()
+    p.state.is_any_loading = false
+    assert p.cancel_episode()
+    assert (p.request_key.clone() ?? "") == "k"
+    let q = loading_panel()
+    assert q.cancel_episode()
+    assert q.request_key.is_none()
+}

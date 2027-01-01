@@ -1,0 +1,72 @@
+namespace nuvio.player_runtime
+
+// Port of player_streams_repository.rs: the sources and episodes panels keep their own stream state. These are
+// the bookkeeping rules; the search itself (targets, groups, jobs) is run by the host when `begin` says so.
+
+/// One panel: what it shows, what it was asked for, and whether a search job is held.
+pub struct StreamPanel {
+    pub state: nuvio.streams.StreamsUiState = nuvio.streams.StreamsUiState {}
+    pub request_key: Option<str> = .None
+    pub running: bool = false
+}
+
+fn opt_i32_text(value: Option<i32>) -> str {
+    match value {
+        .Some(v) => "$v",
+        .None => "null",
+    }
+}
+
+pub fn stream_panel_request_key(kind: str, video_id: str, season: Option<i32>, episode: Option<i32>,
+    plugins_grouped: bool, content_title: Option<str>, title_preference: bool) -> str {
+    let title: str = content_title.clone() ?? "null"
+    let head = "$kind::$video_id::${opt_i32_text(season)}::${opt_i32_text(episode)}"
+    "$head::pluginsGrouped=$plugins_grouped::title=$title::titlePreference=$title_preference"
+}
+
+fn stop_loading(mut p: StreamPanel) {
+    p.state.is_any_loading = false
+    for i in 0..p.state.groups.len() { p.state.groups[i].is_loading = false }
+}
+
+/// False when what the panel holds already answers the request; otherwise the panel is reset and the host
+/// drops the job it holds and searches.
+pub fn StreamPanel.begin(mut p: StreamPanel, request_key: str, force_refresh: bool) -> bool {
+    let same = (p.request_key.clone() ?? "") == request_key
+    let has_result = p.state.groups.len() > 0 || p.state.empty_state_reason.is_some() || p.state.is_any_loading
+    if !force_refresh && same && has_result { return false }
+    p.request_key = .Some(request_key.clone())
+    p.state = nuvio.streams.StreamsUiState {}
+    true
+}
+
+/// A search that found nothing to ask.
+pub fn StreamPanel.show_empty(mut p: StreamPanel, reason: nuvio.streams.StreamsEmptyStateReason) {
+    p.state = nuvio.streams.StreamsUiState { empty_state_reason: .Some(reason) }
+}
+
+/// Sources panel: stop the search and keep what arrived. True when a job has to be aborted.
+pub fn StreamPanel.cancel_source(mut p: StreamPanel) -> bool {
+    if !p.running { return false }
+    p.running = false
+    p.request_key = .None
+    stop_loading(mut p)
+    true
+}
+
+/// Episode panel: a finished preload keeps its key, so playback starting does not throw it away.
+pub fn StreamPanel.cancel_episode(mut p: StreamPanel) -> bool {
+    if !p.running { return false }
+    p.running = false
+    if p.state.is_any_loading {
+        p.request_key = .None
+        stop_loading(mut p)
+    }
+    true
+}
+
+pub fn StreamPanel.clear(mut p: StreamPanel) {
+    p.running = false
+    p.request_key = .None
+    p.state = nuvio.streams.StreamsUiState {}
+}

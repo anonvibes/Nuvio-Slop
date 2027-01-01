@@ -1,0 +1,106 @@
+namespace nuvio.player_runtime
+
+// Port of session_still_watching.rs: the "still watching?" prompt. It is entered from the next-episode
+// threshold and shown on the next-episode card. The host runs the countdown by calling `tick` every
+// STILL_WATCHING_COUNTDOWN_TICK_MS while `countdown` is set, and performs the effects in order.
+
+pub struct StillWatchingState {
+    pub countdown: Option<i32> = .None
+    pub playback_paused: bool = false
+    pub consecutive_auto_play_count: i32 = 0
+}
+
+@derive(Copy, std.Eq)
+pub enum StillWatchingEffect {
+    /// Set the playing intent to false and pause.
+    Pause
+    /// Start the countdown ticks, replacing any running ones.
+    StartCountdown
+    StopCountdown
+    PublishNextEpisode
+    PushControls
+    PlayNextEpisode
+    RequestBack
+    /// Set the playing intent to true.
+    Resume
+    DismissNextEpisodeCard
+}
+
+pub fn StillWatchingState.count_episode_switch(mut s: StillWatchingState, is_auto_play: bool) {
+    s.consecutive_auto_play_count = next_consecutive_auto_play_count(s.consecutive_auto_play_count, is_auto_play)
+}
+
+fn cancel_prompt(mut s: StillWatchingState, mut out: Vec<StillWatchingEffect>) {
+    s.countdown = .None
+    s.playback_paused = false
+    out.push(.StopCountdown)
+}
+
+pub fn StillWatchingState.enter(mut s: StillWatchingState) -> Vec<StillWatchingEffect> {
+    let out: Vec<StillWatchingEffect> = []
+    if s.countdown.is_some() { return out }
+    s.playback_paused = false
+    s.countdown = .Some(STILL_WATCHING_COUNTDOWN_SECONDS)
+    out.push(.Pause)
+    out.push(.StartCountdown)
+    out.push(.PublishNextEpisode)
+    out.push(.PushControls)
+    out
+}
+
+/// Also what an unanswered countdown runs.
+pub fn StillWatchingState.exit(mut s: StillWatchingState) -> Vec<StillWatchingEffect> {
+    let out: Vec<StillWatchingEffect> = []
+    cancel_prompt(mut s, mut out)
+    s.consecutive_auto_play_count = 0
+    out.push(.PublishNextEpisode)
+    out.push(.RequestBack)
+    out
+}
+
+pub fn StillWatchingState.tick(mut s: StillWatchingState) -> Vec<StillWatchingEffect> {
+    let out: Vec<StillWatchingEffect> = []
+    let .Some(current) = s.countdown else { return out }
+    let remaining = current - 1
+    s.countdown = .Some(remaining)
+    out.push(.PublishNextEpisode)
+    out.push(.PushControls)
+    if remaining <= 0 {
+        for effect in s.exit() { out.push(effect) }
+    }
+    out
+}
+
+/// None when `kind` is not a still-watching event.
+pub fn StillWatchingState.handle_control(mut s: StillWatchingState, kind: str, party_blocks_control: bool)
+    -> Option<Vec<StillWatchingEffect>> {
+    if kind == "exitStillWatching" { return .Some(s.exit()) }
+    if kind != "playNextEpisode" || s.countdown.is_none() { return .None }
+    let out: Vec<StillWatchingEffect> = []
+    if !party_blocks_control {
+        cancel_prompt(mut s, mut out)
+        s.consecutive_auto_play_count = 0
+        out.push(.PlayNextEpisode)
+        out.push(.PublishNextEpisode)
+        out.push(.PushControls)
+    }
+    .Some(out)
+}
+
+/// Resuming playback while the prompt is open answers it. The snapshot taken before the pause took hold
+/// does not: a pause must be seen first.
+pub fn StillWatchingState.on_playback_changed(mut s: StillWatchingState, is_playing: bool) -> Vec<StillWatchingEffect> {
+    let out: Vec<StillWatchingEffect> = []
+    if s.countdown.is_none() { return out }
+    if !is_playing {
+        s.playback_paused = true
+        return out
+    }
+    if !s.playback_paused { return out }
+    cancel_prompt(mut s, mut out)
+    s.consecutive_auto_play_count = 0
+    out.push(.Resume)
+    out.push(.DismissNextEpisodeCard)
+    out.push(.PushControls)
+    out
+}

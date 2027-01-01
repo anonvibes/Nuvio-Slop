@@ -1,0 +1,356 @@
+namespace nuvio.player_runtime
+
+// Port of session_skip.rs: skip intro / recap / outro. The intervals, auto skip and the prompt fields.
+// The host performs the returned seek (through the party when one owns the position), schedules the progress
+// sync and shows the message.
+
+pub const SKIP_INTERVAL_RESOLVE_TIMEOUT_MS: i64 = 4000
+
+/// Button or key seeks this close together add up.
+pub const PENDING_SEEK_WINDOW_MS: i64 = 1500
+
+@derive(Copy, std.Eq)
+pub struct SeekPair {
+    pub from_ms: i64
+    pub to_ms: i64
+}
+
+/// Per-playback skip state.
+pub struct SkipState {
+    pub api_intervals: Vec<nuvio.player_runtime.skip.SkipInterval> = []
+    pub chapters: Vec<PlayerChapter> = []
+    pub chapter_duration_ms: i64 = 0
+    pub chapter_intervals: Vec<nuvio.player_runtime.skip.SkipInterval> = []
+    pub intervals: Vec<nuvio.player_runtime.skip.SkipInterval> = []
+    pub active: Option<nuvio.player_runtime.skip.SkipInterval> = .None
+    pub dismissed: bool = false
+    pub auto_skipped_keys: Set<str> = []
+    pub auto_skipped: Vec<nuvio.player_runtime.skip.SkipInterval> = []
+    /// The item the intervals belong to; a source switch of the same item keeps them.
+    pub item_key: Option<str> = .None
+    pub looked_up: bool = false
+    /// Counts the lookups started: a restarted one replaces the one before it.
+    pub lookup_seq: u64 = 0
+    /// The last seek the user made, so what it jumped into is not skipped for them.
+    pub last_manual_seek: Option<SeekPair> = .None
+    /// Where the last button or key seek aimed, and when.
+    pub pending_seek_ms: Option<i64> = .None
+    pub pending_seek_at_ms: i64 = 0
+}
+
+pub struct SkipTick {
+    pub position_ms: i64
+    pub duration_ms: i64
+    pub is_playing: bool
+    pub is_loading: bool
+    pub scrubbing: bool
+    /// Initial seek applied, load completed and no party lock.
+    pub may_auto_skip: bool
+    pub initial_position_ms: i64 = 0
+    pub initial_progress_fraction: Option<f32> = .None
+    pub is_movie: bool
+}
+
+pub struct SkipSeek {
+    pub target_ms: i64
+    pub message: Option<str> = .None
+}
+
+/// mm:ss, or h:mm:ss from an hour on.
+pub fn format_time(position_ms: i64) -> str {
+    let total = std.num.max(position_ms, 0i64) / 1000
+    let hours = total / 3600
+    let minutes = (total % 3600) / 60
+    let seconds = total % 60
+    let mm = if minutes < 10 { "0$minutes" } else { "$minutes" }
+    let ss = if seconds < 10 { "0$seconds" } else { "$seconds" }
+    if hours > 0 { "$hours:$mm:$ss" } else { "$mm:$ss" }
+}
+
+pub fn auto_skip_message(interval: nuvio.player_runtime.skip.SkipInterval, seek_position_ms: i64) -> Option<str> {
+    let .Some(t) = nuvio.player_runtime.skip.auto_skip_segment_type_from_interval_type(interval.type_)
+        else { return .None }
+    let what: str = match t {
+        .Intro => "Intro",
+        .Recap => "Recap",
+        .Outro => "Outro",
+        .MovieCredits => "Credits",
+    }
+    .Some("$what skipped to ${format_time(seek_position_ms)}")
+}
+
+pub fn skip_prompt_label(type_: str) -> str {
+    match std.text.lower(type_) {
+        "intro" | "op" | "mixed-op" => "Skip Intro",
+        "movie-credits" => "Skip Credits",
+        "outro" | "ed" | "mixed-ed" | "credits" => "Skip Outro",
+        "recap" => "Skip Recap",
+        _ => "Skip",
+    }
+}
+
+fn copy_skip_interval(i: nuvio.player_runtime.skip.SkipInterval) -> nuvio.player_runtime.skip.SkipInterval {
+    nuvio.player_runtime.skip.SkipInterval {
+        start_time: i.start_time, end_time: i.end_time, type_: i.type_.clone(), provider: i.provider.clone(),
+    }
+}
+
+fn same_category(a: str, b: str) -> bool {
+    (nuvio.player_runtime.skip.segment_category(a) ?? "") == (nuvio.player_runtime.skip.segment_category(b) ?? "")
+}
+
+/// A new source drops its chapters; a new item drops everything.
+pub fn SkipState.reset(mut s: SkipState, mut controls: ControlFields, video_id: str, season: Option<i32>,
+    episode: Option<i32>) {
+    let season_text: str = match season { .Some(v) => "$v", .None => "" }
+    let episode_text: str = match episode { .Some(v) => "$v", .None => "" }
+    let key = "$video_id|$season_text|$episode_text"
+    if (s.item_key.clone() ?? "") != key {
+        s = SkipState { item_key: .Some(key) }
+    } else {
+        s.chapters = []
+        s.chapter_intervals = []
+        s.chapter_duration_ms = 0
+    }
+    s.apply_prompt_fields(mut controls, 0i64)
+}
+
+/// The seek of a finished timeline scrub.
+pub fn SkipState.note_manual_seek(mut s: SkipState, from_ms: i64, to_ms: i64) {
+    s.last_manual_seek = .Some(SeekPair { from_ms: from_ms, to_ms: to_ms })
+}
+
+/// Where a button or key seek starts from and aims at. The player has not reported the last one yet when
+/// presses follow quickly, so they count from its target. Records nothing.
+pub fn SkipState.relative_seek_request(s: SkipState, offset_ms: i64, position_ms: i64, duration_ms: i64, now_ms: i64)
+    -> SeekPair {
+    let from: i64 = match s.pending_seek_ms {
+        .Some(target) => if now_ms - s.pending_seek_at_ms < PENDING_SEEK_WINDOW_MS { target } else { position_ms },
+        .None => position_ms,
+    }
+    let target = std.num.max(from + offset_ms, 0i64)
+    if duration_ms > 0i64 { target = std.num.min(target, duration_ms) }
+    SeekPair { from_ms: from, to_ms: target }
+}
+
+/// A button or key seek that is going ahead.
+pub fn SkipState.record_relative_seek(mut s: SkipState, seek: SeekPair, now_ms: i64) {
+    s.last_manual_seek = .Some(seek)
+    s.pending_seek_ms = .Some(seek.to_ms)
+    s.pending_seek_at_ms = now_ms
+}
+
+pub fn SkipState.set_chapters(mut s: SkipState, chapters: [PlayerChapter]) {
+    let copied: Vec<PlayerChapter> = []
+    for i in 0..chapters.len() {
+        copied.push(PlayerChapter { start_ms: chapters[i].start_ms, title: chapters[i].title.clone() })
+    }
+    s.chapters = copied
+    s.chapter_duration_ms = 0
+}
+
+fn recompute(mut s: SkipState, duration_ms: i64, is_movie: bool) {
+    if duration_ms > 0i64 && s.chapter_duration_ms != duration_ms && s.chapters.len() > 0 {
+        s.chapter_intervals = nuvio.player_runtime.from_chapters(s.chapters, duration_ms)
+        s.chapter_duration_ms = duration_ms
+    }
+    s.intervals = nuvio.player_runtime.merge_skip_intervals(s.api_intervals, s.chapter_intervals, is_movie)
+}
+
+fn contains_interval(list: [nuvio.player_runtime.skip.SkipInterval], i: nuvio.player_runtime.skip.SkipInterval) -> bool {
+    for n in 0..list.len() {
+        if list[n] == i { return true }
+    }
+    false
+}
+
+fn skip_target(action_target_ms: i64, duration_ms: i64) -> i64 {
+    if duration_ms > 0i64 { std.num.min(action_target_ms, duration_ms - 1i64) } else { action_target_ms }
+}
+
+fn resume_position(t: SkipTick) -> i64 {
+    if t.initial_position_ms > 0i64 { return t.initial_position_ms }
+    let .Some(fraction) = t.initial_progress_fraction else { return 0i64 }
+    if t.duration_ms <= 0i64 { return 0i64 }
+    let clamped: f32 = if fraction < 0.0f32 { 0.0f32 } else if fraction > 1.0f32 { 1.0f32 } else { fraction }
+    (t.duration_ms.to_f64() * clamped.to_f64()).to_i64()
+}
+
+fn select_active(mut s: SkipState, current: Option<nuvio.player_runtime.skip.SkipInterval>, position_sec: f64) {
+    let unchanged = match s.active {
+        .Some(a) => match current {
+            .Some(c) => a == c,
+            .None => false,
+        },
+        .None => current.is_none(),
+    }
+    if unchanged { return }
+    if current is .Some(c) {
+        let keep_dismissed = match s.active {
+            .Some(a) => same_category(a.type_, c.type_),
+            .None => false,
+        }
+        s.active = .Some(copy_skip_interval(c))
+        if !keep_dismissed { s.dismissed = false }
+        return
+    }
+    let category: str = match s.active {
+        .Some(a) => a.type_.clone(),
+        .None => return,
+    }
+    for i in 0..s.intervals.len() {
+        let start = s.intervals[i].start_time
+        if same_category(s.intervals[i].type_, category) && position_sec < start && start - position_sec <= 2.0 {
+            s.active = .Some(copy_skip_interval(s.intervals[i]))
+            return
+        }
+    }
+    s.active = .None
+    s.dismissed = false
+}
+
+fn current_interval(s: SkipState, position_sec: f64, duration_ms: i64) -> Option<nuvio.player_runtime.skip.SkipInterval> {
+    for i in 0..s.intervals.len() {
+        if position_sec >= s.intervals[i].start_time && position_sec < s.intervals[i].end_time
+            && nuvio.player_runtime.skip.internal_skip_action(s.intervals[i], s.intervals, duration_ms).is_some() {
+            return .Some(copy_skip_interval(s.intervals[i]))
+        }
+    }
+    .None
+}
+
+/// The skip prompt fields of PlayerControlsState.
+pub fn SkipState.apply_prompt_fields(s: SkipState, mut controls: ControlFields, duration_ms: i64) {
+    let label: str = "Skip"
+    let visible = false
+    let start_ms: i64 = 0
+    let end_ms: i64 = 0
+    if s.active is .Some(a) {
+        visible = true
+        label = skip_prompt_label(a.type_)
+        start_ms = std.num.max((a.start_time * 1000.0).to_i64(), 0i64)
+        if nuvio.player_runtime.skip.internal_skip_action(a, s.intervals, duration_ms) is .Some(action) {
+            end_ms = std.num.max(action.target_ms, 0i64)
+            if action.skips_to_post_credits { label = "Skip to Post-Credits" }
+        }
+    }
+    controls.set_bool("skipPromptVisible", visible)
+    controls.set_text("skipPromptLabel", label)
+    controls.set_int("skipPromptStartMs", start_ms)
+    controls.set_int("skipPromptEndMs", end_ms)
+    controls.set_bool("skipPromptDismissed", s.dismissed)
+}
+
+/// Run on every snapshot. Returns the automatic skip to perform, if any.
+pub fn SkipState.tick(mut s: SkipState, mut controls: ControlFields,
+    settings: nuvio.player_settings.PlayerSettingsUiState, t: SkipTick) -> Option<SkipSeek> {
+    let auto_seek: Option<SkipSeek> = .None
+    recompute(mut s, t.duration_ms, t.is_movie)
+    if s.intervals.len() == 0 {
+        s.active = .None
+    } else {
+        let completed = nuvio.player_runtime.skip.auto_skip_keys_completed_by(s.intervals, resume_position(t))
+        for key in completed.items_view() {
+            s.auto_skipped_keys.insert(key.clone())
+        }
+        if s.last_manual_seek is .Some(seek) {
+            for interval in nuvio.player_runtime.skip.intervals_at_seek_positions(s.intervals, seek.from_ms, seek.to_ms) {
+                if !contains_interval(s.auto_skipped, interval) { s.auto_skipped.push(copy_skip_interval(interval)) }
+            }
+        }
+        let position_sec = t.position_ms.to_f64() / 1000.0
+        let current = current_interval(s, position_sec, t.duration_ms)
+        select_active(mut s, current, position_sec)
+        if current_interval(s, position_sec, t.duration_ms) is .Some(c) {
+            let key = nuvio.player_runtime.skip.auto_skip_key(c)
+            if settings.skip_intro_enabled && t.is_playing && !t.is_loading && !t.scrubbing && t.may_auto_skip
+                && nuvio.player_runtime.skip.should_auto_skip(c, settings.auto_skip_segment_types)
+                && !contains_interval(s.auto_skipped, c) && !s.auto_skipped_keys.contains(key) {
+                if nuvio.player_runtime.skip.internal_skip_action(c, s.intervals, t.duration_ms) is .Some(action) {
+                    let target = skip_target(action.target_ms, t.duration_ms)
+                    auto_seek = .Some(SkipSeek { target_ms: target, message: auto_skip_message(c, target) })
+                    s.auto_skipped_keys.insert(key.clone())
+                    s.auto_skipped.push(copy_skip_interval(c))
+                    s.dismissed = true
+                }
+            }
+        }
+    }
+    s.apply_prompt_fields(mut controls, t.duration_ms)
+    auto_seek
+}
+
+/// Where the `skipInterval` control would seek. A refused skip (party) leaves the prompt up, so the host
+/// calls `dismiss` only when it seeks.
+pub fn SkipState.requested_target(s: SkipState, duration_ms: i64) -> Option<i64> {
+    let .Some(a) = s.active else { return .None }
+    let .Some(action) = nuvio.player_runtime.skip.internal_skip_action(a, s.intervals, duration_ms)
+        else { return .None }
+    .Some(skip_target(action.target_ms, duration_ms))
+}
+
+pub fn SkipState.dismiss(mut s: SkipState, mut controls: ControlFields, duration_ms: i64) {
+    s.dismissed = true
+    s.apply_prompt_fields(mut controls, duration_ms)
+}
+
+/// The number of the lookup to run, or None when there is nothing to look up.
+pub fn SkipState.start_lookup(mut s: SkipState, skip_intro_enabled: bool) -> Option<u64> {
+    if !skip_intro_enabled || s.looked_up { return .None }
+    s.lookup_seq += 1
+    .Some(s.lookup_seq)
+}
+
+/// The network changed: look again, keeping what was already found.
+pub fn SkipState.retry_lookup(mut s: SkipState, skip_intro_enabled: bool) -> Option<u64> {
+    if s.api_intervals.len() > 0 { return .None }
+    s.looked_up = false
+    s.start_lookup(skip_intro_enabled)
+}
+
+/// False when a newer lookup has replaced this one.
+pub fn SkipState.finish_lookup(mut s: SkipState, seq: u64, move intervals: Vec<nuvio.player_runtime.skip.SkipInterval>) -> bool {
+    if s.lookup_seq != seq { return false }
+    s.looked_up = true
+    s.api_intervals = intervals
+    true
+}
+
+pub struct SkipLookupRequest {
+    pub is_movie: bool
+    pub parent_meta_id: str
+    pub video_id: str
+    pub season: Option<i32> = .None
+    pub episode: Option<i32> = .None
+    /// The IMDb id from the title's details, when the parent id is not one.
+    pub meta_imdb_id: Option<str> = .None
+    /// No internet at all.
+    pub offline: bool = false
+}
+
+/// The lookup itself. None: nothing to record. The host applies SKIP_INTERVAL_RESOLVE_TIMEOUT_MS.
+pub fn load_skip_intervals(mut repo: nuvio.player_runtime.skip.SkipIntroRepository,
+    settings: nuvio.player_settings.PlayerSettingsUiState, request: SkipLookupRequest)
+    -> Option<Vec<nuvio.player_runtime.skip.SkipInterval>> needs { http.Client } {
+    if request.is_movie {
+        return .Some(repo.get_movie_skip_intervals(settings, request.parent_meta_id))
+    }
+    let .Some(lookup) = nuvio.player_runtime.skip.resolve_skip_interval_lookup(.Some(request.video_id.clone()),
+        request.season, request.episode) else { return .None }
+    if request.offline { return .None }
+    let imdb: Option<str> = if request.parent_meta_id.starts_with("tt") {
+        .Some(request.parent_meta_id.clone())
+    } else {
+        match request.meta_imdb_id {
+            .Some(id) => if id.starts_with("tt") { .Some(id.clone()) } else { .None },
+            .None => .None,
+        }
+    }
+    match lookup {
+        .Imdb { imdb_id, season, episode } => .Some(repo.get_skip_intervals(settings, imdb_id, season, episode)),
+        .Mal { mal_id, episode } => .Some(repo.get_skip_intervals_for_anime(settings, "mal", mal_id, episode, imdb,
+            request.season, .Some(request.episode ?? episode))),
+        .Kitsu { kitsu_id, episode } => .Some(repo.get_skip_intervals_for_anime(settings, "kitsu", kitsu_id, episode, imdb,
+            request.season, .Some(request.episode ?? episode))),
+    }
+}

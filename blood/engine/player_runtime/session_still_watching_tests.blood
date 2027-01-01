@@ -1,0 +1,46 @@
+namespace nuvio.player_runtime
+
+test "the prompt pauses and the stale playing report does not answer it" {
+    let s = StillWatchingState {}
+    let effects = s.enter()
+    assert effects[0] == .Pause
+    assert (s.countdown ?? 0) == STILL_WATCHING_COUNTDOWN_SECONDS
+    assert s.on_playback_changed(true).len() == 0
+    assert s.countdown.is_some()
+}
+
+test "resuming playback answers the prompt" {
+    let s = StillWatchingState {}
+    s.count_episode_switch(true)
+    let entered = s.enter()
+    assert entered.len() > 0
+    assert s.on_playback_changed(false).len() == 0
+    let effects = s.on_playback_changed(true)
+    assert s.countdown.is_none()
+    assert s.consecutive_auto_play_count == 0
+    assert effects.len() == 4
+}
+
+test "an unanswered countdown closes the player" {
+    let s = StillWatchingState {}
+    let entered = s.enter()
+    assert entered.len() > 0
+    let back = false
+    for i in 0..60 {
+        for e in s.tick() {
+            if e == .RequestBack { back = true }
+        }
+    }
+    assert back
+    assert s.countdown.is_none()
+}
+
+test "only auto played switches count" {
+    let s = StillWatchingState {}
+    s.count_episode_switch(true)
+    s.count_episode_switch(true)
+    assert s.consecutive_auto_play_count == 2
+    s.count_episode_switch(false)
+    assert s.consecutive_auto_play_count == 0
+    assert s.handle_control("playNextEpisode", false).is_none()
+}
