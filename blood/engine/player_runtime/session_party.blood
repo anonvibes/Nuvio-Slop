@@ -1,0 +1,843 @@
+namespace nuvio.player_runtime
+
+// Port of session_party.rs: the watch party inside the player (sync loop, shared stream, events, panel).
+// The repository and the player belong to the host, which performs the returned effects in order. Times are
+// passed in: `now_ms` is monotonic, the party's own clock is `party_now_ms`.
+
+pub const PARTY_TICK_MS: u64 = 250
+const NOTICE_DURATION_MS: i64 = 3000
+const BUFFERING_REPORT_DELAY_MS: i64 = 1000
+const OUTSIDE_TOGGLE_DELAY_MS: i64 = 1200
+const SEEK_SETTLE_MS: i64 = 2500
+const CORRECTION_INTERVAL_MS: i64 = 500
+const MAX_SEEK_LEAD_MS: i64 = 3000
+const BEHIND_DISPLAY_STEP_MS: i64 = 1000
+const DESCRIPTION_LIMIT: u64 = 600
+const CHAT_TIME_GAP_MS: i64 = 600000
+
+const REMOVE_MEMBER_EVENT: str = "partyRemoveMember:"
+const CHAT_SEND_EVENT: str = "partyChatSend:"
+const CHAT_RETRY_EVENT: str = "partyChatRetry:"
+
+/// The party fields of PlayerScreenRuntime.
+pub struct PartyPlayerState {
+    pub behind: bool = false
+    pub behind_ms: Option<i64> = .None
+    pub rate_nudge: Option<f32> = .None
+    pub previous_key: Option<str> = .None
+    pub message: str = ""
+    pub message_token: i64 = 0
+    pub panel_token: i64 = 0
+    pub chat_visible: bool = false
+    pub notice_text: Option<str> = .None
+    pub notice_at_ms: i64 = 0
+}
+
+/// Values the sync loop keeps for one party.
+pub struct PartySyncLoop {
+    pub party_id: Option<str> = .None
+    pub buffering_since: Option<i64> = .None
+    pub mismatch_since: Option<i64> = .None
+    pub last_seek: Option<i64> = .None
+    pub last_correction: Option<i64> = .None
+    /// Sequence and member of the last playback applied.
+    pub last_seq: Option<str> = .None
+    /// Status, media key and gap last reported.
+    pub last_status: Option<str> = .None
+    pub published_initial: bool = false
+    pub seek_lead_ms: i64 = 0
+    pub measure_seek_lead: bool = false
+    pub was_behind: bool = false
+}
+
+pub enum PartyEffectOut {
+    ShowMessage(str)
+    Play
+    Pause
+    SetShouldPlay(bool)
+    SeekTo(i64)
+    SetSpeed(f32)
+    PublishPlayback { paused: bool, position_ms: i64, rate: f32 }
+    SetLocalStatus { status: nuvio.social.PartyMemberStatus, media_key: Option<str>, gap_ms: Option<i64> }
+}
+
+/// The first `count` characters: a character ends where the next lead byte starts.
+fn first_chars(text: str, count: u64) -> str {
+    let end: u64 = 0
+    let seen: u64 = 0
+    while end < text.len() {
+        let byte = text.byte(end)
+        if byte < 0x80 || byte >= 0xC0 {
+            if seen >= count { break }
+            seen += 1
+        }
+        end += 1
+    }
+    text[0..end].clone()
+}
+
+pub fn party_initial(name: str) -> str {
+    std.text.upper(first_chars(name.trim().clone(), 1))
+}
+
+pub fn party_display_title(media: nuvio.social.PartyMedia) -> str {
+    let .Some(season) = media.season else { return media.title.clone() }
+    let .Some(episode) = media.episode else { return media.title.clone() }
+    let label = "S$season E$episode"
+    if media.title.trim().is_empty() { label } else { "${media.title} · $label" }
+}
+
+pub fn party_error_message(error: nuvio.social.PartyError) -> str {
+    match error {
+        .NotFound => "No watch party found with that code.",
+        .Full => "This watch party is full.",
+        .Removed => "You can't join this watch party.",
+        .Ended => "This watch party has ended.",
+        .RateLimited => "Too many attempts. Try again in a few minutes.",
+        .SignInRequired => "Sign in to your Nuvio account to use watch parties.",
+        .Unavailable => "Watch parties aren't available right now.",
+        .Network => "Couldn't reach the watch party. Check your connection.",
+    }
+}
+
+pub fn party_event_message(event: nuvio.social.PartyEvent) -> str {
+    match event {
+        .MemberJoined { name } => "$name joined the watch party",
+        .MemberLeft { name } => "$name left the watch party",
+        .Removed => "You were removed from the watch party",
+        .Ended => "The watch party has ended",
+        .MediaChanged { media } => "The party is now watching ${media.title}",
+        .ControlChanged { host_only } =>
+            if host_only { "Only the host can control playback now" } else { "Everyone can control playback now" },
+    }
+}
+
+pub fn party_notice_text(notice: nuvio.social.PartyNotice) -> str {
+    let name = notice.name.clone()
+    match notice.action {
+        .Paused => "$name paused",
+        .Resumed => "$name resumed",
+        .Seeked => "$name skipped to ${format_time(notice.position_ms)}",
+        .Speed => "$name changed the speed to ${format_playback_speed_label(notice.rate)}",
+    }
+}
+
+/// What presence says about a member: status, whether they are on the party's media, and the gap.
+struct Seen {
+    status: nuvio.social.PartyMemberStatus
+    on_media: bool
+    behind_ms: Option<i64> = .None
+}
+
+/// This device counts as present before the channel echoes it.
+fn presence_of(party: nuvio.social.ActiveParty, member_id: str) -> Option<Seen> {
+    let key = party.media.key()
+    for p in party.presence.values_view() {
+        if p.member_id == member_id {
+            return .Some(Seen { status: p.status, on_media: (p.media_key.clone() ?? "") == key, behind_ms: p.behind_ms })
+        }
+    }
+    if member_id == party.member_id { return .Some(Seen { status: .Ready, on_media: false }) }
+    .None
+}
+
+pub fn party_presence_state(party: nuvio.social.ActiveParty, member_id: str) -> str {
+    let .Some(seen) = presence_of(party, member_id) else { return "offline" }
+    if !seen.on_media { return "away" }
+    match seen.status {
+        .Ready => "watching",
+        .Loading | .Buffering => "busy",
+        .Browsing | .Behind => "away",
+    }
+}
+
+pub fn party_status_label(party: nuvio.social.ActiveParty, member_id: str) -> str {
+    let .Some(seen) = presence_of(party, member_id) else { return "Offline" }
+    if !seen.on_media {
+        return if seen.status == .Browsing { "Choosing a source" } else { "Watching something else" }
+    }
+    match seen.status {
+        .Ready | .Behind => "Watching",
+        .Buffering => "Buffering",
+        .Loading => "Loading",
+        .Browsing => "Choosing a source",
+    }
+}
+
+fn member_behind_ms(party: nuvio.social.ActiveParty, member_id: str) -> Option<i64> {
+    let .Some(seen) = presence_of(party, member_id) else { return .None }
+    if seen.status == .Behind && seen.on_media { .Some(seen.behind_ms ?? 0i64) } else { .None }
+}
+
+/// `partyControlLabels`, in key order.
+pub fn party_control_labels() -> std.BTreeMap<str, str> {
+    let pairs: Vec<(str, str)> = [
+        ("title", "Watch party"),
+        ("close", "Close"),
+        ("cancel", "Cancel"),
+        ("startTitle", "Watch together"),
+        ("startDescription", "Invite your friends. Everyone plays from their own sources and stays in sync."),
+        ("startAction", "Start watch party"),
+        ("experimental", "Watch parties are experimental and may not work as expected."),
+        ("codeLabel", "Party code"),
+        ("copyInvite", "Copy invite"),
+        ("reconnecting", "Reconnecting"),
+        ("host", "Host"),
+        ("openSeat", "Invite a friend"),
+        ("remove", "Remove"),
+        ("removeMessage", "They won't be able to join this party again."),
+        ("hostOnlyTitle", "Only I can control playback"),
+        ("hostOnlyDescription", "Others can still pause or rewind for themselves."),
+        ("hostOnlyNote", "Only the host can control playback"),
+        ("shareTitle", "Share my stream"),
+        ("shareDescription", "Friends can play your link instead of picking their own. It can include your debrid key."),
+        ("watchWithParty", "Watch with the party"),
+        ("switchTitle", "Switch the party?"),
+        ("switchConfirm", "Switch"),
+        ("catchUp", "Catch up"),
+        ("leave", "Leave party"),
+        ("end", "End for everyone"),
+        ("endTitle", "End the watch party?"),
+        ("endMessage", "Everyone will be disconnected from the party."),
+        ("tabParty", "Party"),
+        ("tabChat", "Chat"),
+        ("chatEmptyTitle", "No messages yet"),
+        ("chatEmptyMessage", "Only people in this party can see the chat."),
+        ("chatPlaceholder", "Message"),
+        ("chatSend", "Send"),
+        ("chatNotSent", "Not sent. Tap to retry"),
+        ("chatNewMessages", "New messages"),
+    ]
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for i in 0..pairs.len() {
+        let (key, value) = pairs[i]
+        out.insert(key.clone(), value.clone())
+    }
+    out
+}
+
+pub fn party_invite_text(code: str) -> str {
+    "Join my Nuvio watch party with code ${nuvio.social.format_party_code(code)}"
+}
+
+fn base64url_value(b: u8) -> Option<u32> {
+    if b >= 'A' && b <= 'Z' { return .Some((b - 'A').to_u32()) }
+    if b >= 'a' && b <= 'z' { return .Some((b - 'a').to_u32() + 26u32) }
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u32() + 52u32) }
+    if b == '-' { return .Some(62u32) }
+    if b == '_' { return .Some(63u32) }
+    .None
+}
+
+/// URL-safe base64 without padding (trailing '=' is ignored), read as lossy UTF-8.
+fn decode_chat_text(encoded: str) -> Option<str> {
+    let end = encoded.len()
+    while end > 0 && encoded.byte(end - 1) == '=' { end -= 1 }
+    if end % 4 == 1 { return .None }
+    let out = std.bytes.Bytes.new()
+    let buffer: u32 = 0
+    let bits: u32 = 0
+    for i in 0..end {
+        let .Some(v) = base64url_value(encoded.byte(i)) else { return .None }
+        buffer = ((buffer << 6u32) | v) & 16777215u32
+        bits += 6u32
+        if bits >= 8u32 {
+            bits -= 8u32
+            out.push_byte(((buffer >> bits) & 255u32).to_u8())
+        }
+    }
+    if bits > 0u32 && (buffer & ((1u32 << bits) - 1u32)) != 0u32 { return .None }
+    .Some(nuvio.core.lossy_text(out))
+}
+
+/// What a `party…` control asks of the host.
+pub enum PartyCommand {
+    SendChat(str)
+    RetryChat(str)
+    RemoveMember(str)
+    Start
+    CopyInvite
+    SetHostOnly(bool)
+    SetSharing(bool)
+    /// The player closes and the screens open the party's title.
+    WatchWithParty
+    /// Move the party to what this player plays.
+    SwitchParty
+    CatchUp
+    Leave
+    End
+    SetChatOpen(bool)
+    /// A malformed or refused event: only the panel is published again.
+    Nothing
+}
+
+/// None when `kind` is not a party event.
+pub fn PartyPlayerState.handle_control(mut s: PartyPlayerState, party: Option<nuvio.social.ActiveParty>, kind: str,
+    value: f64) -> Option<PartyCommand> {
+    if !kind.starts_with("party") { return .None }
+    if kind.starts_with(CHAT_SEND_EVENT) {
+        return match decode_chat_text(kind[CHAT_SEND_EVENT.len()..kind.len()].clone()) {
+            .Some(text) => .Some(.SendChat(text.clone())),
+            .None => .Some(.Nothing),
+        }
+    }
+    if kind.starts_with(CHAT_RETRY_EVENT) {
+        return .Some(.RetryChat(kind[CHAT_RETRY_EVENT.len()..kind.len()].clone()))
+    }
+    if kind.starts_with(REMOVE_MEMBER_EVENT) {
+        let member_id = kind[REMOVE_MEMBER_EVENT.len()..kind.len()].clone()
+        if party is .Some(p) && p.is_host() && member_id != p.member_id && p.member(.Some(member_id.clone())).is_some() {
+            return .Some(.RemoveMember(member_id))
+        }
+        return .Some(.Nothing)
+    }
+    let command: PartyCommand = match kind {
+        "partyStart" => .Start,
+        "partyCopyInvite" => .CopyInvite,
+        "partyHostOnly" => .SetHostOnly(value >= 0.5),
+        "partySharing" => .SetSharing(value >= 0.5),
+        "partyWatch" => .WatchWithParty,
+        "partySwitch" => .SwitchParty,
+        "partyCatchUp" => .CatchUp,
+        "partyLeave" => .Leave,
+        "partyEnd" => .End,
+        "partyChatVisible" => .SetChatOpen(value >= 0.5 && party.is_some()),
+        _ => return .None,
+    }
+    if kind == "partyCatchUp" { s.behind = false }
+    if kind == "partyChatVisible" { s.chat_visible = value >= 0.5 }
+    .Some(command)
+}
+
+pub fn PartyPlayerState.show_message(mut s: PartyPlayerState, message: str) {
+    s.message = message.clone()
+    s.message_token += 1
+}
+
+pub fn party_media_key_of(args: PlaybackArgs, a: ActiveSource) -> str {
+    nuvio.social.party_media_key(args.parent_meta_type, args.parent_meta_id, a.season, a.episode)
+}
+
+/// Only the host may control a party that says so, and only for the media it is watching.
+pub fn party_control_locked(party: Option<nuvio.social.ActiveParty>, key: str) -> bool {
+    let .Some(p) = party else { return false }
+    !p.can_control() && p.media.key() == key
+}
+
+pub fn party_synced(party: Option<nuvio.social.ActiveParty>, key: str) -> bool {
+    let .Some(p) = party else { return false }
+    p.media.key() == key
+}
+
+/// True, with a note on screen, when only the host may control playback.
+pub fn PartyPlayerState.blocks_control(mut s: PartyPlayerState, locked: bool) -> bool {
+    if !locked { return false }
+    s.show_message("Only the host can control playback")
+    true
+}
+
+/// `ownSeekTarget`: where a guest without control may seek to on their own. None: refused.
+pub fn PartyPlayerState.own_seek_target(mut s: PartyPlayerState, playback: Option<nuvio.social.PartyPlayback>,
+    party_now_ms: i64, duration_ms: i64, target_ms: i64) -> Option<i64> {
+    let .Some(current) = playback else { return .Some(target_ms) }
+    let party_position = nuvio.social.expected_position_ms(current, party_now_ms, duration_ms)
+    match nuvio.social.own_seek(target_ms, party_position, s.behind) {
+        .Behind { position_ms } => {
+            s.behind = true
+            .Some(position_ms)
+        }
+        .CatchUp => {
+            s.behind = false
+            .None
+        }
+        .Blocked => {
+            s.show_message("Only the host can control playback")
+            .None
+        }
+    }
+}
+
+/// `applyNativePlaybackState` for a guest without control: the rules handle it themselves.
+pub fn PartyPlayerState.guest_set_playing(mut s: PartyPlayerState, play: bool, should_play: bool) -> Vec<PartyEffectOut> {
+    let out: Vec<PartyEffectOut> = []
+    if play == should_play { return out }
+    if !play {
+        s.behind = true
+        out.push(.SetShouldPlay(false))
+        out.push(.Pause)
+    } else if s.behind {
+        out.push(.SetShouldPlay(true))
+        out.push(.Play)
+    } else {
+        out.push(.Pause)
+        s.show_message("Only the host can control playback")
+    }
+    out
+}
+
+/// `LaunchedEffect(partyKey)`: true when the host moving to another episode takes the party along.
+pub fn PartyPlayerState.episode_moved(mut s: PartyPlayerState, key: str, party: Option<nuvio.social.ActiveParty>) -> bool {
+    if (s.previous_key.clone() ?? "") == key && s.previous_key.is_some() { return false }
+    s.behind = false
+    let previous = s.previous_key.clone()
+    s.previous_key = .Some(key.clone())
+    let .Some(p) = party else { return false }
+    let .Some(before) = previous else { return false }
+    before != key && p.media.key() == before
+}
+
+pub fn current_party_media(args: PlaybackArgs, a: ActiveSource) -> nuvio.social.PartyMedia {
+    let description = first_chars(a.pause_description, DESCRIPTION_LIMIT)
+    nuvio.social.PartyMedia {
+        type_: args.playing_content_type(),
+        meta_id: args.parent_meta_id.clone(),
+        meta_type: args.parent_meta_type.clone(),
+        video_id: .Some(a.video_id.clone()),
+        season: a.season,
+        episode: a.episode,
+        title: args.title.clone(),
+        episode_title: a.episode_title.clone(),
+        description: if description.is_empty() { .None } else { .Some(description) },
+        poster: args.poster.clone(),
+        background: args.background.clone(),
+        logo: args.logo.clone(),
+        source: .Some(nuvio.social.PartySource {
+            info_hash: .None,
+            file_idx: .None,
+            filename: a.filename.clone(),
+            video_size: .None,
+            binge_group: a.binge_group.clone(),
+            addon_id: a.provider_addon_id.clone(),
+            name: a.stream_title.clone(),
+        }),
+    }
+}
+
+fn header_map(headers: [(str, str)]) -> std.BTreeMap<str, str> {
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for i in 0..headers.len() {
+        let (key, value) = headers[i]
+        out.insert(key.clone(), value.clone())
+    }
+    out
+}
+
+/// The stream a sharing host hands out. A media server stream that signs in through its headers would hand
+/// the server token to every member, so it is never shared.
+pub fn current_party_stream(args: PlaybackArgs, a: ActiveSource) -> Option<nuvio.social.PartyStream> {
+    let .Some(stream) = a.stream else { return .None }
+    if !nuvio.social.is_shareable_stream_url(a.url) { return .None }
+    if stream.server_target.is_some() && a.headers.len() > 0 { return .None }
+    let filename: Option<str> = match a.filename {
+        .Some(f) => .Some(f.clone()),
+        .None => stream.behavior_hints.filename.clone(),
+    }
+    .Some(nuvio.social.PartyStream {
+        media_key: party_media_key_of(args, a),
+        url: a.url.clone(),
+        headers: header_map(a.headers),
+        response_headers: header_map(a.response_headers),
+        name: stream.name.clone(),
+        description: stream.description.clone(),
+        addon_name: stream.addon_name.clone(),
+        addon_id: stream.addon_id.clone(),
+        addon_logo: stream.addon_logo.clone(),
+        filename: filename,
+        video_size: stream.behavior_hints.video_size,
+        binge_group: stream.behavior_hints.binge_group.clone(),
+        stream_type: a.stream_type.clone(),
+        badges: stream.badges.clone(),
+        clear_keys: stream.behavior_hints.clear_keys.clone(),
+    })
+}
+
+fn clear_nudge(mut s: PartyPlayerState, playback: Option<nuvio.social.PartyPlayback>, mut out: Vec<PartyEffectOut>) {
+    if s.rate_nudge.is_none() { return }
+    s.rate_nudge = .None
+    let rate: f32 = match playback {
+        .Some(p) => p.rate,
+        .None => 1.0f32,
+    }
+    out.push(.SetSpeed(rate))
+}
+
+/// What one tick of the sync loop reads.
+pub struct PartyTickInput {
+    pub now_ms: i64
+    pub party_now_ms: i64
+    /// This player's media key.
+    pub key: str
+    pub load_completed: bool
+    pub has_error: bool
+    pub position_ms: i64
+    pub duration_ms: i64
+    pub playback_speed: f32
+    pub is_loading: bool
+    pub is_ended: bool
+    pub is_playing: bool
+    pub should_play: bool
+    pub scrubbing: bool
+    /// A start is held for its track choice: paused on purpose.
+    pub startup_held: bool
+    pub has_player: bool
+}
+
+fn elapsed_since(since: Option<i64>, now_ms: i64) -> Option<i64> {
+    let .Some(at) = since else { return .None }
+    .Some(now_ms - at)
+}
+
+fn report_status(mut s: PartyPlayerState, mut sync: PartySyncLoop, party: nuvio.social.ActiveParty,
+    playback: Option<nuvio.social.PartyPlayback>, input: PartyTickInput, mut out: Vec<PartyEffectOut>) {
+    let gap: Option<i64> = match playback {
+        .Some(p) => if s.behind && party.media.key() == input.key {
+            .Some(nuvio.social.expected_position_ms(p, input.party_now_ms, input.duration_ms) - input.position_ms)
+        } else {
+            .None
+        },
+        .None => .None,
+    }
+    let status: nuvio.social.PartyMemberStatus = .Ready
+    if input.has_error {
+        status = .Browsing
+    } else if gap.is_some() {
+        status = .Behind
+    } else if !input.load_completed {
+        status = .Loading
+    } else if input.is_loading && !input.is_ended {
+        if sync.buffering_since.is_none() { sync.buffering_since = .Some(input.now_ms) }
+        if (elapsed_since(sync.buffering_since, input.now_ms) ?? 0i64) > BUFFERING_REPORT_DELAY_MS {
+            status = .Buffering
+        }
+    } else {
+        sync.buffering_since = .None
+    }
+    let reported: Option<i64> = match gap {
+        .Some(g) => if status == .Behind { .Some(nuvio.social.reported_gap_ms(g)) } else { .None },
+        .None => .None,
+    }
+    let name: str = match status {
+        .Browsing => "browsing",
+        .Loading => "loading",
+        .Buffering => "buffering",
+        .Ready => "ready",
+        .Behind => "behind",
+    }
+    let signature = "$name|${input.key}|${reported ?? -1i64}"
+    if (sync.last_status.clone() ?? "") != signature {
+        out.push(.SetLocalStatus { status: status, media_key: .Some(input.key.clone()), gap_ms: reported })
+        sync.last_status = .Some(signature)
+    }
+}
+
+/// Applies a playback update that has not been seen yet.
+fn apply_update(mut s: PartyPlayerState, mut sync: PartySyncLoop, party: nuvio.social.ActiveParty,
+    playback: nuvio.social.PartyPlayback, input: PartyTickInput, expected: i64, mut out: Vec<PartyEffectOut>) {
+    let forced = sync.last_seq.is_none()
+    // `applyPartyPaused`
+    if forced || input.should_play == playback.paused {
+        out.push(.SetShouldPlay(!playback.paused))
+        if playback.paused { out.push(.Pause) } else { out.push(.Play) }
+    }
+    let own = (playback.member_id.clone() ?? "") == party.member_id && !forced
+    if (!own || playback.paused) && distance(input.position_ms, expected) > nuvio.social.PAUSED_TOLERANCE_MS {
+        out.push(.SeekTo(if playback.paused { expected } else { expected + sync.seek_lead_ms }))
+        sync.measure_seek_lead = !playback.paused
+    }
+    sync.last_seek = .Some(input.now_ms)
+    let speed_off: f32 = input.playback_speed - playback.rate
+    if s.rate_nudge.is_none() && (speed_off > 0.01f32 || speed_off < -0.01f32) { out.push(.SetSpeed(playback.rate)) }
+    sync.mismatch_since = .None
+}
+
+/// One tick of the sync loop. `party` and `playback` are the repository's as they stand.
+pub fn PartyPlayerState.sync(mut s: PartyPlayerState, mut sync: PartySyncLoop,
+    party: Option<nuvio.social.ActiveParty>, playback: Option<nuvio.social.PartyPlayback>, input: PartyTickInput)
+    -> Vec<PartyEffectOut> {
+    let out: Vec<PartyEffectOut> = []
+    let party_id: str = match party {
+        .Some(p) => p.id.clone(),
+        .None => "",
+    }
+    if (sync.party_id.clone() ?? "") != party_id {
+        sync = PartySyncLoop { party_id: if party_id.is_empty() { .None } else { .Some(party_id) } }
+        clear_nudge(mut s, playback, mut out)
+    }
+    let .Some(current) = party else { return out }
+    report_status(mut s, mut sync, current, playback, input, mut out)
+
+    if !input.has_player { return out }
+    if current.media.key() != input.key || input.has_error {
+        clear_nudge(mut s, playback, mut out)
+        return out
+    }
+    let .Some(update) = playback else {
+        if input.load_completed && !sync.published_initial && current.is_host() {
+            sync.published_initial = true
+            out.push(.PublishPlayback { paused: !input.should_play, position_ms: input.position_ms,
+                rate: input.playback_speed })
+        }
+        return out
+    }
+    sync.published_initial = true
+    if !input.load_completed { return out }
+    if current.can_control() { s.behind = false }
+    let expected = nuvio.social.expected_position_ms(update, input.party_now_ms, input.duration_ms)
+    if s.behind {
+        clear_nudge(mut s, playback, mut out)
+        sync.mismatch_since = .None
+        let gap = expected - input.position_ms
+        if nuvio.social.should_rejoin(gap, input.should_play && !input.is_loading) {
+            s.behind = false
+        } else {
+            let moved = match s.behind_ms {
+                .Some(shown) => distance(gap, shown) >= BEHIND_DISPLAY_STEP_MS,
+                .None => true,
+            }
+            if moved { s.behind_ms = .Some(std.num.max(gap, 0i64)) }
+            sync.was_behind = true
+            return out
+        }
+    }
+    if sync.was_behind {
+        sync.was_behind = false
+        sync.last_seq = .None
+        s.behind_ms = .None
+        if !current.can_control() {
+            s.show_message("Back in sync with the party")
+        }
+    }
+    let identity = "${update.seq}|${update.member_id.clone() ?? ""}"
+    if (sync.last_seq.clone() ?? "") != identity {
+        apply_update(mut s, mut sync, current, update, input, expected, mut out)
+        sync.last_seq = .Some(identity)
+        return out
+    }
+
+    if input.is_loading || input.scrubbing || input.is_ended || input.startup_held {
+        sync.mismatch_since = .None
+        return out
+    }
+
+    if input.is_playing != input.should_play {
+        if sync.mismatch_since.is_none() { sync.mismatch_since = .Some(input.now_ms) }
+        if (elapsed_since(sync.mismatch_since, input.now_ms) ?? 0i64) > OUTSIDE_TOGGLE_DELAY_MS {
+            sync.mismatch_since = .None
+            if current.can_control() {
+                out.push(.SetShouldPlay(input.is_playing))
+                out.push(.PublishPlayback { paused: !input.is_playing, position_ms: input.position_ms,
+                    rate: update.rate })
+            } else if input.is_playing {
+                out.push(.SetShouldPlay(!update.paused))
+                if update.paused { out.push(.Pause) } else { out.push(.Play) }
+            } else {
+                s.behind = true
+                out.push(.SetShouldPlay(false))
+            }
+        }
+        return out
+    }
+    sync.mismatch_since = .None
+
+    let settled = (elapsed_since(sync.last_seek, input.now_ms) ?? SEEK_SETTLE_MS + 1i64) > SEEK_SETTLE_MS
+    let due = (elapsed_since(sync.last_correction, input.now_ms) ?? CORRECTION_INTERVAL_MS) >= CORRECTION_INTERVAL_MS
+    if !settled || !due { return out }
+    sync.last_correction = .Some(input.now_ms)
+    let drift = input.position_ms - expected
+    if sync.measure_seek_lead && !update.paused {
+        sync.measure_seek_lead = false
+        if distance(input.position_ms, expected) < MAX_SEEK_LEAD_MS {
+            sync.seek_lead_ms = std.num.clamp(sync.seek_lead_ms - drift, 0i64, MAX_SEEK_LEAD_MS)
+        }
+    }
+    match nuvio.social.correction(input.position_ms, expected, update, s.rate_nudge.is_some()) {
+        .Seek { position_ms } => {
+            clear_nudge(mut s, playback, mut out)
+            let target: i64 = if update.paused { position_ms } else { position_ms + sync.seek_lead_ms }
+            out.push(.SeekTo(if input.duration_ms > 0i64 { std.num.min(target, input.duration_ms) } else { target }))
+            sync.last_seek = .Some(input.now_ms)
+            sync.measure_seek_lead = !update.paused
+        }
+        .Nudge { rate } => {
+            let same = match s.rate_nudge {
+                .Some(r) => r == rate,
+                .None => false,
+            }
+            if !same {
+                s.rate_nudge = .Some(rate)
+                out.push(.SetSpeed(rate))
+            }
+        }
+        .InSync => clear_nudge(mut s, playback, mut out),
+    }
+    out
+}
+
+pub fn PartyPlayerState.note_notice(mut s: PartyPlayerState, notice: nuvio.social.PartyNotice, now_ms: i64) {
+    s.notice_text = .Some(party_notice_text(notice))
+    s.notice_at_ms = now_ms
+}
+
+pub fn PartyPlayerState.expire_notice(mut s: PartyPlayerState, now_ms: i64) {
+    if s.notice_text.is_some() && now_ms - s.notice_at_ms >= NOTICE_DURATION_MS { s.notice_text = .None }
+}
+
+/// What the panel shows besides the party itself.
+pub struct PartyPanelInput {
+    pub available: bool
+    pub can_start: bool
+    pub busy: bool = false
+    pub unread: i32 = 0
+    pub profile_name: str = ""
+    pub profile_image_url: str = ""
+    pub profile_color: str = ""
+    pub backend_url: str = ""
+    pub should_play: bool = false
+    /// `current_party_media` of this player.
+    pub player_media: nuvio.social.PartyMedia
+    /// Whether `current_party_stream` gives something to share.
+    pub has_shareable_stream: bool = false
+    pub waiting_paused: bool = false
+    pub waiting: bool = false
+}
+
+/// `rememberPartyControlsState`, without the chat rows (`party_chat_rows`). `waiting_names` are the other
+/// members the paused party waits for.
+pub fn PartyPlayerState.controls(s: PartyPlayerState, party: Option<nuvio.social.ActiveParty>,
+    waiting_names: [str], input: PartyPanelInput) -> PlayerControlPartyState {
+    let start_note: str = if !input.available {
+        "Watch parties aren't available right now."
+    } else if !input.can_start {
+        "Sign in to your Nuvio account to use watch parties."
+    } else {
+        ""
+    }
+    let controls = PlayerControlPartyState {
+        available: input.available,
+        panel_token: s.panel_token,
+        busy: input.busy,
+        start_note: start_note,
+        profile: PlayerControlPartyMember {
+            initial: party_initial(input.profile_name),
+            name: input.profile_name.clone(),
+            image_url: input.profile_image_url.clone(),
+            color: input.profile_color.clone(),
+        },
+        message: s.message.clone(),
+        message_token: s.message_token,
+        labels: party_control_labels(),
+        chat: PlayerControlChatState { unread: input.unread },
+    }
+    let .Some(current) = party else { return controls }
+
+    let elsewhere = input.player_media.key() != current.media.key()
+    let self_behind: Option<i64> = if s.behind { .Some(s.behind_ms ?? 0i64) } else { .None }
+    let storage = "${input.backend_url}/storage/v1/object/"
+    for member in current.members {
+        let is_self = member.id == current.member_id
+        let behind: Option<i64> = if is_self { self_behind } else { member_behind_ms(current, member.id) }
+        let image: str = match member.avatar_url {
+            .Some(url) => if url.starts_with(storage) { url.clone() } else { "" },
+            .None => "",
+        }
+        let status: str = match behind {
+            .Some(ms) => "${format_time(ms)} behind",
+            .None => party_status_label(current, member.id),
+        }
+        controls.members.push(PlayerControlPartyMember {
+            id: member.id.clone(),
+            name: if is_self { "${member.display_name} (You)" } else { member.display_name.clone() },
+            initial: party_initial(member.display_name),
+            image_url: image,
+            color: member.avatar_color.clone() ?? "",
+            is_host: (current.host_member_id.clone() ?? "") == member.id,
+            status: status,
+            presence: party_presence_state(current, member.id),
+            can_remove: current.is_host() && !is_self,
+            remove_title: "Remove ${member.display_name}?",
+        })
+    }
+    let paused_behind = s.behind && !input.should_play
+    controls.pill_pinned = waiting_names.len() > 0 || !current.connected || s.notice_text.is_some() || paused_behind
+    let pill: str = ""
+    if !current.connected {
+        pill = "Reconnecting"
+    } else if waiting_names.len() > 0 {
+        pill = "Waiting for ${std.text.join(waiting_names.to_vec(), ", ")}"
+    } else if input.waiting {
+        pill = "Waiting for everyone"
+    } else if s.notice_text is .Some(text) {
+        pill = text.clone()
+    } else if paused_behind {
+        pill = "Paused for you"
+    } else if s.behind {
+        if s.behind_ms is .Some(ms) { pill = "${format_time(ms)} behind" }
+    }
+    controls.pill_message = pill
+    controls.active = true
+    controls.synced = !elsewhere
+    controls.code = current.code.clone()
+    controls.connected = current.connected
+    controls.is_host = current.is_host()
+    controls.host_only = current.host_only
+    controls.sharing = current.sharing
+    controls.share_note = if current.sharing && !input.has_shareable_stream { "This stream can't be shared." } else { "" }
+    controls.can_end = current.is_host() && current.members.len() > 1
+    controls.seats_label = "${current.members.len()} of ${current.max_members} seats"
+    controls.max_members = current.max_members
+    if self_behind is .Some(ms) { controls.behind_title = "You're ${format_time(ms)} behind the party" }
+    if elsewhere {
+        controls.now_watching = "The party is watching ${party_display_title(current.media)}"
+    }
+    if elsewhere && current.is_host() {
+        let title = party_display_title(input.player_media)
+        controls.switch_label = "Switch the party to $title"
+        controls.switch_message = "Everyone will start watching $title with you."
+    }
+    controls
+}
+
+/// `partyChatRows` as the controls page takes them.
+pub fn party_chat_rows(messages: [nuvio.social.PartyChatMessage], party: nuvio.social.ActiveParty, backend_url: str,
+    us_layout: bool) -> Vec<PlayerControlChatMessage> needs { std.sys.Clock } {
+    let storage = "$backend_url/storage/v1/object/"
+    let out: Vec<PlayerControlChatMessage> = []
+    for i in 0..messages.len() {
+        let show_time = i == 0 || messages[i].sent_at - messages[i - 1].sent_at > CHAT_TIME_GAP_MS
+        let next_shows_time = i + 1 < messages.len() && messages[i + 1].sent_at - messages[i].sent_at > CHAT_TIME_GAP_MS
+        let author: str = if messages[i].mine { "" } else { messages[i].member_id.clone() }
+        let starts = show_time || i == 0
+            || (if messages[i - 1].mine { "" } else { messages[i - 1].member_id.clone() }) != author
+        let ends = i + 1 >= messages.len() || next_shows_time
+            || (if messages[i + 1].mine { "" } else { messages[i + 1].member_id.clone() }) != author
+        let name: str = messages[i].name.clone()
+        let avatar: Option<str> = messages[i].avatar_url.clone()
+        let color: Option<str> = messages[i].avatar_color.clone()
+        if party.member(.Some(messages[i].member_id.clone())) is .Some(member) {
+            name = member.display_name.clone()
+            avatar = member.avatar_url.clone()
+            color = member.avatar_color.clone()
+        }
+        let image: str = match avatar {
+            .Some(url) => if url.starts_with(storage) { url.clone() } else { "" },
+            .None => "",
+        }
+        out.push(PlayerControlChatMessage {
+            key: messages[i].key.clone(),
+            initial: party_initial(name),
+            name: name,
+            image_url: image,
+            color: color ?? "",
+            body: messages[i].body.clone(),
+            time: if show_time { nuvio.core.format_local_time(messages[i].sent_at, us_layout) } else { "" },
+            mine: messages[i].mine,
+            sent: messages[i].status == .Sent,
+            failed: messages[i].status == .Failed,
+            starts_group: starts,
+            ends_group: ends,
+            show_time: show_time,
+        })
+    }
+    out
+}
+

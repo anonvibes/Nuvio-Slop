@@ -1,0 +1,94 @@
+namespace nuvio.player_runtime
+
+fn media() -> nuvio.social.PartyMedia {
+    nuvio.social.PartyMedia { type_: "movie", meta_id: "tt1", meta_type: "movie", title: "Film" }
+}
+
+fn party(member_id: str, host_only: bool) -> nuvio.social.ActiveParty {
+    let members: Vec<nuvio.social.PartyMember> = [
+        nuvio.social.PartyMember { id: "host", display_name: "ada" },
+        nuvio.social.PartyMember { id: "guest", display_name: "bo" },
+    ]
+    nuvio.social.ActiveParty {
+        id: "p1", code: "ABCDEF", member_id: member_id.clone(), host_member_id: .Some("host"), members: members,
+        presence: Map.new(), media: media(), max_members: 8, connected: true, host_only: host_only, sharing: false,
+    }
+}
+
+fn playback(paused: bool, position_ms: i64) -> nuvio.social.PartyPlayback {
+    nuvio.social.PartyPlayback { seq: 1, member_id: .Some("host"), paused: paused, position_ms: position_ms, at: 0i64 }
+}
+
+fn input(now_ms: i64, position_ms: i64) -> PartyTickInput {
+    PartyTickInput {
+        now_ms: now_ms, party_now_ms: 0i64, key: media().key(), load_completed: true, has_error: false,
+        position_ms: position_ms, duration_ms: 600000i64, playback_speed: 1.0f32, is_loading: false, is_ended: false,
+        is_playing: false, should_play: false, scrubbing: false, startup_held: false, has_player: true,
+    }
+}
+
+fn seeks_to(effects: [PartyEffectOut], wanted: i64) -> bool {
+    for i in 0..effects.len() {
+        if effects[i] is .SeekTo(ms) && ms == wanted { return true }
+    }
+    false
+}
+
+test "a new update seeks to the party once" {
+    let s = PartyPlayerState {}
+    let sync = PartySyncLoop {}
+    let effects = s.sync(mut sync, .Some(party("guest", false)), .Some(playback(true, 60000i64)), input(1000i64, 0i64))
+    assert seeks_to(effects, 60000i64)
+    let again = s.sync(mut sync, .Some(party("guest", false)), .Some(playback(true, 60000i64)), input(1250i64, 60000i64))
+    assert again.len() == 0
+}
+
+test "a locked guest may only fall behind" {
+    let s = PartyPlayerState {}
+    let guest = party("guest", true)
+    assert party_control_locked(.Some(party("guest", true)), media().key())
+    assert !party_control_locked(.Some(guest), "other")
+    assert s.own_seek_target(.Some(playback(true, 60000i64)), 0i64, 600000i64, 90000i64).is_none()
+    assert s.message == "Only the host can control playback"
+    assert (s.own_seek_target(.Some(playback(true, 60000i64)), 0i64, 600000i64, 10000i64) ?? 0i64) == 10000i64
+    assert s.behind
+}
+
+test "the panel lists the members" {
+    let s = PartyPlayerState {}
+    let panel = PartyPanelInput { available: true, can_start: true, player_media: media(), profile_name: "bo" }
+    let controls = s.controls(.Some(party("host", false)), [], panel)
+    assert controls.synced && controls.is_host && controls.can_end
+    assert controls.seats_label == "2 of 8 seats"
+    assert controls.members[0].name == "ada (You)"
+    assert controls.members[0].presence == "away"
+    assert controls.members[1].status == "Offline"
+    assert controls.members[1].remove_title == "Remove bo?"
+}
+
+test "party events are read from the control name" {
+    let s = PartyPlayerState {}
+    match s.handle_control(.None, "partyChatSend:aGk", 0.0) {
+        .Some(.SendChat(text)) => assert text == "hi",
+        _ => assert false,
+    }
+    match s.handle_control(.Some(party("guest", false)), "partyRemoveMember:host", 0.0) {
+        .Some(.Nothing) => assert true,
+        _ => assert false,
+    }
+    assert s.handle_control(.None, "episodes", 0.0).is_none()
+    assert party_invite_text("ABCDEF") == "Join my Nuvio watch party with code ABC DEF"
+}
+
+test "chat rows group by author and time" {
+    let messages: Vec<nuvio.social.PartyChatMessage> = [
+        nuvio.social.PartyChatMessage { key: "1", member_id: "guest", body: "a", sent_at: 0i64 },
+        nuvio.social.PartyChatMessage { key: "2", member_id: "guest", body: "b", sent_at: 1000i64 },
+    ]
+    provide { std.sys.Clock.Fixed } {
+        let rows = party_chat_rows(messages, party("host", false), "https://x", false)
+        assert rows[0].starts_group && !rows[0].ends_group
+        assert !rows[1].starts_group && rows[1].ends_group && !rows[1].show_time
+        assert rows[1].name == "bo"
+    }
+}
