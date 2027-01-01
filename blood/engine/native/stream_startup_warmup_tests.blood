@@ -1,0 +1,39 @@
+namespace nuvio.native
+
+// The pure tests of native/stream_startup_warmup_tests.rs and the single-use rules. The ones that serve a
+// fake file over a local socket are not ported (see status/native.md).
+
+const ONE_MB: i64 = 1048576
+
+test "warm ranges stay inside small files and skip covered resume areas" {
+    let small = warm_ranges(ONE_MB, 0.5)
+    assert small.len() == 1 && small[0].0 == 0i64 && small[0].1 == ONE_MB - 1
+    let big = warm_ranges(100i64 * ONE_MB, 0.5)
+    assert big.len() == 3
+    assert big[0].0 == 0i64 && big[0].1 == 4 * ONE_MB - 1
+    assert big[1].0 == 96 * ONE_MB && big[1].1 == 100 * ONE_MB - 1
+    assert big[2].0 == 48 * ONE_MB && big[2].1 == 56 * ONE_MB - 1
+    assert warm_ranges(10i64 * ONE_MB, 0.95).len() == 2
+    assert warm_ranges(0i64, 0.5).is_empty()
+}
+
+test "loopback local and credential links are not warmed" {
+    for link in ["http://127.0.0.1:1/a", "http://localhost/a", "http://a.localhost/a", "http://[::1]/a", "http://0.0.0.0/a",
+        "file:///C:/a.mkv", "C:/a.mkv", "ftp://example.invalid/a", "https://user:pass@example.invalid/a",
+        "https://user@example.invalid/a"] {
+        assert !eligible_url(link, false)
+    }
+    assert eligible_url("https://example.invalid/a", false)
+}
+
+test "the warmed url is used only once" {
+    let w = Warmup {}
+    assert w.begin("https://example.invalid/a", false, 0i64)
+    w.resolved_to("https://example.invalid/a", "https://cdn.invalid/file.mkv")
+    assert w.take("https://example.invalid/a", 10i64) == "https://cdn.invalid/file.mkv"
+    assert w.take("https://example.invalid/a", 20i64) == "https://example.invalid/a"
+    assert w.begin("https://example.invalid/a", false, 0i64)
+    w.resolved_to("https://example.invalid/a", "https://cdn.invalid/file.mkv")
+    assert w.take("https://example.invalid/a", ENTRY_LIFETIME_MS + 1) == "https://example.invalid/a"
+    assert !w.begin("https://example.invalid/a", true, 0i64)
+}
