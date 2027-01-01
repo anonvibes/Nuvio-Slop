@@ -1,0 +1,653 @@
+namespace nuvio.player_settings
+
+// Port of player_live_stats.rs. mpv is reached through a callback from property name to its text.
+
+pub struct MpvColourParams {
+    pub primaries: Option<str> = .None,
+    pub gamma: Option<str> = .None,
+    pub levels: Option<str> = .None,
+    pub sig_peak: Option<f64> = .None,
+    pub min_luma: Option<f64> = .None,
+    pub max_luma: Option<f64> = .None,
+    pub max_cll: Option<f64> = .None,
+    pub max_fall: Option<f64> = .None,
+}
+
+pub fn MpvColourParams.is_hdr(c: MpvColourParams) -> bool {
+    let gamma: str = c.gamma.clone() ?? ""
+    gamma == "pq" || gamma == "hlg"
+}
+
+/// Values that change during playback; a field is None when mpv does not report it.
+pub struct PlayerLiveStats {
+    pub container_fps: Option<f64> = .None,
+    pub output_fps: Option<f64> = .None,
+    pub display_fps: Option<f64> = .None,
+    /// Bits per second.
+    pub video_bitrate: Option<i64> = .None,
+    pub audio_bitrate: Option<i64> = .None,
+    pub hwdec_current: Option<str> = .None,
+    pub video_output: Option<str> = .None,
+    pub gpu_api: Option<str> = .None,
+    pub pixel_format: Option<str> = .None,
+    pub hw_pixel_format: Option<str> = .None,
+    pub source_colour: MpvColourParams = MpvColourParams {},
+    pub output_colour: MpvColourParams = MpvColourParams {},
+    pub decoder_drops: Option<i64> = .None,
+    pub output_drops: Option<i64> = .None,
+    pub delayed_frames: Option<i64> = .None,
+    pub av_sync_seconds: Option<f64> = .None,
+    pub audio_output: Option<str> = .None,
+    pub audio_out_sample_rate: Option<i32> = .None,
+    pub audio_out_channels: Option<str> = .None,
+    pub audio_out_format: Option<str> = .None,
+    pub buffer_ahead_seconds: Option<f64> = .None,
+    pub download_bytes_per_second: Option<i64> = .None,
+    pub cache_bytes: Option<i64> = .None,
+    pub via_network: Option<bool> = .None,
+    pub file_format: Option<str> = .None,
+    pub file_size: Option<i64> = .None,
+    pub chapter: Option<i32> = .None,
+    pub chapter_count: Option<i32> = .None,
+}
+
+/// Fills the frame rate, video bitrate and decoder from `previous` where mpv has none right now.
+pub fn PlayerLiveStats.keeping_last_known(s: PlayerLiveStats, previous: Option<PlayerLiveStats>) -> PlayerLiveStats {
+    let out = s.clone()
+    if previous is .Some(p) {
+        if out.container_fps.is_none() { out.container_fps = p.container_fps }
+        if out.video_bitrate.is_none() { out.video_bitrate = p.video_bitrate }
+        if out.hwdec_current.is_none() { out.hwdec_current = p.hwdec_current.clone() }
+    }
+    out
+}
+
+priv fn mpv_text(property: str -> Option<str>, name: str) -> Option<str> {
+    let .Some(value) = property(name) else { return .None }
+    let trimmed = nuvio.content.uni_trim(value)
+    if trimmed.is_empty() { .None } else { .Some(trimmed.clone()) }
+}
+
+priv fn parse_finite(text: str) -> Option<f64> {
+    let parsed: Option<f64> = try std.num.parse_f64(text)
+    let .Some(value) = move parsed else { return .None }
+    if std.f64.is_finite(value) { .Some(value) } else { .None }
+}
+
+/// Kotlin `roundToLong`/`roundToInt`: halves go up.
+priv fn round_half_up(value: f64) -> i64 { std.f64.floor(value + 0.5).to_i64() }
+
+priv fn mpv_double(property: str -> Option<str>, name: str) -> Option<f64> {
+    let .Some(value) = mpv_text(property, name) else { return .None }
+    parse_finite(value)
+}
+
+priv fn mpv_long(property: str -> Option<str>, name: str) -> Option<i64> {
+    let .Some(value) = mpv_text(property, name) else { return .None }
+    let whole: Option<i64> = try std.text.parse_i64(value)
+    if whole is .Some(n) { return .Some(n) }
+    let .Some(real) = parse_finite(value) else { return .None }
+    .Some(round_half_up(real))
+}
+
+priv fn positive_f64(value: Option<f64>) -> Option<f64> {
+    let .Some(v) = value else { return .None }
+    if v > 0.0 { .Some(v) } else { .None }
+}
+
+priv fn natural_f64(value: Option<f64>) -> Option<f64> {
+    let .Some(v) = value else { return .None }
+    if v >= 0.0 { .Some(v) } else { .None }
+}
+
+priv fn positive_i64(value: Option<i64>) -> Option<i64> {
+    let .Some(v) = value else { return .None }
+    if v > 0 { .Some(v) } else { .None }
+}
+
+priv fn natural_i64(value: Option<i64>) -> Option<i64> {
+    let .Some(v) = value else { return .None }
+    if v >= 0 { .Some(v) } else { .None }
+}
+
+priv fn low_i32(value: Option<i64>) -> Option<i32> {
+    let .Some(v) = value else { return .None }
+    .Some(v.to_i32())
+}
+
+priv fn positive_i32(value: Option<i32>) -> Option<i32> {
+    let .Some(v) = value else { return .None }
+    if v > 0 { .Some(v) } else { .None }
+}
+
+priv fn colour_token(property: str -> Option<str>, name: str) -> Option<str> {
+    let .Some(value) = mpv_text(property, name) else { return .None }
+    let lower = std.text.lower(value)
+    if lower == "auto" { .None } else { .Some(lower) }
+}
+
+priv fn colour_params(property: str -> Option<str>, prefix: str) -> MpvColourParams {
+    MpvColourParams {
+        primaries: colour_token(property, "$prefix/primaries"),
+        gamma: colour_token(property, "$prefix/gamma"),
+        levels: colour_token(property, "$prefix/colorlevels"),
+        sig_peak: positive_f64(mpv_double(property, "$prefix/sig-peak")),
+        min_luma: natural_f64(mpv_double(property, "$prefix/min-luma")),
+        max_luma: positive_f64(mpv_double(property, "$prefix/max-luma")),
+        max_cll: positive_f64(mpv_double(property, "$prefix/max-cll")),
+        max_fall: positive_f64(mpv_double(property, "$prefix/max-fall")),
+    }
+}
+
+priv fn cache_byte_count(property: str -> Option<str>) -> Option<i64> {
+    let state = mpv_text(property, "demuxer-cache-state")
+    let number = mpv_node_number(state.clone(), "total-bytes")
+    if number.is_none() { number = mpv_node_number(state, "fw-bytes") }
+    if number is .Some(n) { return natural_i64(.Some(round_half_up(n))) }
+    let .Some(direct) = mpv_long(property, "demuxer-cache-state/fw-bytes") else { return .None }
+    natural_i64(.Some(direct))
+}
+
+pub fn mpv_live_stats(property: str -> Option<str>) -> PlayerLiveStats {
+    let gpu_api = mpv_text(property, "current-gpu-context")
+    if gpu_api.is_none() {
+        if mpv_text(property, "gpu-api") is .Some(api) {
+            if !std.text.eq_ignore_ascii_case(api, "auto") { gpu_api = .Some(api.clone()) }
+        }
+    }
+    let channels = mpv_text(property, "audio-out-params/hr-channels")
+    if channels.is_none() {
+        if positive_i64(mpv_long(property, "audio-out-params/channel-count")) is .Some(count) {
+            channels = .Some("${count}ch")
+        }
+    }
+    let via_network: Option<bool> = .None
+    if mpv_text(property, "demuxer-via-network") is .Some(flag) {
+        let lower = std.text.lower(flag)
+        if lower == "yes" || lower == "true" { via_network = .Some(true) }
+        if lower == "no" || lower == "false" { via_network = .Some(false) }
+    }
+    PlayerLiveStats {
+        container_fps: positive_f64(mpv_double(property, "container-fps")),
+        output_fps: positive_f64(mpv_double(property, "estimated-vf-fps")),
+        display_fps: positive_f64(mpv_double(property, "display-fps")),
+        video_bitrate: positive_i64(mpv_long(property, "video-bitrate")),
+        audio_bitrate: positive_i64(mpv_long(property, "audio-bitrate")),
+        hwdec_current: mpv_text(property, "hwdec-current"),
+        video_output: mpv_text(property, "current-vo"),
+        gpu_api: move gpu_api,
+        pixel_format: mpv_text(property, "video-params/pixelformat"),
+        hw_pixel_format: mpv_text(property, "video-params/hw-pixelformat"),
+        source_colour: colour_params(property, "video-params"),
+        output_colour: colour_params(property, "video-out-params"),
+        decoder_drops: natural_i64(mpv_long(property, "decoder-frame-drop-count")),
+        output_drops: natural_i64(mpv_long(property, "frame-drop-count")),
+        delayed_frames: natural_i64(mpv_long(property, "vo-delayed-frame-count")),
+        av_sync_seconds: mpv_double(property, "avsync"),
+        audio_output: mpv_text(property, "current-ao"),
+        audio_out_sample_rate: positive_i32(low_i32(mpv_long(property, "audio-out-params/samplerate"))),
+        audio_out_channels: move channels,
+        audio_out_format: mpv_text(property, "audio-out-params/format"),
+        buffer_ahead_seconds: natural_f64(mpv_double(property, "demuxer-cache-duration")),
+        download_bytes_per_second: natural_i64(mpv_long(property, "cache-speed")),
+        cache_bytes: cache_byte_count(property),
+        via_network: via_network,
+        file_format: mpv_text(property, "file-format"),
+        file_size: positive_i64(mpv_long(property, "file-size")),
+        chapter: low_i32(mpv_long(property, "chapter")),
+        chapter_count: positive_i32(low_i32(mpv_long(property, "chapters"))),
+    }
+}
+
+priv fn first_group(pattern: str, text: str) -> Option<str> {
+    let compiled = try regex.Matcher.compile(pattern, regex.CompileOptions { ucp: false, budget: .Runtime })
+    let .Ok(matcher) = move compiled else { return .None }
+    let found = matcher.captures(text)
+    let .Some(captures) = move found else { return .None }
+    let .Some(span) = captures.get(1) else { return .None }
+    .Some(text[span.lo..span.hi].clone())
+}
+
+/// A number from mpv's string form of a node property (JSON, or `key=value`). `key` is a plain
+/// property name (no regex characters).
+pub fn mpv_node_number(node: Option<str>, key: str) -> Option<f64> {
+    let .Some(text) = node else { return .None }
+    if nuvio.content.is_blank(text) { return .None }
+    let pattern = "\"?$key\"?\\s*[:=]\\s*(-?[0-9]+(?:\\.[0-9]+)?(?:[eE][-+]?[0-9]+)?)"
+    let .Some(number) = first_group(pattern, text) else { return .None }
+    parse_finite(number)
+}
+
+@derive(std.Eq)
+pub enum StreamInfoLiveSection {
+    Video,
+    Audio,
+    Network,
+    File,
+}
+
+/// Rows the live stats add to the Stream info panel, in display order within each section.
+@derive(std.Eq)
+pub enum StreamInfoLiveKey {
+    OutputFrameRate,
+    DisplayRefresh,
+    Renderer,
+    PixelFormat,
+    Colour,
+    ColourRange,
+    OutputColour,
+    MasteringLuminance,
+    ContentLight,
+    SignalPeak,
+    DecoderDrops,
+    OutputDrops,
+    DelayedFrames,
+    AvSync,
+    AudioBitrate,
+    AudioOutput,
+    AudioOutputFormat,
+    BufferAhead,
+    CacheSize,
+    DownloadSpeed,
+    Container,
+    FileSize,
+    Chapter,
+}
+
+pub fn stream_info_live_key_entries() -> Vec<StreamInfoLiveKey> {
+    [
+        .OutputFrameRate, .DisplayRefresh, .Renderer, .PixelFormat, .Colour, .ColourRange, .OutputColour,
+        .MasteringLuminance, .ContentLight, .SignalPeak, .DecoderDrops, .OutputDrops, .DelayedFrames, .AvSync,
+        .AudioBitrate, .AudioOutput, .AudioOutputFormat, .BufferAhead, .CacheSize, .DownloadSpeed, .Container,
+        .FileSize, .Chapter,
+    ]
+}
+
+pub fn StreamInfoLiveKey.section(k: StreamInfoLiveKey) -> StreamInfoLiveSection {
+    match k {
+        .AudioBitrate | .AudioOutput | .AudioOutputFormat => .Audio,
+        .BufferAhead | .CacheSize | .DownloadSpeed => .Network,
+        .Container | .FileSize | .Chapter => .File,
+        _ => .Video,
+    }
+}
+
+@derive(std.Eq)
+pub enum StreamInfoLiveWord {
+    LevelsLimited,
+    LevelsFull,
+}
+
+/// `value` is display text; `word`, when set, is translated by the UI and shown instead.
+pub struct StreamInfoLiveRow {
+    pub key: StreamInfoLiveKey,
+    pub value: str,
+    pub word: Option<StreamInfoLiveWord> = .None,
+}
+
+pub const STREAM_INFO_LIVE_PLACEHOLDER: str = "\u{2014}"
+pub const STREAM_INFO_LIVE_POLL_INTERVAL_MS: u64 = 1000
+
+priv fn has_key(keys: [StreamInfoLiveKey], key: StreamInfoLiveKey) -> bool {
+    for i in 0..keys.len() {
+        if keys[i] == key { return true }
+    }
+    false
+}
+
+/// A key in `sticky` whose value is missing now still gets a row, with the placeholder.
+pub fn stream_info_live_rows(stats: PlayerLiveStats, sticky: [StreamInfoLiveKey]) -> Vec<StreamInfoLiveRow> {
+    let entries = stream_info_live_key_entries()
+    let out: Vec<StreamInfoLiveRow> = []
+    for i in 0..entries.len() {
+        let key = entries[i].clone()
+        match stream_info_live_row(stats, key) {
+            .Some(row) => out.push(row.clone()),
+            .None => {
+                if has_key(sticky, key) {
+                    out.push(StreamInfoLiveRow { key: key.clone(), value: STREAM_INFO_LIVE_PLACEHOLDER.clone() })
+                }
+            },
+        }
+    }
+    out
+}
+
+/// `sticky` plus every key that has a value now, in display order.
+pub fn next_stream_info_live_keys(stats: PlayerLiveStats, sticky: [StreamInfoLiveKey]) -> Vec<StreamInfoLiveKey> {
+    let entries = stream_info_live_key_entries()
+    let out: Vec<StreamInfoLiveKey> = []
+    for i in 0..entries.len() {
+        if has_key(sticky, entries[i]) || stream_info_live_row(stats, entries[i]).is_some() {
+            out.push(entries[i].clone())
+        }
+    }
+    out
+}
+
+priv fn colour_summary(colour: MpvColourParams) -> Option<str> {
+    let parts: Vec<str> = []
+    if colour.primaries is .Some(token) { parts.push(mpv_colour_name(token)) }
+    if colour.gamma is .Some(token) { parts.push(mpv_colour_name(token)) }
+    if parts.is_empty() { .None } else { .Some(std.text.join(parts, " \u{b7} ")) }
+}
+
+priv fn stream_info_live_row(stats: PlayerLiveStats, key: StreamInfoLiveKey) -> Option<StreamInfoLiveRow> {
+    let word: Option<StreamInfoLiveWord> = .None
+    if key == StreamInfoLiveKey.ColourRange {
+        if stats.source_colour.levels is .Some(levels) {
+            if levels == "limited" || levels == "tv" { word = .Some(.LevelsLimited) }
+            if levels == "full" || levels == "pc" { word = .Some(.LevelsFull) }
+        }
+    }
+    let .Some(value) = stream_info_live_value(stats, key) else { return .None }
+    .Some(StreamInfoLiveRow { key: key.clone(), value: value.clone(), word: move word })
+}
+
+priv fn count_text(value: Option<i64>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    .Some("$v")
+}
+
+priv fn luminance_part(value: Option<f64>) -> str {
+    match value {
+        .Some(v) => format_live_decimal(v, 0),
+        .None => STREAM_INFO_LIVE_PLACEHOLDER.clone(),
+    }
+}
+
+priv fn stream_info_live_value(stats: PlayerLiveStats, key: StreamInfoLiveKey) -> Option<str> {
+    let source = stats.source_colour.clone()
+    match key {
+        .OutputFrameRate => {
+            let .Some(v) = stats.output_fps else { return .None }
+            .Some(format_live_fps(v))
+        },
+        .DisplayRefresh => {
+            let .Some(v) = stats.display_fps else { return .None }
+            .Some("${format_live_decimal(v, 2)} Hz")
+        },
+        .Renderer => {
+            let .Some(vo) = stats.video_output else { return .None }
+            match stats.gpu_api {
+                .Some(api) => .Some("$vo ($api)"),
+                .None => .Some(vo.clone()),
+            }
+        },
+        .PixelFormat => match stats.pixel_format {
+            .Some(format) => {
+                let hw: str = stats.hw_pixel_format.clone() ?? ""
+                if stats.hw_pixel_format.is_some() && hw != format { .Some("$hw ($format)") } else { .Some(format.clone()) }
+            },
+            .None => stats.hw_pixel_format.clone(),
+        },
+        .Colour => colour_summary(source),
+        .ColourRange => source.levels.clone(),
+        .OutputColour => colour_summary(stats.output_colour),
+        .MasteringLuminance => {
+            if !source.is_hdr() { return .None }
+            let .Some(max) = source.max_luma else { return .None }
+            let max_text = "${format_live_decimal(max, 0)} cd/m\u{b2}"
+            match positive_f64(source.min_luma) {
+                .Some(min) => .Some("${format_live_decimal(min, 4)}\u{2013}$max_text"),
+                .None => .Some(max_text),
+            }
+        },
+        .ContentLight => {
+            if !source.is_hdr() || (source.max_cll.is_none() && source.max_fall.is_none()) { return .None }
+            .Some("${luminance_part(source.max_cll)} / ${luminance_part(source.max_fall)} cd/m\u{b2}")
+        },
+        // sig-peak is relative to SDR white; only worth showing without mastering metadata.
+        .SignalPeak => {
+            if !source.is_hdr() || source.max_luma.is_some() { return .None }
+            let .Some(v) = source.sig_peak else { return .None }
+            if v > 1.0 { .Some("${format_live_decimal(v, 1)}\u{d7}") } else { .None }
+        },
+        .DecoderDrops => count_text(stats.decoder_drops),
+        .OutputDrops => count_text(stats.output_drops),
+        .DelayedFrames => count_text(stats.delayed_frames),
+        .AvSync => {
+            let .Some(v) = stats.av_sync_seconds else { return .None }
+            .Some(format_av_sync(v))
+        },
+        .AudioBitrate => {
+            let .Some(v) = stats.audio_bitrate else { return .None }
+            .Some(format_live_bitrate(v))
+        },
+        .AudioOutput => stats.audio_output.clone(),
+        .AudioOutputFormat => {
+            let parts: Vec<str> = []
+            if stats.audio_out_sample_rate is .Some(rate) {
+                parts.push("${format_live_decimal(rate.to_f64() / 1000.0, 1)} kHz")
+            }
+            if stats.audio_out_channels is .Some(channels) { parts.push(channels.clone()) }
+            if stats.audio_out_format is .Some(format) { parts.push(format.clone()) }
+            if parts.is_empty() { .None } else { .Some(std.text.join(parts, " \u{b7} ")) }
+        },
+        .BufferAhead => {
+            let .Some(v) = stats.buffer_ahead_seconds else { return .None }
+            .Some("${format_live_decimal(v, 1)} s")
+        },
+        .CacheSize => {
+            let .Some(v) = stats.cache_bytes else { return .None }
+            .Some(format_live_bytes(v))
+        },
+        // A local file reports a cache speed of 0; only a network stream downloads.
+        .DownloadSpeed => {
+            let network: bool = stats.via_network ?? true
+            if !network { return .None }
+            let .Some(v) = stats.download_bytes_per_second else { return .None }
+            .Some("${format_live_bytes(v)}/s")
+        },
+        .Container => stats.file_format.clone(),
+        .FileSize => {
+            let .Some(v) = stats.file_size else { return .None }
+            .Some(format_live_bytes(v))
+        },
+        .Chapter => {
+            let .Some(count) = stats.chapter_count else { return .None }
+            let .Some(chapter) = stats.chapter else { return .None }
+            if chapter >= 0 && chapter < count { .Some("${chapter + 1} / $count") } else { .None }
+        },
+    }
+}
+
+pub fn mpv_colour_name(token: str) -> str {
+    match token {
+        "bt.2020" => "BT.2020",
+        "bt.709" => "BT.709",
+        "bt.470m" => "BT.470M",
+        "bt.601-525" => "BT.601 (525)",
+        "bt.601-625" => "BT.601 (625)",
+        "dci-p3" => "DCI-P3",
+        "display-p3" => "Display P3",
+        "apple" => "Apple RGB",
+        "adobe" => "Adobe RGB",
+        "prophoto" => "ProPhoto",
+        "cie1931" => "CIE 1931",
+        "aces-ap0" => "ACES AP0",
+        "aces-ap1" => "ACES AP1",
+        "v-gamut" => "V-Gamut",
+        "s-gamut" => "S-Gamut",
+        "ebu3213" => "EBU 3213",
+        "film-c" => "Film C",
+        "pq" => "PQ",
+        "hlg" => "HLG",
+        "bt.1886" => "BT.1886",
+        "srgb" => "sRGB",
+        "linear" => "Linear",
+        "st428" => "ST 428",
+        "v-log" => "V-Log",
+        "s-log1" => "S-Log1",
+        "s-log2" => "S-Log2",
+        _ => if token.starts_with("gamma") { "\u{3b3} ${token[5..token.len()]}" } else { token.clone() },
+    }
+}
+
+pub fn format_live_fps(fps: f64) -> str { "${format_live_decimal(fps, 3)} fps" }
+
+pub fn format_live_bitrate(bits_per_second: i64) -> str {
+    if bits_per_second >= 1000000 {
+        "${format_live_decimal(bits_per_second.to_f64() / 1000000.0, 1)} Mbps"
+    } else if bits_per_second >= 1000 {
+        "${round_half_up(bits_per_second.to_f64() / 1000.0)} kbps"
+    } else {
+        "$bits_per_second bps"
+    }
+}
+
+/// Binary units, written the way players and download tools usually write them (MB, GB).
+pub fn format_live_bytes(bytes: i64) -> str {
+    let value = bytes.to_f64()
+    if value >= 1073741824.0 {
+        "${format_live_decimal(value / 1073741824.0, 2)} GB"
+    } else if value >= 1048576.0 {
+        "${format_live_decimal(value / 1048576.0, 1)} MB"
+    } else if value >= 1024.0 {
+        "${round_half_up(value / 1024.0)} KB"
+    } else {
+        "$bytes B"
+    }
+}
+
+pub fn format_av_sync(seconds: f64) -> str {
+    let ms = seconds * 1000.0
+    let size = if ms < 0.0 { 0.0 - ms } else { ms }
+    let text = format_live_decimal(size, 1)
+    if text == "0" {
+        "0 ms"
+    } else if ms > 0.0 {
+        "+$text ms"
+    } else {
+        "\u{2212}$text ms"
+    }
+}
+
+/// `value` rounded to `decimals` places, without a trailing ".0".
+pub fn format_live_decimal(value: f64, decimals: i32) -> str {
+    let factor: f64 = 1.0
+    let divisor: i64 = 1
+    for _ in 0..decimals {
+        factor = factor * 10.0
+        divisor = divisor * 10
+    }
+    let rounded = round_half_up(value * factor)
+    let size = if rounded < 0 { 0 - rounded } else { rounded }
+    let sign = if rounded < 0 { "-" } else { "" }
+    let whole = size / divisor
+    if decimals <= 0 { return "$sign$whole" }
+    // The leading 1 keeps the zeros in front of the fraction.
+    let padded = "${divisor + size % divisor}"
+    let end = padded.len()
+    while end > 1 && padded[end - 1..end].starts_with("0") { end -= 1 }
+    if end <= 1 { "$sign$whole" } else { "$sign$whole.${padded[1..end]}" }
+}
+
+/// Held while the controls page keeps renewing it; runs out on its own after the timeout.
+pub struct StreamInfoLiveLease {
+    pub timeout_ms: i64 = 3000,
+    pub renewed_at_ms: Option<i64> = .None,
+}
+
+pub fn StreamInfoLiveLease.renew(mut lease: StreamInfoLiveLease, now_ms: i64) { lease.renewed_at_ms = .Some(now_ms) }
+
+pub fn StreamInfoLiveLease.end(mut lease: StreamInfoLiveLease) { lease.renewed_at_ms = .None }
+
+pub fn StreamInfoLiveLease.is_held(lease: StreamInfoLiveLease, now_ms: i64) -> bool {
+    let .Some(at) = lease.renewed_at_ms else { return false }
+    now_ms - at < lease.timeout_ms
+}
+
+pub struct PlayerMediaInfo {
+    pub video_codec: Option<str> = .None,
+    pub video_width: Option<i32> = .None,
+    pub video_height: Option<i32> = .None,
+    pub video_frame_rate: Option<f32> = .None,
+    pub video_bitrate: Option<i32> = .None,
+    pub audio_codec: Option<str> = .None,
+    pub audio_channels: Option<i32> = .None,
+    pub audio_sample_rate: Option<i32> = .None,
+    pub audio_profiles: Vec<str> = [],
+    pub hdr: Vec<str> = [],
+    pub bit_depth: Option<i32> = .None,
+}
+
+priv fn positive_property(property: str -> Option<str>, name: str) -> Option<i32> {
+    let .Some(value) = property(name) else { return .None }
+    let parsed: Option<i64> = try std.text.parse_i64(value)
+    let .Some(n) = move parsed else { return .None }
+    if n > 0 && n <= 2147483647 { .Some(n.to_i32()) } else { .None }
+}
+
+priv fn codec_property(property: str -> Option<str>, name: str) -> Option<str> {
+    let .Some(value) = property(name) else { return .None }
+    mpv_codec_label(value)
+}
+
+pub fn mpv_media_info(property: str -> Option<str>) -> PlayerMediaInfo {
+    let hdr: Vec<str> = []
+    if property("current-tracks/video/dolby-vision-profile") is .Some(profile) {
+        if !nuvio.content.is_blank(profile) { hdr.push("DV") }
+    }
+    let gamma: str = property("video-params/gamma") ?? ""
+    if gamma == "pq" { hdr.push("HDR10") }
+    if gamma == "hlg" { hdr.push("HLG") }
+    let frame_rate: Option<f32> = .None
+    if property("container-fps") is .Some(value) {
+        let parsed: Option<f32> = try std.num.parse_f32(nuvio.content.uni_trim(value))
+        if parsed is .Some(v) {
+            if v > 0.0f32 { frame_rate = .Some(v) }
+        }
+    }
+    let bitrate: Option<i32> = .None
+    if property("video-bitrate") is .Some(value) {
+        let parsed: Option<f64> = try std.num.parse_f64(nuvio.content.uni_trim(value))
+        if parsed is .Some(v) {
+            let whole = v.to_i32_sat()
+            if whole > 0 { bitrate = .Some(whole) }
+        }
+    }
+    let profiles: Vec<str> = []
+    if property("current-tracks/audio/codec-profile") is .Some(profile) { profiles.push(profile.clone()) }
+    // With hardware decoding "pixelformat" only names the surface ("d3d11").
+    let format = property("video-params/hw-pixelformat")
+    if format.is_none() { format = property("video-params/pixelformat") }
+    let depth: Option<i32> = .None
+    if format is .Some(f) { depth = mpv_bit_depth(f) }
+    PlayerMediaInfo {
+        video_codec: codec_property(property, "current-tracks/video/codec"),
+        video_width: positive_property(property, "video-params/w"),
+        video_height: positive_property(property, "video-params/h"),
+        video_frame_rate: move frame_rate,
+        video_bitrate: move bitrate,
+        audio_codec: codec_property(property, "current-tracks/audio/codec"),
+        audio_channels: positive_property(property, "audio-params/channel-count"),
+        audio_sample_rate: positive_property(property, "audio-params/samplerate"),
+        audio_profiles: move profiles,
+        hdr: move hdr,
+        bit_depth: move depth,
+    }
+}
+
+/// "yuv420p10" and "p010" are 10-bit; "nv12" is a layout name, not 12-bit.
+priv fn mpv_bit_depth(pixel_format: str) -> Option<i32> {
+    let .Some(digits) = first_group("(?:p|p0|p[24]|y[24]|rgb|bgr)(10|12)", pixel_format) else { return .None }
+    if digits == "10" { .Some(10) } else { .Some(12) }
+}
+
+priv fn mpv_codec_label(codec: str) -> Option<str> {
+    let trimmed = nuvio.content.uni_trim(codec)
+    let lower = std.text.lower(trimmed)
+    if lower.is_empty() { return .None }
+    let label: str = match lower {
+        "h264" => "AVC",
+        "ac3" => "AC-3",
+        "eac3" => "E-AC-3",
+        "truehd" => "TrueHD",
+        "opus" => "Opus",
+        "vorbis" => "Vorbis",
+        "dts" => "DTS",
+        _ => if lower.starts_with("pcm") { "PCM" } else { std.text.upper(trimmed) },
+    }
+    .Some(label)
+}

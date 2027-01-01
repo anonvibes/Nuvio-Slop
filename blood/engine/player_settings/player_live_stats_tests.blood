@@ -1,0 +1,287 @@
+namespace nuvio.player_settings
+
+// Port of tests_live_stats.rs.
+
+priv fn hdr10_stream() -> Vec<(str, str)> {
+    [
+        ("container-fps", "23.976024"),
+        ("estimated-vf-fps", "23.975986"),
+        ("display-fps", "59.940060"),
+        ("video-bitrate", "18234567.500000"),
+        ("audio-bitrate", "640000.000000"),
+        ("hwdec-current", "d3d11va"),
+        ("current-vo", "gpu-next"),
+        ("current-gpu-context", "d3d11"),
+        ("gpu-api", "auto"),
+        ("video-params/pixelformat", "d3d11"),
+        ("video-params/hw-pixelformat", "p010"),
+        ("video-params/primaries", "bt.2020"),
+        ("video-params/gamma", "pq"),
+        ("video-params/colorlevels", "limited"),
+        ("video-params/sig-peak", "4.926108"),
+        ("video-params/min-luma", "0.005000"),
+        ("video-params/max-luma", "1000.000000"),
+        ("video-params/max-cll", "1000.000000"),
+        ("video-params/max-fall", "400.000000"),
+        ("video-out-params/primaries", "bt.709"),
+        ("video-out-params/gamma", "bt.1886"),
+        ("video-out-params/colorlevels", "full"),
+        ("decoder-frame-drop-count", "2"),
+        ("frame-drop-count", "10"),
+        ("vo-delayed-frame-count", "1"),
+        ("avsync", "0.012345"),
+        ("current-ao", "wasapi"),
+        ("audio-out-params/samplerate", "48000"),
+        ("audio-out-params/hr-channels", "5.1(side)"),
+        ("audio-out-params/channel-count", "6"),
+        ("audio-out-params/format", "floatp"),
+        ("demuxer-cache-duration", "34.215000"),
+        ("cache-speed", "4404019"),
+        ("demuxer-cache-state", "{\"seekable-ranges\":[{\"start\":0.000000,\"end\":46.215000}],\"bof-cached\":true,\"eof-cached\":false,\"fw-bytes\":125829120,\"file-cache-bytes\":0,\"cache-end\":46.215000,\"reader-pts\":12.000000,\"cache-duration\":34.215000,\"raw-input-rate\":4404019,\"total-bytes\":157286400,\"underrun\":false,\"idle\":false}"),
+        ("demuxer-via-network", "yes"),
+        ("file-format", "mkv"),
+        ("file-size", "4831838208"),
+        ("chapter", "2"),
+        ("chapters", "12"),
+    ]
+}
+
+priv fn sdr_local_file() -> Vec<(str, str)> {
+    [
+        ("container-fps", "24.000000"),
+        ("display-fps", "60.000000"),
+        ("hwdec-current", "no"),
+        ("current-vo", "gpu-next"),
+        ("gpu-api", "auto"),
+        ("video-params/pixelformat", "yuv420p"),
+        ("video-params/primaries", "bt.709"),
+        ("video-params/gamma", "bt.1886"),
+        ("video-params/colorlevels", "limited"),
+        ("video-params/sig-peak", "1.000000"),
+        ("video-params/max-luma", ""),
+        ("frame-drop-count", "0"),
+        ("decoder-frame-drop-count", "0"),
+        ("avsync", "-0.000412"),
+        ("cache-speed", "0"),
+        ("demuxer-via-network", "no"),
+        ("chapter", "-1"),
+        ("chapters", "0"),
+        ("file-format", "mp4"),
+    ]
+}
+
+priv fn live_stats(properties: [(str, str)]) -> PlayerLiveStats {
+    mpv_live_stats({ name =>
+        let found: Option<str> = .None
+        for i in 0..properties.len() {
+            let (key, value) = properties[i].clone()
+            if key == name { found = .Some(value) }
+        }
+        found
+    })
+}
+
+priv fn live_rows(stats: PlayerLiveStats) -> Vec<StreamInfoLiveRow> { stream_info_live_rows(stats, []) }
+
+priv fn row_value(rows: [StreamInfoLiveRow], key: StreamInfoLiveKey) -> str {
+    for i in 0..rows.len() {
+        if rows[i].key == key { return rows[i].value.clone() }
+    }
+    "<absent>"
+}
+
+priv fn number(value: Option<f64>) -> f64 { value ?? -12345.0 }
+
+priv fn whole(value: Option<i64>) -> i64 { value ?? -12345 }
+
+priv fn text_of(value: Option<str>) -> str { value.clone() ?? "<absent>" }
+
+priv fn nothing_known(stats: PlayerLiveStats) -> bool { live_rows(stats).is_empty() && stats.via_network.is_none() }
+
+test "parses_hdr10_strings" {
+    let stats = live_stats(hdr10_stream())
+    assert number(stats.container_fps) == 23.976024
+    assert whole(stats.video_bitrate) == 18234568
+    assert text_of(stats.gpu_api) == "d3d11"
+    let colour = stats.source_colour.clone()
+    assert text_of(colour.primaries) == "bt.2020"
+    assert text_of(colour.gamma) == "pq"
+    assert text_of(colour.levels) == "limited"
+    assert number(colour.sig_peak) == 4.926108
+    assert number(colour.min_luma) == 0.005
+    assert number(colour.max_luma) == 1000.0
+    assert number(colour.max_cll) == 1000.0
+    assert number(colour.max_fall) == 400.0
+    assert text_of(stats.output_colour.primaries) == "bt.709"
+    assert whole(stats.cache_bytes) == 157286400
+    let network: bool = stats.via_network ?? false
+    assert network
+    let chapter: i32 = stats.chapter ?? -1
+    assert chapter == 2
+}
+
+test "hdr10_rows" {
+    let rows = live_rows(live_stats(hdr10_stream()))
+    assert row_value(rows, .OutputFrameRate) == "23.976 fps"
+    assert row_value(rows, .DisplayRefresh) == "59.94 Hz"
+    assert row_value(rows, .Renderer) == "gpu-next (d3d11)"
+    assert row_value(rows, .PixelFormat) == "p010 (d3d11)"
+    assert row_value(rows, .Colour) == "BT.2020 \u{b7} PQ"
+    assert row_value(rows, .OutputColour) == "BT.709 \u{b7} BT.1886"
+    assert row_value(rows, .MasteringLuminance) == "0.005\u{2013}1000 cd/m\u{b2}"
+    assert row_value(rows, .ContentLight) == "1000 / 400 cd/m\u{b2}"
+    assert row_value(rows, .DecoderDrops) == "2"
+    assert row_value(rows, .OutputDrops) == "10"
+    assert row_value(rows, .DelayedFrames) == "1"
+    assert row_value(rows, .AvSync) == "+12.3 ms"
+    assert row_value(rows, .AudioBitrate) == "640 kbps"
+    assert row_value(rows, .AudioOutput) == "wasapi"
+    assert row_value(rows, .AudioOutputFormat) == "48 kHz \u{b7} 5.1(side) \u{b7} floatp"
+    assert row_value(rows, .BufferAhead) == "34.2 s"
+    assert row_value(rows, .CacheSize) == "150 MB"
+    assert row_value(rows, .DownloadSpeed) == "4.2 MB/s"
+    assert row_value(rows, .Container) == "mkv"
+    assert row_value(rows, .FileSize) == "4.5 GB"
+    assert row_value(rows, .Chapter) == "3 / 12"
+    let limited = false
+    let last: u64 = 0
+    let entries = stream_info_live_key_entries()
+    for i in 0..rows.len() {
+        if rows[i].key == StreamInfoLiveKey.ColourRange {
+            if rows[i].word is .Some(word) { limited = word == StreamInfoLiveWord.LevelsLimited }
+        }
+        // Rows come in display order.
+        let position: u64 = 0
+        for j in 0..entries.len() {
+            if entries[j] == rows[i].key { position = j }
+        }
+        assert i == 0 || position > last
+        last = position
+    }
+    assert limited
+    assert row_value(rows, .SignalPeak) == "<absent>"
+}
+
+test "sdr_local_file_has_no_hdr_rows" {
+    let stats = live_stats(sdr_local_file())
+    let rows = live_rows(stats)
+    assert stats.source_colour.max_luma.is_none()
+    assert stats.gpu_api.is_none()
+    assert row_value(rows, .Renderer) == "gpu-next"
+    assert row_value(rows, .PixelFormat) == "yuv420p"
+    assert row_value(rows, .Colour) == "BT.709 \u{b7} BT.1886"
+    assert row_value(rows, .AvSync) == "\u{2212}0.4 ms"
+    assert row_value(rows, .MasteringLuminance) == "<absent>"
+    assert row_value(rows, .ContentLight) == "<absent>"
+    assert row_value(rows, .SignalPeak) == "<absent>"
+    assert row_value(rows, .DownloadSpeed) == "<absent>"
+    assert row_value(rows, .Chapter) == "<absent>"
+    assert row_value(rows, .OutputFrameRate) == "<absent>"
+    assert row_value(rows, .OutputColour) == "<absent>"
+    assert row_value(rows, .CacheSize) == "<absent>"
+}
+
+test "hlg_shows_signal_peak" {
+    let rows = live_rows(live_stats([("video-params/primaries", "bt.2020"), ("video-params/gamma", "hlg"), ("video-params/sig-peak", "4.926108")]))
+    assert row_value(rows, .Colour) == "BT.2020 \u{b7} HLG"
+    assert row_value(rows, .SignalPeak) == "4.9\u{d7}"
+    assert row_value(rows, .MasteringLuminance) == "<absent>"
+}
+
+test "unavailable_and_garbage_values_are_dropped" {
+    assert nothing_known(mpv_live_stats({ _ => .None }))
+    assert nothing_known(mpv_live_stats({ _ => .Some("") }))
+    assert nothing_known(mpv_live_stats({ _ => .Some("  ") }))
+    assert live_rows(PlayerLiveStats {}).is_empty()
+    assert nothing_known(live_stats([
+        ("container-fps", "nan"), ("display-fps", "0.000000"), ("video-bitrate", "-1"), ("file-size", "abc"),
+        ("video-params/primaries", "auto"),
+    ]))
+}
+
+test "cache_bytes_and_node_numbers" {
+    assert whole(live_stats([("demuxer-cache-state", "{\"fw-bytes\":125829120}")]).cache_bytes) == 125829120
+    assert whole(live_stats([("demuxer-cache-state", "not json"), ("demuxer-cache-state/fw-bytes", "2048")]).cache_bytes) == 2048
+    assert live_stats([("demuxer-cache-state", "{}")]).cache_bytes.is_none()
+    let both = "{\"fw-bytes\":123,\"total-bytes\":456}"
+    assert number(mpv_node_number(.Some(both.clone()), "fw-bytes")) == 123.0
+    assert number(mpv_node_number(.Some(both.clone()), "total-bytes")) == 456.0
+    assert number(mpv_node_number(.Some("{\"total-bytes\":1.5e9}"), "total-bytes")) == 1500000000.0
+    assert number(mpv_node_number(.Some("fw-bytes=7,total-bytes=9"), "fw-bytes")) == 7.0
+    assert mpv_node_number(.None, "fw-bytes").is_none()
+    assert mpv_node_number(.Some("{\"underrun\":false}"), "fw-bytes").is_none()
+}
+
+test "rows_that_had_a_value_stay" {
+    let first = live_stats(hdr10_stream())
+    let sticky = next_stream_info_live_keys(first, [])
+    assert has_key(sticky, StreamInfoLiveKey.DownloadSpeed)
+    assert has_key(sticky, StreamInfoLiveKey.AvSync)
+    let later = first.clone()
+    later.download_bytes_per_second = .None
+    later.av_sync_seconds = .None
+    let sticky_rows = stream_info_live_rows(later, sticky)
+    let original = live_rows(first)
+    assert sticky_rows.len() == original.len()
+    for i in 0..original.len() {
+        assert sticky_rows[i].key == original[i].key
+    }
+    assert row_value(sticky_rows, .DownloadSpeed) == STREAM_INFO_LIVE_PLACEHOLDER
+    assert row_value(live_rows(later), .DownloadSpeed) == "<absent>"
+    let again = next_stream_info_live_keys(later, sticky)
+    assert again.len() == sticky.len()
+}
+
+test "keeps_last_known_values" {
+    let previous = live_stats(hdr10_stream())
+    let next = previous.clone()
+    next.video_bitrate = .None
+    next.container_fps = .None
+    next.hwdec_current = .None
+    next.decoder_drops = .Some(3i64)
+    let kept = next.keeping_last_known(.Some(previous.clone()))
+    assert whole(kept.video_bitrate) == whole(previous.video_bitrate)
+    assert number(kept.container_fps) == number(previous.container_fps)
+    assert text_of(kept.hwdec_current) == text_of(previous.hwdec_current)
+    assert whole(kept.decoder_drops) == 3
+    assert next.keeping_last_known(.None).video_bitrate.is_none()
+    let newer = next.clone()
+    newer.video_bitrate = .Some(19000000i64)
+    assert whole(newer.keeping_last_known(.Some(previous.clone())).video_bitrate) == 19000000
+}
+
+test "formats_values" {
+    assert format_live_bytes(0) == "0 B"
+    assert format_live_bytes(512) == "512 B"
+    assert format_live_bytes(2048) == "2 KB"
+    assert format_live_bytes(1572864) == "1.5 MB"
+    assert format_live_bytes(1073741824) == "1 GB"
+    assert format_av_sync(0.00001) == "0 ms"
+    assert format_av_sync(-0.004) == "\u{2212}4 ms"
+    assert format_live_bitrate(950) == "950 bps"
+    assert format_live_bitrate(5000000) == "5 Mbps"
+    assert format_live_decimal(23.976024, 3) == "23.976"
+    assert format_live_decimal(-1.5, 1) == "-1.5"
+    assert format_live_decimal(0.005, 4) == "0.005"
+    assert format_live_decimal(999.6, 0) == "1000"
+    assert mpv_colour_name("gamma2.2") == "\u{3b3} 2.2"
+    assert mpv_colour_name("unknown-token") == "unknown-token"
+}
+
+test "lease_runs_out_unless_renewed" {
+    let lease = StreamInfoLiveLease { timeout_ms: 2000 }
+    assert !lease.is_held(100i64)
+    lease.renew(100i64)
+    assert lease.is_held(100i64)
+    lease.end()
+    assert !lease.is_held(100i64)
+    lease.renew(100i64)
+    assert !lease.is_held(2100i64)
+}
+
+test "media_info_reads_codecs_and_depth" {
+    let info = mpv_media_info({ name => if name == "current-tracks/video/codec" { .Some("h264") } else if name == "video-params/hw-pixelformat" { .Some("p010") } else { .None } })
+    assert text_of(info.video_codec) == "AVC"
+    let depth: i32 = info.bit_depth ?? 0
+    assert depth == 10
+}
