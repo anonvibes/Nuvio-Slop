@@ -6,6 +6,7 @@ namespace nuvio
 /// None: no area has this method.
 pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     // if nuvio.account.method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.player_settings.method_options(method) is .Some(o) { return .Some(o) }
     .None
 }
 
@@ -14,6 +15,7 @@ pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
     fails { nuvio.bridge.BridgeError } {
     // if nuvio.account.method_options(call.method).is_some() { return nuvio.account.handle(app, call)? }
+    if nuvio.player_settings.method_options(call.method).is_some() { return nuvio.player_settings.handle(app, call)? }
     fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
 }
 

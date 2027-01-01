@@ -6,14 +6,16 @@ namespace nuvio
 pub struct App {
     pub core: nuvio.core.Core
     pub bridge: nuvio.bridge.Hub
+    pub player_settings: nuvio.player_settings.Service
 }
 
 pub fn App.new(move core: nuvio.core.Core) -> App {
-    App { core: move core, bridge: nuvio.bridge.Hub.new() }
+    App { core: move core, bridge: nuvio.bridge.Hub.new(), player_settings: nuvio.player_settings.Service.new() }
 }
 
 pub fn App.close(move app: App) needs { std.sys.Fs } {
-    let App { core, bridge } = move app
+    let App { core, bridge, player_settings } = move app
+    nuvio.player_settings.Service.close(move player_settings)
     nuvio.bridge.Hub.close(move bridge)
     nuvio.core.Core.close(move core)
 }

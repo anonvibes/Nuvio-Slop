@@ -1,0 +1,54 @@
+namespace nuvio.player_settings
+
+// The cases of tests_bridge.rs, through `handle`.
+
+priv fn bridge_call(method: str, params: str) -> nuvio.bridge.Call {
+    let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
+    nuvio.bridge.Call { id: "1", method: method.clone(), epoch: 0u64, params: move value }
+}
+
+priv fn set_call(key: str, value: str) -> nuvio.bridge.Call {
+    bridge_call("playbackSettings.set", "{\"key\":\"$key\",\"value\":$value}")
+}
+
+test "playback_settings_round_trip_and_reject_unsupported_values" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let _ = handle(app, set_call("audioSyncEnabled", "true"))?
+        let audio = handle(app, set_call("audioSyncSamplingMode", "\"HIGH\""))?
+        assert audio.contains("\"audioSync\":{\"enabled\":true,\"samplingMode\":\"HIGH\"")
+        let _ = handle(app, set_call("chapterTitleEnabled", "false"))?
+        let _ = handle(app, set_call("streamAutoPlayFallbackMaxSources", "7"))?
+        let _ = handle(app, set_call("streamAutoPlayFallbackStartupTimeoutSeconds", "25"))?
+        let _ = handle(app, set_call("subtitleAutoSyncAggressiveMode", "false"))?
+        let shown = handle(app, set_call("subtitleAutoSyncToleranceMs", "300"))?
+        assert shown.contains("\"chapterTitleEnabled\":false")
+        assert shown.contains("\"streamAutoPlayFallbackMaxSources\":7,")
+        assert shown.contains("\"streamAutoPlayFallbackStartupTimeoutSeconds\":25,")
+        assert shown.contains("\"subtitleAutoSync\":{\"enabled\":true,\"aggressiveMode\":false,\"toleranceMs\":300}")
+        assert shown.contains("\"holdToSpeedValue\":2.0,")
+        assert shown.contains("\"nextEpisodeThresholdPercent\":99.0,")
+        for (key, value) in [("audioSyncSamplingMode", "\"OFF\""), ("streamAutoPlayFallbackMaxSources", "11"),
+            ("streamAutoPlayFallbackStartupTimeoutSeconds", "12"), ("streamAutoPlayFallbackStartupTimeoutSeconds", "50"),
+            ("subtitleAutoSyncToleranceMs", "250")] {
+            let refused = try handle(app, set_call(key, value))
+            assert refused is .Err(_)
+        }
+    }
+}
+
+test "skip_types_and_keys" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let _ = handle(app, bridge_call("playbackSettings.setAutoSkipType", "{\"type\":\"RECAP\",\"enabled\":true}"))?
+        let shown = handle(app, bridge_call("playbackSettings.setAutoSkipType", "{\"type\":\"intro\",\"enabled\":true}"))?
+        assert shown.contains("\"autoSkipSegmentTypes\":[\"INTRO\",\"RECAP\"]")
+        // A cleared key is saved without being checked.
+        let cleared = handle(app, bridge_call("playbackSettings.saveSkipCredential", "{\"key\":\"introDbApiKey\",\"value\":\"  \"}"))?
+        assert cleared.contains("\"introDbApiKey\":\"\"")
+        let unchecked = try handle(app, bridge_call("playbackSettings.saveSkipCredential", "{\"key\":\"introDbApiKey\",\"value\":\"new\"}"))
+        assert unchecked is .Err(_)
+    }
+}

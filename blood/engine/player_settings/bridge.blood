@@ -1,0 +1,557 @@
+namespace nuvio.player_settings
+
+// Port of playback_settings_bridge.rs. What is not ported (add-on and plugin pickers, the file
+// dialog, the speech model, checking a new IntroDB key) answers with an error; see the status file.
+//
+// Worker threads have no environment, so settings load with an empty one here: no device language
+// and no players found on PATH through these methods.
+
+pub const PLAYBACK_SETTINGS_TOPIC: str = "playbackSettings"
+
+const SEEKR_STORE: str = "nuvio_player_settings"
+const SEEKR_KEY: str = "seekr_api_key"
+const NOT_PORTED_MESSAGE: str = "This setting is not available yet"
+
+pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "playbackSettings.snapshot" | "playbackSettings.set" | "playbackSettings.setAutoSkipType"
+            | "playbackSettings.saveSkipCredential" => .Some(nuvio.bridge.MethodOptions.serial()),
+        _ => .None,
+    }
+}
+
+priv fn active_profile_id(app: nuvio.App) -> i32 needs { std.sys.Fs, std.sys.Clock } {
+    let repo = nuvio.account.ProfileRepository.new()
+    let _ = nuvio.account.load_cached_profiles(mut repo, app.core)
+    repo.active_profile_index
+}
+
+priv fn bad(message: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.invalid(message) }
+
+priv fn invalid_value(key: str) -> nuvio.bridge.BridgeError { bad("Invalid value for $key") }
+
+priv fn not_ported() -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.failed(NOT_PORTED_MESSAGE) }
+
+priv fn as_text(value: std.json.Value, key: str) -> str fails { nuvio.bridge.BridgeError } {
+    let .Some(text) = nuvio.content.content(value) else { fail bad("$key must be a string") }
+    text.clone()
+}
+
+priv fn as_nullable_text(value: std.json.Value, key: str) -> Option<str> fails { nuvio.bridge.BridgeError } {
+    match value {
+        .Null => .None,
+        _ => .Some(as_text(value, key)?),
+    }
+}
+
+priv fn boolean_of(value: std.json.Value) -> Option<bool> {
+    let text: str = nuvio.content.content(value) ?? ""
+    if text == "true" { .Some(true) } else if text == "false" { .Some(false) } else { .None }
+}
+
+priv fn as_flag(value: std.json.Value, key: str) -> bool fails { nuvio.bridge.BridgeError } {
+    let .Some(flag) = boolean_of(value) else { fail bad("$key must be a boolean") }
+    flag
+}
+
+priv fn as_int(value: std.json.Value, key: str) -> i32 fails { nuvio.bridge.BridgeError } {
+    let text: str = nuvio.content.content(value) ?? ""
+    let parsed: Option<i64> = try std.text.parse_i64(text)
+    let .Some(n) = move parsed else { fail bad("$key must be an integer") }
+    if n < -2147483648 || n > 2147483647 { fail bad("$key must be an integer") }
+    n.to_i32()
+}
+
+priv fn as_float(value: std.json.Value, key: str) -> f32 fails { nuvio.bridge.BridgeError } {
+    let text: str = nuvio.content.content(value) ?? ""
+    let parsed: Option<f64> = try std.num.parse_f64(text)
+    let .Some(n) = move parsed else { fail bad("$key must be a finite number") }
+    let single = std.f64.to_f32(n)
+    if !std.f64.is_finite(n) || n > 340282350000000000000000000000000000000.0 || n < -340282350000000000000000000000000000000.0 {
+        fail bad("$key must be a finite number")
+    }
+    single
+}
+
+priv fn whole_steps(value: f32, steps: f32) -> bool {
+    let scaled: f64 = (value * steps).to_f64()
+    std.f64.floor(scaled) == scaled
+}
+
+priv fn required_value(call: nuvio.bridge.Call, key: str) -> std.json.Value fails { nuvio.bridge.BridgeError } {
+    let .Some(value) = call.get(key) else { fail bad("$key is required") }
+    value.clone()
+}
+
+priv fn required_text(call: nuvio.bridge.Call, key: str) -> str fails { nuvio.bridge.BridgeError } {
+    as_text(required_value(call, key)?, key)?
+}
+
+priv fn segment_name(segment: AutoSkipSegmentType) -> str {
+    match segment {
+        .Intro => "INTRO",
+        .Recap => "RECAP",
+        .Outro => "OUTRO",
+        .MovieCredits => "MOVIE_CREDITS",
+    }
+}
+
+priv fn json_of(value: str) -> str { std.json.encode(value.clone()) }
+
+priv fn json_of_optional(value: Option<str>) -> str {
+    match value {
+        .Some(text) => json_of(text),
+        .None => "null",
+    }
+}
+
+priv fn json_of_list(values: [str]) -> str {
+    let parts: Vec<str> = []
+    for i in 0..values.len() {
+        parts.push(json_of(values[i]))
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+/// A float as serde_json writes an `f32`: widened to `f64`.
+priv fn json_of_f32(value: f32) -> str { std.json.encode(value.to_f64()) }
+
+priv fn put(mut out: Vec<str>, key: str, json: str) { out.push("\"$key\":$json") }
+
+priv fn put_flag(mut out: Vec<str>, key: str, value: bool) {
+    let text: str = if value { "true" } else { "false" }
+    put(mut out, key, text)
+}
+
+priv fn object_of(parts: Vec<str>) -> str { "{${std.text.join(parts, ",")}}" }
+
+priv fn audio_sync_json(app: nuvio.App) -> str needs { std.sys.Fs } {
+    let settings = nuvio.audiosync.AudioSyncSettings.load(app.core.storage)
+    // The desktop sync always samples ahead, so a stored "off" counts as low.
+    let mode: str = if settings.sampling_mode.name() == nuvio.audiosync.AudioSamplingMode.High.name() { "HIGH" } else { "LOW" }
+    let enabled: str = if settings.fallback_enabled { "true" } else { "false" }
+    // The speech model is not part of this build yet.
+    "{\"enabled\":$enabled,\"samplingMode\":\"$mode\",\"model\":{\"supported\":false,\"sizeMb\":0,\"downloaded\":false,\"downloading\":false,\"percent\":0,\"failed\":false}}"
+}
+
+priv fn style_json(style: SubtitleStyleState) -> str {
+    let out: Vec<str> = []
+    put(mut out, "textColor", json_of(style.text_color.to_storage_hex_string()))
+    put(mut out, "backgroundColor", json_of(style.background_color.to_storage_hex_string()))
+    put(mut out, "outlineColor", json_of(style.outline_color.to_storage_hex_string()))
+    put_flag(mut out, "outlineEnabled", style.outline_enabled)
+    put(mut out, "outlineWidth", "${style.outline_width}")
+    put_flag(mut out, "bold", style.bold)
+    put(mut out, "fontSizeSp", "${style.font_size_sp}")
+    put(mut out, "bottomOffset", "${style.bottom_offset}")
+    put_flag(mut out, "stripSdh", style.strip_sdh)
+    put_flag(mut out, "useForcedSubtitles", style.use_forced_subtitles)
+    put_flag(mut out, "showOnlyPreferredLanguages", style.show_only_preferred_languages)
+    put(mut out, "fontId", json_of(style.appearance.font_id))
+    put(mut out, "backgroundRadius", "${style.appearance.background_radius}")
+    put_flag(mut out, "shadowEnabled", style.appearance.shadow_enabled)
+    put(mut out, "shadowOpacity", "${style.appearance.shadow_opacity}")
+    put(mut out, "shadowSize", "${style.appearance.shadow_size}")
+    object_of(out)
+}
+
+priv fn settings_state(app: nuvio.App, profile_id: i32) -> PlayerSettingsUiState needs { std.sys.Fs, std.sys.Clock } {
+    provide { std.sys.Env.Empty } {
+        app.player_settings.repository.snapshot(app.core.storage, profile_id)
+    }
+}
+
+/// Kotlin `PlaybackSettingsBridge.snapshot()`.
+pub fn playback_settings_snapshot(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let profile_id = active_profile_id(app)
+    let state = settings_state(app, profile_id)
+    let sync = app.player_settings.auto_sync.values(app.core.storage, profile_id)
+    let out: Vec<str> = []
+    put_flag(mut out, "chaptersEnabled", state.android_exo_chapters_enabled)
+    put_flag(mut out, "chapterTitleEnabled", state.chapter_title_enabled)
+    put_flag(mut out, "streamAutoPlayFallbackOnFailure", state.stream_auto_play_fallback_on_failure)
+    put(mut out, "streamAutoPlayFallbackMaxSources", "${state.stream_auto_play_fallback_max_sources}")
+    put(mut out, "streamAutoPlayFallbackStartupTimeoutSeconds", "${state.stream_auto_play_fallback_startup_timeout_seconds}")
+    put(mut out, "audioSync", audio_sync_json(app))
+    let auto: Vec<str> = []
+    put_flag(mut auto, "enabled", sync.preferred_subtitle_auto_sync_on_start)
+    put_flag(mut auto, "aggressiveMode", sync.aggressive_mode)
+    put(mut auto, "toleranceMs", "${sync.sync_tolerance_ms}")
+    put(mut out, "subtitleAutoSync", object_of(auto))
+    put_flag(mut out, "showLoadingOverlay", state.show_loading_overlay)
+    put_flag(mut out, "showPlayerLoadingStatus", state.show_player_loading_status)
+    put_flag(mut out, "pauseOverlayEnabled", state.pause_overlay_enabled)
+    put_flag(mut out, "seekPreviewEnabled", state.seek_preview_enabled)
+    // Only whether a key is saved: the key itself never goes back to the screen.
+    let seekr: str = app.core.storage.get_string(SEEKR_STORE, SEEKR_KEY) ?? ""
+    put_flag(mut out, "seekrApiKeyConfigured", !seekr.is_empty())
+    put_flag(mut out, "showParentalGuide", state.show_parental_guide)
+    put(mut out, "preferredAudioLanguage", json_of(state.preferred_audio_language))
+    let options = available_language_options()
+    let codes: Vec<str> = []
+    for i in 0..options.len() {
+        codes.push(options[i].code.clone())
+    }
+    put(mut out, "availableLanguages", json_of_list(codes))
+    put(mut out, "secondaryPreferredAudioLanguage", json_of_optional(state.secondary_preferred_audio_language))
+    put(mut out, "preferredSubtitleLanguage", json_of(state.preferred_subtitle_language))
+    put(mut out, "secondaryPreferredSubtitleLanguage", json_of_optional(state.secondary_preferred_subtitle_language))
+    put(mut out, "subtitleStyle", style_json(state.subtitle_style))
+    put_flag(mut out, "streamReuseLastLinkEnabled", state.stream_reuse_last_link_enabled)
+    put(mut out, "streamReuseLastLinkCacheHours", "${state.stream_reuse_last_link_cache_hours}")
+    let mode: str = match state.stream_auto_play_mode {
+        .MANUAL => "MANUAL",
+        .FIRST_STREAM => "FIRST_STREAM",
+        .REGEX_MATCH => "REGEX_MATCH",
+    }
+    let source: str = match state.stream_auto_play_source {
+        .ALL_SOURCES => "ALL_SOURCES",
+        .INSTALLED_ADDONS_ONLY => "INSTALLED_ADDONS_ONLY",
+        .ENABLED_PLUGINS_ONLY => "ENABLED_PLUGINS_ONLY",
+    }
+    put(mut out, "streamAutoPlayMode", json_of(mode))
+    put(mut out, "streamAutoPlaySource", json_of(source))
+    put(mut out, "streamAutoPlaySelectedAddons", json_of_list(state.stream_auto_play_selected_addons))
+    put(mut out, "streamAutoPlaySelectedPlugins", json_of_list(state.stream_auto_play_selected_plugins))
+    put(mut out, "streamAutoPlayRegex", json_of(state.stream_auto_play_regex))
+    put_flag(mut out, "streamAutoPlayRegexUsable", nuvio.streams.is_regex_selection_configured(state.stream_auto_play_regex))
+    put(mut out, "streamAutoPlayTimeoutSeconds", "${state.stream_auto_play_timeout_seconds}")
+    put(mut out, "decoderPriority", "${state.decoder_priority}")
+    put_flag(mut out, "holdToSpeedEnabled", state.hold_to_speed_enabled)
+    put(mut out, "holdToSpeedValue", json_of_f32(state.hold_to_speed_value))
+    put_flag(mut out, "skipIntroEnabled", state.skip_intro_enabled)
+    let segments: Vec<str> = []
+    for i in 0..state.auto_skip_segment_types.len() {
+        segments.push(segment_name(state.auto_skip_segment_types[i]))
+    }
+    segments.sort()
+    put(mut out, "autoSkipSegmentTypes", json_of_list(segments))
+    put_flag(mut out, "animeSkipEnabled", state.anime_skip_enabled)
+    // These two editable fields mirror the Kotlin settings rows/dialogs.
+    put(mut out, "animeSkipClientId", json_of(state.anime_skip_client_id))
+    put(mut out, "introDbApiKey", json_of(state.intro_db_api_key))
+    put_flag(mut out, "introSubmitEnabled", state.intro_submit_enabled)
+    put_flag(mut out, "streamAutoPlayNextEpisodeEnabled", state.stream_auto_play_next_episode_enabled)
+    put_flag(mut out, "streamAutoPlayNextEpisodeFallbackEnabled", state.stream_auto_play_next_episode_fallback_enabled)
+    put_flag(mut out, "stillWatchingEnabled", state.still_watching_enabled)
+    put(mut out, "stillWatchingEpisodeThreshold", "${state.still_watching_episode_threshold}")
+    put_flag(mut out, "streamAutoPlayPreferBingeGroup", state.stream_auto_play_prefer_binge_group)
+    put_flag(mut out, "streamAutoPlayReuseBingeGroup", state.stream_auto_play_reuse_binge_group)
+    let threshold: str = match state.next_episode_threshold_mode {
+        .Percentage => "PERCENTAGE",
+        .MinutesBeforeEnd => "MINUTES_BEFORE_END",
+    }
+    put(mut out, "nextEpisodeThresholdMode", json_of(threshold))
+    put(mut out, "nextEpisodeThresholdPercent", json_of_f32(state.next_episode_threshold_percent))
+    put(mut out, "nextEpisodeThresholdMinutesBeforeEnd", json_of_f32(state.next_episode_threshold_minutes_before_end))
+    put_flag(mut out, "preloadNextEpisodeSources", state.preload_next_episode_sources)
+    put_flag(mut out, "useLibass", state.use_libass)
+    put_flag(mut out, "externalPlayerEnabled", state.external_player_enabled)
+    put_flag(mut out, "externalPlayerForwardSubtitles", state.external_player_forward_subtitles)
+    put(mut out, "externalPlayerId", json_of_optional(state.external_player_id))
+    let players = provide { std.sys.Env.Empty } { available_external_players(app.core.storage, profile_id) }
+    let listed: Vec<str> = []
+    for i in 0..players.len() {
+        let entry: Vec<str> = []
+        put(mut entry, "id", json_of(players[i].id))
+        put(mut entry, "name", json_of(players[i].name))
+        put_flag(mut entry, "supportsPlaybackOptions", players[i].supports_playback_options())
+        listed.push(object_of(entry))
+    }
+    put(mut out, "externalPlayers", "[${std.text.join(listed, ",")}]")
+    object_of(out)
+}
+
+priv fn parse_subtitle_style(defaults: SubtitleStyleState, value: std.json.Value) -> SubtitleStyleState
+    fails { nuvio.bridge.BridgeError } {
+    let style = defaults.clone()
+    if value.get_view("fontSizeSp") is .Some(v) { style.font_size_sp = as_int(v.to_owned(), "fontSizeSp")? }
+    if value.get_view("outlineWidth") is .Some(v) { style.outline_width = as_int(v.to_owned(), "outlineWidth")? }
+    if value.get_view("bottomOffset") is .Some(v) { style.bottom_offset = as_int(v.to_owned(), "bottomOffset")? }
+    if style.font_size_sp < 6 || style.font_size_sp > 40 || style.outline_width < 1 || style.outline_width > 5
+        || style.bottom_offset < 0 || style.bottom_offset > 200 {
+        fail bad("Subtitle style values are out of range")
+    }
+    if value.get_view("fontId") is .Some(v) { style.appearance.font_id = as_text(v.to_owned(), "fontId")? }
+    if value.get_view("backgroundRadius") is .Some(v) { style.appearance.background_radius = as_int(v.to_owned(), "backgroundRadius")? }
+    if value.get_view("shadowOpacity") is .Some(v) { style.appearance.shadow_opacity = as_int(v.to_owned(), "shadowOpacity")? }
+    if value.get_view("shadowSize") is .Some(v) { style.appearance.shadow_size = as_int(v.to_owned(), "shadowSize")? }
+    let font: str = style.appearance.font_id.clone()
+    if font != "default" && font != "sans" && font != "serif" && font != "mono" && font != defaults.appearance.font_id {
+        fail invalid_value("fontId")
+    }
+    let radius = style.appearance.background_radius
+    let opacity = style.appearance.shadow_opacity
+    let size = style.appearance.shadow_size
+    if radius < 0 || radius > 24 || opacity < 0 || opacity > 100 || size < 1 || size > 8 { fail invalid_value("appearance") }
+    if value.get_view("shadowEnabled") is .Some(v) { style.appearance.shadow_enabled = as_flag(v.to_owned(), "shadowEnabled")? }
+    if value.get_view("textColor") is .Some(v) { style.text_color = as_color(v.to_owned(), "textColor")? }
+    if value.get_view("backgroundColor") is .Some(v) { style.background_color = as_color(v.to_owned(), "backgroundColor")? }
+    if value.get_view("outlineColor") is .Some(v) { style.outline_color = as_color(v.to_owned(), "outlineColor")? }
+    if value.get_view("outlineEnabled") is .Some(v) { style.outline_enabled = as_flag(v.to_owned(), "outlineEnabled")? }
+    if value.get_view("bold") is .Some(v) { style.bold = as_flag(v.to_owned(), "bold")? }
+    if value.get_view("stripSdh") is .Some(v) { style.strip_sdh = as_flag(v.to_owned(), "stripSdh")? }
+    if value.get_view("useForcedSubtitles") is .Some(v) { style.use_forced_subtitles = as_flag(v.to_owned(), "useForcedSubtitles")? }
+    if value.get_view("showOnlyPreferredLanguages") is .Some(v) {
+        style.show_only_preferred_languages = as_flag(v.to_owned(), "showOnlyPreferredLanguages")?
+    }
+    style
+}
+
+priv fn as_color(value: std.json.Value, key: str) -> Color fails { nuvio.bridge.BridgeError } {
+    let text = as_text(value, key)?
+    let .Some(color) = subtitle_color_from_storage(.Some(text)) else { fail bad("$key must be a hexadecimal color") }
+    color
+}
+
+priv fn apply_setting(app: nuvio.App, profile_id: i32, key: str, value: std.json.Value)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { nuvio.bridge.BridgeError } {
+    let p = profile_id
+    match key {
+        "chaptersEnabled" => { let _ = app.player_settings.repository.set_android_exo_chapters_enabled(app.core.storage, p, as_flag(value, key)?) },
+        "chapterTitleEnabled" => { let _ = app.player_settings.repository.set_chapter_title_enabled(app.core.storage, p, as_flag(value, key)?) },
+        "streamAutoPlayFallbackOnFailure" => { let _ = app.player_settings.repository.set_stream_auto_play_fallback_on_failure(app.core.storage, p, as_flag(value, key)?) },
+        "streamAutoPlayFallbackMaxSources" => {
+            let count = as_int(value, key)?
+            if count < SOURCE_FALLBACK_MIN_SOURCES || count > SOURCE_FALLBACK_MAX_SOURCES { fail invalid_value(key) }
+            let _ = app.player_settings.repository.set_stream_auto_play_fallback_max_sources(app.core.storage, p, count)
+        },
+        "streamAutoPlayFallbackStartupTimeoutSeconds" => {
+            let seconds = as_int(value, key)?
+            if seconds < SOURCE_STARTUP_TIMEOUT_MIN_SECONDS || seconds > SOURCE_STARTUP_TIMEOUT_MAX_SECONDS
+                || seconds % SOURCE_STARTUP_TIMEOUT_SECONDS_STEP != 0 {
+                fail invalid_value(key)
+            }
+            let _ = app.player_settings.repository.set_stream_auto_play_fallback_startup_timeout_seconds(app.core.storage, p, seconds)
+        },
+        "subtitleAutoSyncEnabled" => app.player_settings.auto_sync.set_preferred_subtitle_auto_sync_on_start(app.core.storage, p, as_flag(value, key)?),
+        "subtitleAutoSyncAggressiveMode" => app.player_settings.auto_sync.set_aggressive_mode(app.core.storage, p, as_flag(value, key)?),
+        "subtitleAutoSyncToleranceMs" => {
+            let tolerance = as_int(value, key)?
+            if !nuvio.subsync_load.is_sync_tolerance_option(tolerance) { fail invalid_value(key) }
+            app.player_settings.auto_sync.set_sync_tolerance_ms(app.core.storage, p, tolerance)
+        },
+        "audioSyncEnabled" => {
+            let enabled = as_flag(value, key)?
+            let settings = nuvio.audiosync.AudioSyncSettings.load(app.core.storage)
+            settings.set_fallback_enabled(app.core.storage, enabled)
+        },
+        "audioSyncSamplingMode" => {
+            let text = as_text(value, key)?
+            let mode: nuvio.audiosync.AudioSamplingMode = if text == "LOW" {
+                .Low
+            } else if text == "HIGH" {
+                .High
+            } else {
+                fail invalid_value(key)
+            }
+            let settings = nuvio.audiosync.AudioSyncSettings.load(app.core.storage)
+            settings.set_sampling_mode(app.core.storage, move mode)
+        },
+        "showLoadingOverlay" => { let _ = app.player_settings.repository.set_show_loading_overlay(app.core.storage, p, as_flag(value, key)?) },
+        "showPlayerLoadingStatus" => { let _ = app.player_settings.repository.set_show_player_loading_status(app.core.storage, p, as_flag(value, key)?) },
+        "pauseOverlayEnabled" => { let _ = app.player_settings.repository.set_pause_overlay_enabled(app.core.storage, p, as_flag(value, key)?) },
+        "seekPreviewEnabled" => { let _ = app.player_settings.repository.set_seek_preview_enabled(app.core.storage, p, as_flag(value, key)?) },
+        "seekrApiKey" => {
+            // A blank value removes the key.
+            let text = as_text(value, key)?
+            let trimmed: str = nuvio.content.uni_trim(text)
+            if trimmed.len() > 256 { fail invalid_value(key) }
+            let bytes = std.bytes.of_str(trimmed)
+            for i in 0..bytes.len() {
+                if bytes[i] < 33 || bytes[i] > 126 { fail invalid_value(key) }
+            }
+            let stored: Option<str> = if trimmed.is_empty() { .None } else { .Some(trimmed.clone()) }
+            app.core.storage.put_string(SEEKR_STORE, SEEKR_KEY, stored)
+        },
+        "showParentalGuide" => { let _ = app.player_settings.repository.set_show_parental_guide(app.core.storage, p, as_flag(value, key)?) },
+        "preferredAudioLanguage" => { let _ = app.player_settings.repository.set_preferred_audio_language(app.core.storage, p, as_text(value, key)?) },
+        "secondaryPreferredAudioLanguage" => {
+            let _ = app.player_settings.repository.set_secondary_preferred_audio_language(app.core.storage, p, as_nullable_text(value, key)?)
+        },
+        "preferredSubtitleLanguage" => { let _ = app.player_settings.repository.set_preferred_subtitle_language(app.core.storage, p, as_text(value, key)?) },
+        "secondaryPreferredSubtitleLanguage" => {
+            let _ = app.player_settings.repository.set_secondary_preferred_subtitle_language(app.core.storage, p, as_nullable_text(value, key)?)
+        },
+        "subtitleStyle" => {
+            match value {
+                .Object { .. } => {},
+                _ => { fail invalid_value(key) },
+            }
+            let style = parse_subtitle_style(app.player_settings.repository.snapshot(app.core.storage, p).subtitle_style, value)?
+            let _ = app.player_settings.repository.set_subtitle_style(app.core.storage, p, style)
+        },
+        "streamReuseLastLinkEnabled" => { let _ = app.player_settings.repository.set_stream_reuse_last_link_enabled(app.core.storage, p, as_flag(value, key)?) },
+        "streamReuseLastLinkCacheHours" => {
+            let hours = as_int(value, key)?
+            if hours != 1 && hours != 2 && hours != 3 && hours != 6 && hours != 12 && hours != 24 && hours != 48
+                && hours != 72 && hours != 168 {
+                fail invalid_value(key)
+            }
+            let _ = app.player_settings.repository.set_stream_reuse_last_link_cache_hours(app.core.storage, p, hours)
+        },
+        "streamAutoPlayMode" => {
+            let text = as_text(value, key)?
+            let upper = std.text.upper(text)
+            let mode: nuvio.streams.StreamAutoPlayMode = if upper == "MANUAL" {
+                .MANUAL
+            } else if upper == "FIRST_STREAM" {
+                .FIRST_STREAM
+            } else if upper == "REGEX_MATCH" {
+                .REGEX_MATCH
+            } else {
+                fail bad("Unknown StreamAutoPlayMode: $text")
+            }
+            let _ = app.player_settings.repository.set_stream_auto_play_mode(app.core.storage, p, mode)
+        },
+        "streamAutoPlaySource" => {
+            let text = as_text(value, key)?
+            let upper = std.text.upper(text)
+            let source: nuvio.streams.StreamAutoPlaySource = if upper == "ALL_SOURCES" {
+                .ALL_SOURCES
+            } else if upper == "INSTALLED_ADDONS_ONLY" {
+                .INSTALLED_ADDONS_ONLY
+            } else if upper == "ENABLED_PLUGINS_ONLY" {
+                .ENABLED_PLUGINS_ONLY
+            } else {
+                fail bad("Unknown StreamAutoPlaySource: $text")
+            }
+            let _ = app.player_settings.repository.set_stream_auto_play_source(app.core.storage, p, source)
+        },
+        // These need the add-on and plugin lists, which are not wired up yet.
+        "streamAutoPlaySelectedAddons" | "streamAutoPlaySelectedPlugins" => { fail not_ported() },
+        "streamAutoPlayRegex" => { let _ = app.player_settings.repository.set_stream_auto_play_regex(app.core.storage, p, as_text(value, key)?) },
+        "streamAutoPlayTimeoutSeconds" => {
+            let timeout = as_int(value, key)?
+            let allowed = stream_auto_play_timeout_values()
+            if !allowed.contains(timeout) { fail bad("Unsupported stream timeout") }
+            let _ = app.player_settings.repository.set_stream_auto_play_timeout_seconds(app.core.storage, p, timeout)
+        },
+        "decoderPriority" => {
+            let priority = as_int(value, key)?
+            if priority < 0 || priority > 2 { fail invalid_value(key) }
+            let _ = app.player_settings.repository.set_decoder_priority(app.core.storage, p, priority)
+        },
+        "holdToSpeedEnabled" => { let _ = app.player_settings.repository.set_hold_to_speed_enabled(app.core.storage, p, as_flag(value, key)?) },
+        "holdToSpeedValue" => {
+            let speed = as_float(value, key)?
+            if speed < 1.0f32 || speed > 4.0f32 || !whole_steps(speed, 4.0f32) { fail invalid_value(key) }
+            let _ = app.player_settings.repository.set_hold_to_speed_value(app.core.storage, p, speed)
+        },
+        "skipIntroEnabled" => { let _ = app.player_settings.repository.set_skip_intro_enabled(app.core.storage, p, as_flag(value, key)?) },
+        "animeSkipEnabled" => { let _ = app.player_settings.repository.set_anime_skip_enabled(app.core.storage, p, as_flag(value, key)?) },
+        "introSubmitEnabled" => { let _ = app.player_settings.repository.set_intro_submit_enabled(app.core.storage, p, as_flag(value, key)?) },
+        "streamAutoPlayNextEpisodeEnabled" => { let _ = app.player_settings.repository.set_stream_auto_play_next_episode_enabled(app.core.storage, p, as_flag(value, key)?) },
+        "streamAutoPlayNextEpisodeFallbackEnabled" => {
+            let _ = app.player_settings.repository.set_stream_auto_play_next_episode_fallback_enabled(app.core.storage, p, as_flag(value, key)?)
+        },
+        "stillWatchingEnabled" => { let _ = app.player_settings.repository.set_still_watching_enabled(app.core.storage, p, as_flag(value, key)?) },
+        "stillWatchingEpisodeThreshold" => {
+            let threshold = as_int(value, key)?
+            if threshold < MIN_STILL_WATCHING_EPISODE_THRESHOLD || threshold > MAX_STILL_WATCHING_EPISODE_THRESHOLD {
+                fail invalid_value(key)
+            }
+            let _ = app.player_settings.repository.set_still_watching_episode_threshold(app.core.storage, p, threshold)
+        },
+        "streamAutoPlayPreferBingeGroup" => { let _ = app.player_settings.repository.set_stream_auto_play_prefer_binge_group(app.core.storage, p, as_flag(value, key)?) },
+        "streamAutoPlayReuseBingeGroup" => { let _ = app.player_settings.repository.set_stream_auto_play_reuse_binge_group(app.core.storage, p, as_flag(value, key)?) },
+        "nextEpisodeThresholdMode" => {
+            let text = as_text(value, key)?
+            let upper = std.text.upper(text)
+            let mode: NextEpisodeThresholdMode = if upper == "PERCENTAGE" {
+                .Percentage
+            } else if upper == "MINUTES_BEFORE_END" {
+                .MinutesBeforeEnd
+            } else {
+                fail bad("Unknown NextEpisodeThresholdMode: $text")
+            }
+            let _ = app.player_settings.repository.set_next_episode_threshold_mode(app.core.storage, p, mode)
+        },
+        "nextEpisodeThresholdPercent" => {
+            let percent = as_float(value, key)?
+            if percent < 97.0f32 || percent > 100.0f32 || !whole_steps(percent - 97.0f32, 2.0f32) { fail invalid_value(key) }
+            let _ = app.player_settings.repository.set_next_episode_threshold_percent(app.core.storage, p, percent)
+        },
+        "nextEpisodeThresholdMinutesBeforeEnd" => {
+            let minutes = as_float(value, key)?
+            if minutes < 0.0f32 || minutes > 3.5f32 || !whole_steps(minutes, 2.0f32) { fail invalid_value(key) }
+            let _ = app.player_settings.repository.set_next_episode_threshold_minutes_before_end(app.core.storage, p, minutes)
+        },
+        "preloadNextEpisodeSources" => { let _ = app.player_settings.repository.set_preload_next_episode_sources(app.core.storage, p, as_flag(value, key)?) },
+        "useLibass" => { let _ = app.player_settings.repository.set_use_libass(app.core.storage, p, as_flag(value, key)?) },
+        "externalPlayerEnabled" => { let _ = app.player_settings.repository.set_external_player_enabled(app.core.storage, p, as_flag(value, key)?) },
+        "externalPlayerForwardSubtitles" => { let _ = app.player_settings.repository.set_external_player_forward_subtitles(app.core.storage, p, as_flag(value, key)?) },
+        "externalPlayerId" => {
+            let id = as_text(value, key)?
+            let players = available_external_players(app.core.storage, p)
+            let known = false
+            for i in 0..players.len() {
+                if players[i].id == id { known = true }
+            }
+            if !known { fail invalid_value(key) }
+            let _ = app.player_settings.repository.set_external_player_id(app.core.storage, p, .Some(id))
+        },
+        _ => { fail nuvio.bridge.BridgeError.of("UNKNOWN_SETTING", "Unknown playback setting: $key") },
+    }
+}
+
+priv fn reply_after_change(app: nuvio.App, before: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let after = playback_settings_snapshot(app)
+    // Stands in for the Rust observers: tell the screen when something changed.
+    if after != before { app.bridge.emit(PLAYBACK_SETTINGS_TOPIC, after.clone()) }
+    after
+}
+
+pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    if call.method == "playbackSettings.snapshot" { return playback_settings_snapshot(app) }
+    let profile_id = active_profile_id(app)
+    let before = playback_settings_snapshot(app)
+    if call.method == "playbackSettings.set" {
+        let key = required_text(call, "key")?
+        let value = required_value(call, "value")?
+        provide { std.sys.Env.Empty } {
+            apply_setting(app, profile_id, key, value)?
+        }
+        // Without the sync service there is no "integration preferences changed" marker yet.
+    } else if call.method == "playbackSettings.setAutoSkipType" {
+        let name = required_text(call, "type")?
+        let upper = std.text.upper(name)
+        let segment: AutoSkipSegmentType = if upper == "INTRO" {
+            .Intro
+        } else if upper == "RECAP" {
+            .Recap
+        } else if upper == "OUTRO" {
+            .Outro
+        } else if upper == "MOVIE_CREDITS" {
+            .MovieCredits
+        } else {
+            fail bad("Unknown AutoSkipSegmentType: $name")
+        }
+        let .Some(flag_value) = call.get("enabled") else { fail bad("enabled must be a boolean") }
+        let .Some(enabled) = boolean_of(flag_value) else { fail bad("enabled must be a boolean") }
+        provide { std.sys.Env.Empty } {
+            let _ = app.player_settings.repository.set_auto_skip_segment_type_enabled(app.core.storage, profile_id, segment, enabled)
+        }
+    } else if call.method == "playbackSettings.saveSkipCredential" {
+        let value: str = nuvio.content.uni_trim(required_text(call, "value")?)
+        let key = required_text(call, "key")?
+        if key == "animeSkipClientId" {
+            provide { std.sys.Env.Empty } {
+                let _ = app.player_settings.repository.set_anime_skip_client_id(app.core.storage, profile_id, value)
+            }
+        } else if key == "introDbApiKey" {
+            let previous: str = settings_state(app, profile_id).intro_db_api_key.clone()
+            // Checking a new key needs the skip-intro service, which is not ported.
+            if !value.is_empty() && value != previous { fail not_ported() }
+            provide { std.sys.Env.Empty } {
+                let _ = app.player_settings.repository.set_intro_db_api_key(app.core.storage, profile_id, value)
+            }
+        } else {
+            fail bad("Unknown skip credential")
+        }
+    } else {
+        fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
+    }
+    reply_after_change(app, before)
+}
