@@ -1,0 +1,271 @@
+namespace nuvio.streams
+
+// Port of plugin_models.rs (PluginModels.kt, PluginMediaType.kt, PluginContentIds.kt).
+
+priv fn default_supported_types() -> Vec<str> { ["movie", "tv"] }
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PluginManifest {
+    pub name: str,
+    pub version: str,
+    pub description: Option<str> = .None,
+    pub author: Option<str> = .None,
+    pub scrapers: Vec<PluginManifestScraper> = [],
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PluginManifestScraper {
+    pub id: str,
+    pub name: str,
+    pub description: Option<str> = .None,
+    pub version: str,
+    pub filename: str,
+    pub supported_types: Vec<str> = ["movie", "tv"],
+    pub enabled: bool = true,
+    pub has_settings: bool = false,
+    pub logo: Option<str> = .None,
+    pub content_language: Option<Vec<str>> = .None,
+    pub supported_platforms: Option<Vec<str>> = .None,
+    pub disabled_platforms: Option<Vec<str>> = .None,
+    pub formats: Option<Vec<str>> = .None,
+    pub supported_formats: Option<Vec<str>> = .None,
+}
+
+@derive(std.Eq)
+pub struct PluginRepositoryItem {
+    pub manifest_url: str,
+    pub name: str,
+    pub description: Option<str> = .None,
+    pub version: Option<str> = .None,
+    pub scraper_count: i32 = 0,
+    pub last_updated: i64 = 0,
+    pub is_refreshing: bool = false,
+    pub error_message: Option<str> = .None,
+}
+
+@derive(std.Eq)
+pub struct PluginScraper {
+    pub id: str,
+    pub repository_url: str,
+    pub name: str,
+    pub description: str,
+    pub version: str,
+    pub filename: str,
+    pub supported_types: Vec<str>,
+    pub enabled: bool,
+    pub manifest_enabled: bool,
+    pub has_settings: bool = false,
+    pub logo: Option<str> = .None,
+    pub content_language: Vec<str> = [],
+    pub formats: Option<Vec<str>> = .None,
+    pub code: str,
+}
+
+pub fn normalize_plugin_type(value: str) -> str {
+    let lower = std.text.lower(value)
+    match lower {
+        "series" | "show" | "other" => "tv",
+        _ => lower.clone(),
+    }
+}
+
+pub fn PluginScraper.supports_type(s: PluginScraper, kind: str) -> bool {
+    let wanted = normalize_plugin_type(kind)
+    for t in s.supported_types {
+        if normalize_plugin_type(t) == wanted { return true }
+    }
+    false
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PluginRuntimeResult {
+    pub title: str,
+    pub name: Option<str> = .None,
+    pub url: str,
+    pub quality: Option<str> = .None,
+    pub size: Option<str> = .None,
+    pub language: Option<str> = .None,
+    pub provider: Option<str> = .None,
+    @std.Json(rename: "type")
+    pub type_: Option<str> = .None,
+    pub seeders: Option<i32> = .None,
+    pub peers: Option<i32> = .None,
+    pub info_hash: Option<str> = .None,
+    pub headers: Option<std.BTreeMap<str, str>> = .None,
+    pub subtitles: Option<Vec<PluginSubtitleResult>> = .None,
+    pub clear_keys: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PluginSubtitleResult {
+    pub url: str,
+    pub language: str,
+    pub name: Option<str> = .None,
+    pub headers: Option<std.BTreeMap<str, str>> = .None,
+}
+
+@derive(std.Eq)
+pub struct PluginsUiState {
+    pub plugins_enabled: bool = true,
+    pub group_streams_by_repository: bool = false,
+    pub repositories: Vec<PluginRepositoryItem> = [],
+    pub scrapers: Vec<PluginScraper> = [],
+}
+
+pub enum AddPluginRepositoryResult {
+    Success { repository: PluginRepositoryItem },
+    Error { message: str },
+}
+
+// Saved form (store JSON); field names as Kotlin `StoredPluginsState`.
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StoredPluginsState {
+    pub plugins_enabled: bool = true,
+    pub group_streams_by_repository: bool = false,
+    pub repositories: Vec<StoredPluginRepository> = [],
+    pub scrapers: Vec<StoredPluginScraper> = [],
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StoredPluginRepository {
+    pub manifest_url: str,
+    pub name: str,
+    pub description: Option<str> = .None,
+    pub version: Option<str> = .None,
+    pub scraper_count: i32 = 0,
+    pub last_updated: i64 = 0,
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StoredPluginScraper {
+    pub id: str,
+    pub repository_url: str,
+    pub name: str,
+    pub description: str,
+    pub version: str,
+    pub filename: str,
+    pub supported_types: Vec<str>,
+    pub enabled: bool,
+    pub manifest_enabled: bool,
+    pub has_settings: bool = false,
+    pub logo: Option<str> = .None,
+    pub content_language: Vec<str> = [],
+    pub formats: Option<Vec<str>> = .None,
+    pub code: Option<str> = .None,
+}
+
+pub const PLUGIN_REPOSITORY_REFRESH_INTERVAL_MS: i64 = 21600000
+
+pub fn is_plugin_repository_refresh_due(last_updated_epoch_ms: i64, now_epoch_ms: i64) -> bool {
+    if last_updated_epoch_ms <= 0 { return true }
+    // `last_updated` is positive here, so the difference cannot overflow upward.
+    if now_epoch_ms < last_updated_epoch_ms { return false }
+    now_epoch_ms - last_updated_epoch_ms >= PLUGIN_REPOSITORY_REFRESH_INTERVAL_MS
+}
+
+pub fn PluginsUiState.to_stored(s: PluginsUiState) -> StoredPluginsState {
+    let repositories: Vec<StoredPluginRepository> = []
+    for r in s.repositories {
+        repositories.push(StoredPluginRepository {
+            manifest_url: r.manifest_url.clone(),
+            name: r.name.clone(),
+            description: r.description.clone(),
+            version: r.version.clone(),
+            scraper_count: r.scraper_count,
+            last_updated: r.last_updated,
+        })
+    }
+    let scrapers: Vec<StoredPluginScraper> = []
+    for sc in s.scrapers {
+        scrapers.push(sc.to_stored())
+    }
+    StoredPluginsState {
+        plugins_enabled: s.plugins_enabled,
+        group_streams_by_repository: s.group_streams_by_repository,
+        repositories,
+        scrapers,
+    }
+}
+
+/// The code is kept in its own file, so it is not in the stored state.
+pub fn PluginScraper.to_stored(s: PluginScraper) -> StoredPluginScraper {
+    StoredPluginScraper {
+        id: s.id.clone(),
+        repository_url: s.repository_url.clone(),
+        name: s.name.clone(),
+        description: s.description.clone(),
+        version: s.version.clone(),
+        filename: s.filename.clone(),
+        supported_types: s.supported_types.clone(),
+        enabled: s.enabled,
+        manifest_enabled: s.manifest_enabled,
+        has_settings: s.has_settings,
+        logo: s.logo.clone(),
+        content_language: s.content_language.clone(),
+        formats: s.formats.clone(),
+        code: .None,
+    }
+}
+
+pub struct RestoredPluginScraper {
+    pub scraper: PluginScraper,
+    /// The old inline code has to be moved into the code cache.
+    pub migrate_code: bool,
+}
+
+/// Kotlin `restorePluginScraper`. `cached_code` is what the code cache holds for this scraper's id.
+pub fn StoredPluginScraper.restore(s: StoredPluginScraper, cached_code: Option<str>) -> Option<RestoredPluginScraper> {
+    let found: Option<str> = if cached_code.is_some() { cached_code.clone() } else { s.code.clone() }
+    let .Some(code) = found else { return .None }
+    let scraper = PluginScraper {
+        id: s.id.clone(),
+        repository_url: s.repository_url.clone(),
+        name: s.name.clone(),
+        description: s.description.clone(),
+        version: s.version.clone(),
+        filename: s.filename.clone(),
+        supported_types: s.supported_types.clone(),
+        enabled: s.enabled,
+        manifest_enabled: s.manifest_enabled,
+        has_settings: s.has_settings,
+        logo: s.logo.clone(),
+        content_language: s.content_language.clone(),
+        formats: s.formats.clone(),
+        code: code.clone(),
+    }
+    .Some(RestoredPluginScraper { scraper, migrate_code: s.code.is_some() })
+}
+
+/// Kotlin `jsPluginMediaType`: restore the declared episodic JS type after series was mapped to tv.
+pub fn js_plugin_media_type(media_type: str, supported_types: [str], season: Option<i32>, episode: Option<i32>) -> str {
+    if std.text.eq_ignore_ascii_case(media_type, "tv") && season.is_some() && episode.is_some() {
+        for i in 0..supported_types.len() {
+            if std.text.eq_ignore_ascii_case(supported_types[i], "series") { return "series" }
+        }
+    }
+    media_type.clone()
+}
+
+/// Kotlin `pluginContentId(videoId, season, episode)`.
+pub fn plugin_content_id(video_id: str, season: Option<i32>, episode: Option<i32>) -> str {
+    let trimmed = nuvio.content.uni_trim(video_id)
+    if trimmed.is_empty() { return video_id.clone() }
+    let rest: str = if trimmed.starts_with("tmdb:") || trimmed.starts_with("tmdb/") {
+        trimmed[5..trimmed.len()].clone()
+    } else {
+        trimmed.clone()
+    }
+    if season is .Some(se) && episode is .Some(ep) {
+        let suffix = ":$se:$ep"
+        if rest.ends_with(suffix) { rest = rest[0..rest.len() - suffix.len()].clone() }
+    }
+    let head = rest[0..byte_index(rest, '/', 0)]
+    if nuvio.content.is_blank(head) { trimmed.clone() } else { head.clone() }
+}

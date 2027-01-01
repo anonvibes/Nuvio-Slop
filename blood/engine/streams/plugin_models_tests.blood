@@ -1,0 +1,66 @@
+namespace nuvio.streams
+
+// Neither Rust file has tests of its own here (plugin_tests.rs covers the runtime and repository).
+
+test "plugin types and ids" {
+    assert normalize_plugin_type("Series") == "tv"
+    assert normalize_plugin_type("SHOW") == "tv"
+    assert normalize_plugin_type("Movie") == "movie"
+    let types: Vec<str> = ["series", "movie"]
+    assert js_plugin_media_type("tv", types, .Some(1), .Some(2)) == "series"
+    assert js_plugin_media_type("tv", types, .None, .Some(2)) == "tv"
+    assert js_plugin_media_type("movie", types, .Some(1), .Some(2)) == "movie"
+    assert plugin_content_id("tmdb:123:1:2", .Some(1), .Some(2)) == "123"
+    assert plugin_content_id(" tmdb/55/extra ", .None, .None) == "55"
+    assert plugin_content_id("tt1:1:2", .None, .None) == "tt1:1:2"
+    assert plugin_content_id("tmdb:", .None, .None) == "tmdb:"
+    assert plugin_content_id("  ", .None, .None) == "  "
+}
+
+test "repository refresh is due after six hours" {
+    assert is_plugin_repository_refresh_due(0, 5)
+    assert !is_plugin_repository_refresh_due(1000, 1000 + PLUGIN_REPOSITORY_REFRESH_INTERVAL_MS - 1)
+    assert is_plugin_repository_refresh_due(1000, 1000 + PLUGIN_REPOSITORY_REFRESH_INTERVAL_MS)
+    assert !is_plugin_repository_refresh_due(1000, 5)
+}
+
+fn manifest_of(payload: str) -> Option<PluginManifest> {
+    let read: Option<PluginManifest> = try std.json.decode<PluginManifest>(payload)
+    read
+}
+
+test "a manifest fills in what a scraper leaves out" {
+    let .Some(manifest) = manifest_of(r#"{"name":"R","version":"1","scrapers":[{"id":"a","name":"A","version":"1","filename":"a.js"}]}"#) else {
+        assert false
+        return
+    }
+    let scraper = manifest.scrapers[0].clone()
+    assert scraper.enabled && !scraper.has_settings
+    assert scraper.supported_types.len() == 2 && scraper.supported_types[1] == "tv"
+    assert manifest_of(r#"{"name":"R"}"#).is_none()
+}
+
+test "saved scrapers come back with their code" {
+    let types: Vec<str> = ["movie"]
+    let scraper = PluginScraper {
+        id: "r/a", repository_url: "r", name: "A", description: "", version: "1", filename: "a.js",
+        supported_types: types, enabled: true, manifest_enabled: true, code: "x()",
+    }
+    assert scraper.supports_type("MOVIE") && !scraper.supports_type("series")
+    let scrapers: Vec<PluginScraper> = [scraper.clone()]
+    let stored = PluginsUiState { scrapers }.to_stored()
+    assert std.json.encode(stored) == r#"{"pluginsEnabled":true,"groupStreamsByRepository":false,"repositories":[],"scrapers":[{"id":"r/a","repositoryUrl":"r","name":"A","description":"","version":"1","filename":"a.js","supportedTypes":["movie"],"enabled":true,"manifestEnabled":true,"hasSettings":false,"logo":null,"contentLanguage":[],"formats":null,"code":null}]}"#
+    let saved = stored.scrapers[0].clone()
+    assert saved.restore(.None).is_none()
+    let .Some(restored) = saved.restore(.Some("x()")) else {
+        assert false
+        return
+    }
+    assert restored.scraper == scraper && !restored.migrate_code
+    saved.code = .Some("old")
+    let .Some(migrated) = saved.restore(.None) else {
+        assert false
+        return
+    }
+    assert migrated.migrate_code && migrated.scraper.code == "old"
+}

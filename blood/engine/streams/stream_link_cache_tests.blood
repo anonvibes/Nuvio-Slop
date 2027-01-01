@@ -1,0 +1,73 @@
+namespace nuvio.streams
+
+fn link_entry(url: str) -> CachedStreamLink {
+    CachedStreamLink { url: url.clone(), stream_name: "S", addon_name: "A", addon_id: "a", cached_at_ms: 0 }
+}
+
+test "the content key and its hash match the other apps" {
+    assert stream_content_key("Series", "tt1:1:2", .Some(" tt1 "), .Some(1), .Some(2)) == "series|tt1|s1|e2|tt1:1:2"
+    assert stream_content_key("movie", "tt1", .Some("tt1"), .None, .None) == "movie|tt1"
+    // Java: "abc".hashCode() computed in 64 bits; the long text wraps.
+    assert java_hash("abc") == 96354
+    assert java_hash("") == 0
+    assert java_hash("zzzzzzzzzzzzzzzz") == 12141879601913772544
+}
+
+test "a saved link is written without its empty parts" {
+    let entry = link_entry("https://example.invalid/a")
+    entry.video_size = .Some(5)
+    let text = encode_cached_link(entry)
+    assert text == r#"{"url":"https://example.invalid/a","streamName":"S","addonName":"A","addonId":"a","cachedAtMs":0,"videoSize":5}"#
+    let .Some(back) = decode_cached_link(text) else {
+        assert false
+        return
+    }
+    assert back == entry
+    assert encode_cached_link(link_entry("")) == r#"{"streamName":"S","addonName":"A","addonId":"a","cachedAtMs":0}"#
+}
+
+test "a saved link plays again only with an address or a hash" {
+    assert link_entry(" ").to_stream_item().is_none()
+    let hashed = link_entry("")
+    hashed.info_hash = .Some("abc")
+    let .Some(item) = hashed.to_stream_item() else {
+        assert false
+        return
+    }
+    assert item.url.is_none() && item.addon_name == "A"
+}
+
+test "saved links expire and binge groups are kept per profile" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.millis(1000))
+        let opened: Option<nuvio.core.Core> = try nuvio.core.Core.for_tests(.None)
+        let .Some(core) = move opened else {
+            assert false
+            return
+        }
+        defer nuvio.core.Core.close(move core)
+        let key = stream_content_key("movie", "tt1", .None, .None, .None)
+        save_stream_link(core, 1, key, link_entry("https://example.invalid/a"))
+        assert valid_stream_link(core, 1, key, 60000).is_some()
+        assert valid_stream_link(core, 2, key, 60000).is_none()
+        assert valid_stream_link(core, 1, key, 0).is_none()
+        std.sys.Clock.Test.advance(std.time.millis(100))
+        assert valid_stream_link(core, 1, key, 50).is_none() // too old, and dropped
+        assert valid_stream_link(core, 1, key, 60000).is_none()
+        save_stream_link(core, 1, key, link_entry("https://example.invalid/a"))
+        update_stream_link_video_hash(core, 1, key, .Some("h"), .Some(9))
+        let .Some(found) = valid_stream_link(core, 1, key, 60000) else {
+            assert false
+            return
+        }
+        assert (found.video_hash ?? "") == "h" && found.video_size == .Some(9)
+        remove_stream_link(core, 1, key)
+        assert valid_stream_link(core, 1, key, 60000).is_none()
+
+        save_binge_group(core, 1, "tt1", "group", .Some("f.mkv"), .Some(" "))
+        assert (binge_group(core, 1, "tt1") ?? "") == "group"
+        assert (binge_group_filename(core, 1, "tt1") ?? "") == "f.mkv"
+        assert binge_group_info_hash(core, 1, "tt1").is_none()
+        assert binge_group(core, 2, "tt1").is_none()
+    }
+}

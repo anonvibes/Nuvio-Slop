@@ -1,13 +1,15 @@
 # streams
 
-Evidence: `blood test --engine vm` on the files listed. `core/` does not exist yet, so no services.
+Evidence: `blood test engine/streams` from `blood/` (native), 44 pass.
 
 | Rust file | Blood file | Blood tests | State |
 | --- | --- | --- | --- |
-| stream_models.rs | streams/stream_models.blood | 5 | done except `StreamsUiState` (needs library `DownloadStreamFilterMode`) |
+| stream_models.rs | streams/stream_models.blood | 5 | done except `StreamsUiState` (not ported yet) |
 | stream_helpers.rs | streams/stream_helpers.blood | 13 (Rust 8) | done |
-| stream_badges.rs | streams/stream_badges.blood, pattern_regex.blood | 5 | rules, parser, matching done; settings repository waits for core |
+| stream_badges.rs | streams/stream_badges.blood, pattern_regex.blood | 5 | rules, parser, matching done; settings repository not ported yet |
 | stream_auto_play.rs | streams/stream_auto_play.blood, stream_quality.blood | 6 (Rust 5) | done |
+| plugin_models.rs | streams/plugin_models.blood | 4 | done |
+| stream_link_cache.rs | streams/stream_link_cache.blood | 4 | done; the profile number is a parameter |
 | plugin_crypto.rs | streams/plugin_crypto.blood | 7 | done; `plugin_get_random_values` untested (needs the real system) |
 
 Notes

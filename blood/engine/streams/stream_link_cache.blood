@@ -1,0 +1,239 @@
+namespace nuvio.streams
+
+// Port of stream_link_cache.rs: StreamLinkCacheRepository and BingeGroupCacheRepository.
+// The Rust repositories ask the account area for the active profile; until that repository exists
+// the profile number is a parameter.
+
+pub const LINK_STORE: str = "nuvio_stream_link_cache"
+pub const BINGE_STORE: str = "nuvio_binge_group_cache"
+
+// Saved links leave out everything that is empty, so the form is written by hand below.
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CachedStreamLink {
+    pub url: str = "",
+    pub stream_name: str,
+    pub addon_name: str,
+    pub addon_id: str,
+    pub cached_at_ms: i64,
+    pub request_headers: std.BTreeMap<str, str> = std.BTreeMap.new(),
+    pub response_headers: std.BTreeMap<str, str> = std.BTreeMap.new(),
+    pub filename: Option<str> = .None,
+    pub video_hash: Option<str> = .None,
+    pub video_size: Option<i64> = .None,
+    pub info_hash: Option<str> = .None,
+    pub file_idx: Option<i32> = .None,
+    pub sources: Vec<str> = [],
+    pub binge_group: Option<str> = .None,
+    pub stream_type: Option<str> = .None,
+    pub content_language: Option<str> = .None,
+    pub addon_logo: Option<str> = .None,
+    pub stream_description: Option<str> = .None,
+    pub clear_keys: Option<str> = .None,
+}
+
+priv fn push_name(mut out: std.bytes.Bytes, name: str) {
+    out.push_str(",\"$name\":")
+}
+
+priv fn push_optional_text(mut out: std.bytes.Bytes, name: str, value: Option<str>) {
+    if value is .Some(v) {
+        push_name(mut out, name)
+        out.push_str(std.json.encode(v))
+    }
+}
+
+pub fn encode_cached_link(e: CachedStreamLink) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    if !e.url.is_empty() { out.push_str("\"url\":${std.json.encode(e.url)},") }
+    out.push_str("\"streamName\":${std.json.encode(e.stream_name)}")
+    push_name(mut out, "addonName")
+    out.push_str(std.json.encode(e.addon_name))
+    push_name(mut out, "addonId")
+    out.push_str(std.json.encode(e.addon_id))
+    push_name(mut out, "cachedAtMs")
+    out.push_str("${e.cached_at_ms}")
+    if e.request_headers.len() > 0 {
+        push_name(mut out, "requestHeaders")
+        out.push_str(std.json.encode(e.request_headers))
+    }
+    if e.response_headers.len() > 0 {
+        push_name(mut out, "responseHeaders")
+        out.push_str(std.json.encode(e.response_headers))
+    }
+    push_optional_text(mut out, "filename", e.filename)
+    push_optional_text(mut out, "videoHash", e.video_hash)
+    if e.video_size is .Some(size) {
+        push_name(mut out, "videoSize")
+        out.push_str("$size")
+    }
+    push_optional_text(mut out, "infoHash", e.info_hash)
+    if e.file_idx is .Some(index) {
+        push_name(mut out, "fileIdx")
+        out.push_str("$index")
+    }
+    if !e.sources.is_empty() {
+        push_name(mut out, "sources")
+        out.push_str(std.json.encode(e.sources))
+    }
+    push_optional_text(mut out, "bingeGroup", e.binge_group)
+    push_optional_text(mut out, "streamType", e.stream_type)
+    push_optional_text(mut out, "contentLanguage", e.content_language)
+    push_optional_text(mut out, "addonLogo", e.addon_logo)
+    push_optional_text(mut out, "streamDescription", e.stream_description)
+    push_optional_text(mut out, "clearKeys", e.clear_keys)
+    out.push_byte('}')
+    out.to_str() ?? ""
+}
+
+pub fn decode_cached_link(payload: str) -> Option<CachedStreamLink> {
+    let read: Option<CachedStreamLink> = try std.json.decode<CachedStreamLink>(payload)
+    read
+}
+
+/// The saved link as a playable source; `.None` when it has neither an address nor a hash.
+pub fn CachedStreamLink.to_stream_item(c: CachedStreamLink) -> Option<StreamItem> {
+    let has_url = !nuvio.content.is_blank(c.url)
+    if !has_url && is_blank_opt(c.info_hash) { return .None }
+    let url: Option<str> = if has_url { .Some(c.url.clone()) } else { .None }
+    .Some(StreamItem {
+        name: .Some(c.stream_name.clone()),
+        description: c.stream_description.clone(),
+        url,
+        info_hash: c.info_hash.clone(),
+        file_idx: c.file_idx,
+        sources: c.sources.clone(),
+        addon_name: c.addon_name.clone(),
+        addon_id: c.addon_id.clone(),
+        addon_logo: c.addon_logo.clone(),
+        stream_type: c.stream_type.clone(),
+        behavior_hints: StreamBehaviorHints {
+            filename: c.filename.clone(),
+            video_hash: c.video_hash.clone(),
+            video_size: c.video_size,
+            binge_group: c.binge_group.clone(),
+            not_web_ready: false,
+            clear_keys: c.clear_keys.clone(),
+            proxy_headers: .Some(StreamProxyHeaders {
+                request: .Some(c.request_headers.clone()),
+                response: .Some(c.response_headers.clone()),
+            }),
+        },
+    })
+}
+
+/// Kotlin `contentId.fold(0L) { acc, c -> acc * 31 + c.code }.toULong()` (UTF-16 units, wrapping).
+@overflow(wrap)
+pub fn java_hash(text: str) -> u64 {
+    let acc: u64 = 0
+    for c in text.chars() {
+        let u: u32 = c
+        if u < 0x10000 {
+            acc = acc * 31 + u.to_u64()
+        } else {
+            let v = u - 0x10000
+            acc = acc * 31 + (0xD800 + (v >> 10)).to_u64()
+            acc = acc * 31 + (0xDC00 + (v & 0x3FF)).to_u64()
+        }
+    }
+    acc
+}
+
+pub fn stream_content_key(kind: str, video_id: str, parent_meta_id: Option<str>, season: Option<i32>, episode: Option<i32>) -> str {
+    let lower = std.text.lower(kind)
+    if parent_meta_id is .Some(parent) {
+        if !nuvio.content.is_blank(parent) && season is .Some(se) && episode is .Some(ep) {
+            return "$lower|${nuvio.content.uni_trim(parent)}|s$se|e$ep|$video_id"
+        }
+    }
+    "$lower|$video_id"
+}
+
+priv fn link_entry_key(profile_id: i32, content_key: str) -> str {
+    nuvio.core.profile_key("stream_link_${java_hash(content_key)}", profile_id)
+}
+
+/// Kotlin `save`: every optional field travels in `entry`; its `cached_at_ms` is replaced with now.
+pub fn save_stream_link(core: nuvio.core.Core, profile_id: i32, content_key: str, entry: CachedStreamLink)
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    let next = entry.clone()
+    next.cached_at_ms = nuvio.core.now_millis()
+    core.storage.put_string(LINK_STORE, link_entry_key(profile_id, content_key), .Some(encode_cached_link(next)))
+}
+
+pub fn remove_stream_link(core: nuvio.core.Core, profile_id: i32, content_key: str) needs { std.sys.Fs, std.sys.Clock } {
+    core.storage.remove(LINK_STORE, link_entry_key(profile_id, content_key))
+}
+
+/// The saved link if it is young enough and usable; anything else is removed.
+pub fn valid_stream_link(core: nuvio.core.Core, profile_id: i32, content_key: str, max_age_ms: i64) -> Option<CachedStreamLink>
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    if max_age_ms <= 0 { return .None }
+    let key = link_entry_key(profile_id, content_key)
+    let .Some(raw) = core.storage.get_string(LINK_STORE, key) else { return .None }
+    let found: Option<CachedStreamLink> = .None
+    if decode_cached_link(raw) is .Some(entry) {
+        if entry.cached_at_ms > 0
+            && nuvio.core.now_millis() - entry.cached_at_ms <= max_age_ms
+            && !(nuvio.content.is_blank(entry.url) && is_blank_opt(entry.info_hash))
+        {
+            found = .Some(entry.clone())
+        }
+    }
+    if found.is_none() { core.storage.remove(LINK_STORE, key) }
+    found
+}
+
+/// Patches only the video hash and size of a saved link, without making it younger.
+pub fn update_stream_link_video_hash(
+    core: nuvio.core.Core,
+    profile_id: i32,
+    content_key: str,
+    video_hash: Option<str>,
+    video_size: Option<i64>,
+) needs { std.sys.Fs, std.sys.Clock } {
+    let key = link_entry_key(profile_id, content_key)
+    let .Some(raw) = core.storage.get_string(LINK_STORE, key) else { return }
+    let .Some(entry) = decode_cached_link(raw) else { return }
+    let next = entry.clone()
+    if video_hash.is_some() { next.video_hash = video_hash.clone() }
+    if video_size.is_some() { next.video_size = video_size }
+    core.storage.put_string(LINK_STORE, key, .Some(encode_cached_link(next)))
+}
+
+priv fn binge_key(profile_id: i32, prefix: str, content_id: str) -> str {
+    nuvio.core.profile_key("$prefix${java_hash(content_id)}", profile_id)
+}
+
+priv fn not_blank_value(value: Option<str>) -> Option<str> {
+    if is_blank_opt(value) { return .None }
+    value.clone()
+}
+
+pub fn save_binge_group(
+    core: nuvio.core.Core,
+    profile_id: i32,
+    content_id: str,
+    binge_group: str,
+    filename: Option<str>,
+    info_hash: Option<str>,
+) needs { std.sys.Fs, std.sys.Clock } {
+    core.storage.put_string(BINGE_STORE, binge_key(profile_id, "binge_group_", content_id), .Some(binge_group.clone()))
+    core.storage.put_string(BINGE_STORE, binge_key(profile_id, "binge_group_fn_", content_id), not_blank_value(filename))
+    core.storage.put_string(BINGE_STORE, binge_key(profile_id, "binge_group_ih_", content_id), not_blank_value(info_hash))
+}
+
+pub fn binge_group(core: nuvio.core.Core, profile_id: i32, content_id: str) -> Option<str> needs { std.sys.Fs } {
+    core.storage.get_string(BINGE_STORE, binge_key(profile_id, "binge_group_", content_id))
+}
+
+pub fn binge_group_filename(core: nuvio.core.Core, profile_id: i32, content_id: str) -> Option<str> needs { std.sys.Fs } {
+    core.storage.get_string(BINGE_STORE, binge_key(profile_id, "binge_group_fn_", content_id))
+}
+
+pub fn binge_group_info_hash(core: nuvio.core.Core, profile_id: i32, content_id: str) -> Option<str> needs { std.sys.Fs } {
+    core.storage.get_string(BINGE_STORE, binge_key(profile_id, "binge_group_ih_", content_id))
+}
