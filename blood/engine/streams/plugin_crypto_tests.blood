@@ -1,0 +1,139 @@
+namespace nuvio.streams
+
+// Expected values were produced by Node's `crypto` for the same inputs.
+
+const PLAIN_TEXT: str = "hello plugin world, this is more than one block"
+
+fn test_bytes(from: u8, count: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(count)
+    for i in 0..count {
+        out.push(from + i.to_u8())
+    }
+    out
+}
+
+/// `plugin_aes_encrypt`, then decrypt back; the ciphertext as hex, or the error.
+fn aes_round_trip(mode: str, key: Vec<u8>, iv: Vec<u8>) -> str {
+    let plain = std.bytes.of_str(PLAIN_TEXT)
+    let sealed: Option<Vec<u8>> = try plugin_aes_encrypt(mode, key, iv, plain)
+    let .Some(cipher) = move sealed else { return "encrypt failed" }
+    let opened: Option<Vec<u8>> = try plugin_aes_decrypt(mode, key, iv, cipher)
+    let .Some(back) = move opened else { return "decrypt failed" }
+    if back != plain { return "round trip differs" }
+    hex_text(cipher)
+}
+
+fn digest_of(algorithm: str, data: str) -> str {
+    let r: Option<str> = try plugin_digest_hex(algorithm, data)
+    r ?? "error"
+}
+
+fn hmac_of(algorithm: str, key: str, data: str) -> str {
+    let r: Option<str> = try plugin_hmac_hex(algorithm, key, data)
+    r ?? "error"
+}
+
+test "digests" {
+    assert digest_of("md5", "abc") == "900150983cd24fb0d6963f7d28e17f72"
+    assert digest_of("SHA-1", "abc") == "a9993e364706816aba3e25717850c26c9cd0d89d"
+    assert digest_of("sha_256", "abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert digest_of("SHA384", "abc") == "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+    assert digest_of("SHA/512", "abc") == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+    assert digest_of("crc", "abc") == "error"
+}
+
+test "keyed hashes" {
+    assert hmac_of("HmacMD5", "key", "data") == "9d5c73ef85594d34ec4438b7c97e51d8"
+    assert hmac_of("HmacSHA1", "key", "data") == "104152c5bfdca07bc633eebd46199f0255c9f49d"
+    assert hmac_of("SHA256", "key", "data") == "5031fe3d989c6d1537a013fa6e739da23463fdaec3b70137d828e36ace221bd0"
+    assert hmac_of("SHA384", "key", "data") == "c5f97ad9fd1020c174d7dc02cf83c4c1bf15ee20ec555b690ad58e62da8a00ee44ccdb65cb8c80acfd127ebee568958a"
+    assert hmac_of("SHA512", "key", "data") == "3c5953a18f7303ec653ba170ae334fafa08e3846f2efe317b87efce82376253cb52a8c31ddcde5a3a2eee183c2b34cb91f85e64ddbc325f7692b199473579c58"
+    assert hmac_of("SHA256", "", "data") == "error"
+    let long_key: Vec<u8> = Vec.filled(100, 7)
+    let data = std.bytes.of_str("data")
+    let r: Option<Vec<u8>> = try plugin_hmac("SHA256", long_key, data)
+    let .Some(mac) = move r else {
+        assert false
+        return
+    }
+    assert hex_text(mac) == "a38c662b3fb87b694b5362d5f5932b0293ee0c5771ccea7f42faa16754e519d1"
+}
+
+test "password key derivation" {
+    let password = std.bytes.of_str("password")
+    let salt = std.bytes.of_str("salt")
+    let r: Option<Vec<u8>> = try plugin_pbkdf2(password, salt, 3, 320, "SHA256")
+    let .Some(key) = move r else {
+        assert false
+        return
+    }
+    assert hex_text(key) == "ad35240ac683febfaf3cd49d845473fbbbaa2437f5f82d5a415ae00ac76c6bfccf9a9b8d6d2fe4a1"
+    let bad: Option<Vec<u8>> = try plugin_pbkdf2(password, salt, 1, 7, "SHA256")
+    assert bad.is_none()
+}
+
+test "aes cbc and ecb" {
+    assert aes_round_trip("CBC", test_bytes(0, 16), test_bytes(16, 16))
+        == "b43325e41dd296f35172f21143e62aa5c1857d153857866666fc99285ea1a5c22e8ea959ad2c4b273d98f77805114fc9"
+    let key256: Vec<u8> = test_bytes(0, 16)
+    for i in 0..16u64 {
+        key256.push(i.to_u8())
+    }
+    assert aes_round_trip("AES/ECB/PKCS5Padding", key256, [])
+        == "c02e42b155f81bb743f68d5316b544f0d1cb001755e7ec61639cecea7d4b402aa641f0f1816fde8416c82f0206725bae"
+    let key192: Vec<u8> = test_bytes(0, 16)
+    for i in 0..8u64 {
+        key192.push(i.to_u8())
+    }
+    assert aes_round_trip("AES-CBC", key192, test_bytes(16, 16))
+        == "6ae7bb5fc8aceb7e0e12875f0672f8b033a04da2cf8f740e5774abfeb34e4836e801cf0d87b462d6bacd5543c4312c91"
+    assert aes_round_trip("CBC", test_bytes(0, 10), test_bytes(16, 16)) == "encrypt failed"
+    assert aes_round_trip("CBC", test_bytes(0, 16), test_bytes(16, 12)) == "encrypt failed"
+    assert aes_round_trip("CBC/NoPadding", test_bytes(0, 16), test_bytes(16, 16)) == "encrypt failed"
+}
+
+test "aes gcm with a short and a long nonce" {
+    assert aes_round_trip("GCM", test_bytes(0, 16), test_bytes(16, 12))
+        == "ac4b6fc3606fc68362ba349be750844c56d858a7429c02cca5a25a310a6a63c8f2ad495eef8694728680b7a4b5b33af4505d6f0d11f1cb9d0340d98031f63a"
+    assert aes_round_trip("AES/GCM/NoPadding", test_bytes(0, 16), test_bytes(16, 16))
+        == "adfb9bda129254e4a37faaec815840a599990cbf196ece8b89eff4b62e2c0185035003668f391b2089a58eb3148f62147daf67dd4cea62830f7e15abb7ce4a"
+    let short: Vec<u8> = Vec.filled(8, 0)
+    let r: Option<Vec<u8>> = try plugin_aes_decrypt("GCM", test_bytes(0, 16), test_bytes(16, 12), short)
+    assert r.is_none()
+}
+
+fn decoded_text(data: str) -> str {
+    let r: Option<str> = try plugin_base64_decode(data)
+    r ?? "error"
+}
+
+fn hex_bytes_of(text: str) -> str {
+    let r: Option<Vec<u8>> = try plugin_hex_to_byte_array(text)
+    let .Some(bytes) = move r else { return "error" }
+    hex_text(bytes)
+}
+
+test "text encodings" {
+    assert plugin_base64_encode("") == ""
+    assert plugin_base64_encode("a") == "YQ=="
+    assert plugin_base64_encode("ab") == "YWI="
+    assert plugin_base64_encode("abc?>~") == "YWJjPz5+"
+    assert decoded_text(" YWI \n") == "ab"
+    assert decoded_text("YWJjPz5-") == "abc?>~"
+    assert decoded_text("Y") == "error"
+    assert decoded_text("YR==") == "error"
+    assert decoded_text("/w==") == "\u{fffd}"
+    assert plugin_utf8_to_hex("hé") == "68c3a9"
+    assert hex_bytes_of(" 0x0A Ff ") == "0aff"
+    assert hex_bytes_of("abc") == "0abc"
+    assert hex_bytes_of("") == ""
+    assert hex_bytes_of("zz") == "error"
+    let r: Option<str> = try plugin_hex_to_utf8("68c3a9")
+    assert (r ?? "") == "hé"
+}
+
+test "signatures are not available" {
+    let empty: Vec<u8> = []
+    let r: Option<Vec<u8>> = try plugin_sign("RSA", empty, empty)
+    assert r.is_none()
+}
