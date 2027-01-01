@@ -1,0 +1,81 @@
+namespace nuvio.native
+
+// Event routing, driven without a player (handle 0), so the DLL is never called.
+
+const NO_FNS: Fns = Fns {
+    capi_version: 0u64, free_string: 0u64, create: 0u64, dispose: 0u64, update_controls: 0u64,
+    refresh_layout: 0u64, evaluate_controls_script: 0u64, seek_thumbnailer_create: 0u64,
+    seek_thumbnailer_frame: 0u64, seek_thumbnailer_destroy: 0u64, request_focus: 0u64,
+    enter_picture_in_picture: 0u64, update_picture_in_picture: 0u64, close_picture_in_picture: 0u64,
+    reparent_surface: 0u64, set_paused: 0u64, seek_to: 0u64, seek_by: 0u64, set_speed: 0u64, set_volume: 0u64,
+    set_resize_mode: 0u64, duration_ms: 0u64, position_ms: 0u64, buffered_position_ms: 0u64, is_loading: 0u64,
+    is_ended: 0u64, is_paused: 0u64, speed: 0u64, audio_tracks_json: 0u64, subtitle_tracks_json: 0u64,
+    string_property: 0u64, select_audio_track: 0u64, set_audio_languages: 0u64, select_subtitle_track: 0u64,
+    add_subtitle_url: 0u64, clear_external_subtitles: 0u64, clear_external_subtitles_and_select: 0u64,
+    apply_window_chrome: 0u64, set_window_borderless_fullscreen: 0u64, set_subtitle_visible: 0u64,
+    set_subtitle_delay_ms: 0u64, apply_subtitle_style: 0u64, set_subtitle_appearance: 0u64,
+    warmup_webview2: 0u64, shutdown_webview2_warmup: 0u64, set_windows_display_sleep_inhibited: 0u64,
+}
+
+fn report(kind: str, value: f64) -> RawPlayerEvent { RawPlayerEvent.Event { kind: kind.clone(), value: value } }
+
+fn names(events: Vec<PlayerEvent>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..events.len() {
+        out.push(match events[i] {
+            .Presented => "presented",
+            .ToggleFullscreen => "fullscreen",
+            .ScrubFinish { position_ms } => "scrub $position_ms",
+            .Control { kind, value: _ } => "control $kind",
+            .Error { message } => "error $message",
+            .RetryingWithOtherUserAgent => "retry",
+            .Attached => "attached",
+            _ => "other",
+        })
+    }
+    out
+}
+
+test "reports are routed as the Rust session routes them" {
+    provide { std.Unsafe, Calls, Callbacks } {
+        let hosts = FallbackHosts.new()
+        let errors = try ErrorRegex.new()
+        let .Ok(patterns) = move errors else {
+            hosts.close()
+            assert false
+            return
+        }
+        let s = PlayerSession.idle(NO_FNS, 1i64, "file:///controls.html",
+            AttachRequest { source_url: "https://cdn.example/a.mkv" }, 5.0f32, ResizeMode.Fit, hosts, move patterns)
+        assert s.volume() == 2.0f32
+        for kind in ["nativeControlsPresented", "bridgeControlsPing", "toggleFullscreen", "back", "back", "playPause"] {
+            s.handle_raw(report(kind, 0.0), hosts)
+        }
+        s.handle_raw(report("scrubFinish", 1234.9), hosts)
+        let seen = names(s.take_events())
+        assert seen.len() == 5
+        assert seen[0] == "presented"
+        assert seen[1] == "fullscreen"
+        assert seen[2] == "control back"
+        assert seen[3] == "control playPause"
+        assert seen[4] == "scrub 1234"
+
+        // An HTTP rejection retries once with the other User-Agent; without a DLL the new player fails.
+        s.handle_raw(RawPlayerEvent.Log { prefix: "ffmpeg", level: 20i32, text: "http: HTTP error 403 Forbidden" }, hosts)
+        s.handle_raw(report("mpvEndFileError", -13.0), hosts)
+        let first = names(s.take_events())
+        assert first.len() == 2
+        assert first[0] == "retry"
+        assert first[1] == "error Native player failed to load: player_bridge.dll is not loaded"
+        s.handle_raw(RawPlayerEvent.Log { prefix: "ffmpeg", level: 20i32, text: "http: HTTP error 403 Forbidden" }, hosts)
+        s.handle_raw(report("mpvEndFileError", -13.0), hosts)
+        let second = names(s.take_events())
+        assert second.len() == 1
+        assert second[0].starts_with("error ")
+
+        s.release()
+        s.handle_raw(report("playPause", 0.0), hosts)
+        assert s.take_events().len() == 0
+        hosts.close()
+    }
+}

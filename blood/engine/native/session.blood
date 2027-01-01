@@ -1,0 +1,634 @@
+namespace nuvio.native
+
+// One playback on the native player (native/session.rs): attach, the User-Agent retry, event routing,
+// volume, tracks, subtitles, resize mode, picture-in-picture.
+//
+// Rust runs this on its own event thread behind locks. Here one owner holds the session and calls
+// `pump`, which reads what the player reported and returns what the player runtime should hear.
+// Creating and disposing the player happen on the caller's thread.
+
+/// What the player runtime reads while playing (PlayerPlaybackSnapshot).
+pub struct PlaybackSnapshot {
+    pub is_loading: bool = true
+    /// The engine is still opening the source and has not read its tracks yet.
+    pub is_opening: bool = true
+    pub is_playing: bool = false
+    pub is_ended: bool = false
+    pub duration_ms: i64 = 0i64
+    pub position_ms: i64 = 0i64
+    pub buffered_position_ms: i64 = 0i64
+    pub playback_speed: f32 = 1.0f32
+}
+
+pub struct Chapter {
+    pub start_ms: i64
+    pub title: Option<str>
+}
+
+/// The request being played, with the headers actually sent.
+struct Source {
+    request: AttachRequest
+    header_lines: Vec<str>
+    requested_headers: Vec<Header>
+    fallback_from_host_cache: bool
+    user_agent_retried: bool
+    initial_position_ms: i64
+}
+
+fn new_source(request: AttachRequest, hosts: FallbackHosts) -> Source {
+    let requested = with_default_user_agent(request.headers)
+    let from_cache = hosts.uses_fallback(request.source_url, requested)
+    let sent = if from_cache { with_fallback_user_agent(requested) } else { copy_headers(requested) }
+    Source {
+        header_lines: to_header_lines(sent),
+        requested_headers: requested,
+        fallback_from_host_cache: from_cache,
+        user_agent_retried: false,
+        initial_position_ms: if request.initial_position_ms > 0i64 { request.initial_position_ms } else { 0i64 },
+        request: request.duplicate(),
+    }
+}
+
+pub struct PlayerSession {
+    fns: Fns
+    host: i64
+    controls_page_url: str
+    player: NativePlayer
+    /// A new queue for every native player, so a replaced player's late events are dropped.
+    queue: u64
+    source: Source
+    errors: ErrorRegex
+    error_log: MpvErrorLog
+    released: bool = false
+    close_dispatched: bool = false
+    remembered_volume: f32
+    current_volume: f32
+    volume_to_save: Option<f32> = .None
+    resize: ResizeMode
+    pip_active: bool = false
+    pip_title: str = ""
+    pip_ratio: f32 = 1.7777778f32
+    subtitle_delay_ms: Option<i32> = .None
+    subtitle_style: Option<MpvSubtitleStyle> = .None
+    subtitle_request: i64 = 0i64
+    /// The last play or pause asked for since the source was set, so a recreated player keeps it.
+    play_intent: Option<bool> = .None
+    remember_fallback_host: Option<str> = .None
+    /// A warmed final address to open instead of the source's own, used once.
+    warmed_url: Option<str> = .None
+    pending: Vec<PlayerEvent> = []
+    log: Vec<str> = []
+}
+
+/// A session that has not opened a player yet. `start` is this followed by `open_player`.
+pub fn PlayerSession.idle(fns: Fns, host: i64, controls_page_url: str, request: AttachRequest,
+    remembered_volume: f32, resize: ResizeMode, hosts: FallbackHosts, move errors: ErrorRegex) -> PlayerSession {
+    let level = coerce_volume(remembered_volume)
+    PlayerSession {
+        fns: fns,
+        host: host,
+        controls_page_url: controls_page_url.clone(),
+        player: NativePlayer.none(fns),
+        queue: new_event_queue(),
+        source: new_source(request, hosts),
+        errors: errors,
+        error_log: MpvErrorLog.new(),
+        remembered_volume: level,
+        current_volume: level,
+        resize: resize,
+    }
+}
+
+/// Creates the native player under the host window. Blocks: never call it on the thread that pumps
+/// that window's messages.
+pub fn PlayerSession.open_player(mut s: PlayerSession) -> Result<(), NativeError>
+    needs { Calls, Callbacks, std.Unsafe } {
+    if s.fns.create == 0u64 {
+        return .Err(NativeError.LoadFailed { detail: "player_bridge.dll is not loaded" })
+    }
+    s.error_log = MpvErrorLog.new()
+    s.close_dispatched = false
+    s.queue = new_event_queue()
+    // A warmed final address is good for one player only.
+    let address: str = match s.warmed_url {
+        .Some(url) => url.clone(),
+        .None => s.source.request.source_url.clone(),
+    }
+    s.warmed_url = .None
+    let r = s.source.request.duplicate()
+    let play: bool = s.play_intent ?? r.play_when_ready
+    let options = CreateOptions {
+        source_url: resolve_file_url(address),
+        header_lines: copy_lines(s.source.header_lines),
+        lavf_options: r.lavf_options.clone(),
+        preferred_audio_languages: copy_lines(r.preferred_audio_languages),
+        preferred_subtitle_languages: copy_lines(r.preferred_subtitle_languages),
+        subtitles_disabled_at_startup: r.subtitles_disabled_at_startup,
+        play_when_ready: play,
+        initial_position_ms: s.source.initial_position_ms,
+        controls_page_url: s.controls_page_url.clone(),
+        decoder_priority: r.decoder_priority,
+    }
+    match NativePlayer.create(s.fns, s.host, options, s.queue) {
+        .Err(error) => .Err(error),
+        .Ok(made) => {
+            s.player = made
+            if s.play_intent is .Some(wanted) { s.player.set_paused(!wanted) }
+            s.apply_remembered_volume()
+            s.apply_resize_mode()
+            s.apply_pending_subtitle_settings()
+            s.reenter_picture_in_picture()
+            s.pending.push(PlayerEvent.Attached)
+            .Ok(())
+        },
+    }
+}
+
+fn copy_lines(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..items.len() { out.push(items[i].clone()) }
+    out
+}
+
+pub fn PlayerSession.is_released(s: PlayerSession) -> bool { s.released }
+pub fn PlayerSession.handle(s: PlayerSession) -> i64 { s.player.handle }
+pub fn PlayerSession.host_window(s: PlayerSession) -> i64 { s.host }
+
+/// What is waiting for the player runtime: the player's reports, handled, in order.
+pub fn PlayerSession.pump(mut s: PlayerSession, hosts: FallbackHosts) -> Vec<PlayerEvent>
+    needs { Calls, Callbacks, Kernel, std.Unsafe } {
+    let queue = s.queue
+    let raw = drain_events(queue)
+    for i in 0..raw.len() {
+        // A replaced or released player's remaining reports say nothing about what plays now.
+        if s.queue != queue || s.released { break }
+        s.handle_raw(raw[i].duplicate(), hosts)
+    }
+    s.take_events()
+}
+
+/// The events gathered since the last call, without asking the player.
+pub fn PlayerSession.take_events(mut s: PlayerSession) -> Vec<PlayerEvent> {
+    let out: Vec<PlayerEvent> = []
+    for i in 0..s.pending.len() { out.push(s.pending[i].duplicate()) }
+    s.pending.clear()
+    out
+}
+
+/// Lines for the program's log.
+pub fn PlayerSession.take_log(mut s: PlayerSession) -> Vec<str> {
+    let out = copy_lines(s.log)
+    s.log.clear()
+    out
+}
+
+/// A level the controls asked to keep for the next playback, once.
+pub fn PlayerSession.take_volume_to_save(mut s: PlayerSession) -> Option<f32> {
+    let level = s.volume_to_save
+    s.volume_to_save = .None
+    level
+}
+
+pub fn PlayerEvent.duplicate(e: PlayerEvent) -> PlayerEvent {
+    match e {
+        .Attached => PlayerEvent.Attached,
+        .Presented => PlayerEvent.Presented,
+        .PresentationFailed => PlayerEvent.PresentationFailed,
+        .ControlsReady => PlayerEvent.ControlsReady,
+        .CursorActivity => PlayerEvent.CursorActivity,
+        .ScrubChange { position_ms } => PlayerEvent.ScrubChange { position_ms: position_ms },
+        .ScrubFinish { position_ms } => PlayerEvent.ScrubFinish { position_ms: position_ms },
+        .PictureInPictureChanged => PlayerEvent.PictureInPictureChanged,
+        .ToggleFullscreen => PlayerEvent.ToggleFullscreen,
+        .VolumeChanged { level, remember } => PlayerEvent.VolumeChanged { level: level, remember: remember },
+        .SetPlaybackSpeed { speed } => PlayerEvent.SetPlaybackSpeed { speed: speed },
+        .Control { kind, value } => PlayerEvent.Control { kind: kind.clone(), value: value },
+        .Error { message } => PlayerEvent.Error { message: message.clone() },
+        .RetryingWithOtherUserAgent => PlayerEvent.RetryingWithOtherUserAgent,
+        .HostCloseRequested => PlayerEvent.HostCloseRequested,
+    }
+}
+
+/// One report from the player or the controls page. The host window sends its double click and F11
+/// here too, as "toggleFullscreen".
+pub fn PlayerSession.handle_raw(mut s: PlayerSession, event: RawPlayerEvent, hosts: FallbackHosts)
+    needs { Calls, Callbacks, std.Unsafe } {
+    if s.released { return }
+    match event {
+        .Log { prefix, level, text } => {
+            if mpv_diagnostic_log_line(s.errors, prefix, level, text) is .Some(line) { s.log.push(line) }
+            s.error_log.on_log(s.errors, prefix, level, text)
+        },
+        .Event { kind, value } => s.handle_event(kind, value, hosts),
+    }
+}
+
+fn PlayerSession.handle_event(mut s: PlayerSession, kind: str, value: f64, hosts: FallbackHosts)
+    needs { Calls, Callbacks, std.Unsafe } {
+    if kind.starts_with("bridgeControls") { return }
+    match kind {
+        "mpvEndFileError" => {
+            let code: i32 = whole(value).to_i32()
+            let message = mpv_end_file_error_message(s.errors, code, s.error_log.line)
+            s.log.push("mpv_error code=$code message=${message.replace("\n", " ")}")
+            let status = mpv_http_status_code(s.errors, s.error_log.line)
+            if !s.retry_with_other_user_agent(status, hosts) {
+                s.pending.push(PlayerEvent.Error { message: message })
+            }
+        },
+        "nativeControlsFailed" => s.pending.push(PlayerEvent.PresentationFailed),
+        "nativeControlsPresented" => {
+            s.pending.push(PlayerEvent.Presented)
+            s.player.refresh_layout()
+        },
+        "nativeControlsReady" => s.pending.push(PlayerEvent.ControlsReady),
+        "cursorActivity" => s.pending.push(PlayerEvent.CursorActivity),
+        "scrubChange" => s.pending.push(PlayerEvent.ScrubChange { position_ms: whole(value) }),
+        "scrubFinish" => s.pending.push(PlayerEvent.ScrubFinish { position_ms: whole(value) }),
+        // In the small window the fullscreen key brings the video back.
+        "toggleFullscreen" => {
+            if s.pip_active {
+                s.close_picture_in_picture()
+            } else {
+                s.pending.push(PlayerEvent.ToggleFullscreen)
+            }
+        },
+        "volumeChange" => {
+            s.set_volume(value.to_f32(), true)
+            s.pending.push(PlayerEvent.VolumeChanged { level: s.current_volume, remember: true })
+        },
+        "volumeChangeTemporary" => {
+            s.set_volume(value.to_f32(), false)
+            s.pending.push(PlayerEvent.VolumeChanged { level: s.current_volume, remember: false })
+        },
+        "setPlaybackSpeed" => s.pending.push(PlayerEvent.SetPlaybackSpeed { speed: value.to_f32() }),
+        _ => {
+            if kind == "back" {
+                if s.close_dispatched { return }
+                s.close_dispatched = true
+            }
+            s.pending.push(PlayerEvent.Control { kind: kind.clone(), value: value })
+        },
+    }
+}
+
+/// Toward zero, and 0 for what is not a number (Rust's `as i64`).
+fn whole(value: f64) -> i64 {
+    if value != value { return 0i64 }
+    if value > 9.0e18 { return 9000000000000000000i64 }
+    if value < -9.0e18 { return -9000000000000000000i64 }
+    value.to_i64()
+}
+
+/// Replaces the playing file with another source in the same window (sources and episodes panels).
+pub fn PlayerSession.replace_source(mut s: PlayerSession, request: AttachRequest, hosts: FallbackHosts)
+    needs { Calls, Callbacks, std.Unsafe } {
+    if s.released { return }
+    // A new request says itself whether it starts playing.
+    s.play_intent = .None
+    s.source = new_source(request, hosts)
+    s.recreate_player()
+}
+
+/// Disposes the old player and creates the next one.
+fn PlayerSession.recreate_player(mut s: PlayerSession) needs { Calls, Callbacks, std.Unsafe } {
+    s.player.dispose()
+    match s.open_player() {
+        .Ok(_) => {},
+        .Err(error) => s.pending.push(PlayerEvent.Error { message: error.message() }),
+    }
+}
+
+fn PlayerSession.retry_with_other_user_agent(mut s: PlayerSession, http_status: Option<i32>, hosts: FallbackHosts) -> bool
+    needs { Calls, Callbacks, std.Unsafe } {
+    let sent = from_header_lines(s.source.header_lines)
+    let .Some(retry) = retry_headers(http_status, sent, s.source.requested_headers,
+        s.source.fallback_from_host_cache, s.source.user_agent_retried) else { return false }
+    if s.source.fallback_from_host_cache { hosts.forget(s.source.request.source_url) }
+    let now = s.player.position_ms()
+    let position: i64 = if now > 0i64 { now } else { s.source.initial_position_ms }
+    s.remember_fallback_host = if s.source.fallback_from_host_cache { .None } else { .Some(s.source.request.source_url.clone()) }
+    s.source.header_lines = to_header_lines(retry)
+    s.source.fallback_from_host_cache = false
+    s.source.user_agent_retried = true
+    s.source.initial_position_ms = position
+    s.pending.push(PlayerEvent.RetryingWithOtherUserAgent)
+    s.recreate_player()
+    true
+}
+
+// ---- controls page ---------------------------------------------------------------------------
+
+/// The controls payload is built by the player runtime.
+pub fn PlayerSession.update_controls(s: PlayerSession, controls_json: str) needs { Calls } {
+    s.player.update_controls(controls_json)
+}
+
+/// Only the flag, then a layout refresh and focus.
+pub fn PlayerSession.notify_fullscreen_changed(s: PlayerSession, is_fullscreen: bool) needs { Calls } {
+    s.player.update_controls("{\"isFullscreen\":$is_fullscreen}")
+    s.player.refresh_layout()
+    s.player.request_focus()
+}
+
+pub fn PlayerSession.evaluate_controls_script(s: PlayerSession, script: str) needs { Calls } {
+    s.player.evaluate_controls_script(script)
+}
+
+pub fn PlayerSession.refresh_layout(s: PlayerSession) needs { Calls } { s.player.refresh_layout() }
+
+pub fn PlayerSession.request_focus(s: PlayerSession) needs { Calls } { s.player.request_focus() }
+
+// ---- transport -------------------------------------------------------------------------------
+
+pub fn PlayerSession.play(mut s: PlayerSession) needs { Calls } {
+    s.play_intent = .Some(true)
+    s.player.set_paused(false)
+}
+
+pub fn PlayerSession.pause(mut s: PlayerSession) needs { Calls } {
+    s.play_intent = .Some(false)
+    s.player.set_paused(true)
+}
+
+pub fn PlayerSession.seek_to(s: PlayerSession, position_ms: i64) needs { Calls } {
+    s.player.seek_to(if position_ms > 0i64 { position_ms } else { 0i64 })
+}
+
+pub fn PlayerSession.seek_by(s: PlayerSession, offset_ms: i64) needs { Calls } { s.player.seek_by(offset_ms) }
+
+pub fn PlayerSession.set_playback_speed(s: PlayerSession, speed: f32) needs { Calls } { s.player.set_speed(speed) }
+
+pub fn PlayerSession.snapshot(mut s: PlayerSession, hosts: FallbackHosts) -> PlaybackSnapshot
+    needs { Calls, std.Unsafe } {
+    if s.player.handle == 0i64 { return PlaybackSnapshot {} }
+    let is_loading = s.player.is_loading()
+    let is_ended = s.player.is_ended()
+    let (width, height) = mpv_video_size({ name => s.player.string_property(name) })
+    s.fit_picture_in_picture(width, height)
+    if !is_loading && width > 0i32 {
+        if s.remember_fallback_host is .Some(url) { hosts.remember(url) }
+        s.remember_fallback_host = .None
+    }
+    PlaybackSnapshot {
+        is_loading: is_loading,
+        is_opening: is_loading,
+        is_playing: !s.player.is_paused() && !is_loading && !is_ended,
+        is_ended: is_ended,
+        duration_ms: s.player.duration_ms(),
+        position_ms: s.player.position_ms(),
+        buffered_position_ms: s.player.buffered_position_ms(),
+        playback_speed: s.player.speed(),
+    }
+}
+
+/// Any mpv property as text ("" when unset); used for media info and live stats.
+pub fn PlayerSession.string_property(s: PlayerSession, name: str) -> str needs { Calls, std.Unsafe } {
+    s.player.string_property(name)
+}
+
+/// The caller checks the chapters setting.
+pub fn PlayerSession.chapters(s: PlayerSession) -> Vec<Chapter> needs { Calls, std.Unsafe } {
+    let count: Option<i64> = try std.num.parse_i64(s.string_property("chapter-list/count"))
+    let out: Vec<Chapter> = []
+    let total: i64 = count ?? 0i64
+    if total <= 0i64 || total > 10000i64 { return out }
+    for index in 0..total.to_u64() {
+        let seconds: Option<f64> = try std.num.parse_f64(s.string_property("chapter-list/$index/time"))
+        let .Some(at) = seconds else { continue }
+        let title = s.string_property("chapter-list/$index/title")
+        let named: Option<str> = if title.trim().is_empty() { .None } else { .Some(title) }
+        out.push(Chapter { start_ms: whole(at * 1000.0), title: named })
+    }
+    out
+}
+
+// ---- volume ----------------------------------------------------------------------------------
+
+pub fn PlayerSession.volume(s: PlayerSession) -> f32 { s.current_volume }
+
+/// `remember` also asks for it to be saved as the level for the next playback.
+pub fn PlayerSession.set_volume(mut s: PlayerSession, level: f32, remember: bool) needs { Calls } {
+    if s.player.handle == 0i64 { return }
+    let next = coerce_volume(level)
+    s.current_volume = next
+    if remember {
+        s.remembered_volume = next
+        s.volume_to_save = .Some(next)
+    }
+    s.player.set_volume(next)
+}
+
+/// Sleep-timer fade: the slider and the saved level stay.
+pub fn PlayerSession.set_volume_fade(s: PlayerSession, fraction: f32) needs { Calls } {
+    s.player.set_volume(sleep_timer_fade_output_level(s.current_volume, fraction))
+}
+
+fn PlayerSession.apply_remembered_volume(mut s: PlayerSession) needs { Calls } {
+    if s.player.handle == 0i64 { return }
+    s.current_volume = coerce_volume(s.remembered_volume)
+    s.player.set_volume(s.current_volume)
+}
+
+// ---- resize and picture-in-picture -----------------------------------------------------------
+
+pub fn PlayerSession.set_resize_mode(mut s: PlayerSession, mode: ResizeMode) needs { Calls } {
+    s.resize = mode
+    s.apply_resize_mode()
+}
+
+pub fn PlayerSession.resize_mode(s: PlayerSession) -> ResizeMode { s.resize }
+
+pub fn PlayerSession.is_picture_in_picture_active(s: PlayerSession) -> bool { s.pip_active }
+
+fn PlayerSession.set_picture_in_picture_active(mut s: PlayerSession, active: bool) needs { Calls } {
+    s.pip_active = active
+    s.apply_resize_mode()
+    s.pending.push(PlayerEvent.PictureInPictureChanged)
+}
+
+fn PlayerSession.apply_resize_mode(s: PlayerSession) needs { Calls } {
+    s.player.set_resize_mode(s.resize.effective(s.pip_active))
+}
+
+/// The video moves into its own small always-on-top window.
+pub fn PlayerSession.enter_picture_in_picture(mut s: PlayerSession, title: str, ratio: f32) -> bool needs { Calls } {
+    if !s.player.enter_picture_in_picture(title, ratio) { return false }
+    s.pip_title = title.clone()
+    s.pip_ratio = ratio
+    s.set_picture_in_picture_active(true)
+    true
+}
+
+/// A new source gets a new native player, and disposing the old one closed the small window.
+fn PlayerSession.reenter_picture_in_picture(mut s: PlayerSession) needs { Calls } {
+    if !s.pip_active { return }
+    let title: str = s.pip_title.clone()
+    if !s.player.enter_picture_in_picture(title, s.pip_ratio) { s.set_picture_in_picture_active(false) }
+}
+
+/// Gives the small window the video's shape once known, or when the next video has another one.
+fn PlayerSession.fit_picture_in_picture(mut s: PlayerSession, width: i32, height: i32) needs { Calls } {
+    if width <= 0i32 || height <= 0i32 || !s.pip_active { return }
+    let ratio: f32 = width.to_f32() / height.to_f32()
+    if s.pip_ratio == ratio { return }
+    s.pip_ratio = ratio
+    let title: str = s.pip_title.clone()
+    s.player.update_picture_in_picture(title, ratio)
+}
+
+/// Back to the main window. The video has to move first: the player keeps a small window that still
+/// holds the video. When the move fails, the video stays where it is.
+pub fn PlayerSession.close_picture_in_picture(mut s: PlayerSession) needs { Calls } {
+    if !s.pip_active { return }
+    if s.player.handle != 0i64 {
+        if !s.player.reparent_surface(s.host) {
+            s.log.push("picture-in-picture could not be closed")
+            return
+        }
+        s.player.close_picture_in_picture()
+    }
+    s.set_picture_in_picture_active(false)
+}
+
+// ---- tracks ----------------------------------------------------------------------------------
+
+fn track_of(t: MpvTrack, label: str) -> Track {
+    let language: Option<str> = if t.language.trim().is_empty() { .None } else { .Some(t.language.clone()) }
+    Track {
+        index: t.index,
+        id: t.id.clone(),
+        label: label.clone(),
+        language: language,
+        is_selected: t.selected,
+        is_forced: t.forced,
+        codec: t.codec.clone(),
+    }
+}
+
+pub fn PlayerSession.audio_tracks(s: PlayerSession) -> Vec<Track> needs { Calls, std.Unsafe } {
+    let found = s.player.audio_tracks()
+    let out: Vec<Track> = []
+    for i in 0..found.len() {
+        let label: str = found[i].label.clone()
+        out.push(track_of(found[i], label))
+    }
+    out
+}
+
+/// Embedded subtitle tracks; the external ones added by URL are left out. `is_forced` is mpv's flag,
+/// the runtime adds its label-based guess.
+pub fn PlayerSession.subtitle_tracks(s: PlayerSession) -> Vec<Track> needs { Calls, std.Unsafe } {
+    if s.player.handle == 0i64 { return [] }
+    let external = s.external_subtitle_track_ids()
+    let found = s.player.subtitle_tracks()
+    let out: Vec<Track> = []
+    for i in 0..found.len() {
+        if external.contains(found[i].id) { continue }
+        let label: str = if std.text.eq_ignore_ascii_case(found[i].label, found[i].language) { "" } else { found[i].label.clone() }
+        out.push(track_of(found[i], label))
+    }
+    out
+}
+
+fn PlayerSession.external_subtitle_track_ids(s: PlayerSession) -> Vec<str> needs { Calls, std.Unsafe } {
+    let count: Option<i64> = try std.num.parse_i64(s.string_property("track-list/count"))
+    let total: i64 = count ?? 0i64
+    let out: Vec<str> = []
+    if total <= 0i64 || total > 10000i64 { return out }
+    for i in 0..total.to_u64() {
+        if s.string_property("track-list/$i/type") == "sub" && s.string_property("track-list/$i/external") == "yes" {
+            out.push(s.string_property("track-list/$i/id"))
+        }
+    }
+    out
+}
+
+pub fn PlayerSession.apply_audio_language_preferences(s: PlayerSession, languages: [str]) needs { Calls } {
+    s.player.set_audio_languages(languages)
+}
+
+pub fn PlayerSession.select_audio_track(mut s: PlayerSession, index: i32) needs { Calls, std.Unsafe } {
+    if s.player.handle == 0i64 { return }
+    match resolve_track_id(index, s.player.audio_tracks()) {
+        .Some(id) => s.player.select_audio_track(id),
+        .None => s.log.push("selectAudioTrack missing track index=$index"),
+    }
+}
+
+/// A negative index turns subtitles off.
+pub fn PlayerSession.select_subtitle_track(mut s: PlayerSession, index: i32) needs { Calls, std.Unsafe } {
+    if s.player.handle == 0i64 { return }
+    if index < 0i32 {
+        s.player.select_subtitle_track(-1i32)
+        return
+    }
+    match resolve_track_id(index, s.player.subtitle_tracks()) {
+        .Some(id) => {
+            s.player.select_subtitle_track(id)
+            s.apply_pending_subtitle_settings()
+        },
+        .None => s.log.push("selectSubtitleTrack missing track index=$index"),
+    }
+}
+
+/// For a path or URL that is already local (the caller downloads remote ones first). The returned id
+/// goes to `apply_external_subtitle`, which drops a stale one.
+pub fn PlayerSession.begin_subtitle_request(mut s: PlayerSession) -> i64 {
+    s.subtitle_request += 1i64
+    s.subtitle_request
+}
+
+pub fn PlayerSession.apply_external_subtitle(s: PlayerSession, request_id: i64, path_or_url: str) needs { Calls } {
+    if s.subtitle_request != request_id { return }
+    s.player.clear_external_subtitles()
+    s.player.add_subtitle_url(path_or_url)
+}
+
+pub fn PlayerSession.clear_external_subtitle_and_select(mut s: PlayerSession, track_index: i32)
+    needs { Calls, std.Unsafe } {
+    s.subtitle_request += 1i64
+    if s.player.handle == 0i64 { return }
+    let id: i32 = if track_index < 0i32 {
+        -1i32
+    } else {
+        match resolve_track_id(track_index, s.player.subtitle_tracks()) {
+            .Some(found) => found,
+            .None => return,
+        }
+    }
+    s.player.clear_external_subtitles_and_select(id)
+    s.apply_pending_subtitle_settings()
+}
+
+pub fn PlayerSession.set_subtitle_visible(s: PlayerSession, visible: bool) needs { Calls } {
+    s.player.set_subtitle_visible(visible)
+}
+
+pub fn PlayerSession.set_subtitle_delay_ms(mut s: PlayerSession, delay_ms: i32) needs { Calls } {
+    let low: i32 = nuvio.player_settings.SUBTITLE_DELAY_MIN_MS
+    let high: i32 = nuvio.player_settings.SUBTITLE_DELAY_MAX_MS
+    let clamped: i32 = if delay_ms < low { low } else if delay_ms > high { high } else { delay_ms }
+    s.subtitle_delay_ms = .Some(clamped)
+    s.player.set_subtitle_delay_ms(clamped)
+}
+
+/// The style already converted to mpv values; kept and re-applied after track changes.
+pub fn PlayerSession.apply_subtitle_style(mut s: PlayerSession, move style: MpvSubtitleStyle) needs { Calls } {
+    s.player.apply_subtitle_style(style)
+    s.subtitle_style = .Some(style)
+}
+
+fn PlayerSession.apply_pending_subtitle_settings(s: PlayerSession) needs { Calls } {
+    if s.subtitle_delay_ms is .Some(delay) { s.player.set_subtitle_delay_ms(delay) }
+    if s.subtitle_style is .Some(style) { s.player.apply_subtitle_style(style) }
+}
+
+// ---- end -------------------------------------------------------------------------------------
+
+/// Stops playback and destroys the native player. Blocks up to a few seconds.
+pub fn PlayerSession.release(mut s: PlayerSession) needs { Calls } {
+    if s.released { return }
+    s.released = true
+    s.player.dispose()
+}
