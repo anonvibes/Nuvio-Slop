@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { directionalScore, pickDirectional, type Box } from './spatialNavigation';
+import { activeScope, directionalScore, pickDirectional, type Box } from './spatialNavigation';
 import { render, screen } from '@testing-library/react';
 import { ControllerHintToolbar, hintsFor } from './ControllerHintToolbar';
 
@@ -62,5 +62,16 @@ describe('controller glyphs', () => {
     const { container } = render(<ControllerHintToolbar hints={hintsFor('/details/movie/tt1', false)} />);
     expect([...container.querySelectorAll('.controller-glyph-bumper')].map(item => item.textContent)).toEqual(['LB', 'RB']);
     expect(container.querySelector('.controller-glyph-b')?.textContent).toBe('B');
+  });
+});
+
+describe('controller scope', () => {
+  it('treats an open drop-down list as the top layer, so B closes it', () => {
+    const list = document.createElement('div');
+    list.setAttribute('role', 'listbox');
+    list.getClientRects = () => [{}] as unknown as DOMRectList;
+    document.body.appendChild(list);
+    expect(activeScope()).toBe(list);
+    list.remove();
   });
 });

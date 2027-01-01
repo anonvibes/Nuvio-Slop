@@ -202,7 +202,9 @@ impl MdbListProgressProjection {
         runtime: Option<i32>,
         source: &str,
     ) -> WatchProgressEntry {
-        let duration = i64::from(runtime.or(media.runtime_minutes).unwrap_or(0)) * 60_000;
+        // The show's own runtime is the whole series, so it only stands in for a movie.
+        let movie_runtime = media.runtime_minutes.filter(|_| r#type == MdbListItemType::Movie);
+        let duration = i64::from(runtime.or(movie_runtime).unwrap_or(0)) * 60_000;
         WatchProgressEntry {
             content_type: r#type.content_type().into(),
             parent_meta_id: media.ids.content_id(),

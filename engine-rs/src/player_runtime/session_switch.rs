@@ -353,7 +353,7 @@ impl PlaybackSession {
     fn resolve_episode_resume(&self, app: &Arc<App>, episode: &MetaVideo) -> EpisodeResume {
         let entry = self.episode_progress(app, episode).filter(|e| !e.is_completed);
         EpisodeResume {
-            position_ms: entry.as_ref().map(|e| e.last_position_ms).filter(|p| *p > 0).unwrap_or(0),
+            position_ms: entry.as_ref().map(|e| e.player_resume_position_ms()).filter(|p| *p > 0).unwrap_or(0),
             fraction: entry
                 .as_ref()
                 .and_then(|e| e.progress_percent)

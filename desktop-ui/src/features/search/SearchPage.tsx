@@ -41,6 +41,10 @@ export function SearchPage({ focusRequested = false, onFocusHandled }: { focusRe
     inputRef.current?.focus({ preventScroll: true });
     onFocusHandled?.();
   }, [active, focusRequested, onFocusHandled]);
+  // Opening Search puts the cursor in the field. Not with a controller, which moves focus itself.
+  useEffect(() => {
+    if (active && document.documentElement.dataset.input !== 'gamepad') inputRef.current?.focus({ preventScroll: true });
+  }, [active]);
   // Hidden tabs cannot be typed into, so drop transient overlays and the
   // remembered focus state instead of carrying them back on the next visit.
   useLayoutEffect(() => {

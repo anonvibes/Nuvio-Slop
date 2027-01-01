@@ -388,6 +388,10 @@ impl WatchedRepository {
         self.publish(&s);
     }
 
+    pub fn active_source(&self) -> WatchProgressSource {
+        self.state().active_source
+    }
+
     pub fn activate_source(&self, source: WatchProgressSource) {
         let has_loaded = self.state().has_loaded;
         if !has_loaded {

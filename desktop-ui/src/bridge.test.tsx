@@ -15,7 +15,7 @@ vi.mock('./components/navigation/AppNavigation', async importOriginal => {
     <React.Profiler id="navigation" onRender={navigationMetrics.commit}><actual.AppNavigation {...props} /></React.Profiler> };
 });
 
-const bridgeMock = vi.hoisted(() => ({ kidsProfile:false, networkCondition: undefined as string | undefined, deferPlayback:false, deferProfiles:false, multipleProfiles:false, homeLoading:false, rejectSelection:false, failSessionSnapshot:false, failSignOut:false, streamAutoPlayMode:'MANUAL', epoch:5,activeProfile:7 as number|null,sessionStatus:'signedIn',listeners: new Map<string, (event: { payload: unknown }) => void>(), requests: [] as Array<{ id: string; method: string; params: Record<string, unknown> }> }));
+const bridgeMock = vi.hoisted(() => ({ kidsProfile:false, networkCondition: undefined as string | undefined, deferPlayback:false, deferProfiles:false, multipleProfiles:false, rememberLast:false, homeLoading:false, rejectSelection:false, failSessionSnapshot:false, failSignOut:false, streamAutoPlayMode:'MANUAL', epoch:5,activeProfile:7 as number|null,sessionStatus:'signedIn',listeners: new Map<string, (event: { payload: unknown }) => void>(), requests: [] as Array<{ id: string; method: string; params: Record<string, unknown> }> }));
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async (name: string, callback: (event: { payload: unknown }) => void) => {
@@ -58,7 +58,7 @@ vi.mock('@tauri-apps/api/core', () => ({
       'downloads.snapshot': { items: [], filter: {} },
       'details.watched.snapshot': { loaded: true, watched: false, fullyWatched: false },
       'details.watched.toggle': { loaded: true, watched: true, fullyWatched: false },
-      'profiles.snapshot': { items: [{id:7,name:'Michael',avatarColorHex:'#1E88E5',avatarId:null,avatarUrl:null,backgroundId:null,backgroundUrl:null,locked:false,usesPrimaryAddons:false,usesPrimaryPlugins:false,primaryAddonsAllowlist:null}], activeProfile:7, rememberLastProfileEnabled:false, maxProfiles:6, avatars:[], backgrounds:[] },
+      'profiles.snapshot': { items: [{id:7,name:'Michael',avatarColorHex:'#1E88E5',avatarId:null,avatarUrl:null,backgroundId:null,backgroundUrl:null,locked:false,usesPrimaryAddons:false,usesPrimaryPlugins:false,primaryAddonsAllowlist:null}], activeProfile:7, rememberLastProfileEnabled:bridgeMock.rememberLast, maxProfiles:6, avatars:[], backgrounds:[] },
       'home.snapshot': { loading: bridgeMock.homeLoading, error: null, hero: [], shelves: [] },
       'library.snapshot': { loading: false, error: null, items: [] },
       'addons.snapshot': [],
@@ -94,7 +94,7 @@ async function openPreparedStream() {
 }
 
 describe('desktop bridge UI workflow', () => {
-  beforeEach(() => { window.history.replaceState({}, '', '/'); localStorage.removeItem('nuvio.savedProfiles.v1'); bridgeMock.kidsProfile=false;bridgeMock.networkCondition=undefined;bridgeMock.deferPlayback=false;bridgeMock.deferProfiles=false;bridgeMock.multipleProfiles=false;bridgeMock.homeLoading=false;bridgeMock.rejectSelection=false;bridgeMock.failSessionSnapshot=false;bridgeMock.failSignOut=false;bridgeMock.streamAutoPlayMode='MANUAL';bridgeMock.epoch=5;bridgeMock.activeProfile=7;bridgeMock.sessionStatus='signedIn';bridgeMock.listeners.clear(); bridgeMock.requests.length = 0; });
+  beforeEach(() => { window.history.replaceState({}, '', '/'); localStorage.removeItem('nuvio.savedProfiles.v1'); bridgeMock.kidsProfile=false;bridgeMock.networkCondition=undefined;bridgeMock.deferPlayback=false;bridgeMock.deferProfiles=false;bridgeMock.multipleProfiles=false;bridgeMock.rememberLast=false;localStorage.removeItem('nuvio.rememberLastProfile');bridgeMock.homeLoading=false;bridgeMock.rejectSelection=false;bridgeMock.failSessionSnapshot=false;bridgeMock.failSignOut=false;bridgeMock.streamAutoPlayMode='MANUAL';bridgeMock.epoch=5;bridgeMock.activeProfile=7;bridgeMock.sessionStatus='signedIn';bridgeMock.listeners.clear(); bridgeMock.requests.length = 0; });
 
   const saveProfiles = (profiles: Array<{ id: number; name: string; locked: boolean }>) => localStorage.setItem('nuvio.savedProfiles.v1',
     JSON.stringify({ backgroundUrl: null, profiles: profiles.map(profile => ({ color: '#1E88E5', avatarUrl: null, kidsEnabled: false, ...profile })) }));
@@ -116,6 +116,20 @@ describe('desktop bridge UI workflow', () => {
     render(<AppRoot />);
     fireEvent.click(await screen.findByRole('button', { name: /Guest/ }));
     await signIn();
+    expect(await screen.findByRole('dialog', { name: 'Enter PIN' })).toBeInTheDocument();
+    expect(bridgeMock.requests.some(request => request.method === 'profiles.select')).toBe(false);
+  });
+
+  it('goes straight back into the last profile when Remember Last Profile is on', async () => {
+    bridgeMock.multipleProfiles = true; bridgeMock.rememberLast = true;
+    render(<AppRoot />);
+    await waitFor(() => expect(bridgeMock.requests.some(request => request.method === 'profiles.select' && request.params.id === 7)).toBe(true));
+    await waitFor(() => expect(screen.queryByText("Who's watching?")).toBeNull());
+  });
+
+  it('asks for the PIN at startup when the remembered profile is locked', async () => {
+    bridgeMock.multipleProfiles = true; bridgeMock.rememberLast = true; bridgeMock.activeProfile = 8;
+    render(<AppRoot />);
     expect(await screen.findByRole('dialog', { name: 'Enter PIN' })).toBeInTheDocument();
     expect(bridgeMock.requests.some(request => request.method === 'profiles.select')).toBe(false);
   });
@@ -166,11 +180,12 @@ describe('desktop bridge UI workflow', () => {
     } finally { stop(); }
   });
 
-  it('does not focus Search on a single navigation click', async () => {
+  it('focuses the Search field when the tab is opened', async () => {
     render(<AppRoot />);
     fireEvent.click(await screen.findByRole('link', { name: 'Search' }));
     const input = await screen.findByRole('searchbox', { name: 'Search movies and shows' });
-    expect(input).not.toHaveFocus();
+    await waitFor(() => expect(input).toHaveFocus());
+    input.blur();
     fireEvent.doubleClick(screen.getByRole('link', { name: 'Search' }));
     await waitFor(() => expect(input).toHaveFocus());
   });

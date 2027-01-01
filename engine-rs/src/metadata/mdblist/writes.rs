@@ -43,6 +43,18 @@ impl MdbListMutationTarget {
     pub fn matches_playback(&self, r: &MdbListPlayback) -> bool {
         r.r#type == self.r#type && self.media.ids.matches(&r.media.ids) && self.season == r.season && self.episode == r.episode
     }
+    /// Whether marking this target watched also finishes the paused session.
+    pub fn covers(&self, r: &MdbListPlayback) -> bool {
+        match self.r#type {
+            MdbListItemType::Show => r.r#type == MdbListItemType::Episode
+                && self.media.ids.matches(&r.media.ids)
+                && (self.season.is_none() || self.season == r.season),
+            MdbListItemType::Episode => r.r#type == MdbListItemType::Episode
+                && self.media.ids.matches(&r.media.ids)
+                && self.matches_episode(r.episode_tmdb_id, r.episode_tvdb_id, r.season, r.episode),
+            _ => self.matches_playback(r),
+        }
+    }
     pub fn matches_rating(&self, r: &MdbListRatingRecord) -> bool {
         r.r#type == self.r#type && r.media.ids.matches(&self.media.ids)
             && (r.r#type != MdbListItemType::Episode
@@ -433,7 +445,7 @@ impl MdbListWrites {
         let resolvable: Vec<&TrackingHistoryItem> = items.iter().filter(|i| to_mdb_list_ids(&i.media.ids).is_some()).collect();
         let mut failed = (items.len() - resolvable.len()) as i32;
         for batch in resolvable.chunks(100) {
-            let result = sync.write(scope, &[MdbListSyncBucket::Watched], |snapshot| async move {
+            let result = sync.write(scope, &[MdbListSyncBucket::Watched, MdbListSyncBucket::Playback], |snapshot| async move {
                 let mapped: Vec<MdbListHistoryChange> = batch.iter().filter_map(|item| {
                     mutation_target(&snapshot, &item.media).map(|target| MdbListHistoryChange {
                         target,
@@ -476,6 +488,14 @@ impl MdbListWrites {
                 }
                 if receipt.needs_snapshot {
                     next.invalidated_buckets.insert(MdbListSyncBucket::Watched);
+                }
+                // Marking watched ends the paused spot, or unmarking later would bring it back.
+                if !remove {
+                    let before = next.playback.len();
+                    next.playback.retain(|session| !changes.iter().any(|c| c.target.covers(session)));
+                    if next.playback.len() != before {
+                        next.invalidated_buckets.insert(MdbListSyncBucket::Playback);
+                    }
                 }
                 Ok((
                     next.normalize_media(),

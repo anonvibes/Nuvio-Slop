@@ -36,6 +36,7 @@ function rememberRecent<V>(map: Map<string, V>, key: string, value: V) {
 }
 function rememberPoster(url: string) { rememberRecent(loadedPosterUrls, normalizePosterUrl(url), true); }
 function forgetPoster(url: string) { loadedPosterUrls.delete(normalizePosterUrl(url)); }
+const usingController = () => document.documentElement.dataset.input === 'gamepad';
 
 // Memoized: shelves and grids re-render as progressive mounting fills in, but
 // already-mounted cards skip re-render since their props are referentially
@@ -49,6 +50,8 @@ export const Poster = memo(function Poster({ item, showRating = true, onRemoveAc
   const dataSaverOn = useDataSaverEnabled();
   const homeWatched = useFeatureSnapshot<{watchedKeys:string[]}>('homeWatched');
   const saved=useSelector(current=>current.library.items.some(row=>row.id===item.id&&row.type===item.type));
+  // A title dropped on Simkl stays in the library data but does not get the library mark.
+  const badged=useSelector(current=>current.library.items.some(row=>row.id===item.id&&row.type===item.type&&!(row.listKeys?.length===1&&row.listKeys[0]==='simkl:status:dropped')));
   const cardStyle = appearance?.cardStyle;
   const screen = pathname.startsWith('/library') ? 'library' : pathname.startsWith('/details') || pathname.startsWith('/person/') ? 'details' : pathname.startsWith('/search') || pathname.startsWith('/catalog') ? 'search' : pathname.startsWith('/collections') ? 'collections' : 'home';
   const pattern = appearance?.posters.pattern;
@@ -96,7 +99,18 @@ export const Poster = memo(function Poster({ item, showRating = true, onRemoveAc
   }, [item.id,item.type,item.poster,item.rawPoster,shouldResolve,posterResolveKey,screen,landscape]);
   useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => { if (!hover) return; const close = () => setHover(false); window.addEventListener('scroll',close,true); return () => window.removeEventListener('scroll',close,true); }, [hover]);
-  const open = () => navigate(`/details/${encodeURIComponent(item.type)}/${encodeURIComponent(item.id)}`);
+  // Picking up a controller closes a preview the resting mouse pointer opened.
+  useEffect(() => {
+    if (!hover) return;
+    const observer = new MutationObserver(() => { if (usingController()) setHover(false); });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-input'] });
+    return () => observer.disconnect();
+  }, [hover]);
+  // Opening the title already on screen must not add a second history entry.
+  const open = () => {
+    const target = `/details/${encodeURIComponent(item.type)}/${encodeURIComponent(item.id)}`;
+    if (decodeURIComponent(pathname) !== decodeURIComponent(target)) navigate(target);
+  };
   const openActions = () => {
     setError('');
     setSourceRect(rectOf(button.current?.querySelector<HTMLElement>('.poster-frame') ?? null));
@@ -106,7 +120,9 @@ export const Poster = memo(function Poster({ item, showRating = true, onRemoveAc
   const showPreview = () => {
     if (!cardStyle?.hoverPreviewEnabled || !window.matchMedia('(hover:hover)').matches) return;
     clearTimeout(timer.current);
+    if (usingController()) return;
     timer.current = setTimeout(() => {
+      if (usingController()) return;
       setRect(button.current?.getBoundingClientRect() ?? null);
       setHover(true);
       // Rapid hover across cards: the newly opened preview wins, any other
@@ -133,7 +149,7 @@ export const Poster = memo(function Poster({ item, showRating = true, onRemoveAc
   const style = { '--poster-width': `${metrics.width}px`, '--poster-radius': `${metrics.radius}px`, '--poster-ratio': metrics.ratio, ...(depthOn ? depthVars(appearance?.cardDepth) : null) } as CSSProperties;
   return <div className={`poster-item ${landscape?'landscape':''} ${menu?'action-anchor-hidden':''} ${depthOn?'has-card-depth':''}`} style={style}>
     <button {...hold} ref={button} className="media-card" onClick={open} onContextMenu={event=>{event.preventDefault();openActions();}} onMouseEnter={showPreview} onMouseLeave={hidePreview} aria-label={`Open ${item.name}`}>
-      <span data-source-key={sourceKey} className={`poster-frame ${depthOn?'depth-frame':''}`}><span className="poster-focus-ring" aria-hidden="true" />{cardStyle?.showLibraryBadge && saved && screen !== 'library' && <span className="poster-library-badge" role="img" aria-label="In library"><Bookmark size={13} fill="currentColor" /></span>}{isWatchedOnCard && <span className="home-watched-badge" aria-label="Watched"><Check size={14}/></span>}{poster && <>{!posterLoaded && <PosterLoadingCard variant="poster" className="poster-art-loading"/>}<ArtworkImage className={posterLoaded ? 'poster-image-loaded' : 'poster-image-loading'} src={poster} alt="" loading="lazy" onLoad={event=>{const loaded=normalizePosterUrl(event.currentTarget.currentSrc||event.currentTarget.src);if(loaded===normalizedPoster){rememberPoster(loaded);setPosterLoadedUrl(loaded);}}} onError={event=>{const failed=normalizePosterUrl(event.currentTarget.currentSrc||event.currentTarget.src);if(failed===normalizedPoster){forgetPoster(failed);setPosterLoadedUrl(null);if(fallbackPoster&&normalizePosterUrl(fallbackPoster)!==failed){resolvedPosterUrls.delete(posterResolveKey);setPoster(fallbackPoster);}}}}/></>}{!poster && <PosterLoadingCard variant="poster" className="poster-art-loading"/>}{showRating && item.rating&&<span className="rating-chip">{item.rating}</span>}{landscape && cardStyle?.alwaysShowLandscapeClearlogo && item.logo && <img className="poster-clearlogo" src={item.logo} alt=""/>}</span>
+      <span data-source-key={sourceKey} className={`poster-frame ${depthOn?'depth-frame':''}`}><span className="poster-focus-ring" aria-hidden="true" />{cardStyle?.showLibraryBadge && badged && screen !== 'library' && <span className="poster-library-badge" role="img" aria-label="In library"><Bookmark size={13} fill="currentColor" /></span>}{isWatchedOnCard && <span className="home-watched-badge" aria-label="Watched"><Check size={14}/></span>}{poster && <>{!posterLoaded && <PosterLoadingCard variant="poster" className="poster-art-loading"/>}<ArtworkImage className={posterLoaded ? 'poster-image-loaded' : 'poster-image-loading'} src={poster} alt="" loading="lazy" onLoad={event=>{const loaded=normalizePosterUrl(event.currentTarget.currentSrc||event.currentTarget.src);if(loaded===normalizedPoster){rememberPoster(loaded);setPosterLoadedUrl(loaded);}}} onError={event=>{const failed=normalizePosterUrl(event.currentTarget.currentSrc||event.currentTarget.src);if(failed===normalizedPoster){forgetPoster(failed);setPosterLoadedUrl(null);if(fallbackPoster&&normalizePosterUrl(fallbackPoster)!==failed){resolvedPosterUrls.delete(posterResolveKey);setPoster(fallbackPoster);}}}}/></>}{!poster && <PosterLoadingCard variant="poster" className="poster-art-loading"/>}{showRating && item.rating&&<span className="rating-chip">{item.rating}</span>}{landscape && cardStyle?.alwaysShowLandscapeClearlogo && item.logo && <img className="poster-clearlogo" src={item.logo} alt=""/>}</span>
       {!cardStyle?.hideLabelsEnabled && <><span className="card-title">{item.name}</span><span className="card-meta">{item.releaseInfo??item.type}</span></>}
     </button>
     {screen !== 'search' && screen !== 'library' && screen !== 'details' && screen !== 'collections' && !pathname.startsWith('/entity/') && <button className="poster-menu-button" aria-label={`Actions for ${item.name}`} onClick={openActions}><MoreHorizontal size={18}/></button>}

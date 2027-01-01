@@ -8,7 +8,7 @@ import { useProfiles } from './profileStore';
 import { storeSavedProfiles, type SavedProfiles } from './savedProfiles';
 import './profileChooser.css';
 
-export function ProfileChooser({ onSelected, onBack, saved }: { onSelected?:()=>void; onBack?:()=>void; saved?: SavedProfiles | null }) {
+export function ProfileChooser({ onSelected, onBack, saved, unlockProfileId }: { onSelected?:()=>void; onBack?:()=>void; saved?: SavedProfiles | null; /** A remembered locked profile: ask for its PIN straight away. */ unlockProfileId?: number | null }) {
   const navigate=useNavigate();
   const {snapshot,refresh}=useProfiles();
   const [editing,setEditing]=useState(false);
@@ -21,6 +21,11 @@ export function ProfileChooser({ onSelected, onBack, saved }: { onSelected?:()=>
   const live = session.status === 'signedIn' && session.profiles.length > 0;
   const profiles = live || !saved ? session.profiles : saved.profiles;
   useEffect(() => { if (live && saved) void refresh(); }, [live]);
+  useEffect(() => {
+    if (!live || unlockProfileId == null) return;
+    const remembered = session.profiles.find(profile => profile.id === unlockProfileId);
+    if (remembered?.locked) setLockedProfile(remembered);
+  }, [live, unlockProfileId]);
   async function choose(profile: (typeof session.profiles)[number]) {
     setBusy(true); setError('');
     try {

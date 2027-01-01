@@ -458,6 +458,7 @@ pub fn library_json(app: &App) -> Value {
             "background": item.banner.clone().or_else(|| item.landscape_poster.clone()), "logo": item.logo,
             "description": item.description, "releaseInfo": item.release_info,
             "rating": item.imdb_rating, "genres": item.genres,
+            "listKeys": item.list_keys,
         })).collect::<Vec<_>>(),
     })
 }

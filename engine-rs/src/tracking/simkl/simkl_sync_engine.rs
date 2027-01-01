@@ -133,12 +133,13 @@ impl SimklSyncEngine<'_> {
     }
 
     async fn initial_sync(&self) -> anyhow::Result<SimklSyncSnapshot> {
+        // Read first: a change made while the library loads is then picked up by the next sync.
+        let activities = self.remote.fetch_activities().await?;
         let mut entries = Vec::new();
         for media_type in SimklMediaType::ENTRIES {
             entries.extend(self.remote.fetch_all_items(SimklAllItemsRequest::Bootstrap(media_type)).await?.entries_for(media_type));
         }
         let playback = self.remote.fetch_playback().await?;
-        let activities = self.remote.fetch_activities().await?;
         let now = (self.now_epoch_ms)();
         let mut seen = std::collections::HashSet::new();
         entries.retain(|e| seen.insert(e.stable_key()));
@@ -475,13 +476,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initial_sync_pulls_each_type_sequentially_before_playback_and_activities() {
+    async fn initial_sync_reads_activities_then_each_type_then_playback() {
         let remote = ScriptedRemote::new(vec![
+            Step::Activities(plain("v1")),
             Step::AllItems(Some(SimklMediaType::Shows), response_of(entry(SimklMediaType::Shows, "1"))),
             Step::AllItems(Some(SimklMediaType::Movies), response_of(entry(SimklMediaType::Movies, "2"))),
             Step::AllItems(Some(SimklMediaType::Anime), response_of(entry(SimklMediaType::Anime, "3"))),
             Step::Playback(vec![playback("2")]),
-            Step::Activities(plain("v1")),
         ]);
         let result = run(&remote, 500, &SimklSyncSnapshot::default()).await.expect("sync");
         assert!(result.is_initialized);
@@ -646,6 +647,7 @@ mod tests {
     #[tokio::test]
     async fn initial_sync_discards_playback_superseded_by_watched_history() {
         let remote = ScriptedRemote::new(vec![
+            Step::Activities(activities("v1", Act { playback: "p1", ..ACT })),
             Step::AllItems(
                 Some(SimklMediaType::Shows),
                 response_of(watched_show_entry("1", "2024-04-30T22:14:00Z")),
@@ -659,7 +661,6 @@ mod tests {
                 SimklAllItemsResponse { anime: Some(Vec::new()), ..Default::default() },
             ),
             Step::Playback(vec![episode_playback("1", "2024-04-30T22:13:00Z")]),
-            Step::Activities(activities("v1", Act { playback: "p1", ..ACT })),
         ]);
         let result = run(&remote, 900, &SimklSyncSnapshot::default()).await.expect("sync");
         assert!(result.playback.is_empty());

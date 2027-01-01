@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_icon;
 mod artwork;
 mod supervisor;
 
@@ -275,7 +276,8 @@ fn main() {
             bridge_status,
             bridge_restart,
             bridge_report_diagnostic,
-            artwork::artwork_image_data_url
+            artwork::artwork_image_data_url,
+            app_icon::set_app_icon
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Nuvio desktop shell")

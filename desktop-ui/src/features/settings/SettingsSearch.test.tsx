@@ -86,3 +86,14 @@ it('opens the privacy policy from search instead of treating it as a route', () 
   fireEvent.click(screen.getByRole('button', { name: /Privacy Policy/ }));
   expect(call).toHaveBeenCalledWith('app.openExternal', { url: 'https://nuvio.tv/privacy-policy' });
 });
+
+it('shows the search box straight away and keeps the search when the page is rebuilt', () => {
+  const first = render(<MemoryRouter><SettingsLanding /></MemoryRouter>);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search settings' }), { target: { value: 'subtitle' } });
+  first.unmount();
+  const back = render(<MemoryRouter><SettingsLanding /></MemoryRouter>);
+  expect(screen.getByRole('textbox', { name: 'Search settings' })).toHaveValue('subtitle');
+  back.unmount();
+  render(<MemoryRouter initialEntries={[{ pathname: '/settings', state: { clearSettingsSearch: true } }]}><SettingsLanding /></MemoryRouter>);
+  expect(screen.getByRole('textbox', { name: 'Search settings' })).toHaveValue('');
+});

@@ -65,6 +65,21 @@ impl WatchProgressEntry {
             || (self.duration_ms > 0
                 && super::watching_domain::is_progress_complete(self.last_position_ms, self.duration_ms, false))
     }
+    /// MDBList and Simkl rows keep only a percentage; their position is made from the runtime the
+    /// provider lists, so starting there can overshoot a shorter file.
+    pub fn is_percent_only_resume(&self) -> bool {
+        matches!(self.tracking_provider_id.as_deref(), Some("mdblist" | "simkl"))
+            && self.normalized_progress_percent().is_some_and(|p| p > 0.0)
+    }
+    /// The position the player may start from: none when the row only holds a percentage.
+    pub fn player_resume_position_ms(&self) -> i64 {
+        if self.is_percent_only_resume() { 0 } else { self.last_position_ms.max(0) }
+    }
+    /// The percentage to start from when a launch handed over this row's made-up position.
+    pub fn percent_only_resume_fraction(&self, position_ms: i64) -> Option<f32> {
+        (self.is_percent_only_resume() && position_ms > 0 && position_ms == self.last_position_ms)
+            .then(|| self.progress_fraction())
+    }
     pub fn progress_fraction(&self) -> f32 {
         if let Some(explicit) = self.normalized_progress_percent() {
             return (explicit / 100.0).clamp(0.0, 1.0);
@@ -303,4 +318,25 @@ pub fn build_continue_watching_episode_subtitle(season_number: Option<i32>, epis
     let code = super::release_date::localized_season_episode_code(season_number, episode_number);
     let title = super::release_date::localized_episode_title(episode_title, episode_number);
     [code, title].into_iter().flatten().collect::<Vec<_>>().join(" \u{2022} ")
+}
+
+#[cfg(test)]
+mod percent_only_resume_tests {
+    use super::*;
+
+    #[test]
+    fn only_percentage_providers_start_from_the_percentage() {
+        let mut entry: WatchProgressEntry = serde_json::from_value(serde_json::json!({
+            "contentType": "movie", "parentMetaId": "tt1", "parentMetaType": "movie", "videoId": "tt1",
+            "title": "Film", "lastPositionMs": 60_000, "durationMs": 120_000, "lastUpdatedEpochMs": 1,
+            "progressPercent": 50.0, "trackingProviderId": "simkl"
+        }))
+        .unwrap();
+        assert_eq!(entry.player_resume_position_ms(), 0);
+        assert_eq!(entry.percent_only_resume_fraction(60_000), Some(0.5));
+        assert_eq!(entry.percent_only_resume_fraction(10_000), None);
+        entry.tracking_provider_id = None;
+        assert_eq!(entry.player_resume_position_ms(), 60_000);
+        assert_eq!(entry.percent_only_resume_fraction(60_000), None);
+    }
 }

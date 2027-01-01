@@ -431,7 +431,9 @@ const chromeInteractionSelector = [
   "select",
   "[contenteditable='true']",
   ".header-actions",
-  ".progress",
+  ".action-pill",
+  ".volume-control",
+  ".time-label",
   ".modal-layer",
   ".skip-prompt",
   ".next-episode-card",
@@ -1418,6 +1420,7 @@ const renderAutoSyncCues = () => {
     time.textContent = cue.timeLabel || "";
     const text = document.createElement("span");
     text.className = "sync-text";
+    text.dir = "auto";
     text.textContent = cue.text || "";
     row.appendChild(time);
     row.appendChild(text);
@@ -2787,6 +2790,7 @@ const noteCursorActivity = () => {
 const hideChromeFromAutoTimer = () => {
   if (!canAutoHideChrome(isOpeningOverlayActive())) return;
   state = { ...state, controlsVisible: false };
+  if (isChromeInteractionTarget(document.activeElement)) focusShortcutRoot();
   renderChrome();
   send("hideChrome", 0);
 };
@@ -3169,9 +3173,10 @@ document.addEventListener("pointermove", event => {
     isPointerWithinPlayer = true;
     syncChromeWithPointerPolicy();
   }
-  noteCursorActivity();
   const inside = isChromeInteractionTarget(event.target);
   updateChromePointerInside(inside);
+  if (isPointerTremble(event)) return;
+  noteCursorActivity();
   // Fullscreen hover policy leaves idle controls hidden. Reveal them before
   // noting activity, which otherwise ignores hidden chrome entirely.
   if (state.isFullscreen && !state.controlsVisible && !playbackErrorText()) {
@@ -3184,6 +3189,22 @@ document.addEventListener("pointermove", event => {
     noteChromeActivity();
   }
 }, true);
+
+// A mouse at rest can still report moves of a pixel, which would keep the controls up for good.
+// The distance is measured from where the pointer last came to rest, so slow moves still count.
+// (Declared after the handler: NativePlayerPointer.test.js runs this stretch of the file on its own.)
+let pointerRestX = NaN;
+let pointerRestY = NaN;
+function isPointerTremble(event) {
+  if (event.pointerType === "mouse" &&
+      Math.abs(event.screenX - pointerRestX) < 3 &&
+      Math.abs(event.screenY - pointerRestY) < 3) {
+    return true;
+  }
+  pointerRestX = event.screenX;
+  pointerRestY = event.screenY;
+  return false;
+}
 
 document.addEventListener("pointerup", finishChromePointerInteraction, true);
 document.addEventListener("pointercancel", finishChromePointerInteraction, true);
@@ -3222,6 +3243,7 @@ window.addEventListener("blur", () => {
   syncChromeWithPointerPolicy();
   syncChromeAutoHideTimer(isOpeningOverlayActive());
   clearSpeedBoostTimers();
+  spacePressed = false;
   clearNextEpisodeCardDrag();
   releaseFilterRowPointerCaptures();
   stopSpeedBoost();
@@ -3422,7 +3444,13 @@ const updateSubmitSegment = segment => {
   });
 });
 
-const currentTimeText = () => formatTime(isScrubbing ? scrubPositionMs : state.positionMs);
+const currentTimeText = () => {
+  // The submission fields use MM:SS even when the playback clock shows hours.
+  const positionMs = isScrubbing ? scrubPositionMs : state.positionMs;
+  const total = Number.isFinite(positionMs) ? Math.max(0, Math.floor(positionMs / 1000)) : 0;
+  const minutes = Math.floor(total / 60);
+  return `${String(minutes).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+};
 
 captureStartButton.addEventListener("click", event => {
   event.stopPropagation();
@@ -3884,6 +3912,7 @@ let rootPointerStartY = 0;
 let pipPointerStartX = 0;
 let pipPointerStartY = 0;
 let pipPointerDown = false;
+let spacePressed = false;
 let spaceHoldTimer = null;
 let isSpaceBoosting = false;
 let pausedBeforeSpeedBoosting = false;
@@ -3912,6 +3941,7 @@ const preventClickAndStopSpeedBoost = () => {
 }
 
 const clearSpaceHoldTimerAndStopSpeedBoost = () => {
+  spacePressed = false;
   clearSpaceHoldTimer();
   if (isSpaceBoosting || isSpeedBoosting) {
     isSpaceBoosting = false;
@@ -4134,8 +4164,9 @@ root.addEventListener("dblclick", event => {
 });
 
 root.addEventListener("wheel", event => {
-  if (playbackErrorText() || activeModal) return;
+  if (playbackErrorText() || activeModal || isPipLocked || event.ctrlKey || event.metaKey) return;
   const isProgressTarget = Boolean(event.target.closest("#seek, .scrub"));
+  if (!isProgressTarget && !event.shiftKey && Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
   const delta = event.deltaY !== 0 ? Math.sign(event.deltaY) * -1 : Math.sign(event.deltaX);
   if (delta === 0) return;
   event.preventDefault();
@@ -4164,7 +4195,7 @@ document.addEventListener("keyup", event => {
     return;
   }
   if (event.code === "Space") {
-    if (clearSpaceHoldTimerAndStopSpeedBoost()) return;
+    if (!spacePressed || clearSpaceHoldTimerAndStopSpeedBoost()) return;
     if (activeModal || isTextEntryTarget(event.target)) return;
     event.preventDefault();
     focusShortcutRoot();
@@ -4241,6 +4272,14 @@ document.addEventListener("keydown", event => {
   if (isTextEntryTarget(event.target)) {
     return;
   }
+  if (event.code === "Tab" && !state.controlsVisible && !activeModal && !isPipLocked) {
+    state = { ...state, controlsVisible: true };
+    renderChrome();
+    noteChromeActivity(true);
+  }
+  // A focused slider moves itself. The gamepad's made-up key presses cannot, so they still seek.
+  if (event.isTrusted !== false && event.code.startsWith("Arrow") &&
+      event.target.matches?.('input[type="range"]')) return;
 
   if ((activeModal === "episodes" || activeModal === "sources") && (event.code === "ArrowLeft" || event.code === "ArrowRight")) {
     const chips = Array.from(document.querySelectorAll('.filter-chip:not([hidden])')).filter(el => el.offsetWidth > 0 || el.offsetHeight > 0);
@@ -4464,15 +4503,12 @@ document.addEventListener("keydown", event => {
     return;
   }
 
-  if (canSpeedBoostStart() && event.code === "Space") {
+  if (event.code === "Space") {
+    if (isInteractiveControlTarget(event.target)) return;
     event.preventDefault();
-    if (event.repeat) {
-      if (!isSpeedBoosting) {
-        isSpaceBoosting = true;
-        startSpeedBoost();
-      }
-      return;
-    }
+    if (event.repeat) return;
+    spacePressed = true;
+    if (!canSpeedBoostStart()) return;
     clearSpaceHoldTimer();
     isSpaceBoosting = false;
     spaceHoldTimer = window.setTimeout(() => {

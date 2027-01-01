@@ -223,7 +223,8 @@ impl SimklApiClient {
             if request.retry_policy == SimklRetryPolicy::SyncWrite
                 && response.status == 400
                 && !sync_write_lock_retried
-                && error_envelope(&response.body).and_then(|e| e.error).as_deref() == Some("rate_limit")
+                // Simkl sends the write lock as RATE_LIMIT and the burst limit in lowercase.
+                && error_envelope(&response.body).and_then(|e| e.error).is_some_and(|e| e.eq_ignore_ascii_case("rate_limit"))
                 && attempt < max_attempts - 1
             {
                 sync_write_lock_retried = true;
@@ -246,7 +247,8 @@ impl SimklApiClient {
                 }
                 SimklResponseAction::Fail => return Err(to_api_exception(&response)),
                 SimklResponseAction::Retry => {
-                    if attempt == max_attempts - 1 {
+                    // A spent daily allowance does not clear in a second.
+                    if attempt == max_attempts - 1 || is_daily_quota_exceeded(&response) {
                         return Err(to_api_exception(&response));
                     }
                     clock.sleep(retry_delay_ms(attempt, response.header("retry-after"), clock.jitter_ms())).await;
@@ -310,6 +312,14 @@ struct SimklErrorEnvelope {
 
 fn error_envelope(body: &str) -> Option<SimklErrorEnvelope> {
     if body.trim().is_empty() { None } else { serde_json::from_str(body).ok() }
+}
+
+fn is_daily_quota_exceeded(response: &SimklRawResponse) -> bool {
+    response.status == 429
+        && matches!(
+            error_envelope(&response.body).and_then(|e| e.error).as_deref(),
+            Some("user_limit_exceeded" | "app_limit_exceeded")
+        )
 }
 
 fn to_api_exception(response: &SimklRawResponse) -> SimklApiException {

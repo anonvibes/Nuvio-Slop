@@ -18,6 +18,9 @@ impl SimklAnimeWatchedFallback {
     pub fn new(core: Arc<Core>) -> Self { Self { core, optimistically_removed: Mutex::new(HashSet::new()) } }
 
     pub fn is_watched(&self, video_id: &str, episode: i32) -> bool {
+        if self.core.app().watch.watched_repository.active_source() != crate::tracking::WatchProgressSource::Simkl {
+            return false;
+        }
         if self.optimistically_removed.lock().contains(video_id) {
             return false;
         }

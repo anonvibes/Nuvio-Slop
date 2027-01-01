@@ -21,7 +21,7 @@ function player(initial = {}, error = '') {
     return { set: value => { state = { ...state, ...value }; }, get: () => state };
   `)({ addEventListener: (_, callback) => { handler = callback; } }, render, activity, error);
   fixture.set(initial);
-  return { move: () => handler({ target: null }), state: fixture.get, render, activity };
+  return { move: (event = {}) => handler({ target: null, ...event }), state: fixture.get, render, activity };
 }
 
 it('reveals idle fullscreen controls on mouse movement without a click, including repeated idle cycles', () => {
@@ -44,4 +44,14 @@ it.each([
   view.move();
   expect(view.state().controlsVisible).toBe(false);
   expect(view.render).not.toHaveBeenCalled();
+});
+
+it('ignores a resting mouse that trembles, but not a real move', () => {
+  const view = player();
+  view.move({ pointerType: 'mouse', screenX: 100, screenY: 100 });
+  view.state().controlsVisible = false;
+  view.move({ pointerType: 'mouse', screenX: 101, screenY: 99 });
+  expect(view.state().controlsVisible).toBe(false);
+  view.move({ pointerType: 'mouse', screenX: 103, screenY: 100 });
+  expect(view.state().controlsVisible).toBe(true);
 });

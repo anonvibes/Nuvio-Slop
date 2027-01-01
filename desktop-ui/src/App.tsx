@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
-import { actions, initialize, refreshFeature, reportUiMark, useFeatureSnapshot, useSelector } from './bridge';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { actions, call, initialize, refreshFeature, reportUiMark, useFeatureSnapshot, useSelector } from './bridge';
 import { AuthPage } from './features/auth/AuthPage';
 import { clearSavedProfiles, loadSavedProfiles } from './features/profiles/savedProfiles';
 // Retain the stylesheet order when moving profile controls into AppNavigation.
@@ -42,6 +43,8 @@ import { useThemeRoot } from './theme/useThemeRoot';
 import { mainScroller, shouldResetMainScroll } from './navigation/scrollStore';
 import { useFullscreenEscape } from './components/useFullscreenEscape';
 import { isDetails, isStreams } from './gamepad/ControllerHintToolbar';
+
+const REMEMBER_PROFILE_KEY = 'nuvio.rememberLastProfile';
 
 const Shell = memo(function Shell({ offlineDownloads = false, welcomePending = false }: { offlineDownloads?: boolean; welcomePending?: boolean }) {
   const profileId = useSelector(current => current.session.activeProfile);
@@ -141,6 +144,7 @@ function AppContent() {
   const navigate = useNavigate();
   useFullscreenEscape(() => { if ((window.history.state?.idx ?? 0) > 0) navigate(-1); });
   const [launchPicker,setLaunchPicker]=useState<boolean|null>(null);
+  const [unlockAtLaunch,setUnlockAtLaunch]=useState<number|null>(null);
   const [offlineStartup, setOfflineStartup] = useState<boolean | null>(null);
   const [savedProfiles, setSavedProfiles] = useState(loadSavedProfiles);
   // Also forget the copy already read, or the next account would be shown the last one's profiles.
@@ -162,7 +166,7 @@ function AppContent() {
   }, [offlineStartup, state.status, state.session.status, state.session.networkCondition, navigate]);
   const offlineDownloads = state.session.status !== 'loading' && offlineStartup === true && (location.pathname === '/library/downloads' || location.pathname.startsWith('/library/downloads/') || location.pathname === '/playback');
   useEffect(()=>{
-    if(state.session.status==='signedOut'){setLaunchPicker(null);return;}
+    if(state.session.status==='signedOut'){setLaunchPicker(null);setUnlockAtLaunch(null);localStorage.removeItem(REMEMBER_PROFILE_KEY);return;}
     if(offlineDownloads||state.session.status!=='signedIn'||launchPicker!==null)return;
     let active=true;
     void (async()=>{
@@ -179,6 +183,24 @@ function AppContent() {
         }
         return;
       }
+      // Remember Last Profile: go straight back in, or ask for its PIN if it is locked.
+      // A slow answer must not hold up the profile screen.
+      const preference=await Promise.race([
+        call<{rememberLastProfileEnabled?:boolean}>('profiles.snapshot').catch(()=>null),
+        new Promise<null>(resolve=>setTimeout(()=>resolve(null),500)),
+      ]);
+      if(!active)return;
+      const remembered=preference?.rememberLastProfileEnabled?available.find(profile=>profile.id===state.session.activeProfile):undefined;
+      if(remembered&&!remembered.locked){
+        try {
+          await actions.selectProfile(remembered.id);
+          if(active)setLaunchPicker(false);
+        } catch {
+          if(active)setLaunchPicker(true);
+        }
+        return;
+      }
+      setUnlockAtLaunch(remembered?.id??null);
       setLaunchPicker(true);
     })();
     return ()=>{active=false;};
@@ -187,6 +209,17 @@ function AppContent() {
   // Remembered for the next launch, which animates before any settings have loaded.
   const appIcon = appearance?.appIcon?.selected;
   useEffect(() => { if (appIcon) localStorage.setItem(LAUNCH_ICON_KEY, appIcon); }, [appIcon]);
+  // The window and taskbar follow the chosen icon. The one from last time is used until settings load.
+  useEffect(() => {
+    const icon = appIcon ?? localStorage.getItem(LAUNCH_ICON_KEY);
+    if (icon && isTauri()) void invoke('set_app_icon', { icon }).catch(() => {});
+  }, [appIcon]);
+  // Kept for the next launch, so the saved profile screen is not flashed when it will be skipped.
+  const rememberLast = useFeatureSnapshot<{ rememberLastProfileEnabled?: boolean }>('profiles')?.rememberLastProfileEnabled;
+  useEffect(() => {
+    if (rememberLast === true) localStorage.setItem(REMEMBER_PROFILE_KEY, '1');
+    else if (rememberLast === false) localStorage.removeItem(REMEMBER_PROFILE_KEY);
+  }, [rememberLast]);
   useEffect(() => { void initialize(); }, []);
   // Saved language drives translated chrome. The engine only answers once there is a session,
   // and a profile or account change drops the snapshot again.
@@ -206,7 +239,7 @@ function AppContent() {
   const internetCheckPending = offlineStartup === null && !(state.session.status === 'signedIn' && state.session.profiles.length > 0 && !browserOfflineAtLaunch.current);
   const startupLoading = internetCheckPending || (state.session.status === 'loading' && state.status !== 'disconnected') || (state.session.status === 'signedIn' && launchPicker === null && !profileSetupRoute);
   // While the backend starts, draw the profile screen from the saved copy instead of the loading screen.
-  const showSavedPicker = startupLoading && savedProfiles !== null && !browserOfflineAtLaunch.current && offlineStartup !== true && state.status !== 'disconnected'
+  const showSavedPicker = startupLoading && savedProfiles !== null && localStorage.getItem(REMEMBER_PROFILE_KEY) === null && !browserOfflineAtLaunch.current && offlineStartup !== true && state.status !== 'disconnected'
     && (state.session.status === 'loading' || (state.session.status === 'signedIn' && launchPicker === null)) && !profileSetupRoute;
   const choosingProfile = showSavedPicker || (!startupLoading && state.session.status !== 'signedOut' && showPicker);
   useEffect(() => { if (showSavedPicker) reportUiMark('saved profiles shown'); }, [showSavedPicker]);
@@ -236,7 +269,7 @@ function AppContent() {
       : state.session.status === 'loading' && state.status === 'disconnected'
       ? <div className="boot"><InlineError message={startupError ?? 'The backend could not start.'} onRetry={() => { void actions.restartBridge().catch(() => {}); }} /></div>
       : choosingProfile
-      ? <ProfileChooser saved={savedProfiles} onSelected={() => { setLaunchPicker(false); navigate('/'); }} onBack={explicitPicker && !launchPicker && state.session.activeProfile !== null ? () => navigate(-1) : undefined} />
+      ? <ProfileChooser saved={savedProfiles} unlockProfileId={unlockAtLaunch} onSelected={() => { setUnlockAtLaunch(null); setLaunchPicker(false); navigate('/'); }} onBack={explicitPicker && !launchPicker && state.session.activeProfile !== null ? () => navigate(-1) : undefined} />
       : startupLoading
       ? <ProfileLoadingScreen startup />
       : state.session.status === 'signedOut'

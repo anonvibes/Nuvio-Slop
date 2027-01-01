@@ -24,28 +24,33 @@ const entries = [
   {category:'advanced',path:'/settings/advanced',title:'Advanced',description:'Startup and profile behavior.',icon:SlidersHorizontal},
 ];
 
+// The page is rebuilt on the way back from a result, so the search text is kept here.
+let keptQuery='';
+
 export function SettingsLanding() {
   const location=useLocation();
   const category=settingsCategory(location.pathname,location.search);
   const active=useTabActive();
-  const [query,setQuery]=useState('');
-  const [searchVisible,setSearchVisible]=useState(false);
+  // Picking a category in the sidebar starts afresh; Back keeps the search.
+  const startAfresh=!!(location.state as {clearSettingsSearch?:boolean}|null)?.clearSettingsSearch;
+  const [query,setQuery]=useState(()=>startAfresh?'':keptQuery);
   const searchInput=useRef<HTMLInputElement>(null);
   const searching=query.trim().length>0;
   const title=searching?'Settings':category[0].toUpperCase()+category.slice(1);
-  useEffect(()=>{setQuery('');setSearchVisible(false);},[category]);
+  useEffect(()=>{if(startAfresh)setQuery('');},[location.key]);
+  useEffect(()=>{keptQuery=query;},[query]);
   useEffect(()=>{
     if(!active)return;
-    const key=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f'){event.preventDefault();setSearchVisible(true);searchInput.current?.focus();}};
+    const key=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f'){event.preventDefault();searchInput.current?.focus();}};
     document.addEventListener('keydown',key);return()=>document.removeEventListener('keydown',key);
   },[active]);
   function runRowAction(path:string){
     if(path==='privacy')void call('app.openExternal',{url:'https://nuvio.tv/privacy-policy'});
   }
   const rows=searching?searchSettings(query).map(entry=>({key:entry.key,path:settingsResultRoute(entry),title:entry.title,description:settingsResultDescription(entry),icon:entries.find(row=>entry.route.startsWith(row.path))?.icon??Info})):entries.filter(entry=>entry.category===category).map(entry=>({...entry,key:entry.path}));
-  return <div className="page settings-root" onWheel={event=>{if(event.deltaY<0&& (document.querySelector('.settings-pane')?.scrollTop??0)===0)setSearchVisible(true);}}>
-    <PageHeader title={title} action={<button className="icon-button" aria-label="Search settings" onClick={()=>{setSearchVisible(true);searchInput.current?.focus();}}><Search size={23}/></button>}/>
-    {searchVisible&&<div className="settings-search-field"><Search size={23}/><input ref={searchInput} autoFocus className="settings-search" placeholder="Search Settings" aria-label="Search settings" value={query} onChange={event=>setQuery(event.target.value)} onKeyDown={event=>{if(event.key==='Escape'){setQuery('');event.stopPropagation();}}}/>{query&&<button className="icon-button" aria-label="Clear search" onClick={()=>{setQuery('');searchInput.current?.focus();}}><X size={23}/></button>}</div>}
+  return <div className="page settings-root">
+    <PageHeader title={title} action={<button className="icon-button" aria-label="Search settings" onClick={()=>searchInput.current?.focus()}><Search size={23}/></button>}/>
+    <div className="settings-search-field"><Search size={23}/><input ref={searchInput} className="settings-search" placeholder="Search Settings" aria-label="Search settings" value={query} onChange={event=>setQuery(event.target.value)} onKeyDown={event=>{if(event.key==='Escape'){setQuery('');event.stopPropagation();}}}/>{query&&<button className="icon-button" aria-label="Clear search" onClick={()=>{setQuery('');searchInput.current?.focus();}}><X size={23}/></button>}</div>
     <h2 className="settings-group-title">{searching?'Search Results':title}</h2>
     <div className="settings-nav-card">{rows.map(entry=>{
       const Icon=entry.icon;

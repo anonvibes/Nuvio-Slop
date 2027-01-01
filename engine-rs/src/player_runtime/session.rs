@@ -168,7 +168,21 @@ struct ControlsState {
 }
 
 impl PlaybackSession {
-    pub fn new(app: &Arc<App>, args: PlaybackArgs) -> Arc<Self> {
+    pub fn new(app: &Arc<App>, mut args: PlaybackArgs) -> Arc<Self> {
+        let percent_only = app
+            .watch
+            .watch_progress_repository
+            .progress_for_video(
+                &args.video_id,
+                Some(args.parent_meta_id.as_str()),
+                args.season_number,
+                args.episode_number,
+            )
+            .and_then(|entry| entry.percent_only_resume_fraction(args.initial_position_ms));
+        if let Some(fraction) = percent_only {
+            args.initial_position_ms = 0;
+            args.initial_progress_fraction = Some(fraction);
+        }
         let active = ActiveSource::from_args(&args);
         let fallback = super::session_fallback::FallbackState::new(&args);
         let initial_seek_applied =

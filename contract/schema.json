@@ -86,6 +86,12 @@
             "type": "string"
           }
         },
+        "listKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "rawPoster": {
           "type": [
             "string",

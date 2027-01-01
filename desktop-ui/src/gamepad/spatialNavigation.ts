@@ -82,9 +82,9 @@ export function isFocusable(element: Element | null): element is HTMLElement {
   return isVisible(element);
 }
 
-/** The topmost open dialog or menu, else the whole document. */
+/** The topmost open dialog, menu or drop-down list, else the whole document. */
 export function activeScope(): HTMLElement {
-  const layers = [...document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"], [role="menu"]')].filter(isVisible);
+  const layers = [...document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"], [role="menu"], [role="listbox"]')].filter(isVisible);
   return layers[layers.length - 1] ?? document.body;
 }
 

@@ -215,6 +215,15 @@ impl CalendarRepository {
         self.requests.notify_one();
     }
 
+    /// Makes every followed show due again and forgets the retry waits.
+    pub fn expire_all(&self) {
+        let owner = self.owner();
+        let mut snapshot = self.load(&owner);
+        snapshot.series.iter_mut().for_each(|s| s.next_refresh_at = 0);
+        snapshot.retries.clear();
+        self.save(&owner, &snapshot);
+    }
+
     pub fn view(&self) -> CalendarView {
         let app = self.core.app();
         let owner = self.owner();

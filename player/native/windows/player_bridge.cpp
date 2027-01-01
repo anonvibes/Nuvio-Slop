@@ -94,6 +94,9 @@ constexpr UINT_PTR NUVIO_FOCUS_TIMER_ID = 0x4E51;
 constexpr UINT kUiTaskTimeoutMs = 2000;
 constexpr UINT kShutdownJoinTimeoutMs = 3000;
 constexpr double kMaxVolumePercent = 200.0;
+// Restarts of the controls page allowed for one player, so a WebView2 that cannot run is left alone.
+constexpr int kMaxControlsRestarts = 3;
+constexpr int MPV_LOG_LEVEL_WARN = 30;
 
 // True for a resolved YouTube stream's HLS playlist: one on manifest.googlevideo.com, or the app's slim local
 // copy of it (TrailerExtractionPlatform.singleUrlManifest names those files "nuvio-youtube-hls-*.m3u8").
@@ -793,8 +796,8 @@ public:
     static void joinOrDetach(std::thread &thread) {
         if (!thread.joinable()) return;
         auto finished = std::make_shared<std::atomic_bool>(false);
-        std::thread waiter([&thread, finished]() {
-            thread.join();
+        std::thread waiter([worker = std::move(thread), finished]() mutable {
+            worker.join();
             finished->store(true);
         });
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kShutdownJoinTimeoutMs);
@@ -868,6 +871,7 @@ public:
 
     void onTimer() {
         if (shuttingDown.load()) return;
+        if (controlsRestartPending) restartWebView();
         layoutNativeSubviews();
         syncControls();
     }
@@ -1403,6 +1407,11 @@ private:
     EventRegistrationToken messageToken = {};
     EventRegistrationToken acceleratorToken = {};
     EventRegistrationToken controlsNavigationToken = {};
+    EventRegistrationToken processFailedToken = {};
+    // Used on the native UI thread only, where WebView2 also delivers its callbacks.
+    std::string controlsPageUrl;
+    bool controlsRestartPending = false;
+    int controlsRestarts = 0;
 
     std::mutex uiTaskMutex;
     std::deque<std::function<void()>> uiTasks;
@@ -1441,6 +1450,7 @@ private:
     std::atomic_bool layoutSubviewsPending = false;
     std::mutex controlsMutex;
     std::string pendingControlsJson;
+    std::string deliveredControlsJson;
     double initialStartSeconds = 0.0;
 
     friend LRESULT CALLBACK messageWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -1555,6 +1565,7 @@ private:
         if (!containerHwnd) {
             throw std::runtime_error("Unable to create native player container window.");
         }
+        controlsPageUrl = controlsUrl;
         startWebView(controlsUrl);
         startMpv(sourceUrl, headerLines, preferredAudioLanguages, preferredSubtitleLanguages, subtitlesDisabledAtStartup, playWhenReady, initialPositionMs, decoderPriority);
         layoutNativeSubviews();
@@ -1572,6 +1583,31 @@ private:
         if (messageHwnd) {
             KillTimer(messageHwnd, NUVIO_TIMER_ID);
             KillTimer(messageHwnd, NUVIO_FOCUS_TIMER_ID);
+        }
+        closeWebView();
+        if (containerHwnd) {
+            DestroyWindow(containerHwnd);
+            containerHwnd = nullptr;
+        }
+        if (pipHwnd) {
+            DestroyWindow(pipHwnd);
+            pipHwnd = nullptr;
+        }
+        if (messageHwnd) {
+            HWND hwnd = messageHwnd;
+            messageHwnd = nullptr;
+            DestroyWindow(hwnd);
+        }
+        if (didOleInitialize) {
+            OleUninitialize();
+            didOleInitialize = false;
+        }
+    }
+
+    void closeWebView() {
+        if (webView && processFailedToken.value != 0) {
+            webView->remove_ProcessFailed(processFailedToken);
+            processFailedToken.value = 0;
         }
         if (webView && messageToken.value != 0) {
             webView->remove_WebMessageReceived(messageToken);
@@ -1591,22 +1627,34 @@ private:
         }
         webView.Reset();
         environment.Reset();
-        if (containerHwnd) {
-            DestroyWindow(containerHwnd);
-            containerHwnd = nullptr;
+    }
+
+    // The controls live in WebView2 processes that can die while mpv keeps playing. The restart waits
+    // for the next timer tick: WebView2 objects cannot be closed from their own callback, and a
+    // browser process that is still exiting needs a moment.
+    void onControlsLost(const std::string &reason) {
+        // One crash can end several processes.
+        if (controlsRestartPending) return;
+        controlsWebReady.store(false);
+        const bool retry = controlsRestarts < kMaxControlsRestarts;
+        sendPlayerLog("controls", MPV_LOG_LEVEL_WARN, (reason + (retry ? ", restarting" : ", giving up")).c_str());
+        if (!retry) return;
+        controlsRestarts++;
+        controlsRestartPending = true;
+    }
+
+    void restartWebView() {
+        controlsRestartPending = false;
+        closeWebView();
+        resetLayoutCache();
+        {
+            std::lock_guard<std::mutex> lock(controlsMutex);
+            if (pendingControlsJson.empty()) pendingControlsJson = deliveredControlsJson;
         }
-        if (pipHwnd) {
-            DestroyWindow(pipHwnd);
-            pipHwnd = nullptr;
-        }
-        if (messageHwnd) {
-            HWND hwnd = messageHwnd;
-            messageHwnd = nullptr;
-            DestroyWindow(hwnd);
-        }
-        if (didOleInitialize) {
-            OleUninitialize();
-            didOleInitialize = false;
+        try {
+            startWebView(controlsPageUrl);
+        } catch (const std::exception &error) {
+            onControlsLost(error.what());
         }
     }
 
@@ -1657,6 +1705,11 @@ private:
     }
 
     void failControlsInitialization(HRESULT result) {
+        // A failed restart tries again and leaves the video playing.
+        if (controlsRestarts > 0) {
+            onControlsLost(hresultMessage("WebView2 restart", result));
+            return;
+        }
         // The engine owns cleanup. Stop audio while it unwinds the failed
         // start instead of continuing invisible playback until the timeout.
         setPaused(true);
@@ -1767,6 +1820,24 @@ private:
                                         }
                                     ).Get(), &controllerSelf->controlsNavigationToken
                                 );
+                                controllerSelf->webView->add_ProcessFailed(
+                                    Callback<ICoreWebView2ProcessFailedEventHandler>(
+                                        [weakSelf](ICoreWebView2 *, ICoreWebView2ProcessFailedEventArgs *args) -> HRESULT {
+                                            auto failureSelf = weakSelf.lock();
+                                            if (!failureSelf || failureSelf->shuttingDown.load() || !args) return S_OK;
+                                            COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
+                                            args->get_ProcessFailedKind(&kind);
+                                            // WebView2 replaces its other processes by itself.
+                                            if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
+                                                failureSelf->onControlsLost("WebView2 browser process exited");
+                                            } else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) {
+                                                failureSelf->onControlsLost("WebView2 page process exited");
+                                            }
+                                            return S_OK;
+                                        }
+                                    ).Get(),
+                                    &controllerSelf->processFailedToken
+                                );
                                 std::wstring url = toWide(controlsUrl);
                                 controllerSelf->webView->Navigate(url.c_str());
                                 controllerSelf->focusNativeControls();
@@ -1832,7 +1903,7 @@ private:
             } else {
                 setMpvOptionStringLocked("vd-lavc-software-fallback", "yes");
             }
-            setMpvOptionStringLocked("vd-lavc-threads", "4");
+            setMpvOptionStringLocked("vd-lavc-threads", "0");
             setMpvOptionStringLocked("tone-mapping", "bt.2390");
             setMpvOptionStringLocked("dither-depth", "auto");
             if (fastProfile) {
@@ -1854,7 +1925,7 @@ private:
             if (!isYouTubeHlsManifest(sourceUrl)) {
                 setMpvOptionStringLocked(
                     "stream-lavf-o",
-                    "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15,multiple_requests=1"
+                    "reconnect=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15,multiple_requests=1"
                 );
             }
             if (!preferredAudioLanguages.empty()) {
@@ -2029,10 +2100,11 @@ private:
         std::string controlsJson;
         {
             std::lock_guard<std::mutex> lock(controlsMutex);
-            controlsJson = pendingControlsJson;
+            if (pendingControlsJson.empty()) return;
+            controlsJson = std::move(pendingControlsJson);
             pendingControlsJson.clear();
+            deliveredControlsJson = controlsJson;
         }
-        if (controlsJson.empty()) return;
         std::wstring script =
             L"(function(){if(!window.playerControls)return 'missing';window.playerControls(JSON.parse(" +
             javaScriptStringLiteral(controlsJson) +

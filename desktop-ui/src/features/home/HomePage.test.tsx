@@ -364,3 +364,15 @@ describe('Continue Watching snapshot loading', () => {
     expect(screen.queryByText('Continue Watching')).toBeNull();
   });
 });
+
+describe('Continue Watching spoiler blur', () => {
+  it('leaves a thumbnail that is only the show artwork unblurred', async () => {
+    const next = (id: string, episodeThumbnail: string) => ({ ...item, parentMetaId: id, parentMetaType: 'series', videoId: id, title: id, isNextUp: true, episodeThumbnail, background: 'backdrop.jpg', poster: 'poster.jpg' });
+    bridge.extras = { ...snapshot([next('backdrop-show', 'backdrop.jpg'), next('still-show', 'still.jpg')]), preferences: { isVisible: true, style: 'LANDSCAPE', sortMode: 'LAST_WATCHED', blurNextUp: true, useEpisodeThumbnails: true } };
+    render(<MemoryRouter><HomePage /></MemoryRouter>);
+    await act(async () => resolveSnapshot(bridge.extras));
+    const card = (name: string) => screen.getByRole('button', { name: `Resume ${name}` }).closest('article')!;
+    expect(card('still-show')).toHaveClass('blur-artwork');
+    expect(card('backdrop-show')).not.toHaveClass('blur-artwork');
+  });
+});

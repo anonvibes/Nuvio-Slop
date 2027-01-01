@@ -599,6 +599,7 @@ pub fn register_about(app: &Arc<App>, bridge: &Bridge) {
     reg(app, bridge, "advanced.clearContinueWatchingCache", serial, |app, _| async move {
         let profile_id = app.account.profile_repository.active_profile_id();
         app.watch.continue_watching_enrichment_cache.clear_all(profile_id);
+        app.content.calendar_repository.expire_all();
         app.watch.watch_progress_repository.clear_local_and_force_snapshot_refresh_from_server(profile_id).await;
         Ok(json!({ "cleared": true, "profileId": profile_id }))
     });
