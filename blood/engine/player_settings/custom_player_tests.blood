@@ -1,0 +1,75 @@
+namespace nuvio.player_settings
+
+// The custom-player and subtitle-file cases of external_player_command_tests.rs.
+
+priv fn write_empty(path: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write(path, std.bytes.of_str(""))
+}
+
+test "web_subtitles_become_local_files_and_failed_ones_are_left_out" {
+    let config = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://s.example/missing.srt"), 404, ""))
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://s.example/en.srt"), 200, "1"))
+    provide { http.Client.Stub(move config), std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let cached = cache_subtitles_for_external_player("/cache",
+            [SubtitleInput { url: "https://s.example/missing.srt", name: "Missing" }, SubtitleInput { url: "https://s.example/en.srt", name: "English" }])
+        assert cached.is_some()
+        if cached is .Some(list) {
+            assert list.len() == 1
+            assert list[0].name == "English"
+            assert list[0].url.starts_with("file:///cache/subtitle-files/")
+            let path: str = list[0].url[7..list[0].url.len()].clone()
+            let text = std.sys.Fs.read_text(path)?
+            assert text == "1"
+        }
+    }
+}
+
+test "custom_player_survives_reload_and_stays_on_this_device" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
+        let app_state = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app_state)
+        std.sys.Fs.make_dir_all("/apps")?
+        let player = "/apps/My player.exe"
+        write_empty(player)
+        let picked = select_custom_player(app_state.core.storage, 1, player)
+        assert picked.is_some()
+        let app = picked ?? ExternalPlayerApp { id: "", name: "", supported_headers: .None }
+        assert app.name == "My player"
+        assert !app.supports_playback_options()
+        let local = PlayerSettingsStorage { profile_id: 1 }
+        let repository = PlayerSettingsRepository.new()
+        defer PlayerSettingsRepository.close(move repository)
+        let _ = repository.set_external_player_id(app_state.core.storage, 1, .Some(app.id.clone()))
+        let _ = repository.set_external_player_enabled(app_state.core.storage, 1, true)
+        let _ = repository.set_external_player_forward_subtitles(app_state.core.storage, 1, true)
+        let payload = local.export_to_sync_payload(app_state.core.storage)
+        for i in 0..payload.len() {
+            let key: str = payload[i].key.clone()
+            let value: str = std.json.encode(payload[i].value)
+            assert !key.starts_with("desktop_external_player") && key != "desktop_custom_player_path"
+            assert !value.contains(player)
+        }
+        local.replace_from_sync_payload(app_state.core.storage, nuvio.account.value_of_entries(payload))
+        repository.on_profile_changed(app_state.core.storage, 1)
+        let state = repository.snapshot(app_state.core.storage, 1)
+        assert state.external_player_enabled
+        let id: str = state.external_player_id.clone() ?? ""
+        assert id == app.id
+        let kept: str = local.load_custom_player_path(app_state.core.storage) ?? ""
+        assert kept == player
+        let again = select_custom_player(app_state.core.storage, 1, player)
+        assert again.is_some()
+        let listed = available_external_players(app_state.core.storage, 1)
+        let count: i32 = 0
+        for i in 0..listed.len() {
+            if listed[i].id == app.id { count += 1 }
+        }
+        assert count == 1
+        assert select_custom_player(app_state.core.storage, 1, "/apps").is_none()
+        assert select_custom_player(app_state.core.storage, 1, "/apps/missing").is_none()
+        std.sys.Fs.remove(player)?
+        repository.on_profile_changed(app_state.core.storage, 1)
+        assert !repository.snapshot(app_state.core.storage, 1).external_player_enabled
+    }
+}
