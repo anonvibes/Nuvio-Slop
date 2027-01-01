@@ -1,0 +1,109 @@
+namespace nuvio.player_runtime
+
+// Kotlin `PlaybackMatchText.kt`.
+
+pub fn playback_match_text(info: nuvio.player_settings.PlayerMediaInfo, languages: [str]) -> str {
+    let tokens: Vec<str> = []
+    resolution_tokens(info, mut tokens)
+    if info.video_codec is .Some(codec) { video_codec_tokens(codec, mut tokens) }
+    let hdr = std.text.join(info.hdr.clone(), "|")
+    let all = "|$hdr|"
+    if all.contains("|DV|") { add_all(mut tokens, ["DV", "DoVi", "Dolby Vision"]) }
+    if all.contains("|HDR10|") { add_all(mut tokens, ["HDR", "HDR10"]) }
+    if all.contains("|HLG|") { add_all(mut tokens, ["HDR", "HLG"]) }
+    let depth: Option<i32> = if info.bit_depth.is_some() { info.bit_depth } else if info.hdr.len() == 0 { .None } else { .Some(10i32) }
+    if depth is .Some(d) { tokens.push("${d}bit") }
+    if info.audio_codec is .Some(codec) { audio_tokens(codec, info.audio_profiles, mut tokens) }
+    if info.audio_channels is .Some(channels) {
+        match channels {
+            1i32 => tokens.push("1.0"),
+            2i32 => tokens.push("2.0"),
+            6i32 => tokens.push("5.1"),
+            8i32 => tokens.push("7.1"),
+            _ => {},
+        }
+    }
+    for i in 0..languages.len() { tokens.push(languages[i].clone()) }
+    let seen: Set<str> = []
+    let distinct: Vec<str> = []
+    for i in 0..tokens.len() {
+        if seen.insert(tokens[i].clone()) { distinct.push(tokens[i].clone()) }
+    }
+    std.text.join(distinct, " ")
+}
+
+priv fn add_all(mut tokens: Vec<str>, names: [str]) {
+    for i in 0..names.len() { tokens.push(names[i].clone()) }
+}
+
+priv fn resolution_tokens(info: nuvio.player_settings.PlayerMediaInfo, mut tokens: Vec<str>) {
+    let .Some(width) = info.video_width else { return }
+    let .Some(height) = info.video_height else { return }
+    if width >= 3800i32 || height >= 2100i32 {
+        add_all(mut tokens, ["2160p", "4K", "UHD"])
+    } else if width >= 2500i32 || height >= 1400i32 {
+        add_all(mut tokens, ["1440p", "2K"])
+    } else if width >= 1900i32 || height >= 1000i32 {
+        add_all(mut tokens, ["1080p", "FHD"])
+    } else if width >= 1260i32 || height >= 700i32 {
+        tokens.push("720p")
+    } else {
+        tokens.push("${height}p")
+        tokens.push("SD")
+    }
+}
+
+priv fn video_codec_tokens(codec: str, mut tokens: Vec<str>) {
+    match std.text.ascii_upper_str(codec) {
+        "HEVC" => add_all(mut tokens, ["HEVC", "H.265", "H265", "x265"]),
+        "AVC" => add_all(mut tokens, ["AVC", "H.264", "H264", "x264"]),
+        _ => tokens.push(codec.clone()),
+    }
+}
+
+priv fn audio_tokens(codec: str, profiles: [str], mut tokens: Vec<str>) {
+    let label = std.text.ascii_upper_str(codec)
+    let all = ""
+    for i in 0..profiles.len() {
+        all.push(std.text.ascii_upper_str(profiles[i]))
+        all.push("|")
+    }
+    if label.starts_with("E-AC-3") {
+        add_all(mut tokens, ["DD+", "DDP", "EAC3"])
+    } else if label == "AC-3" {
+        add_all(mut tokens, ["DD", "AC3"])
+    } else if label == "AC-4" {
+        add_all(mut tokens, ["AC-4", "AC4"])
+    } else if label.starts_with("DTS") {
+        tokens.push("DTS")
+        if label.contains("HD") || all.contains("DTS-HD") { tokens.push("DTS-HD") }
+        if all.contains("MA") { tokens.push("DTS-HD MA") }
+        if all.contains("DTS:X") { tokens.push("DTS:X") }
+    } else {
+        tokens.push(codec.clone())
+    }
+    if label.ends_with("JOC") || all.contains("ATMOS") { tokens.push("Atmos") }
+}
+
+priv fn metadata_says(pattern: str, text: str) -> bool {
+    let compiled = try regex.Matcher.compile(pattern, regex.CompileOptions { ucp: true, budget: .Runtime })
+    let .Ok(m) = move compiled else { return false }
+    regex.is_match(m, text)
+}
+
+/// Refine the decoder-derived playback text with details the decoder cannot report but that the filename
+/// or track label can confirm. Only adds tokens when the decoder already confirms the base format.
+pub fn refine_playback_text(decoder_text: str, metadata: [str]) -> str {
+    if decoder_text.trim().is_empty() || metadata.len() == 0 { return decoder_text.clone() }
+    let joined = std.text.join(metadata.to_vec(), " ")
+    let meta_lower = std.text.lower(joined)
+    let extra: Vec<str> = [decoder_text.clone()]
+    let has_eac3_or_truehd = decoder_text.contains("DD+") || decoder_text.contains("DDP")
+        || decoder_text.contains("EAC3") || decoder_text.contains("TrueHD")
+    if has_eac3_or_truehd && !decoder_text.contains("Atmos") && meta_lower.contains("atmos") { extra.push("Atmos") }
+    if decoder_text.contains("DTS-HD") && !decoder_text.contains("DTS-HD MA")
+        && metadata_says(r"(?i)dts-?hd[ ._-]?ma\b|master[ ._-]?audio", joined) { extra.push("DTS-HD MA") }
+    if decoder_text.contains("DTS") && !decoder_text.contains("DTS:X") && metadata_says(r"(?i)\bdts[ ._:-]?x\b", joined) { extra.push("DTS:X") }
+    if decoder_text.contains("HDR10") && !decoder_text.contains("HDR10+") && metadata_says(r"(?i)\bhdr10\+", joined) { extra.push("HDR10+") }
+    std.text.join(extra, " ")
+}

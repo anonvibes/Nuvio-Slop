@@ -1,0 +1,55 @@
+namespace nuvio.player_runtime
+
+// ParentalGuideRepositoryTest.kt
+
+priv fn violence_votes(levels: [str], counts: [i32]) -> ImdbApiParentsGuideCategory {
+    let list: Vec<ImdbApiSeverityBreakdown> = []
+    for i in 0..levels.len() { list.push(ImdbApiSeverityBreakdown { severity_level: levels[i].clone(), vote_count: counts[i] }) }
+    ImdbApiParentsGuideCategory { category: "VIOLENCE", severity_breakdowns: .Some(move list) }
+}
+
+test "none outvoting the rest means no severity" {
+    assert resolve_parental_guide_severity(violence_votes(["none", "mild", "moderate"], [12i32, 7i32, 3i32])).is_none()
+}
+
+test "the highest voted severity wins" {
+    assert (resolve_parental_guide_severity(violence_votes(["none", "mild", "severe"], [2i32, 5i32, 9i32])) ?? "") == "severe"
+}
+
+test "warnings are sorted by severity and labelled" {
+    let guide = ParentalGuideResult { nudity: .Some("mild"), violence: .Some("severe"), profanity: .Some("moderate") }
+    let labels = ParentalGuideLabels {
+        nudity: "Nudity", violence: "Violence", profanity: "Profanity", alcohol: "Alcohol/Drugs",
+        frightening: "Frightening", severe: "Severe", moderate: "Moderate", mild: "Mild",
+    }
+    let warnings = build_parental_warnings(guide, labels)
+    let shown: Vec<str> = []
+    for i in 0..warnings.len() { shown.push("${warnings[i].label}=${warnings[i].severity}") }
+    assert std.text.join(shown, " ") == "Violence=Severe Profanity=Moderate Nudity=Mild"
+}
+
+test "ids are extracted from common player id shapes" {
+    assert (extract_parental_guide_imdb_id("tt15398776:1:2") ?? "") == "tt15398776"
+    assert (extract_parental_guide_imdb_id("series:tt15398776:1:2") ?? "") == "tt15398776"
+    assert (extract_parental_guide_tmdb_id("tmdb:12345") ?? 0i32) == 12345
+    assert (extract_parental_guide_tmdb_id("series:tmdb:12345") ?? 0i32) == 12345
+    assert (extract_parental_guide_tmdb_id("12345") ?? 0i32) == 12345
+    assert extract_parental_guide_tmdb_id("tt1234").is_none()
+}
+
+test "only a real parental guide answer counts" {
+    assert (read_parental_guide_answer(404u16, "") ?? .Some(ParentalGuideResult {})).is_none()
+    assert read_parental_guide_answer(500u16, "{}").is_none()
+    assert read_parental_guide_answer(200u16, "not json").is_none()
+    assert (read_parental_guide_answer(200u16, r#"{"parentsGuide":[]}"#) ?? .Some(ParentalGuideResult {})).is_none()
+    let found = read_parental_guide_answer(200u16, r#"{"parentsGuide":[{"category":"violence","severityBreakdowns":[{"severityLevel":"Mild","voteCount":3}],"extra":1}],"id":"x"}"#)
+    let .Some(answer) = found else {
+        assert false
+        return
+    }
+    let .Some(guide) = answer else {
+        assert false
+        return
+    }
+    assert (guide.violence ?? "") == "mild"
+}

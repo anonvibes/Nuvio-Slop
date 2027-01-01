@@ -1,6 +1,7 @@
 namespace nuvio.player_runtime
 
-// Kotlin `features/player/PlayerModels.kt` (desktop parts). `PlayerResizeMode` lives in player_settings.
+// Kotlin `features/player/PlayerModels.kt` (desktop parts). `PlayerResizeMode` lives in player_settings; the
+// playback snapshot is `nuvio.native.PlaybackSnapshot`.
 
 pub struct PlayerLaunch {
     pub profile_id: i32 = 0i32
@@ -24,17 +25,4 @@ pub struct PlayerLaunch {
     pub parent_meta_id: str = ""
     pub parent_meta_type: str = ""
     pub initial_position_ms: i64 = 0i64
-}
-
-@derive(std.Eq)
-pub struct PlayerPlaybackSnapshot {
-    pub is_loading: bool = true
-    /// The engine is still opening the source and has not read its tracks yet.
-    pub is_opening: bool = true
-    pub is_playing: bool = false
-    pub is_ended: bool = false
-    pub duration_ms: i64 = 0i64
-    pub position_ms: i64 = 0i64
-    pub buffered_position_ms: i64 = 0i64
-    pub playback_speed: f32 = 1.0f32
 }

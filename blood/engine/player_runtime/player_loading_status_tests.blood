@@ -1,7 +1,7 @@
 namespace nuvio.player_runtime
 
-fn loading_snapshot(is_opening: bool) -> PlayerPlaybackSnapshot {
-    PlayerPlaybackSnapshot { is_loading: true, is_opening: is_opening }
+fn loading_snapshot(is_opening: bool) -> nuvio.native.PlaybackSnapshot {
+    nuvio.native.PlaybackSnapshot { is_loading: true, is_opening: is_opening }
 }
 
 test "loading status defaults on like tv" {
@@ -9,7 +9,7 @@ test "loading status defaults on like tv" {
 }
 
 test "a disabled status hides every step" {
-    assert player_loading_status_message(false, PlayerPlaybackSnapshot {}).is_none()
+    assert player_loading_status_message(false, nuvio.native.PlaybackSnapshot {}).is_none()
     assert player_loading_status_message(false, loading_snapshot(true)).is_none()
     assert player_loading_status_message(false, loading_snapshot(false)).is_none()
 }
@@ -18,5 +18,5 @@ test "the status follows the start up steps" {
     assert (player_loading_status_message(true, loading_snapshot(true)) ?? "") == PLAYER_LOADING_STARTING
     assert (player_loading_status_message(true, loading_snapshot(false)) ?? "") == PLAYER_LOADING_BUFFERING
     // A fresh snapshot is still opening the stream.
-    assert (player_loading_status_message(true, PlayerPlaybackSnapshot {}) ?? "") == PLAYER_LOADING_STARTING
+    assert (player_loading_status_message(true, nuvio.native.PlaybackSnapshot {}) ?? "") == PLAYER_LOADING_STARTING
 }

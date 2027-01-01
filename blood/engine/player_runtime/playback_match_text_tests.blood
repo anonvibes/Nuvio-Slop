@@ -1,0 +1,112 @@
+namespace nuvio.player_runtime
+
+// PlaybackMatchTextTest.kt
+
+priv fn badge(name: str, pattern: str, image_url: str, group_id: str) -> nuvio.streams.StreamBadgeFilter {
+    nuvio.streams.StreamBadgeFilter { name: name.clone(), pattern: pattern.clone(), image_url: image_url.clone(), group_id: group_id.clone(), is_enabled: true }
+}
+
+priv fn plain_badge(name: str, pattern: str) -> nuvio.streams.StreamBadgeFilter {
+    badge(name, pattern, "https://example.com/$name.png", "")
+}
+
+priv fn badge_pack(source_url: str, move filters: Vec<nuvio.streams.StreamBadgeFilter>) -> nuvio.streams.StreamBadgeImport {
+    nuvio.streams.StreamBadgeImport { source_url: source_url.clone(), filters: move filters, groups: [], is_active: true }
+}
+
+priv fn pack_rules(move filters: Vec<nuvio.streams.StreamBadgeFilter>) -> nuvio.streams.StreamBadgeRules {
+    nuvio.streams.StreamBadgeRules { imports: [badge_pack("https://example.com/badges.json", move filters)] }
+}
+
+priv fn badge_names(found: Vec<nuvio.streams.StreamBadge>) -> str {
+    let names: Vec<str> = []
+    for b in found { names.push(b.name.clone()) }
+    std.text.join(names, ",")
+}
+
+priv fn matched_for(info: nuvio.player_settings.PlayerMediaInfo, languages: [str]) -> str {
+    let filters = nuvio.streams.compile_badge_filters(pack_rules([
+        plain_badge("4K", r"(?i)\b(2160p|4k)\b"),
+        plain_badge("WebDL", r"(?i)\bweb[-. ]?dl\b"),
+        plain_badge("Vision", r"(?i)\b(dv|dovi|dolby[ .]?vision)\b"),
+        plain_badge("HDR", r"(?i)\bhdr(10)?\b"),
+        plain_badge("10bit", r"(?i)\b10[ -]?bit\b"),
+        plain_badge("HEVC", r"(?i)\b(hevc|[xh][ .]?265)\b"),
+        plain_badge("Atmos", r"(?i)\batmos\b"),
+        plain_badge("English", r"(?i)\b(eng|english)\b"),
+    ]))
+    badge_names(nuvio.streams.matched_badges_for([playback_match_text(info, languages)], filters))
+}
+
+test "badges match what is playing" {
+    let info = nuvio.player_settings.PlayerMediaInfo {
+        video_codec: .Some("HEVC"), video_width: .Some(3840i32), video_height: .Some(1600i32),
+        audio_codec: .Some("E-AC-3-JOC"), audio_channels: .Some(6i32), hdr: ["DV", "HDR10"], bit_depth: .Some(10i32),
+    }
+    assert matched_for(info, ["eng"]) == "4K,Vision,HDR,10bit,HEVC,Atmos,English"
+}
+
+test "badges the playback does not have are skipped" {
+    let info = nuvio.player_settings.PlayerMediaInfo {
+        video_codec: .Some("AVC"), video_width: .Some(1920i32), video_height: .Some(1080i32),
+        audio_codec: .Some("AAC"), audio_channels: .Some(2i32),
+    }
+    assert matched_for(info, []) == ""
+    assert matched_for(nuvio.player_settings.PlayerMediaInfo {}, []) == ""
+}
+
+test "atmos is read from the audio profile" {
+    let info = nuvio.player_settings.PlayerMediaInfo { audio_codec: .Some("TrueHD"), audio_profiles: ["Dolby TrueHD + Dolby Atmos"] }
+    assert matched_for(info, []) == "Atmos"
+}
+
+priv fn german_property(name: str) -> Option<str> {
+    match name {
+        "current-tracks/audio/codec" => .Some("dts"),
+        "current-tracks/audio/codec-profile" => .Some("DTS-HD HRA"),
+        "audio-params/channel-count" => .Some("8"),
+        _ => .None,
+    }
+}
+
+test "a german label is not dts hd master audio" {
+    let info = nuvio.player_settings.mpv_media_info({ name => german_property(name) })
+    let text = playback_match_text(info, ["ger", "German"])
+    assert !text.contains("DTS-HD MA")
+    assert text.contains("DTS-HD")
+}
+
+test "dts hd ma and dts x both appear" {
+    let info = nuvio.player_settings.PlayerMediaInfo { audio_codec: .Some("DTS"), audio_profiles: ["DTS-HD MA", "DTS:X"], audio_channels: .Some(8i32) }
+    let text = playback_match_text(info, [])
+    assert text.contains("DTS-HD MA")
+    assert text.contains("DTS:X")
+}
+
+test "a group the decoder covers ignores the filename" {
+    let filters = nuvio.streams.compile_badge_filters(pack_rules([
+        badge("English", r"(?i)\benglish\b", "eng.png", "Language"),
+        badge("Polish", r"(?i)\bpol\b", "pol.png", "Language"),
+        badge("WebDL", r"(?i)\bweb[-.]?dl\b", "webdl.png", "Source"),
+    ]))
+    let names = badge_names(nuvio.streams.matched_player_badges(.Some("DD+ 5.1 English"), ["Movie.POL.ENG.WebDL.mkv"], filters))
+    assert names.contains("English")
+    assert !names.contains("Polish")
+    assert names.contains("WebDL")
+}
+
+test "the filename only adds what the decoder supports" {
+    assert refine_playback_text("DD+ DDP EAC3 5.1", ["Movie.2160p.DDP5.1.Atmos.mkv"]).contains("Atmos")
+    assert refine_playback_text("DTS DTS-HD 7.1", ["Movie.2160p.DTS-X.mkv"]).contains("DTS:X")
+    assert !refine_playback_text("AAC 2.0", ["Movie.Atmos.mkv"]).contains("Atmos")
+}
+
+test "badges keep the pack order with a shared image" {
+    let filters = nuvio.streams.compile_badge_filters(pack_rules([
+        badge("Remux", r"(?i)\bremux\b", "remux.png", ""),
+        badge("HEVC", r"(?i)\bhevc\b", "hevc.png", ""),
+        badge("HEVC-alt", r"(?i)\bh\.?265\b", "hevc.png", ""),
+    ]))
+    let names = badge_names(nuvio.streams.matched_player_badges(.Some("HEVC 2160p"), ["Movie.Remux.mkv"], filters))
+    assert names.starts_with("Remux,HEVC")
+}

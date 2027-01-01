@@ -1,0 +1,208 @@
+namespace nuvio.player_runtime
+
+// Kotlin `ParentalGuideRepository.kt`.
+
+pub const PARENTAL_GUIDE_BASE_URL: str = "https://api.tiffara.com"
+
+@derive(std.Eq)
+pub struct ParentalGuideResult {
+    pub nudity: Option<str> = .None
+    pub violence: Option<str> = .None
+    pub profanity: Option<str> = .None
+    pub alcohol: Option<str> = .None
+    pub frightening: Option<str> = .None
+}
+
+pub struct ParentalWarning {
+    pub label: str
+    pub severity: str
+}
+
+pub struct ParentalGuideLabels {
+    pub nudity: str
+    pub violence: str
+    pub profanity: str
+    pub alcohol: str
+    pub frightening: str
+    pub severe: str
+    pub moderate: str
+    pub mild: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct ImdbApiSeverityBreakdown {
+    @std.Json(rename: "severityLevel")
+    pub severity_level: str = ""
+    @std.Json(rename: "voteCount")
+    pub vote_count: i32 = 0i32
+}
+
+@derive(std.Json, std.Eq)
+pub struct ImdbApiParentsGuideCategory {
+    pub category: str = ""
+    @std.Json(rename: "severityBreakdowns")
+    pub severity_breakdowns: Option<Vec<ImdbApiSeverityBreakdown>> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct ImdbApiParentsGuideResponse {
+    @std.Json(rename: "parentsGuide")
+    pub parents_guide: Vec<ImdbApiParentsGuideCategory> = []
+}
+
+pub fn map_parental_guide_categories_to_result(categories: [ImdbApiParentsGuideCategory]) -> ParentalGuideResult {
+    ParentalGuideResult {
+        nudity: category_severity(categories, "SEXUAL_CONTENT"),
+        violence: category_severity(categories, "VIOLENCE"),
+        profanity: category_severity(categories, "PROFANITY"),
+        alcohol: category_severity(categories, "ALCOHOL_DRUGS"),
+        frightening: category_severity(categories, "FRIGHTENING_INTENSE_SCENES"),
+    }
+}
+
+// The last category with a given name wins.
+priv fn category_severity(categories: [ImdbApiParentsGuideCategory], name: str) -> Option<str> {
+    let i = categories.len()
+    while i > 0 {
+        i -= 1
+        if std.text.ascii_upper_str(categories[i].category) == name { return resolve_parental_guide_severity(categories[i]) }
+    }
+    .None
+}
+
+pub fn resolve_parental_guide_severity(category: ImdbApiParentsGuideCategory) -> Option<str> {
+    let .Some(breakdowns) = category.severity_breakdowns else { return .None }
+    // The first of the largest wins.
+    let dominant: Option<ImdbApiSeverityBreakdown> = .None
+    let none_votes: Option<i32> = .None
+    for i in 0..breakdowns.len() {
+        let it: ImdbApiSeverityBreakdown = breakdowns[i].clone()
+        if std.text.lower(it.severity_level) == "none" {
+            if none_votes.is_none() { none_votes = .Some(it.vote_count) }
+            continue
+        }
+        let higher = match dominant {
+            .Some(best) => it.vote_count > best.vote_count,
+            .None => true,
+        }
+        if higher { dominant = .Some(move it) }
+    }
+    let .Some(found) = dominant else { return .None }
+    if found.vote_count <= (none_votes ?? 0i32) { return .None }
+    .Some(std.text.lower(found.severity_level))
+}
+
+priv fn severity_order(severity: str) -> i32 {
+    match std.text.lower(severity) {
+        "severe" => 0i32,
+        "moderate" => 1i32,
+        "mild" => 2i32,
+        _ => 3i32,
+    }
+}
+
+pub fn build_parental_warnings(guide: ParentalGuideResult, labels: ParentalGuideLabels) -> Vec<ParentalWarning> {
+    let pairs: Vec<ParentalWarning> = []
+    push_pair(mut pairs, labels.nudity, guide.nudity)
+    push_pair(mut pairs, labels.violence, guide.violence)
+    push_pair(mut pairs, labels.profanity, guide.profanity)
+    push_pair(mut pairs, labels.alcohol, guide.alcohol)
+    push_pair(mut pairs, labels.frightening, guide.frightening)
+    let out: Vec<ParentalWarning> = []
+    // One pass per rank keeps the order within a rank.
+    for rank in [0i32, 1i32, 2i32, 3i32] {
+        for i in 0..pairs.len() {
+            if severity_order(pairs[i].severity) != rank { continue }
+            let severity: str = match rank {
+                0i32 => labels.severe.clone(),
+                1i32 => labels.moderate.clone(),
+                2i32 => labels.mild.clone(),
+                _ => pairs[i].severity.clone(),
+            }
+            out.push(ParentalWarning { label: pairs[i].label.clone(), severity: move severity })
+        }
+    }
+    out
+}
+
+priv fn push_pair(mut pairs: Vec<ParentalWarning>, label: str, severity: Option<str>) {
+    if severity is .Some(found) { pairs.push(ParentalWarning { label: label.clone(), severity: found.clone() }) }
+}
+
+priv fn is_digit_byte(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// The first `tt[0-9]+`.
+pub fn extract_parental_guide_imdb_id(value: str) -> Option<str> {
+    let i: u64 = 0
+    while i + 2 < value.len() {
+        if value.byte(i) == 't' && value.byte(i + 1) == 't' && is_digit_byte(value.byte(i + 2)) {
+            let end = i + 2
+            while end < value.len() && is_digit_byte(value.byte(end)) { end += 1 }
+            return .Some(value[i..end].clone())
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn extract_parental_guide_tmdb_id(value: str) -> Option<i32> {
+    let normalized: str = value.trim().clone()
+    if normalized.is_empty() { return .None }
+    let all_digits = true
+    for i in 0..normalized.len() { if !is_digit_byte(normalized.byte(i)) { all_digits = false } }
+    if all_digits { return nuvio.player_runtime.skip.parse_id_i32(normalized) }
+    let pieces = normalized.replace("/", ":").replace("|", ":").split(":")
+    let tokens: Vec<str> = []
+    for i in 0..pieces.len() { tokens.push(pieces[i].clone()) }
+    if normalized.len() >= 5 && normalized.is_char_boundary(5) && std.text.eq_ignore_ascii_case(normalized[0..5], "tmdb:") {
+        let after = normalized.split(":")
+        return nuvio.player_runtime.skip.parse_id_i32(after[1])
+    }
+    // Without a "tmdb" token the first token is read, as in Kotlin.
+    let wanted: u64 = 0
+    for i in 0..tokens.len() {
+        if std.text.eq_ignore_ascii_case(tokens[i], "tmdb") {
+            wanted = i + 1
+            break
+        }
+    }
+    if wanted >= tokens.len() { return .None }
+    nuvio.player_runtime.skip.parse_id_i32(tokens[wanted])
+}
+
+/// Only a real answer is remembered; a server that could not answer is asked again.
+pub struct ParentalGuideCache {
+    entries: Map<str, Option<ParentalGuideResult>> = []
+}
+
+/// What one HTTP answer means: `.None` for "could not answer", else what to remember.
+pub fn read_parental_guide_answer(status: u16, body: str) -> Option<Option<ParentalGuideResult>> {
+    if status == 404 { return .Some(.None) }
+    if status < 200 || status > 299 || body.trim().is_empty() { return .None }
+    let parsed = try std.json.decode<ImdbApiParentsGuideResponse>(body)
+    let .Ok(response) = move parsed else { return .None }
+    if response.parents_guide.len() == 0 { return .Some(.None) }
+    .Some(.Some(map_parental_guide_categories_to_result(response.parents_guide)))
+}
+
+pub fn ParentalGuideCache.get_parental_guide(mut c: ParentalGuideCache, imdb_id: str) -> Option<ParentalGuideResult>
+    needs { http.Client, std.sys.Clock } {
+    let .Some(id) = extract_parental_guide_imdb_id(imdb_id) else { return .None }
+    if c.entries.get_cloned(id) is .Some(cached) { return cached.clone() }
+    let url = "$PARENTAL_GUIDE_BASE_URL/titles/$id/parentsGuide"
+    let .Some(reply) = follow_get(url) else { return .None }
+    let .Some(answer) = read_parental_guide_answer(reply.0, reply.1) else { return .None }
+    c.entries.insert(id.clone(), answer.clone())
+    answer.clone()
+}
+
+/// GET with redirects followed; `.None` when nothing answered.
+priv fn follow_get(url: str) -> Option<(u16, str)> needs { http.Client, std.sys.Clock } {
+    try {
+        let request = http.ClientRequest.get(url).with_header("Accept", "application/json")?
+        let reply = http.execute_with_redirects(request, http.RedirectConfig {})?
+        .Some((reply.status, nuvio.core.lossy_text(reply.body.view_of())))
+    } catch {
+        _ => .None
+    }
+}
