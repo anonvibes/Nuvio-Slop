@@ -1,0 +1,319 @@
+namespace nuvio.debrid
+
+// Port of debrid_stream_formatter.rs.
+
+priv fn trimmed_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
+        out.push(nuvio.content.uni_trim(line).clone())
+    }
+    out
+}
+
+/// Runs of ASCII white space become one space.
+priv fn single_spaced(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let in_space = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == ' ' || (b >= 9 && b <= 13) {
+            if !in_space { out.push_byte(' ') }
+            in_space = true
+        } else {
+            out.push_byte(b)
+            in_space = false
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// `facts` are the ones computed while filtering; without them they are computed here.
+pub fn format_debrid_stream(stream: nuvio.streams.StreamItem, settings: DebridSettings, facts: Option<DebridStreamFacts>) -> nuvio.streams.StreamItem {
+    if !is_managed(stream) { return stream.clone() }
+    let found: DebridStreamFacts = match facts {
+        .Some(f) => f.clone(),
+        .None => stream_facts(stream, effective_preferences(settings)),
+    }
+    let values = build_values(stream, found)
+    let joined = std.text.join(trimmed_lines(render_template(settings.stream_name_template, values)), " ")
+    let name = nuvio.content.uni_trim(single_spaced(joined))
+    let filled: Vec<str> = []
+    for line in trimmed_lines(render_template(settings.stream_description_template, values)) {
+        if !line.is_empty() { filled.push(line.clone()) }
+    }
+    let description = nuvio.content.uni_trim(std.text.join(filled, "\n"))
+
+    let out = stream.clone()
+    out.name = if !name.is_empty() {
+        .Some(name.clone())
+    } else if stream.name.is_some() {
+        stream.name.clone()
+    } else {
+        .Some(provider_display_name(service_id(stream)))
+    }
+    out.description = if !description.is_empty() {
+        .Some(description.clone())
+    } else if stream.description.is_some() {
+        stream.description.clone()
+    } else {
+        stream.title.clone()
+    }
+    out
+}
+
+priv fn put_text(mut values: TemplateValues, field: str, value: Option<str>) {
+    match value {
+        .Some(v) => values.entries.insert(field.clone(), .Text(v.clone())),
+        .None => values.entries.insert(field.clone(), .Null),
+    }
+}
+
+priv fn put_int(mut values: TemplateValues, field: str, value: Option<i64>) {
+    match value {
+        .Some(v) => values.entries.insert(field.clone(), .Int(v)),
+        .None => values.entries.insert(field.clone(), .Null),
+    }
+}
+
+priv fn put_bytes(mut values: TemplateValues, field: str, value: Option<i64>) {
+    match value {
+        .Some(v) => values.entries.insert(field.clone(), .Bytes(v)),
+        .None => values.entries.insert(field.clone(), .Null),
+    }
+}
+
+priv fn put_texts(mut values: TemplateValues, field: str, list: [str]) {
+    let items: Vec<TemplateValue> = []
+    for i in 0..list.len() {
+        items.push(.Text(list[i].clone()))
+    }
+    values.entries.insert(field.clone(), .List(move items))
+}
+
+/// Labels without the "Unknown" entry.
+priv fn put_known(mut values: TemplateValues, field: str, labels: [str]) {
+    let kept: Vec<str> = []
+    for i in 0..labels.len() {
+        if !std.text.eq_ignore_ascii_case(labels[i], "Unknown") { kept.push(labels[i].clone()) }
+    }
+    put_texts(mut values, field, kept)
+}
+
+priv fn put_numbers(mut values: TemplateValues, field: str, list: [i32]) {
+    let items: Vec<TemplateValue> = []
+    for i in 0..list.len() {
+        items.push(.Int(list[i].to_i64()))
+    }
+    values.entries.insert(field.clone(), .List(move items))
+}
+
+priv fn two_digits(value: i32) -> str {
+    if value >= 0 && value < 10 { "0$value" } else { "$value" }
+}
+
+priv fn first_text(a: Option<str>, b: Option<str>) -> Option<str> {
+    if a.is_some() { a.clone() } else { b.clone() }
+}
+
+priv fn wide(value: Option<i32>) -> Option<i64> {
+    match value {
+        .Some(v) => .Some(v.to_i64()),
+        .None => .None,
+    }
+}
+
+priv fn build_values(stream: nuvio.streams.StreamItem, facts: DebridStreamFacts) -> TemplateValues {
+    let resolve: nuvio.streams.StreamClientResolve = stream.client_resolve.clone() ?? nuvio.streams.StreamClientResolve {}
+    let raw: nuvio.streams.StreamClientResolveRaw = match resolve.stream {
+        .Some(s) => s.raw.clone() ?? nuvio.streams.StreamClientResolveRaw {},
+        .None => nuvio.streams.StreamClientResolveRaw {},
+    }
+    // With nothing parsed every field is absent, which is what Rust's `parsed: None` gives.
+    let parsed: nuvio.streams.StreamClientResolveParsed = raw.parsed.clone() ?? nuvio.streams.StreamClientResolveParsed {}
+    let season: Option<i32> = match resolve.season {
+        .Some(v) => .Some(v),
+        .None => if parsed.seasons.is_empty() { .None } else { .Some(parsed.seasons[0]) },
+    }
+    let episode: Option<i32> = match resolve.episode {
+        .Some(v) => .Some(v),
+        .None => if parsed.episodes.is_empty() { .None } else { .Some(parsed.episodes[0]) },
+    }
+    let edition: Option<str> = match parsed.edition {
+        .Some(e) => .Some(e.clone()),
+        .None => build_edition(parsed),
+    }
+    let badges: Vec<str> = []
+    for i in 0..stream.badges.len() {
+        badges.push(stream.badges[i].name.clone())
+    }
+    let languages: Vec<str> = []
+    if !parsed.languages.is_empty() {
+        for i in 0..parsed.languages.len() {
+            languages.push(parsed.languages[i].clone())
+        }
+    } else {
+        for i in 0..facts.languages.len() {
+            languages.push(facts.languages[i].code())
+        }
+    }
+
+    let v = TemplateValues {}
+    put_text(mut v, "stream.title", first_text(first_text(parsed.parsed_title, resolve.title), stream.title))
+    put_int(mut v, "stream.year", wide(parsed.year))
+    put_int(mut v, "stream.season", wide(season))
+    put_int(mut v, "stream.episode", wide(episode))
+    put_numbers(mut v, "stream.seasons", parsed.seasons)
+    put_numbers(mut v, "stream.episodes", parsed.episodes)
+    put_texts(mut v, "stream.seasonEpisode", season_episode_list(season, episode, parsed.seasons, parsed.episodes))
+    let episode_names: Vec<str> = []
+    for i in 0..parsed.episodes.len() {
+        episode_names.push("E${two_digits(parsed.episodes[i])}")
+    }
+    v.entries.insert("stream.formattedEpisodes", .Text(std.text.join(episode_names, " | ")))
+    let season_names: Vec<str> = []
+    for i in 0..parsed.seasons.len() {
+        season_names.push("S${two_digits(parsed.seasons[i])}")
+    }
+    v.entries.insert("stream.formattedSeasons", .Text(std.text.join(season_names, " | ")))
+    let resolution: Option<str> = if facts.resolution != .UNKNOWN { .Some(facts.resolution.label()) } else { .None }
+    put_text(mut v, "stream.resolution", resolution)
+    v.entries.insert("stream.library", .Bool(false))
+    let quality: Option<str> = if facts.quality != .UNKNOWN { .Some(facts.quality.label()) } else { .None }
+    put_text(mut v, "stream.quality", quality)
+    let visual: Vec<str> = []
+    for i in 0..facts.visual_tags.len() {
+        visual.push(facts.visual_tags[i].label())
+    }
+    put_known(mut v, "stream.visualTags", visual)
+    let audio: Vec<str> = []
+    for i in 0..facts.audio_tags.len() {
+        audio.push(facts.audio_tags[i].label())
+    }
+    put_known(mut v, "stream.audioTags", audio)
+    let channels: Vec<str> = []
+    for i in 0..facts.audio_channels.len() {
+        channels.push(facts.audio_channels[i].label())
+    }
+    put_known(mut v, "stream.audioChannels", channels)
+    let emojis: Vec<str> = []
+    for language in languages {
+        emojis.push(language_emoji(language))
+    }
+    put_texts(mut v, "stream.languageEmojis", emojis)
+    put_texts(mut v, "stream.languages", languages)
+    put_bytes(mut v, "stream.size", facts.size)
+    put_bytes(mut v, "stream.folderSize", raw.folder_size)
+    let encode: Option<str> = if facts.encode != .UNKNOWN { .Some(facts.encode.label()) } else { .None }
+    put_text(mut v, "stream.encode", encode)
+    put_text(mut v, "stream.indexer", first_text(first_text(raw.indexer, raw.tracker), stream.source_name))
+    put_text(mut v, "stream.network", first_text(parsed.network, raw.network))
+    let group: Option<str> = if nuvio.content.is_blank(facts.release_group) { .None } else { .Some(facts.release_group.clone()) }
+    put_text(mut v, "stream.releaseGroup", group)
+    put_int(mut v, "stream.duration", parsed.duration)
+    put_text(mut v, "stream.edition", edition)
+    let cached_name: Option<str> = match stream.debrid_cache_status {
+        .Some(s) => s.cached_name.clone(),
+        .None => .None,
+    }
+    put_text(mut v, "stream.filename", first_text(first_text(first_text(raw.filename, resolve.filename), stream.behavior_hints.filename), cached_name))
+    put_texts(mut v, "stream.regexMatched", badges)
+    put_texts(mut v, "stream.rseMatched", badges)
+    v.entries.insert("stream.type", .Text(stream_type_name(stream, resolve)))
+    match service_cached(stream, resolve) {
+        .Some(cached) => v.entries.insert("service.cached", .Bool(cached)),
+        .None => v.entries.insert("service.cached", .Null),
+    }
+    v.entries.insert("service.shortName", .Text(provider_short_name(service_id(stream))))
+    v.entries.insert("service.name", .Text(provider_display_name(service_id(stream))))
+    v.entries.insert("addon.name", .Text(stream.addon_name.clone()))
+    v
+}
+
+priv fn service_id(stream: nuvio.streams.StreamItem) -> Option<str> {
+    if stream.debrid_cache_status is .Some(s) { return .Some(s.provider_id.clone()) }
+    match stream.client_resolve {
+        .Some(r) => r.service.clone(),
+        .None => .None,
+    }
+}
+
+priv fn service_cached(stream: nuvio.streams.StreamItem, resolve: nuvio.streams.StreamClientResolve) -> Option<bool> {
+    if stream.debrid_cache_status is .Some(s) {
+        if s.state == .Cached { return .Some(true) }
+        if s.state == .NotCached { return .Some(false) }
+    }
+    resolve.is_cached
+}
+
+priv fn stream_type_name(stream: nuvio.streams.StreamItem, resolve: nuvio.streams.StreamClientResolve) -> str {
+    let kind: str = resolve.type_.clone() ?? ""
+    if stream.debrid_cache_status.is_some() || std.text.eq_ignore_ascii_case(kind, "debrid") {
+        "Debrid"
+    } else if std.text.eq_ignore_ascii_case(kind, "torrent") {
+        "p2p"
+    } else {
+        kind.clone()
+    }
+}
+
+priv fn build_edition(parsed: nuvio.streams.StreamClientResolveParsed) -> Option<str> {
+    let words: Vec<str> = []
+    if parsed.extended == .Some(true) { words.push("extended") }
+    if parsed.theatrical == .Some(true) { words.push("theatrical") }
+    if parsed.remastered == .Some(true) { words.push("remastered") }
+    if parsed.unrated == .Some(true) { words.push("unrated") }
+    if words.is_empty() { return .None }
+    .Some(std.text.join(words, " "))
+}
+
+priv fn season_episode_list(season: Option<i32>, episode: Option<i32>, seasons: [i32], episodes: [i32]) -> Vec<str> {
+    let out: Vec<str> = []
+    if season is .Some(s) && episode is .Some(e) {
+        out.push("S${two_digits(s)}E${two_digits(e)}")
+        return out
+    }
+    if seasons.is_empty() || episodes.is_empty() { return out }
+    for i in 0..seasons.len() {
+        for j in 0..episodes.len() {
+            out.push("S${two_digits(seasons[i])}E${two_digits(episodes[j])}")
+        }
+    }
+    out
+}
+
+priv fn language_emoji(language: str) -> str {
+    let code: str = match std.text.lower(language) {
+        "en" | "eng" | "english" => "GB",
+        "hi" | "hin" | "hindi" | "ml" | "mal" | "malayalam" | "ta" | "tam" | "tamil" | "te" | "tel" | "telugu" | "kn" | "kan" | "kannada" => "IN",
+        "ja" | "jpn" | "japanese" => "JP",
+        "ko" | "kor" | "korean" => "KR",
+        "fr" | "fre" | "fra" | "french" => "FR",
+        "es" | "spa" | "spanish" => "ES",
+        "de" | "ger" | "deu" | "german" => "DE",
+        "it" | "ita" | "italian" => "IT",
+        "la" | "latino" => "MX",
+        "pt" | "por" | "portuguese" => "PT",
+        "pl" | "pol" | "polish" => "PL",
+        "cs" | "cze" | "czech" => "CZ",
+        "zh" | "chi" | "chinese" => "CN",
+        "hu" | "hun" | "hungarian" => "HU",
+        "he" | "heb" | "hebrew" => "IL",
+        "ru" | "rus" | "russian" => "RU",
+        "uk" | "ukr" | "ukrainian" => "UA",
+        "ar" | "ara" | "arabic" => "SA",
+        "tr" | "tur" | "turkish" => "TR",
+        "nl" | "dut" | "dutch" => "NL",
+        "sv" | "swe" | "swedish" => "SE",
+        "no" | "nor" | "norwegian" => "NO",
+        "da" | "dan" | "danish" => "DK",
+        "fi" | "fin" | "finnish" => "FI",
+        "el" | "gre" | "greek" => "GR",
+        "ro" | "rum" | "romanian" => "RO",
+        "th" | "tha" | "thai" => "TH",
+        "vi" | "vie" | "vietnamese" => "VN",
+        "id" | "ind" | "indonesian" => "ID",
+        "multi" => "Multi",
+        _ => "",
+    }
+    if code.is_empty() { language.clone() } else { code.clone() }
+}

@@ -1,0 +1,766 @@
+namespace nuvio.debrid
+
+// Port of debrid_stream_presentation.rs. The formatter, template engine and language detector
+// live in their own files.
+
+pub fn present_debrid_streams(groups: [nuvio.streams.AddonStreamGroup], settings: DebridSettings, content_title: Option<str>) -> Vec<nuvio.streams.AddonStreamGroup> {
+    let prefer = settings.stream_preferences.prefer_matching_release_titles
+    let out: Vec<nuvio.streams.AddonStreamGroup> = []
+    let resolvable = settings.can_resolve_playable_links()
+    for g in 0..groups.len() {
+        let group = groups[g].clone()
+        if !resolvable {
+            group.streams = nuvio.streams.order_by_title(group.streams, content_title, prefer)
+            out.push(move group)
+            continue
+        }
+        let visible: Vec<nuvio.streams.StreamItem> = []
+        let managed: Vec<nuvio.streams.StreamItem> = []
+        for i in 0..group.streams.len() {
+            if is_inactive_resolver_stream(group.streams[i], settings) || is_uncached_debrid_stream(group.streams[i]) { continue }
+            visible.push(group.streams[i].clone())
+            if is_managed(group.streams[i]) { managed.push(group.streams[i].clone()) }
+        }
+        if managed.is_empty() {
+            group.streams = nuvio.streams.order_by_title(visible, content_title, prefer)
+            out.push(move group)
+            continue
+        }
+        let presented: Vec<nuvio.streams.StreamItem> = []
+        for p in apply_preferences_with_facts(managed, settings, content_title) {
+            presented.push(format_debrid_stream(p.stream, settings, .Some(p.facts.clone())))
+        }
+        for i in 0..visible.len() {
+            if !is_managed(visible[i]) { presented.push(visible[i].clone()) }
+        }
+        group.streams = nuvio.streams.order_by_title(presented, content_title, prefer)
+        out.push(move group)
+    }
+    out
+}
+
+pub fn apply_preferences(streams: [nuvio.streams.StreamItem], settings: DebridSettings, content_title: Option<str>) -> Vec<nuvio.streams.StreamItem> {
+    let out: Vec<nuvio.streams.StreamItem> = []
+    for p in apply_preferences_with_facts(streams, settings, content_title) {
+        out.push(p.stream.clone())
+    }
+    out
+}
+
+pub struct PresentedStream {
+    pub stream: nuvio.streams.StreamItem,
+    pub facts: DebridStreamFacts,
+}
+
+/// Same as `apply_preferences`, but keeps each stream's facts so callers don't recompute them.
+pub fn apply_preferences_with_facts(streams: [nuvio.streams.StreamItem], settings: DebridSettings, content_title: Option<str>) -> Vec<PresentedStream> {
+    let preferences = effective_preferences(settings)
+    let matched: Vec<DebridStreamFacts> = []
+    let positions: Vec<u64> = []
+    for i in 0..streams.len() {
+        let facts = stream_facts(streams[i], preferences)
+        if !matches_filters(facts, preferences) { continue }
+        // Stable insertion sort: a stream goes before the first one that is strictly worse.
+        let at = matched.len()
+        if sorts_results(preferences) {
+            while at > 0 && comes_before(facts, matched[at - 1]) { at -= 1 }
+        }
+        insert_at(mut matched, mut positions, at, facts.clone(), i)
+    }
+    let ordered: Vec<nuvio.streams.StreamItem> = []
+    for i in 0..positions.len() {
+        ordered.push(streams[positions[i]].clone())
+    }
+    let title_ordered = nuvio.streams.order_by_title(ordered, content_title, preferences.prefer_matching_release_titles)
+    let with_facts: Vec<PresentedStream> = []
+    for i in 0..title_ordered.len() {
+        for j in 0..ordered.len() {
+            if ordered[j] == title_ordered[i] {
+                with_facts.push(PresentedStream { stream: title_ordered[i].clone(), facts: matched[j].clone() })
+                break
+            }
+        }
+    }
+    apply_limits(with_facts, preferences)
+}
+
+priv fn insert_at(mut facts: Vec<DebridStreamFacts>, mut positions: Vec<u64>, at: u64, move value: DebridStreamFacts, position: u64) {
+    facts.push(value.clone())
+    positions.push(position)
+    let i = facts.len() - 1
+    while i > at {
+        facts[i] = facts[i - 1].clone()
+        positions[i] = positions[i - 1]
+        i -= 1
+    }
+    facts[at] = value
+    positions[at] = position
+}
+
+pub fn is_managed(stream: nuvio.streams.StreamItem) -> bool {
+    if !stream.is_addon_debrid_candidate() { return false }
+    if stream.is_direct_debrid_stream() { return true }
+    if !stream.is_torrent_stream() { return false }
+    match stream.debrid_cache_status {
+        .Some(status) => supports_cache_check(status.provider_id) && status.state != .Checking,
+        .None => false,
+    }
+}
+
+priv fn supports_cache_check(provider_id: str) -> bool {
+    match provider_by_id(.Some(provider_id.clone())) {
+        .Some(p) => p.supports(.LocalTorrentCacheCheck),
+        .None => false,
+    }
+}
+
+priv fn is_uncached_debrid_stream(stream: nuvio.streams.StreamItem) -> bool {
+    if !stream.is_installed_addon_stream() { return false }
+    match stream.debrid_cache_status {
+        .Some(status) => supports_cache_check(status.provider_id) && status.state == .NotCached,
+        .None => false,
+    }
+}
+
+priv fn is_inactive_resolver_stream(stream: nuvio.streams.StreamItem, settings: DebridSettings) -> bool {
+    let service: Option<str> = match stream.client_resolve {
+        .Some(r) => r.service.clone(),
+        .None => .None,
+    }
+    let .Some(provider) = provider_by_id(service) else { return false }
+    let .Some(active) = settings.active_resolver_provider_id() else { return false }
+    stream.is_direct_debrid_stream() && provider.id != active
+}
+
+priv fn apply_limits(move streams: Vec<PresentedStream>, preferences: DebridStreamPreferences) -> Vec<PresentedStream> {
+    let resolutions: Vec<DebridStreamResolution> = []
+    let qualities: Vec<DebridStreamQuality> = []
+    let result: Vec<PresentedStream> = []
+    for i in 0..streams.len() {
+        if preferences.max_results > 0 && result.len() >= preferences.max_results.to_u64() { break }
+        let resolution = streams[i].facts.resolution
+        let quality = streams[i].facts.quality
+        if preferences.max_per_resolution > 0 {
+            let seen: u64 = 0
+            for r in resolutions {
+                if r == resolution { seen += 1 }
+            }
+            if seen >= preferences.max_per_resolution.to_u64() { continue }
+        }
+        if preferences.max_per_quality > 0 {
+            let seen: u64 = 0
+            for q in qualities {
+                if q == quality { seen += 1 }
+            }
+            if seen >= preferences.max_per_quality.to_u64() { continue }
+        }
+        resolutions.push(resolution)
+        qualities.push(quality)
+        result.push(PresentedStream { stream: streams[i].stream.clone(), facts: streams[i].facts.clone() })
+    }
+    result
+}
+
+priv fn shares_any<T: std.Eq>(values: [T], wanted: [T]) -> bool {
+    for i in 0..values.len() {
+        for j in 0..wanted.len() {
+            if values[i] == wanted[j] { return true }
+        }
+    }
+    false
+}
+
+priv fn holds<T: std.Eq>(list: [T], value: T) -> bool {
+    for i in 0..list.len() {
+        if list[i] == value { return true }
+    }
+    false
+}
+
+priv fn matches_filters(f: DebridStreamFacts, p: DebridStreamPreferences) -> bool {
+    if !p.required_resolutions.is_empty() && !p.required_resolutions.contains(f.resolution) { return false }
+    if p.excluded_resolutions.contains(f.resolution) { return false }
+    if !p.required_qualities.is_empty() && !p.required_qualities.contains(f.quality) { return false }
+    if p.excluded_qualities.contains(f.quality) { return false }
+    if !p.required_visual_tags.is_empty() && !shares_any(f.visual_tags, p.required_visual_tags) { return false }
+    if shares_any(f.visual_tags, p.excluded_visual_tags) { return false }
+    if !p.required_audio_tags.is_empty() && !shares_any(f.audio_tags, p.required_audio_tags) { return false }
+    if shares_any(f.audio_tags, p.excluded_audio_tags) { return false }
+    if !p.required_audio_channels.is_empty() && !shares_any(f.audio_channels, p.required_audio_channels) { return false }
+    if shares_any(f.audio_channels, p.excluded_audio_channels) { return false }
+    if !p.required_encodes.is_empty() && !p.required_encodes.contains(f.encode) { return false }
+    if p.excluded_encodes.contains(f.encode) { return false }
+    if !p.required_languages.is_empty() && !shares_any(f.match_languages, p.required_languages) { return false }
+    let excluded_all = true
+    if f.languages.is_empty() {
+        excluded_all = p.excluded_languages.contains(.UNKNOWN)
+    } else {
+        for language in f.languages {
+            if !p.excluded_languages.contains(language) { excluded_all = false }
+        }
+    }
+    if excluded_all { return false }
+    let group = std.text.lower(f.release_group)
+    if !p.required_release_groups.is_empty() {
+        let named = false
+        for i in 0..p.required_release_groups.len() {
+            if std.text.lower(p.required_release_groups[i]) == group { named = true }
+        }
+        if !named { return false }
+    }
+    for i in 0..p.excluded_release_groups.len() {
+        if std.text.lower(p.excluded_release_groups[i]) == group { return false }
+    }
+    if f.size is .Some(size) {
+        if p.size_min_gb > 0 && size < gigabytes(p.size_min_gb) { return false }
+        if p.size_max_gb > 0 && size > gigabytes(p.size_max_gb) { return false }
+    }
+    true
+}
+
+priv fn gigabytes(value: i32) -> i64 { value.to_i64() * 1000000000 }
+
+/// Sorting kicks in once the user customizes any "Preferred ..." rule. A sort profile saved before
+/// the "Sort results" setting was hidden also opts in, but its shape is ignored.
+priv fn sorts_results(p: DebridStreamPreferences) -> bool {
+    let d = DebridStreamPreferences {}
+    !p.sort_criteria.is_empty()
+        || !p.preferred_languages.is_empty()
+        || p.preferred_resolutions != d.preferred_resolutions
+        || p.preferred_qualities != d.preferred_qualities
+        || p.preferred_visual_tags != d.preferred_visual_tags
+        || p.preferred_audio_tags != d.preferred_audio_tags
+        || p.preferred_audio_channels != d.preferred_audio_channels
+        || p.preferred_encodes != d.preferred_encodes
+}
+
+priv fn rank_key(f: DebridStreamFacts) -> Vec<u64> {
+    [f.language_group.to_u64(), f.resolution_rank, f.quality_rank, f.visual_rank, f.audio_rank, f.channel_rank, f.encode_rank, f.language_rank]
+}
+
+/// Foreign-only streams sink first, then highest quality wins. An explicit preferred-language tag
+/// only breaks ties; after that the bigger file comes first.
+priv fn comes_before(a: DebridStreamFacts, b: DebridStreamFacts) -> bool {
+    let left = rank_key(a)
+    let right = rank_key(b)
+    for i in 0..left.len() {
+        if left[i] != right[i] { return left[i] < right[i] }
+    }
+    let left_size: i64 = a.size ?? 0
+    let right_size: i64 = b.size ?? 0
+    left_size > right_size
+}
+
+@derive(std.Eq)
+pub struct DebridStreamFacts {
+    pub resolution: DebridStreamResolution,
+    pub quality: DebridStreamQuality,
+    pub visual_tags: Vec<DebridStreamVisualTag>,
+    pub audio_tags: Vec<DebridStreamAudioTag>,
+    pub audio_channels: Vec<DebridStreamAudioChannel>,
+    pub encode: DebridStreamEncode,
+    /// Audio languages actually named by the stream; shown by the formatter.
+    pub languages: Vec<DebridStreamLanguage>,
+    /// `languages` plus what untagged / multi-audio streams are assumed to carry.
+    pub match_languages: Vec<DebridStreamLanguage>,
+    pub release_group: str,
+    pub size: Option<i64>,
+    pub resolution_rank: u64,
+    pub quality_rank: u64,
+    pub visual_rank: u64,
+    pub audio_rank: u64,
+    pub channel_rank: u64,
+    pub encode_rank: u64,
+    /// 0 when the stream matches a preferred language (or none are set), 1 when foreign-only.
+    pub language_group: i32,
+    pub language_rank: u64,
+}
+
+pub fn effective_preferences(settings: DebridSettings) -> DebridStreamPreferences {
+    if settings.stream_preferences != (DebridStreamPreferences {}) {
+        return settings.stream_preferences.normalized()
+    }
+    if settings.stream_max_results == 0
+        && settings.stream_sort_mode == .DEFAULT
+        && settings.stream_minimum_quality == .ANY
+        && settings.stream_dolby_vision_filter == .ANY
+        && settings.stream_hdr_filter == .ANY
+        && settings.stream_codec_filter == .ANY {
+        return DebridStreamPreferences {}
+    }
+    let preferences = DebridStreamPreferences {}
+    preferences.max_results = settings.stream_max_results
+    preferences.sort_criteria = sort_criteria_for_legacy_mode(settings.stream_sort_mode)
+    preferences.required_resolutions = resolutions_for_minimum_quality(settings.stream_minimum_quality)
+    apply_feature_filter(mut preferences, settings.stream_dolby_vision_filter, dolby_vision_tags())
+    apply_feature_filter(mut preferences, settings.stream_hdr_filter, hdr_tags())
+    // As in Kotlin, "any codec" returns without normalizing.
+    let encode: DebridStreamEncode = match settings.stream_codec_filter {
+        .ANY => return preferences,
+        .H264 => .AVC,
+        .HEVC => .HEVC,
+        .AV1 => .AV1,
+    }
+    preferences.required_encodes = [encode]
+    preferences.normalized()
+}
+
+priv fn apply_feature_filter(mut preferences: DebridStreamPreferences, filter: DebridStreamFeatureFilter, tags: [DebridStreamVisualTag]) {
+    match filter {
+        .ANY => {},
+        .EXCLUDE => {
+            for i in 0..tags.len() {
+                preferences.excluded_visual_tags.push(tags[i])
+            }
+        },
+        .ONLY => {
+            for i in 0..tags.len() {
+                preferences.required_visual_tags.push(tags[i])
+            }
+        },
+    }
+}
+
+pub fn stream_facts(stream: nuvio.streams.StreamItem, preferences: DebridStreamPreferences) -> DebridStreamFacts {
+    let parsed: nuvio.streams.StreamClientResolveParsed = parsed_of(stream) ?? nuvio.streams.StreamClientResolveParsed {}
+    let sources = stream_text_sources(stream)
+    let search = std.text.lower(std.text.join(sources, " "))
+    let resolution: DebridStreamResolution = .UNKNOWN
+    for candidate in [parsed.resolution.clone(), parsed.quality.clone(), .Some(search.clone())] {
+        if resolution_value(candidate) is .Some(found) {
+            resolution = found
+            break
+        }
+    }
+    let quality = stream_quality(parsed.quality, search)
+    let visual_tags = stream_visual_tags(parsed.hdr, search)
+    let audio_tags = stream_audio_tags(parsed.audio, search)
+    let audio_channels = stream_audio_channels(parsed.channels, search)
+    let encode = stream_encode(parsed.codec, search)
+    let detection = detect_languages(language_text_sources(stream), parsed.languages)
+    let match_languages = implied_languages(detection)
+    let language_rank = rank_language(detection, match_languages, preferences.preferred_languages)
+    let parsed_group: str = parsed.group.clone() ?? ""
+    let release_group: str = if nuvio.content.is_blank(parsed_group) {
+        release_group_from_text(sources)
+    } else {
+        parsed_group.clone()
+    }
+    let languages: Vec<DebridStreamLanguage> = []
+    for i in 0..detection.audio.len() {
+        languages.push(detection.audio[i])
+    }
+    let language_group: i32 = if preferences.preferred_languages.is_empty() || language_rank != std.u64.MAX { 0 } else { 1 }
+    DebridStreamFacts {
+        resolution_rank: rank_of(resolution, preferences.preferred_resolutions),
+        quality_rank: rank_of(quality, preferences.preferred_qualities),
+        visual_rank: rank_any(visual_tags, preferences.preferred_visual_tags),
+        audio_rank: rank_any(audio_tags, preferences.preferred_audio_tags),
+        channel_rank: rank_any(audio_channels, preferences.preferred_audio_channels),
+        encode_rank: rank_of(encode, preferences.preferred_encodes),
+        language_group: language_group,
+        language_rank: language_rank,
+        resolution: resolution,
+        quality: quality,
+        visual_tags: move visual_tags,
+        audio_tags: move audio_tags,
+        audio_channels: move audio_channels,
+        encode: encode,
+        languages: move languages,
+        match_languages: move match_languages,
+        release_group: release_group,
+        size: stream_size(stream),
+    }
+}
+
+/// Untagged releases are almost always English, and multi/dual audio usually includes it.
+priv fn implied_languages(detection: DebridLanguageDetection) -> Vec<DebridStreamLanguage> {
+    let out: Vec<DebridStreamLanguage> = []
+    if detection.audio.is_empty() {
+        if !detection.untagged_is_foreign { out.push(.EN) }
+        out.push(.UNKNOWN)
+        return out
+    }
+    for i in 0..detection.audio.len() {
+        out.push(detection.audio[i])
+    }
+    if detection.audio.contains(.MULTI) { out.push(.EN) }
+    out
+}
+
+/// The best position any of `values` has in `preferred`.
+priv fn best_position(values: [DebridStreamLanguage], preferred: [DebridStreamLanguage]) -> Option<u64> {
+    for at in 0..preferred.len() {
+        for i in 0..values.len() {
+            if values[i] == preferred[at] { return .Some(at) }
+        }
+    }
+    .None
+}
+
+/// Explicitly tagged matches rank first, then multi-audio, then untagged streams, each tier ordered
+/// by the user's preferred list.
+priv fn rank_language(detection: DebridLanguageDetection, matched: [DebridStreamLanguage], preferred: [DebridStreamLanguage]) -> u64 {
+    if preferred.is_empty() { return std.u64.MAX }
+    if best_position(detection.audio, preferred) is .Some(best) { return best }
+    if detection.audio.contains(.MULTI) {
+        if best_position([.EN], preferred) is .Some(best) { return preferred.len() + best }
+    }
+    if detection.audio.is_empty() {
+        if best_position(matched, preferred) is .Some(best) { return 2 * preferred.len() + best }
+    }
+    std.u64.MAX
+}
+
+priv fn is_word_byte(b: u8) -> bool { std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'z') }
+
+/// Whether `token` stands on its own: no `a-z` or digit right before or after it. Both texts are
+/// lowercase.
+priv fn has_token(text: str, token: str) -> bool {
+    let from: u64 = 0
+    while from + token.len() <= text.len() {
+        let found: Option<u64> = try text.find_from(token, from)
+        let .Some(at) = found else { return false }
+        let end = at + token.len()
+        if (at == 0 || !is_word_byte(text.byte(at - 1))) && (end == text.len() || !is_word_byte(text.byte(end))) { return true }
+        from = at + 1
+    }
+    false
+}
+
+priv fn has_any_token(text: str, tokens: [str]) -> bool {
+    for i in 0..tokens.len() {
+        if has_token(text, tokens[i]) { return true }
+    }
+    false
+}
+
+priv fn contains_any(text: str, words: [str]) -> bool {
+    for i in 0..words.len() {
+        if text.contains(words[i]) { return true }
+    }
+    false
+}
+
+priv fn resolution_value(value: Option<str>) -> Option<DebridStreamResolution> {
+    let text: str = value.clone() ?? ""
+    let normalized = std.text.lower(text)
+    if has_any_token(normalized, ["2160", "2160p"]) { return .Some(.P2160) }
+    if has_any_token(normalized, ["1440", "1440p"]) { return .Some(.P1440) }
+    if has_any_token(normalized, ["1080", "1080p"]) { return .Some(.P1080) }
+    if has_any_token(normalized, ["720", "720p"]) { return .Some(.P720) }
+    if has_any_token(normalized, ["576", "576p"]) { return .Some(.P576) }
+    if has_any_token(normalized, ["480", "480p"]) { return .Some(.P480) }
+    if has_any_token(normalized, ["360", "360p"]) { return .Some(.P360) }
+    // Words come after pixel counts: "1080p UHD BluRay" is a 1080p file.
+    if has_any_token(normalized, ["4k", "uhd"]) { return .Some(.P2160) }
+    if has_token(normalized, "2k") { return .Some(.P1440) }
+    if has_token(normalized, "fhd") { return .Some(.P1080) }
+    if has_token(normalized, "hd") { return .Some(.P720) }
+    if has_token(normalized, "sd") { return .Some(.P480) }
+    .None
+}
+
+priv fn stream_quality(parsed_quality: Option<str>, search: str) -> DebridStreamQuality {
+    let text: str = match parsed_quality {
+        .Some(q) => std.text.lower("$q $search"),
+        .None => std.text.lower(search),
+    }
+    if text.contains("remux") {
+        .BLURAY_REMUX
+    } else if contains_any(text, ["blu-ray", "bluray", "bdrip", "brrip"]) {
+        .BLURAY
+    } else if contains_any(text, ["web-dl", "webdl"]) {
+        .WEB_DL
+    } else if contains_any(text, ["webrip", "web-rip"]) {
+        .WEBRIP
+    } else if text.contains("hdrip") {
+        .HDRIP
+    } else if contains_any(text, ["hd-rip", "hcrip"]) {
+        .HD_RIP
+    } else if text.contains("dvdrip") {
+        .DVDRIP
+    } else if text.contains("hdtv") {
+        .HDTV
+    } else if has_token(text, "cam") {
+        .CAM
+    } else if has_token(text, "ts") {
+        .TS
+    } else if has_token(text, "tc") {
+        .TC
+    } else if has_token(text, "scr") {
+        .SCR
+    } else if has_token(text, "web") {
+        .WEB_DL
+    } else {
+        .UNKNOWN
+    }
+}
+
+priv fn joined_text(parsed: [str], search: str) -> str {
+    let parts: Vec<str> = []
+    for i in 0..parsed.len() {
+        parts.push(parsed[i].clone())
+    }
+    parts.push(search.clone())
+    std.text.lower(std.text.join(parts, " "))
+}
+
+priv fn add_visual(mut tags: Vec<DebridStreamVisualTag>, condition: bool, tag: DebridStreamVisualTag) {
+    if condition && !tags.contains(tag) { tags.push(tag) }
+}
+
+priv fn stream_visual_tags(parsed_hdr: [str], search: str) -> Vec<DebridStreamVisualTag> {
+    let text = joined_text(parsed_hdr, search)
+    let tags: Vec<DebridStreamVisualTag> = []
+    let dv = has_any_token(search, ["dv", "dovi", "dolbyvision", "dolby vision", "dolby.vision", "dolby_vision", "dolby-vision"])
+    let hdr = has_any_token(search, ["hdr", "hdr10", "hdr10plus", "hdr10+", "hlg"])
+    add_visual(mut tags, dv && hdr, .HDR_DV)
+    add_visual(mut tags, dv && !hdr, .DV_ONLY)
+    add_visual(mut tags, hdr && !dv, .HDR_ONLY)
+    add_visual(mut tags, text.contains("hdr10+") || text.contains("hdr10plus"), .HDR10_PLUS)
+    add_visual(mut tags, text.contains("hdr10"), .HDR10)
+    add_visual(mut tags, dv, .DV)
+    add_visual(mut tags, hdr, .HDR)
+    add_visual(mut tags, has_token(text, "hlg"), .HLG)
+    add_visual(mut tags, text.contains("10bit") || text.contains("10 bit"), .TEN_BIT)
+    add_visual(mut tags, has_token(text, "3d"), .THREE_D)
+    add_visual(mut tags, has_token(text, "imax"), .IMAX)
+    add_visual(mut tags, has_token(text, "ai"), .AI)
+    add_visual(mut tags, has_token(text, "sdr"), .SDR)
+    add_visual(mut tags, text.contains("h-ou"), .H_OU)
+    add_visual(mut tags, text.contains("h-sbs"), .H_SBS)
+    if tags.is_empty() { tags.push(.UNKNOWN) }
+    tags
+}
+
+priv fn add_audio(mut tags: Vec<DebridStreamAudioTag>, condition: bool, tag: DebridStreamAudioTag) {
+    if condition { tags.push(tag) }
+}
+
+priv fn stream_audio_tags(parsed_audio: [str], search: str) -> Vec<DebridStreamAudioTag> {
+    let text = joined_text(parsed_audio, search)
+    let tags: Vec<DebridStreamAudioTag> = []
+    add_audio(mut tags, has_token(text, "atmos"), .ATMOS)
+    let plus_names: Vec<str> = ["dd+", "eac3", "e-ac-3", "dolby digital plus"]
+    add_audio(mut tags, text.contains("ddp") || contains_any(text, plus_names), .DD_PLUS)
+    let without_plus = text.clone()
+    for name in plus_names {
+        without_plus = without_plus.replace(name, " ")
+    }
+    add_audio(mut tags, has_token(without_plus, "dd") || without_plus.contains("ac3") || without_plus.contains("dolby digital"), .DD)
+    add_audio(mut tags, text.contains("dts:x") || text.contains("dtsx"), .DTS_X)
+    add_audio(mut tags, text.contains("dts-hd ma") || text.contains("dtshd ma"), .DTS_HD_MA)
+    add_audio(mut tags, text.contains("dts-hd") || text.contains("dtshd"), .DTS_HD)
+    add_audio(mut tags, text.contains("dts-es") || text.contains("dtses"), .DTS_ES)
+    add_audio(mut tags, has_token(text, "dts"), .DTS)
+    add_audio(mut tags, text.contains("truehd") || text.contains("true hd"), .TRUEHD)
+    add_audio(mut tags, has_token(text, "opus"), .OPUS)
+    add_audio(mut tags, has_token(text, "flac"), .FLAC)
+    add_audio(mut tags, has_token(text, "aac"), .AAC)
+    if tags.is_empty() { tags.push(.UNKNOWN) }
+    tags
+}
+
+priv fn stream_audio_channels(parsed_channels: [str], search: str) -> Vec<DebridStreamAudioChannel> {
+    let text = joined_text(parsed_channels, search)
+    let channels: Vec<DebridStreamAudioChannel> = []
+    if has_token(text, "7.1") { channels.push(.CH_7_1) }
+    if has_token(text, "6.1") { channels.push(.CH_6_1) }
+    if has_token(text, "5.1") || has_token(text, "6ch") { channels.push(.CH_5_1) }
+    if has_token(text, "2.0") { channels.push(.CH_2_0) }
+    if channels.is_empty() { channels.push(.UNKNOWN) }
+    channels
+}
+
+priv fn stream_encode(parsed_codec: Option<str>, search: str) -> DebridStreamEncode {
+    let text: str = match parsed_codec {
+        .Some(c) => std.text.lower("$c $search"),
+        .None => std.text.lower(search),
+    }
+    if has_token(text, "av1") {
+        .AV1
+    } else if has_any_token(text, ["hevc", "h265", "x265"]) {
+        .HEVC
+    } else if has_any_token(text, ["avc", "h264", "x264"]) {
+        .AVC
+    } else if has_token(text, "xvid") {
+        .XVID
+    } else if has_token(text, "divx") {
+        .DIVX
+    } else {
+        .UNKNOWN
+    }
+}
+
+priv fn is_alnum_byte(b: u8) -> bool { std.text.is_ascii_alpha(b) || std.text.is_ascii_digit(b) }
+
+/// Whether the text after a group ends the release name the way Kotlin's pattern asks: a video
+/// extension, a [tag] or the end of the line.
+priv fn closes_release_name(text: str, at: u64) -> bool {
+    if at < text.len() && text.byte(at) == '.' {
+        for extension in ["mkv", "mp4", "avi", "m4v", "m2ts", "ts"] {
+            let end = at + 1 + extension.len()
+            if end > text.len() { continue }
+            let same = true
+            for i in 0..extension.len() {
+                if std.text.ascii_lower(text.byte(at + 1 + i)) != extension.byte(i) { same = false }
+            }
+            if same && !continues_word(text, end) { return true }
+        }
+        return false
+    }
+    let i = at
+    while i < text.len() && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+    i == text.len() || text.byte(i) == '[' || text.byte(i) == '\n'
+}
+
+/// Regex `\b` fails here: the next character is a letter, digit or underscore.
+priv fn continues_word(text: str, at: u64) -> bool {
+    if at >= text.len() { return false }
+    let rest: str = text[at..text.len()].clone()
+    for c in rest.chars() {
+        let code: u32 = c
+        return code == '_' || std.text.is_alphanumeric(c)
+    }
+    false
+}
+
+priv fn release_group_from_text(sources: [str]) -> str {
+    for s in 0..sources.len() {
+        let text: str = sources[s].clone()
+        for at in 0..text.len() {
+            if text.byte(at) != '-' { continue }
+            let end = at + 1
+            while end < text.len() && is_alnum_byte(text.byte(end)) { end += 1 }
+            let length = end - at - 1
+            if length < 2 || length > 25 || !closes_release_name(text, end) { continue }
+            let group: str = text[at + 1..end].clone()
+            let lower = std.text.lower(group)
+            if lower != "dl" && lower != "rip" && lower != "ray" && lower != "hd" { return group }
+        }
+    }
+    ""
+}
+
+priv fn rank_of<T: std.Eq>(value: T, preferred: [T]) -> u64 {
+    for i in 0..preferred.len() {
+        if preferred[i] == value { return i }
+    }
+    std.u64.MAX
+}
+
+priv fn rank_any<T: std.Eq>(values: [T], preferred: [T]) -> u64 {
+    let best = std.u64.MAX
+    for i in 0..values.len() {
+        let at = rank_of(values[i], preferred)
+        if at < best { best = at }
+    }
+    best
+}
+
+priv fn parsed_of(stream: nuvio.streams.StreamItem) -> Option<nuvio.streams.StreamClientResolveParsed> {
+    let .Some(resolve) = stream.client_resolve else { return .None }
+    let .Some(inner) = resolve.stream else { return .None }
+    let .Some(raw) = inner.raw else { return .None }
+    raw.parsed.clone()
+}
+
+priv fn raw_of(stream: nuvio.streams.StreamItem) -> Option<nuvio.streams.StreamClientResolveRaw> {
+    let .Some(resolve) = stream.client_resolve else { return .None }
+    let .Some(inner) = resolve.stream else { return .None }
+    inner.raw.clone()
+}
+
+priv fn stream_size(stream: nuvio.streams.StreamItem) -> Option<i64> {
+    if raw_of(stream) is .Some(raw) && raw.size.is_some() { return raw.size }
+    if stream.behavior_hints.video_size.is_some() { return stream.behavior_hints.video_size }
+    match stream.debrid_cache_status {
+        .Some(s) => s.cached_size,
+        .None => .None,
+    }
+}
+
+/// The words of a title: lowercase runs of `a-z` and digits.
+priv fn title_words(title: str) -> Vec<str> {
+    let lower = std.text.lower(title)
+    let words: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..=lower.len() {
+        if i < lower.len() && is_word_byte(lower.byte(i)) { continue }
+        if i > start { words.push(lower[start..i].clone()) }
+        start = i + 1
+    }
+    words
+}
+
+/// Strip a known media title once per source, preserving case for the detector.
+priv fn language_text_sources(stream: nuvio.streams.StreamItem) -> Vec<str> {
+    let parsed_title: Option<str> = match parsed_of(stream) {
+        .Some(p) => p.parsed_title.clone(),
+        .None => .None,
+    }
+    let resolve_title: Option<str> = match stream.client_resolve {
+        .Some(r) => r.title.clone(),
+        .None => .None,
+    }
+    let patterns: Vec<str> = []
+    for title in [parsed_title, resolve_title] {
+        let .Some(found) = title else { continue }
+        let words = title_words(found)
+        if words.is_empty() { continue }
+        let middle = std.text.join(words, "[^a-z0-9]+")
+        let pattern = "(?i)(^|[^a-z0-9])$middle([^a-z0-9]|$$)"
+        if !patterns.contains(pattern) { patterns.push(pattern.clone()) }
+    }
+    // The longer title is stripped first.
+    if patterns.len() == 2 && patterns[1].len() > patterns[0].len() {
+        let first: str = patterns[0].clone()
+        patterns[0] = patterns[1].clone()
+        patterns[1] = first
+    }
+    let out = stream_text_sources(stream)
+    for p in patterns {
+        let compiled = try nuvio.streams.unicode_regex(p)
+        let .Ok(pattern) = move compiled else { continue }
+        for i in 0..out.len() {
+            let text: str = out[i].clone()
+            let .Some(found) = pattern.captures(text) else { continue }
+            let .Some(whole) = found.get(0) else { continue }
+            // Group 2 is Kotlin's lookahead: put it back.
+            let after: str = found.text(text, 2) ?? ""
+            let head: str = text[0..whole.lo].clone()
+            let tail: str = text[whole.hi..text.len()].clone()
+            out[i] = "$head $after$tail"
+        }
+    }
+    out
+}
+
+priv fn push_some(mut out: Vec<str>, value: Option<str>) {
+    if value is .Some(v) { out.push(v.clone()) }
+}
+
+/// Case is preserved: language detection relies on it ("DE" vs "de").
+priv fn stream_text_sources(stream: nuvio.streams.StreamItem) -> Vec<str> {
+    let resolve: nuvio.streams.StreamClientResolve = stream.client_resolve.clone() ?? nuvio.streams.StreamClientResolve {}
+    let raw: nuvio.streams.StreamClientResolveRaw = raw_of(stream) ?? nuvio.streams.StreamClientResolveRaw {}
+    let out: Vec<str> = []
+    push_some(mut out, stream.name)
+    push_some(mut out, stream.title)
+    push_some(mut out, stream.description)
+    push_some(mut out, stream.behavior_hints.filename)
+    if stream.debrid_cache_status is .Some(s) { push_some(mut out, s.cached_name) }
+    push_some(mut out, resolve.torrent_name)
+    push_some(mut out, resolve.filename)
+    push_some(mut out, raw.torrent_name)
+    push_some(mut out, raw.filename)
+    if raw.parsed is .Some(parsed) {
+        push_some(mut out, parsed.resolution)
+        push_some(mut out, parsed.quality)
+        push_some(mut out, parsed.codec)
+        out.push(std.text.join(parsed.hdr, " "))
+        out.push(std.text.join(parsed.audio, " "))
+    }
+    out
+}

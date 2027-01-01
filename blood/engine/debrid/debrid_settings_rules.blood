@@ -1,0 +1,289 @@
+namespace nuvio.debrid
+
+// The rules of debrid_settings_repository.rs that need no storage: tidying preferences, the older
+// settings they replace, how they are written, and the key names.
+
+pub const ENABLED_KEY: str = "debrid_enabled"
+pub const CLOUD_LIBRARY_ENABLED_KEY: str = "debrid_cloud_library_enabled"
+pub const PREFERRED_RESOLVER_PROVIDER_ID_KEY: str = "debrid_preferred_resolver_provider_id"
+pub const TORBOX_API_KEY_KEY: str = "debrid_torbox_api_key"
+pub const REAL_DEBRID_API_KEY_KEY: str = "debrid_real_debrid_api_key"
+pub const INSTANT_PLAYBACK_PREPARATION_LIMIT_KEY: str = "debrid_instant_playback_preparation_limit"
+pub const STREAM_MAX_RESULTS_KEY: str = "debrid_stream_max_results"
+pub const STREAM_SORT_MODE_KEY: str = "debrid_stream_sort_mode"
+pub const STREAM_MINIMUM_QUALITY_KEY: str = "debrid_stream_minimum_quality"
+pub const STREAM_DOLBY_VISION_FILTER_KEY: str = "debrid_stream_dolby_vision_filter"
+pub const STREAM_HDR_FILTER_KEY: str = "debrid_stream_hdr_filter"
+pub const STREAM_CODEC_FILTER_KEY: str = "debrid_stream_codec_filter"
+pub const STREAM_PREFERENCES_KEY: str = "debrid_stream_preferences"
+pub const STREAM_NAME_TEMPLATE_KEY: str = "debrid_stream_name_template"
+pub const STREAM_DESCRIPTION_TEMPLATE_KEY: str = "debrid_stream_description_template"
+pub const PENDING_DEVICE_AUTHORIZATION_PREFIX: str = "debrid_pending_device_authorization_"
+
+pub fn normalized_provider_key_part(provider_id: str) -> str {
+    if provider_by_id(.Some(provider_id.clone())) is .Some(p) { return p.id.clone() }
+    let lower = std.text.lower(nuvio.content.uni_trim(provider_id))
+    let out = std.bytes.Bytes.new()
+    let replaced = false
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        if (b >= 'a' && b <= 'z') || std.text.is_ascii_digit(b) || b == '_' {
+            out.push_byte(b)
+            replaced = false
+        } else {
+            // A run of anything else becomes one underscore.
+            if !replaced { out.push_byte('_') }
+            replaced = true
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn provider_api_key_key(provider_id: str) -> str {
+    let normalized = normalized_provider_key_part(provider_id)
+    if normalized == TORBOX_ID { return TORBOX_API_KEY_KEY.clone() }
+    if normalized == REAL_DEBRID_ID { return REAL_DEBRID_API_KEY_KEY.clone() }
+    "debrid_${normalized}_api_key"
+}
+
+pub fn pending_device_authorization_key(provider_id: str) -> str {
+    "$PENDING_DEVICE_AUTHORIZATION_PREFIX${normalized_provider_key_part(provider_id)}"
+}
+
+pub fn debrid_string_keys() -> Vec<str> {
+    [
+        STREAM_SORT_MODE_KEY,
+        STREAM_MINIMUM_QUALITY_KEY,
+        STREAM_DOLBY_VISION_FILTER_KEY,
+        STREAM_HDR_FILTER_KEY,
+        STREAM_CODEC_FILTER_KEY,
+        STREAM_PREFERENCES_KEY,
+        STREAM_NAME_TEMPLATE_KEY,
+        STREAM_DESCRIPTION_TEMPLATE_KEY,
+    ]
+}
+
+pub fn debrid_sync_keys() -> Vec<str> {
+    let keys: Vec<str> = [
+        ENABLED_KEY,
+        CLOUD_LIBRARY_ENABLED_KEY,
+        PREFERRED_RESOLVER_PROVIDER_ID_KEY,
+        INSTANT_PLAYBACK_PREPARATION_LIMIT_KEY,
+        STREAM_MAX_RESULTS_KEY,
+    ]
+    for key in debrid_string_keys() {
+        keys.push(key.clone())
+    }
+    for p in all_providers() {
+        keys.push(provider_api_key_key(p.id))
+    }
+    keys
+}
+
+/// A saved enum name, or `fallback` when it names nothing.
+pub fn stored_enum<T: std.Json + Copy>(value: Option<str>, fallback: T) -> T {
+    let .Some(name) = value else { return fallback }
+    std.json.decode<T>(std.json.encode(name.clone())) ?? fallback
+}
+
+pub fn stored_name<T: std.Json>(value: T) -> str {
+    std.json.encode(value).replace("\"", "")
+}
+
+pub fn parse_stream_preferences(value: Option<str>) -> Option<DebridStreamPreferences> {
+    let .Some(text) = value else { return .None }
+    if nuvio.content.is_blank(text) { return .None }
+    let parsed: Result<DebridStreamPreferences, std.json.Bad> = try std.json.decode<DebridStreamPreferences>(text)
+    match move parsed {
+        .Ok(p) => .Some(p.normalized()),
+        .Err(_) => .None,
+    }
+}
+
+priv fn encode_sort_criterion(c: DebridStreamSortCriterion) -> str {
+    let fields: Vec<str> = []
+    if c.key != .RESOLUTION { fields.push("\"key\":\"${stored_name(c.key)}\"") }
+    if c.direction != .DESC { fields.push("\"direction\":\"${stored_name(c.direction)}\"") }
+    "{${std.text.join(fields, ",")}}"
+}
+
+/// Kotlin's Json leaves out fields that hold their default value.
+pub fn encode_stream_preferences(p: DebridStreamPreferences) -> str {
+    let d = DebridStreamPreferences {}
+    let members: Vec<str> = []
+    if p.prefer_matching_release_titles != d.prefer_matching_release_titles { members.push("\"preferMatchingReleaseTitles\":${std.json.encode(p.prefer_matching_release_titles)}") }
+    if p.max_results != d.max_results { members.push("\"maxResults\":${std.json.encode(p.max_results)}") }
+    if p.max_per_resolution != d.max_per_resolution { members.push("\"maxPerResolution\":${std.json.encode(p.max_per_resolution)}") }
+    if p.max_per_quality != d.max_per_quality { members.push("\"maxPerQuality\":${std.json.encode(p.max_per_quality)}") }
+    if p.size_min_gb != d.size_min_gb { members.push("\"sizeMinGb\":${std.json.encode(p.size_min_gb)}") }
+    if p.size_max_gb != d.size_max_gb { members.push("\"sizeMaxGb\":${std.json.encode(p.size_max_gb)}") }
+    if p.preferred_resolutions != d.preferred_resolutions { members.push("\"preferredResolutions\":${std.json.encode(p.preferred_resolutions.clone())}") }
+    if p.required_resolutions != d.required_resolutions { members.push("\"requiredResolutions\":${std.json.encode(p.required_resolutions.clone())}") }
+    if p.excluded_resolutions != d.excluded_resolutions { members.push("\"excludedResolutions\":${std.json.encode(p.excluded_resolutions.clone())}") }
+    if p.preferred_qualities != d.preferred_qualities { members.push("\"preferredQualities\":${std.json.encode(p.preferred_qualities.clone())}") }
+    if p.required_qualities != d.required_qualities { members.push("\"requiredQualities\":${std.json.encode(p.required_qualities.clone())}") }
+    if p.excluded_qualities != d.excluded_qualities { members.push("\"excludedQualities\":${std.json.encode(p.excluded_qualities.clone())}") }
+    if p.preferred_visual_tags != d.preferred_visual_tags { members.push("\"preferredVisualTags\":${std.json.encode(p.preferred_visual_tags.clone())}") }
+    if p.required_visual_tags != d.required_visual_tags { members.push("\"requiredVisualTags\":${std.json.encode(p.required_visual_tags.clone())}") }
+    if p.excluded_visual_tags != d.excluded_visual_tags { members.push("\"excludedVisualTags\":${std.json.encode(p.excluded_visual_tags.clone())}") }
+    if p.preferred_audio_tags != d.preferred_audio_tags { members.push("\"preferredAudioTags\":${std.json.encode(p.preferred_audio_tags.clone())}") }
+    if p.required_audio_tags != d.required_audio_tags { members.push("\"requiredAudioTags\":${std.json.encode(p.required_audio_tags.clone())}") }
+    if p.excluded_audio_tags != d.excluded_audio_tags { members.push("\"excludedAudioTags\":${std.json.encode(p.excluded_audio_tags.clone())}") }
+    if p.preferred_audio_channels != d.preferred_audio_channels { members.push("\"preferredAudioChannels\":${std.json.encode(p.preferred_audio_channels.clone())}") }
+    if p.required_audio_channels != d.required_audio_channels { members.push("\"requiredAudioChannels\":${std.json.encode(p.required_audio_channels.clone())}") }
+    if p.excluded_audio_channels != d.excluded_audio_channels { members.push("\"excludedAudioChannels\":${std.json.encode(p.excluded_audio_channels.clone())}") }
+    if p.preferred_encodes != d.preferred_encodes { members.push("\"preferredEncodes\":${std.json.encode(p.preferred_encodes.clone())}") }
+    if p.required_encodes != d.required_encodes { members.push("\"requiredEncodes\":${std.json.encode(p.required_encodes.clone())}") }
+    if p.excluded_encodes != d.excluded_encodes { members.push("\"excludedEncodes\":${std.json.encode(p.excluded_encodes.clone())}") }
+    if p.preferred_languages != d.preferred_languages { members.push("\"preferredLanguages\":${std.json.encode(p.preferred_languages.clone())}") }
+    if p.required_languages != d.required_languages { members.push("\"requiredLanguages\":${std.json.encode(p.required_languages.clone())}") }
+    if p.excluded_languages != d.excluded_languages { members.push("\"excludedLanguages\":${std.json.encode(p.excluded_languages.clone())}") }
+    if p.required_release_groups != d.required_release_groups { members.push("\"requiredReleaseGroups\":${std.json.encode(p.required_release_groups.clone())}") }
+    if p.excluded_release_groups != d.excluded_release_groups { members.push("\"excludedReleaseGroups\":${std.json.encode(p.excluded_release_groups.clone())}") }
+    if p.sort_criteria != d.sort_criteria {
+        let items: Vec<str> = []
+        for i in 0..p.sort_criteria.len() {
+            items.push(encode_sort_criterion(p.sort_criteria[i]))
+        }
+        members.push("\"sortCriteria\":[${std.text.join(items, ",")}]")
+    }
+    "{${std.text.join(members, ",")}}"
+}
+
+pub fn normalize_stream_template(value: str, legacy: str) -> str {
+    let trimmed = nuvio.content.uni_trim(value)
+    if trimmed.is_empty() || trimmed == legacy { "" } else { value.clone() }
+}
+
+priv fn distinct_trimmed(values: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..values.len() {
+        let v = nuvio.content.uni_trim(values[i])
+        if !v.is_empty() && !out.contains(v) { out.push(v.clone()) }
+    }
+    out
+}
+
+pub fn DebridStreamPreferences.normalized(p: DebridStreamPreferences) -> DebridStreamPreferences {
+    let d = DebridStreamPreferences {}
+    let out = p.clone()
+    out.max_results = normalize_debrid_stream_max_results(p.max_results)
+    out.max_per_resolution = std.num.clamp(p.max_per_resolution, 0, 100)
+    out.max_per_quality = std.num.clamp(p.max_per_quality, 0, 100)
+    out.size_min_gb = std.num.clamp(p.size_min_gb, 0, 100)
+    out.size_max_gb = std.num.clamp(p.size_max_gb, 0, 100)
+    if p.preferred_resolutions.is_empty() { out.preferred_resolutions = d.preferred_resolutions.clone() }
+    if p.preferred_qualities.is_empty() { out.preferred_qualities = d.preferred_qualities.clone() }
+    if p.preferred_visual_tags.is_empty() { out.preferred_visual_tags = d.preferred_visual_tags.clone() }
+    if p.preferred_audio_tags.is_empty() { out.preferred_audio_tags = d.preferred_audio_tags.clone() }
+    if p.preferred_audio_channels.is_empty() { out.preferred_audio_channels = d.preferred_audio_channels.clone() }
+    if p.preferred_encodes.is_empty() { out.preferred_encodes = d.preferred_encodes.clone() }
+    out.required_release_groups = distinct_trimmed(p.required_release_groups)
+    out.excluded_release_groups = distinct_trimmed(p.excluded_release_groups)
+    out
+}
+
+/// Earlier versions saved "any quality" as requiring every named resolution, which hid sources
+/// that name none.
+pub fn DebridStreamPreferences.without_implied_resolution_rule(p: DebridStreamPreferences) -> DebridStreamPreferences {
+    let named: Vec<DebridStreamResolution> = [.P2160, .P1440, .P1080, .P720, .P576, .P480, .P360]
+    let implied = !p.required_resolutions.contains(.UNKNOWN)
+    for r in named {
+        if !p.required_resolutions.contains(r) { implied = false }
+    }
+    let out = p.clone()
+    if implied { out.required_resolutions = [] }
+    out
+}
+
+pub fn resolutions_for_minimum_quality(quality: DebridStreamMinimumQuality) -> Vec<DebridStreamResolution> {
+    let out: Vec<DebridStreamResolution> = []
+    if quality == .ANY { return out }
+    let sizes: Vec<(DebridStreamResolution, i32)> = [(.P2160, 2160), (.P1440, 1440), (.P1080, 1080), (.P720, 720), (.P576, 576), (.P480, 480), (.P360, 360)]
+    for (resolution, height) in sizes {
+        if height >= quality.min_resolution() { out.push(resolution) }
+    }
+    out
+}
+
+pub fn dolby_vision_tags() -> Vec<DebridStreamVisualTag> { [.DV, .DV_ONLY, .HDR_DV] }
+
+pub fn hdr_tags() -> Vec<DebridStreamVisualTag> { [.HDR, .HDR10, .HDR10_PLUS, .HLG, .HDR_ONLY, .HDR_DV] }
+
+pub fn legacy_stream_preferences(settings: DebridSettings) -> DebridStreamPreferences {
+    let p = DebridStreamPreferences {}
+    p.max_results = normalize_debrid_stream_max_results(settings.stream_max_results)
+    p.sort_criteria = sort_criteria_for_legacy_mode(settings.stream_sort_mode)
+    p.required_resolutions = resolutions_for_minimum_quality(settings.stream_minimum_quality)
+    apply_visual_tag_filter(mut p, settings.stream_dolby_vision_filter, dolby_vision_tags())
+    apply_visual_tag_filter(mut p, settings.stream_hdr_filter, hdr_tags())
+    p.required_encodes = match settings.stream_codec_filter {
+        .ANY => [],
+        .H264 => [.AVC],
+        .HEVC => [.HEVC],
+        .AV1 => [.AV1],
+    }
+    p.normalized()
+}
+
+priv fn without_tags(list: [DebridStreamVisualTag], tags: [DebridStreamVisualTag]) -> Vec<DebridStreamVisualTag> {
+    let out: Vec<DebridStreamVisualTag> = []
+    for i in 0..list.len() {
+        let listed = false
+        for j in 0..tags.len() {
+            if list[i] == tags[j] { listed = true }
+        }
+        if !listed { out.push(list[i]) }
+    }
+    out
+}
+
+priv fn joined_tags(list: [DebridStreamVisualTag], tags: [DebridStreamVisualTag]) -> Vec<DebridStreamVisualTag> {
+    let out: Vec<DebridStreamVisualTag> = []
+    for i in 0..list.len() {
+        if !out.contains(list[i]) { out.push(list[i]) }
+    }
+    for j in 0..tags.len() {
+        if !out.contains(tags[j]) { out.push(tags[j]) }
+    }
+    out
+}
+
+priv fn apply_visual_tag_filter(mut p: DebridStreamPreferences, filter: DebridStreamFeatureFilter, tags: [DebridStreamVisualTag]) {
+    match filter {
+        .ANY => {
+            p.required_visual_tags = without_tags(p.required_visual_tags, tags)
+            p.excluded_visual_tags = without_tags(p.excluded_visual_tags, tags)
+        },
+        .EXCLUDE => {
+            p.required_visual_tags = without_tags(p.required_visual_tags, tags)
+            p.excluded_visual_tags = joined_tags(p.excluded_visual_tags, tags)
+        },
+        .ONLY => {
+            p.required_visual_tags = joined_tags(p.required_visual_tags, tags)
+            p.excluded_visual_tags = without_tags(p.excluded_visual_tags, tags)
+        },
+    }
+}
+
+pub fn sort_criteria_for_legacy_mode(mode: DebridStreamSortMode) -> Vec<DebridStreamSortCriterion> {
+    match mode {
+        .DEFAULT => [],
+        .QUALITY_DESC => [
+            DebridStreamSortCriterion { key: .RESOLUTION, direction: .DESC },
+            DebridStreamSortCriterion { key: .QUALITY, direction: .DESC },
+            DebridStreamSortCriterion { key: .SIZE, direction: .DESC },
+        ],
+        .SIZE_DESC => [DebridStreamSortCriterion { key: .SIZE, direction: .DESC }],
+        .SIZE_ASC => [DebridStreamSortCriterion { key: .SIZE, direction: .ASC }],
+    }
+}
+
+pub fn legacy_mode_for_sort_criteria(criteria: Vec<DebridStreamSortCriterion>) -> DebridStreamSortMode {
+    if criteria == default_sort_order() { return .QUALITY_DESC }
+    let modes: Vec<DebridStreamSortMode> = [.DEFAULT, .QUALITY_DESC, .SIZE_DESC, .SIZE_ASC]
+    for mode in modes {
+        if sort_criteria_for_legacy_mode(mode) == criteria { return mode }
+    }
+    .DEFAULT
+}

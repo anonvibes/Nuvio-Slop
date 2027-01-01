@@ -1,0 +1,73 @@
+namespace nuvio.debrid
+
+// Rust has no tests for the presentation; these pin its behaviour as read from the code.
+
+fn cached_stream(name: str, filename: str, size: i64) -> nuvio.streams.StreamItem {
+    nuvio.streams.StreamItem {
+        name: .Some(name.clone()),
+        addon_name: "Addon",
+        addon_id: "addon:a:url",
+        client_resolve: .Some(nuvio.streams.StreamClientResolve {
+            type_: .Some("debrid"),
+            service: .Some("torbox"),
+            is_cached: .Some(true),
+            filename: .Some(filename.clone()),
+        }),
+        behavior_hints: nuvio.streams.StreamBehaviorHints { video_size: .Some(size) },
+    }
+}
+
+fn torbox_settings() -> DebridSettings {
+    let s = DebridSettings { enabled: true }
+    s.provider_api_keys.insert("torbox", "key")
+    s
+}
+
+test "facts_are_read_from_the_release_name" {
+    let stream = cached_stream("x", "Movie.2024.1080p.BluRay.REMUX.DV.HDR10.DDP5.1.Atmos.HEVC-GRP.mkv", 5)
+    let f = stream_facts(stream, DebridStreamPreferences {})
+    assert f.resolution == .P1080
+    assert f.quality == .BLURAY_REMUX
+    assert f.visual_tags == [.HDR_DV, .HDR10, .DV, .HDR]
+    assert f.audio_tags == [.ATMOS, .DD_PLUS]
+    // "DDP5.1" has a letter before the "5", so no channel layout is read.
+    assert f.audio_channels == [.UNKNOWN]
+    assert f.encode == .HEVC
+    assert f.release_group == "GRP"
+    assert f.size == .Some(5)
+    assert f.match_languages == [.EN, .UNKNOWN]
+}
+
+test "managed_streams_are_formatted_filtered_and_sorted" {
+    let streams: Vec<nuvio.streams.StreamItem> = [
+        cached_stream("low", "Movie.720p.WEB.x264-A.mkv", 1000),
+        cached_stream("high", "Movie.2160p.WEB.x265-B.mkv", 3000),
+    ]
+    let settings = torbox_settings()
+    let ordered = apply_preferences(streams, settings, .None)
+    assert ordered.len() == 2 && ordered[0].name == .Some("low")
+    settings.stream_preferences.preferred_languages = [.EN]
+    ordered = apply_preferences(streams, settings, .None)
+    assert ordered[0].name == .Some("high")
+    settings.stream_preferences.max_results = 1
+    assert apply_preferences(streams, settings, .None).len() == 1
+
+    let groups = [nuvio.streams.AddonStreamGroup { addon_name: "Addon", addon_id: "addon:a:url", streams: move streams }]
+    let shown = present_debrid_streams(groups, torbox_settings(), .None)
+    assert shown[0].streams.len() == 2
+    assert shown[0].streams[0].name == .Some("720p TB Instant")
+    assert shown[0].streams[1].name == .Some("2160p TB Instant")
+}
+
+test "preferences_are_written_without_defaults" {
+    assert encode_stream_preferences(DebridStreamPreferences {}) == "{}"
+    let p = DebridStreamPreferences { max_results: 3, required_resolutions: [.P1080], sort_criteria: [DebridStreamSortCriterion { key: .SIZE }, DebridStreamSortCriterion {}] }
+    let text = encode_stream_preferences(p)
+    assert text == "{\"maxResults\":3,\"requiredResolutions\":[\"P1080\"],\"sortCriteria\":[{\"key\":\"SIZE\"},{}]}"
+    assert parse_stream_preferences(.Some(text)) == .Some(p.clone())
+    assert parse_stream_preferences(.Some("{\"maxResults\":\"x\"}")) == .None
+    assert stored_enum(.Some("SIZE_ASC"), DebridStreamSortMode.DEFAULT) == .SIZE_ASC
+    assert stored_enum(.Some("nope"), DebridStreamSortMode.DEFAULT) == .DEFAULT
+    assert provider_api_key_key("Real-Debrid") == "debrid_real_debrid_api_key"
+    assert provider_api_key_key("easy news!") == "debrid_easy_news__api_key"
+}
