@@ -1,0 +1,238 @@
+namespace nuvio.library
+
+// The rules of engine-rs/src/library/downloads_repository.rs that need no transfer: the saved list,
+// file names, which links can be downloaded and how a transfer's reports change an item. The
+// repository service and the transfers are not ported (blood/status/library.md).
+
+pub const MAX_DOWNLOAD_ATTEMPTS: u32 = 3
+
+@derive(std.Json)
+struct StoredDownloadsPayload {
+    items: Vec<DownloadItem> = [],
+}
+
+// .None when the saved text cannot be read.
+pub fn decode_download_items(payload: str) -> Option<Vec<DownloadItem>> {
+    let decoded: Option<StoredDownloadsPayload> = try std.json.decode<StoredDownloadsPayload>(payload)
+    match decoded {
+        .Some(p) => .Some(p.items.clone()),
+        .None => .None,
+    }
+}
+
+pub fn encode_download_items(items: [DownloadItem]) -> str {
+    let list: Vec<DownloadItem> = []
+    for i in items {
+        list.push(i.clone())
+    }
+    std.json.encode(StoredDownloadsPayload { items: list })
+}
+
+// `value` is not negative.
+pub fn base36(value: i64) -> str {
+    let symbols = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let left = value
+    let out = ""
+    loop {
+        let digit = (left % 36).to_u64()
+        out = "${symbols[digit..digit + 1]}$out"
+        left = left / 36
+        if left <= 0 {
+            break
+        }
+    }
+    out
+}
+
+fn padded(value: i32) -> str {
+    let text = "$value"
+    if text.len() < 2 { "0$text" } else { text }
+}
+
+fn is_safe_name_code(u: u32) -> bool {
+    (u >= 48 && u <= 57) || (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || u == 46 || u == 95 || u == 32 || u == 45
+}
+
+// Every character outside A-Z, a-z, 0-9, dot, underscore, space and hyphen becomes "_".
+fn safe_file_name(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    for c in text.chars() {
+        let u: u32 = c
+        let width: u64 = if u < 128 { 1 } else if u < 2048 { 2 } else if u < 65536 { 3 } else { 4 }
+        if is_safe_name_code(u) {
+            out.push(text[at..at + width])
+        } else {
+            out.push("_")
+        }
+        at += width
+    }
+    out
+}
+
+pub fn build_file_name(
+    title: str,
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
+    episode_title: Option<str>,
+    fallback_title: str,
+    source_url: str,
+    download_id: str,
+) -> str {
+    let base = match (season_number, episode_number) {
+        (.Some(season), .Some(episode)) => {
+            let name = "$title S${padded(season)}E${padded(episode)}"
+            if episode_title is .Some(t) && !nuvio.content.uni_trim(t).is_empty() {
+                name.push(" ")
+                name.push(t)
+            }
+            name
+        }
+        _ => if nuvio.content.uni_trim(title).is_empty() { fallback_title.clone() } else { title.clone() },
+    }
+    let sanitized = safe_file_name(nuvio.content.uni_trim(base))
+    if nuvio.content.uni_trim(sanitized).is_empty() {
+        sanitized = "download"
+    }
+    let short = if sanitized.len() > 92 { sanitized[0..92].clone() } else { sanitized.clone() }
+    "${short}_$download_id.${file_extension_from_url(source_url)}"
+}
+
+pub fn file_extension_from_url(url: str) -> str {
+    let queried = url.split("?")
+    let fragmented = queried[0].split("#")
+    let parts = fragmented[0].split(".")
+    if parts.len() < 2 {
+        return "mp4"
+    }
+    let suffix = nuvio.content.uni_trim(std.text.lower(parts[parts.len() - 1]))
+    let count: u64 = 0
+    for c in suffix.chars() {
+        if !std.text.is_alphanumeric(c) {
+            return "mp4"
+        }
+        count += 1
+    }
+    if count >= 2 && count <= 5 { suffix } else { "mp4" }
+}
+
+pub fn is_supported_download_url(url: str) -> bool {
+    let n = std.text.lower(nuvio.content.uni_trim(url))
+    let playlists = [".m3u8", ".mpd", ".torrent"]
+    for e in playlists {
+        if n.ends_with(e) || n.contains("$e?") {
+            return false
+        }
+    }
+    n.starts_with("http://") || n.starts_with("https://")
+}
+
+// True when a finished download is a placeholder clip: the stream promised at least 100 MB, but
+// under 1% of that (and under 20 MB) arrived.
+pub fn is_placeholder_download(finished_bytes: i64, expected_bytes: Option<i64>) -> bool {
+    let .Some(expected) = expected_bytes else {
+        return false
+    }
+    if expected < 104857600 || finished_bytes <= 0 {
+        return false
+    }
+    finished_bytes < 20971520 && finished_bytes * 100 < expected
+}
+
+// ---- how an item changes ----
+
+fn positive(value: Option<i64>) -> Option<i64> {
+    match value {
+        .Some(v) => if v > 0 { .Some(v) } else { .None },
+        .None => .None,
+    }
+}
+
+pub fn download_progressed(item: DownloadItem, downloaded_bytes: i64, total_bytes: Option<i64>, now_ms: i64) -> DownloadItem {
+    let next = item.clone()
+    if next.status == .Downloading {
+        next.downloaded_bytes = std.num.max(downloaded_bytes, 0i64)
+        next.total_bytes = positive(total_bytes)
+        next.updated_at_epoch_ms = now_ms
+        next.error_message = .None
+    }
+    next
+}
+
+// A finished transfer. A placeholder clip counts as failed, and the caller removes its file.
+pub fn download_succeeded(item: DownloadItem, local_file_uri: str, total_bytes: Option<i64>, now_ms: i64) -> DownloadItem {
+    let next = item.clone()
+    if next.status != .Downloading {
+        return next
+    }
+    let total = positive(total_bytes)
+    let finished = total ?? next.downloaded_bytes
+    next.updated_at_epoch_ms = now_ms
+    if is_placeholder_download(finished, next.expected_bytes) {
+        next.status = .Failed
+        next.local_file_uri = .None
+        next.downloaded_bytes = 0
+        next.total_bytes = .None
+        next.error_message = .Some("The source sent a short placeholder clip instead of the video. Try another source or quality.")
+        return next
+    }
+    next.status = .Completed
+    next.local_file_uri = .Some(local_file_uri.clone())
+    if total is .Some(t) {
+        next.downloaded_bytes = t
+        next.total_bytes = .Some(t)
+    }
+    next.error_message = .None
+    next
+}
+
+// A transfer that gave up for good (the caller retries up to MAX_DOWNLOAD_ATTEMPTS first).
+pub fn download_failed(item: DownloadItem, message: str, now_ms: i64) -> DownloadItem {
+    let next = item.clone()
+    if next.status == .Downloading {
+        next.status = .Failed
+        next.error_message = .Some(if nuvio.content.uni_trim(message).is_empty() { "Download failed" } else { message.clone() })
+        next.updated_at_epoch_ms = now_ms
+    }
+    next
+}
+
+// .None when the item is not downloading.
+pub fn download_paused(item: DownloadItem, now_ms: i64) -> Option<DownloadItem> {
+    if item.status != .Downloading {
+        return .None
+    }
+    let next = item.clone()
+    next.status = .Paused
+    next.updated_at_epoch_ms = now_ms
+    next.error_message = .None
+    .Some(next)
+}
+
+// .None when the item is neither paused nor failed.
+pub fn download_resumed(item: DownloadItem, now_ms: i64) -> Option<DownloadItem> {
+    if item.status != .Paused && item.status != .Failed {
+        return .None
+    }
+    let next = item.clone()
+    next.status = .Downloading
+    next.error_message = .None
+    next.local_file_uri = .None
+    next.updated_at_epoch_ms = now_ms
+    .Some(next)
+}
+
+// A new download goes first and replaces the one for the same movie or episode.
+pub fn with_enqueued_download(items: [DownloadItem], item: DownloadItem) -> Vec<DownloadItem> {
+    let key = item.logical_content_key()
+    let out: Vec<DownloadItem> = [item.clone()]
+    let replaced = false
+    for existing in items {
+        if !replaced && existing.logical_content_key() == key {
+            replaced = true
+            continue
+        }
+        out.push(existing.clone())
+    }
+    out
+}

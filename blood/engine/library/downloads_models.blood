@@ -1,0 +1,135 @@
+namespace nuvio.library
+
+// Port of engine-rs/src/library/downloads_models.rs.
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum DownloadStatus {
+    Downloading,
+    Paused,
+    Completed,
+    Failed,
+}
+
+// The stored form of `SubtitleAddonRequest` (player_settings/subtitle_repository.rs).
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct DownloadSubtitleRequest {
+    pub url: str,
+    pub addon_id: str,
+    pub addon_name: str,
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct DownloadItem {
+    pub id: str,
+    pub content_type: str,
+    pub parent_meta_id: str,
+    pub parent_meta_type: str,
+    pub video_id: str,
+    pub title: str,
+    pub logo: Option<str> = .None,
+    pub poster: Option<str> = .None,
+    pub background: Option<str> = .None,
+    pub season_number: Option<i32> = .None,
+    pub episode_number: Option<i32> = .None,
+    pub episode_title: Option<str> = .None,
+    pub episode_thumbnail: Option<str> = .None,
+    pub stream_title: str,
+    pub stream_subtitle: Option<str> = .None,
+    pub provider_name: str,
+    pub provider_addon_id: Option<str> = .None,
+    pub source_url: str,
+    pub source_headers: std.BTreeMap<str, str> = std.BTreeMap.new(),
+    pub source_response_headers: std.BTreeMap<str, str> = std.BTreeMap.new(),
+    pub subtitle_requests: Vec<DownloadSubtitleRequest> = [],
+    pub source_subtitles: Vec<nuvio.streams.StreamSubtitle> = [],
+    pub local_file_uri: Option<str> = .None,
+    pub file_name: str,
+    pub status: DownloadStatus,
+    pub downloaded_bytes: i64 = 0,
+    pub total_bytes: Option<i64> = .None,
+    pub expected_bytes: Option<i64> = .None,
+    pub error_message: Option<str> = .None,
+    pub created_at_epoch_ms: i64,
+    pub updated_at_epoch_ms: i64,
+}
+
+pub fn logical_content_key(id: str, season: Option<i32>, episode: Option<i32>) -> str {
+    match (season, episode) {
+        (.Some(s), .Some(e)) => "${nuvio.content.uni_trim(id)}|$s|$e",
+        _ => "${nuvio.content.uni_trim(id)}|movie",
+    }
+}
+
+pub fn DownloadItem.is_episode(d: DownloadItem) -> bool {
+    d.season_number.is_some() && d.episode_number.is_some()
+}
+
+pub fn DownloadItem.is_playable(d: DownloadItem) -> bool {
+    d.status == .Completed && match d.local_file_uri {
+        .Some(u) => !nuvio.content.uni_trim(u).is_empty(),
+        .None => false,
+    }
+}
+
+pub fn DownloadItem.progress_fraction(d: DownloadItem) -> f32 {
+    let total = d.total_bytes ?? 0i64
+    if total <= 0 {
+        return 0.0f32
+    }
+    let fraction = (d.downloaded_bytes.to_f64() / total.to_f64()).to_f32()
+    if fraction < 0.0f32 {
+        0.0f32
+    } else if fraction > 1.0f32 {
+        1.0f32
+    } else {
+        fraction
+    }
+}
+
+pub fn DownloadItem.logical_content_key(d: DownloadItem) -> str {
+    logical_content_key(d.parent_meta_id, d.season_number, d.episode_number)
+}
+
+// The first picture the item has.
+pub fn DownloadItem.poster_artwork(d: DownloadItem) -> Option<str> {
+    let candidates = [d.poster.clone(), d.background.clone(), d.episode_thumbnail.clone()]
+    for c in candidates {
+        if c is .Some(v) && !nuvio.content.uni_trim(v).is_empty() {
+            return .Some(v.clone())
+        }
+    }
+    .None
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum DownloadEnqueueResult {
+    Started,
+    Replaced,
+    MissingUrl,
+    UnsupportedFormat,
+}
+
+@derive(Copy, Eq, Show)
+pub struct DownloadWatchStatus {
+    pub is_watched: bool = false,
+    pub progress: f32 = 0.0,
+}
+
+// `entry` is the saved progress for the download's video; `is_marked_watched` is the watched list.
+pub fn download_watch_status(
+    entry: Option<nuvio.watch.WatchProgressEntry>,
+    is_marked_watched: bool,
+) -> DownloadWatchStatus {
+    let completed = match entry {
+        .Some(e) => {
+            if !e.is_effectively_completed() && e.progress_fraction() > 0.0f32 {
+                return .{ progress: e.progress_fraction() }
+            }
+            e.is_effectively_completed()
+        }
+        .None => false,
+    }
+    .{ is_watched: completed || is_marked_watched }
+}

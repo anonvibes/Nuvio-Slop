@@ -1,0 +1,59 @@
+namespace nuvio.library
+
+fn sample_download(id: str, status: DownloadStatus) -> DownloadItem {
+    .{
+        id: id.clone(), content_type: "movie", parent_meta_id: "tt1", parent_meta_type: "movie", video_id: "tt1",
+        title: "Movie", stream_title: "Movie", provider_name: "Test", source_url: "http://127.0.0.1:1/movie.mkv",
+        file_name: "movie.mkv", status, created_at_epoch_ms: 1, updated_at_epoch_ms: 1,
+    }
+}
+
+test "only a near-empty result of a large file is a placeholder" {
+    let mb: i64 = 1048576
+    assert is_placeholder_download(18408, .Some(3113851290))
+    assert !is_placeholder_download(3000 * mb, .Some(3113851290))
+    assert !is_placeholder_download(18408, .None)
+    assert !is_placeholder_download(2 * mb, .Some(50 * mb))
+    assert !is_placeholder_download(400 * mb, .Some(3000 * mb))
+}
+
+test "file names are made safe and keep the link's extension" {
+    assert build_file_name("Show: A", .Some(1), .Some(2), .Some("Café"), "x", "https://h/a.MKV?x=1.y", "id")
+        == "Show_ A S01E02 Caf__id.mkv"
+    assert build_file_name("  ", .None, .None, .None, "Fallback", "https://h/stream", "id") == "Fallback_id.mp4"
+    assert base36(0) == "0"
+    assert base36(71) == "1z"
+}
+
+test "playlists and torrents cannot be downloaded" {
+    assert is_supported_download_url(" HTTPS://h/a.mp4 ")
+    assert !is_supported_download_url("https://h/a.m3u8?token=1")
+    assert !is_supported_download_url("https://h/a.torrent")
+    assert !is_supported_download_url("magnet:?xt=1")
+}
+
+test "the saved list keeps its field names" {
+    let text = encode_download_items([sample_download("d1", .Paused)])
+    assert text.starts_with(r#"{"items":[{"id":"d1","contentType":"movie","#)
+    assert text.contains(r#""status":"Paused","downloadedBytes":0,"totalBytes":null"#)
+    let decoded = decode_download_items(text)
+    assert decoded is .Some(items) && encode_download_items(items) == text
+    assert decode_download_items("nope").is_none()
+}
+
+test "transfer reports change only a running download" {
+    let running = sample_download("d1", .Downloading)
+    let done = download_succeeded(running, "file:///a", .Some(5), 9)
+    assert done.status == .Completed && done.downloaded_bytes == 5 && done.is_playable()
+    assert download_progressed(done, 1, .None, 10).downloaded_bytes == 5
+    assert download_paused(done, 10).is_none()
+    assert download_resumed(done, 10).is_none()
+    assert download_paused(running, 10) is .Some(p) && p.status == .Paused
+    let failed = download_failed(running, " ", 10)
+    assert failed.error_message == .Some("Download failed")
+
+    let replaced = with_enqueued_download(
+        [sample_download("old", .Completed)], sample_download("new", .Downloading))
+    assert replaced.len() == 1
+    assert replaced[0].id == "new"
+}
