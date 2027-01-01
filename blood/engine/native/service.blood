@@ -1,0 +1,262 @@
+namespace nuvio.native
+
+// The native area's entry point (the `Service` of native/mod.rs): loads the DLL once, writes the
+// controls page once, starts and stops the one running player, and owns the window it plays in when the
+// shell gave none.
+
+/// Storage of the remembered volume.
+const VOLUME_STORE: str = "nuvio_player_runtime"
+const VOLUME_KEY: str = "volume_level"
+/// Dark title bar of the player's own window.
+const CHROME_BACKGROUND_RGB: i32 = 0x0D0D0Di32
+const CHROME_TEXT_RGB: i32 = 0xF5F7F8i32
+
+pub struct PlayerService {
+    /// NUVIO_PLAYER_BRIDGE_DIR, when set.
+    library_directory: Option<str>
+    /// The folder holding the page's `ui/` and `fonts/`.
+    page_source: str
+    cache_directory: str
+    library: Option<Library> = .None
+    page_url: Option<str> = .None
+    embedded_window: Option<i64> = .None
+    embedded_fullscreen: bool = false
+    /// None or one: our own window.
+    windows: Vec<HostWindow> = []
+    own_fullscreen: bool = false
+    resize: ResizeMode = ResizeMode.Fit
+    /// The running player's parked Desktop, 0 when nothing plays.
+    slot: u64 = 0u64
+    /// The warmed final address for the next playback (`Warmup.take`), used once.
+    warmed_address: Option<str> = .None
+    hosts: FallbackHosts
+}
+
+/// `page_source` is the `player` folder shipped with the program, `cache_directory` an absolute path.
+pub fn PlayerService.new(library_directory: Option<str>, page_source: str, cache_directory: str) -> PlayerService {
+    PlayerService {
+        library_directory: match library_directory { .Some(d) => .Some(d.clone()), .None => .None },
+        page_source: page_source.clone(),
+        cache_directory: cache_directory.clone(),
+        hosts: FallbackHosts.new(),
+    }
+}
+
+/// Loads player_bridge.dll once. A failure is tried again next time.
+pub fn PlayerService.load(mut s: PlayerService) -> Result<Fns, NativeError> needs { Kernel, Calls } {
+    if s.library is .Some(found) { return .Ok(found.fns) }
+    let directories = candidate_directories(s.library_directory, [], program_directory())
+    match Library.load(directories.view_of()) {
+        .Err(error) => .Err(error),
+        .Ok(found) => {
+            let fns = found.fns
+            s.library = .Some(found)
+            .Ok(fns)
+        },
+    }
+}
+
+/// The controls page URL, writing the page into the cache on first use.
+pub fn PlayerService.controls_page_url(mut s: PlayerService) -> Result<str, NativeError> needs { std.sys.Fs } {
+    if s.page_url is .Some(url) { return .Ok(url.clone()) }
+    match export_controls_page(s.page_source, s.cache_directory) {
+        .Err(error) => .Err(error),
+        .Ok(url) => {
+            s.page_url = .Some(url.clone())
+            .Ok(url)
+        },
+    }
+}
+
+/// Loads the DLL, writes the page and warms WebView2 so the first playback starts faster. Only for the
+/// real app: WebView2 keeps its data under %LOCALAPPDATA%\Nuvio.
+pub fn PlayerService.preload(mut s: PlayerService, real: bool) needs { Kernel, Calls, std.sys.Fs } {
+    if !real { return }
+    let page = match s.controls_page_url() { .Ok(url) => url, .Err(_) => return }
+    let fns = match s.load() { .Ok(found) => found, .Err(_) => return }
+    provide { std.mem.Arena } { let _ = Calls.warmup(fns.warmup_webview2, c_text(page)) }
+    Calls.no_args(fns.shutdown_webview2_warmup)
+}
+
+// ---- the shell's window ----------------------------------------------------------------------
+
+/// The shell's window for the next playback and whether it is fullscreen.
+pub fn PlayerService.begin_embedded_host(mut s: PlayerService, window: Option<i64>, fullscreen: bool) {
+    s.embedded_window = match window {
+        .Some(h) => if h != 0i64 { .Some(h) } else { .None },
+        .None => .None,
+    }
+    s.embedded_fullscreen = s.embedded_window.is_some() && fullscreen
+}
+
+/// The shell owns its window; closing playback keeps its mode.
+pub fn PlayerService.clear_embedded_host(mut s: PlayerService) {
+    s.embedded_window = .None
+    s.embedded_fullscreen = false
+}
+
+/// The shell reports its fullscreen state; the controls page is told.
+pub fn PlayerService.update_embedded_fullscreen(mut s: PlayerService, fullscreen: bool) needs { Calls } {
+    if s.embedded_window.is_none() || s.embedded_fullscreen == fullscreen { return }
+    s.embedded_fullscreen = fullscreen
+    if take_desktop(s.slot) is .Some(d) {
+        d.session.notify_fullscreen_changed(fullscreen)
+        put_desktop(s.slot, move d)
+    }
+}
+
+pub fn PlayerService.is_fullscreen(s: PlayerService) -> bool {
+    if s.windows.is_empty() { s.embedded_fullscreen } else { s.own_fullscreen }
+}
+
+// ---- playback --------------------------------------------------------------------------------
+
+/// The parked session of the running player, for `PlayerNative`.
+pub fn PlayerService.player_slot(s: PlayerService) -> Option<u64> {
+    if s.slot == 0u64 { .None } else { .Some(s.slot) }
+}
+
+pub fn PlayerService.remembered_volume(s: PlayerService, storage: nuvio.core.Storage) -> f32 needs { std.sys.Fs } {
+    match storage.get_float(VOLUME_STORE, VOLUME_KEY) {
+        .Some(level) => coerce_volume(level),
+        .None => 1.0f32,
+    }
+}
+
+pub fn PlayerService.use_warmed_address(mut s: PlayerService, address: str) {
+    s.warmed_address = .Some(address.clone())
+}
+
+/// Starts a player: inside the shell's window when one was given, otherwise in a window of its own
+/// titled `title`. Replaces any running player. Blocks.
+pub fn PlayerService.attach(mut s: PlayerService, title: str, request: AttachRequest, storage: nuvio.core.Storage)
+    -> Result<u64, NativeError>
+    needs { Kernel, Calls, Callbacks, Win32, Threads, HostEntry, std.Unsafe, std.sys.Fs } {
+    let fns = match s.load() { .Ok(found) => found, .Err(error) => return .Err(error) }
+    let page = match s.controls_page_url() { .Ok(url) => url, .Err(error) => return .Err(error) }
+    s.release()
+    let compiled = try ErrorRegex.new()
+    let .Ok(errors) = move compiled else { return .Err(NativeError.CreateFailed { detail: "Native player did not return a handle." }) }
+
+    let host: i64 = match s.embedded_window {
+        .Some(shell) => shell,
+        .None => {
+            let opened = HostWindow.open(HostWindowOptions { title: title.clone() })
+            match opened {
+                .Err(error) => return .Err(error),
+                .Ok(window) => {
+                    let handle = window.hwnd
+                    Calls.window_chrome(fns.apply_window_chrome, handle.to_i64(), 1i32, CHROME_BACKGROUND_RGB,
+                        CHROME_BACKGROUND_RGB, CHROME_TEXT_RGB)
+                    s.windows.push(window)
+                    handle.to_i64()
+                },
+            }
+        },
+    }
+    let session = PlayerSession.idle(fns, host, page, request, s.remembered_volume(storage), s.resize, s.hosts, move errors)
+    if s.warmed_address is .Some(address) { session.use_warmed_address(address) }
+    s.warmed_address = .None
+    match session.open_player() {
+        .Err(error) => {
+            session.release()
+            s.close_window()
+            .Err(error)
+        },
+        .Ok(_) => {
+            s.slot = share_desktop(Desktop { session: session, cache_directory: s.cache_directory.clone() })
+            .Ok(s.slot)
+        },
+    }
+}
+
+fn PlayerService.close_window(mut s: PlayerService) needs { Calls, Win32, Threads } {
+    if s.windows.is_empty() { return }
+    if s.own_fullscreen && s.library.is_some() {
+        if s.library is .Some(found) {
+            let _ = Calls.int_for_int(found.fns.set_window_borderless_fullscreen, s.windows[0].hwnd.to_i64(), 0i32)
+        }
+    }
+    s.own_fullscreen = false
+    s.windows[0].close()
+    s.windows.clear()
+}
+
+/// Stops the running player and closes its own window (the shell's window is left alone). Blocks.
+pub fn PlayerService.release(mut s: PlayerService) needs { Calls, Win32, Threads } {
+    if s.slot != 0u64 {
+        if take_desktop(s.slot) is .Some(d) {
+            d.session.release()
+            put_desktop(s.slot, move d)
+        }
+        s.slot = 0u64
+    }
+    s.close_window()
+}
+
+/// Passes on what our window and the player reported since the last call, saves a new volume, and
+/// switches our own window's fullscreen. In the shell's window `ToggleFullscreen` is for the shell.
+pub fn PlayerService.pump(mut s: PlayerService, storage: nuvio.core.Storage) -> Vec<PlayerEvent>
+    needs { Kernel, Calls, Callbacks, Win32, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+    let .Some(found) = take_desktop(s.slot) else { return [] }
+    let d = found
+    let out: Vec<PlayerEvent> = []
+    if !s.windows.is_empty() {
+        let seen = s.windows[0].events()
+        for i in 0..seen.len() {
+            match seen[i] {
+                .Created { .. } => {},
+                .Resized { .. } => d.session.refresh_layout(),
+                .CloseRequested => out.push(PlayerEvent.HostCloseRequested),
+                .Focused => d.session.request_focus(),
+                .ToggleFullscreen => d.session.handle_raw(RawPlayerEvent.Event { kind: "toggleFullscreen", value: 0.0 }, s.hosts),
+                .CursorActivity => d.session.handle_raw(RawPlayerEvent.Event { kind: "cursorActivity", value: 0.0 }, s.hosts),
+            }
+        }
+    }
+    let events = d.session.pump(s.hosts)
+    for i in 0..events.len() {
+        if events[i] is .ToggleFullscreen && !s.windows.is_empty() && s.library.is_some() {
+            if s.library is .Some(library) {
+                let next = !s.own_fullscreen
+                let window = s.windows[0].hwnd.to_i64()
+                if Calls.int_for_int(library.fns.set_window_borderless_fullscreen, window, if next { 1i32 } else { 0i32 }) != 0i32 {
+                    s.own_fullscreen = next
+                    d.session.notify_fullscreen_changed(next)
+                }
+            }
+        }
+        out.push(events[i].duplicate())
+    }
+    if d.session.take_volume_to_save() is .Some(level) {
+        storage.put_float(VOLUME_STORE, VOLUME_KEY, coerce_volume(level))
+    }
+    put_desktop(s.slot, move d)
+    out
+}
+
+/// The picture size, for this player and the next ones.
+pub fn PlayerService.set_resize_mode(mut s: PlayerService, mode: ResizeMode) needs { Calls } {
+    s.resize = mode
+    if take_desktop(s.slot) is .Some(d) {
+        d.session.set_resize_mode(mode)
+        put_desktop(s.slot, move d)
+    }
+}
+
+pub fn PlayerService.resize_mode(s: PlayerService) -> ResizeMode { s.resize }
+
+/// Keeps the display awake during playback.
+pub fn PlayerService.set_display_sleep_inhibited(mut s: PlayerService, inhibited: bool) -> Result<bool, NativeError>
+    needs { Kernel, Calls } {
+    match s.load() {
+        .Err(error) => .Err(error),
+        .Ok(fns) => .Ok(Calls.display_sleep(fns.set_windows_display_sleep_inhibited, if inhibited { 1i32 } else { 0i32 }) != 0i32),
+    }
+}
+
+/// Release first.
+pub fn PlayerService.close(move s: PlayerService) {
+    let PlayerService { hosts, .. } = move s
+    hosts.close()
+}

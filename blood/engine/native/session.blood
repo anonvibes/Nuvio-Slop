@@ -130,6 +130,9 @@ pub fn PlayerSession.idle(fns: Fns, host: i64, controls_page_url: str, request: 
     }
 }
 
+/// The address the next player opens instead of the source's own (a warmed final one).
+pub fn PlayerSession.use_warmed_address(mut s: PlayerSession, address: str) { s.warmed_url = .Some(address.clone()) }
+
 /// Creates the native player under the host window. Blocks: never call it on the thread that pumps
 /// that window's messages.
 pub fn PlayerSession.open_player(mut s: PlayerSession) -> Result<(), NativeError>

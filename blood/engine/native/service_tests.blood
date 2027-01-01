@@ -1,0 +1,36 @@
+namespace nuvio.native
+
+// Needs the real player_bridge.dll (NUVIO_PLAYER_BRIDGE_DIR). The shell window given is not a window,
+// so the DLL refuses before mpv or WebView2 is touched: nothing is shown and nothing plays.
+test "attaching goes through the real library up to the host window check" {
+    if std.os.target() is .Windows {
+        provide { std.Unsafe, Kernel, Calls, Callbacks, Win32, Threads, HostEntry, nuvio.core.Windows, std.sys.SystemFs, std.sys.Clock.Live } {
+            if nuvio.core.process_variable("NUVIO_PLAYER_BRIDGE_DIR") is .Some(directory) {
+                let temp = nuvio.core.process_variable("TEMP") ?? "."
+                let scratch = "${temp.replace("\\", "/")}/nuvio-blood-service-test"
+                let made = try nuvio.core.Storage.at("$scratch/data", "$scratch/cache")
+                let .Ok(storage) = move made else {
+                    assert false
+                    return
+                }
+                let service = PlayerService.new(.Some(directory), "../player", "$scratch/cache")
+                service.begin_embedded_host(.Some(0x10i64), false)
+                match service.attach("check", AttachRequest { source_url: "file:///nothing.mkv" }, storage) {
+                    .Ok(_) => assert false,
+                    .Err(error) => assert error.message().contains("Unable to resolve the AWT host HWND"),
+                }
+                assert service.player_slot().is_none()
+                assert service.remembered_volume(storage) == 1.0f32
+                // The page was written from the repository's player folder.
+                match service.controls_page_url() {
+                    .Ok(url) => assert url.ends_with("/controls.html"),
+                    .Err(_) => assert false,
+                }
+                service.release()
+                service.close()
+                nuvio.core.Storage.close(move storage)
+                let _ = try std.sys.Fs.remove_tree(scratch)
+            }
+        }
+    }
+}
