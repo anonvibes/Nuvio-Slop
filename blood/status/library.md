@@ -13,13 +13,13 @@ Evidence: `blood check` clean; `blood test engine/library` from `blood/` (native
 | library_sync.rs | library_sync.blood, library_service.blood | done |
 | library_repository.rs | library_service.blood, library_watched.blood | local and Nuvio Sync library done; tracking-provider libraries, list membership and add-on library events are not |
 | cloud_library_models.rs | cloud_library_models.blood | done (provider and UI state in cloud_library_state.blood) |
-| cloud_library_repository.rs | cloud_library_items.blood | Torbox and Premiumize mapping and playback lookup done; Torbox error messages and `with_resolved_playback_url` done (cloud_library_state.blood); provider calls, store and repository are not |
+| cloud_library_repository.rs | cloud_library_items.blood, cloud_library_state.blood, cloud_library_service.blood | done (Torbox, Premiumize, refresh, playback address); a refresh answers when finished instead of first sending a loading state |
 | downloads_models.rs | downloads_models.blood | done; watch status takes the progress entry; the subtitle request type is repeated here until player_settings has it |
 | downloads_repository.rs | downloads_repository.blood | saved form, file names, link checks and how transfer reports change an item done; the service, transfers, file removal and subtitle jobs are not |
 | downloads_platform_downloader.rs | - | not ported |
 | download_subtitles.rs | - | not ported |
 | download_quality_options_loader.rs | - | not ported |
-| library_extras_bridge.rs | bridge.blood | `library.extras/setLayout/setSort/snapshot/remove` done; `library.add` (needs metadata service) and `cloud.*` are not |
+| library_extras_bridge.rs | bridge.blood | `library.extras/setLayout/setSort/snapshot/remove` done; `cloud.snapshot/refresh` done; `library.add` (needs metadata service) is not |
 | downloads_bridge.rs | - | not ported |
 
 Notes

@@ -1,0 +1,274 @@
+namespace nuvio.library
+
+// The repository part of engine-rs/src/library/cloud_library_repository.rs (Torbox and Premiumize
+// calls, refresh, playback resolution) and the `cloud.snapshot` / `cloud.refresh` screen. A refresh
+// runs on the calling thread, so the reply already holds the new list.
+
+pub const CLOUD_TOPIC: str = "cloud"
+
+struct CloudState {
+    ui: CloudLibraryUiState = CloudLibraryUiState {},
+    // Which providers and keys the list was loaded with.
+    connection_keys: Vec<str> = [],
+}
+
+pub struct CloudLibraryService {
+    priv state: std.sync.Mutex<CloudState>,
+}
+
+pub fn CloudLibraryService.new() -> CloudLibraryService {
+    CloudLibraryService { state: std.sync.Mutex.new(CloudState {}) }
+}
+
+pub fn CloudLibraryService.close(move s: CloudLibraryService) {
+    let CloudLibraryService { state } = move s
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+pub fn CloudLibraryService.clear_local_state(c: CloudLibraryService) {
+    c.state.with { mut s => let _ = std.mem.replace(mut s, CloudState {}) }
+}
+
+pub fn CloudLibraryService.ui_state(c: CloudLibraryService) -> CloudLibraryUiState {
+    c.state.with { mut s => s.ui.clone() }
+}
+
+fn debrid_settings_of(core: nuvio.core.Core, profile_id: i32) -> nuvio.debrid.DebridSettings needs { std.sys.Fs, std.sys.Clock } {
+    let repository = nuvio.debrid.DebridSettingsRepository.new()
+    let settings = repository.snapshot(core.storage, profile_id)
+    nuvio.debrid.DebridSettingsRepository.close(move repository)
+    settings
+}
+
+// The connected services that have a cloud library.
+fn cloud_credentials(settings: nuvio.debrid.DebridSettings) -> Vec<nuvio.debrid.DebridServiceCredential> {
+    let out: Vec<nuvio.debrid.DebridServiceCredential> = []
+    let all = nuvio.debrid.configured_services(settings)
+    for c in all {
+        if c.provider.id == "torbox" || c.provider.id == "premiumize" { out.push(c.clone()) }
+    }
+    out
+}
+
+fn connection_keys_of(credentials: [nuvio.debrid.DebridServiceCredential]) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in credentials { out.push("${c.provider.id}\n${c.api_key}") }
+    out.sort()
+    out
+}
+
+fn transport_message(e: nuvio.core.HttpError) -> str {
+    match e {
+        .Status { status, .. } => "HTTP $status",
+        .Network { kind } => "network error: $kind",
+    }
+}
+
+fn torbox_list(client: nuvio.debrid.TorboxApiClient, provider: nuvio.debrid.DebridProvider, api_key: str, kind: CloudLibraryItemType, mut out: Vec<CloudLibraryItem>) -> Option<str>
+    needs { http.Client } {
+    let answer = match kind {
+        .Torrent => try client.list_cloud_torrents(api_key),
+        .Usenet => try client.list_cloud_usenet(api_key),
+        _ => try client.list_cloud_web_downloads(api_key),
+    }
+    match answer {
+        .Err(e) => .Some(nuvio.core.redact(transport_message(e))),
+        .Ok(response) => match to_cloud_library_items(response, provider.id, provider.display_name, kind) {
+            .Err(message) => .Some(message.clone()),
+            .Ok(items) => {
+                for item in items { out.push(item.clone()) }
+                .None
+            }
+        },
+    }
+}
+
+fn premiumize_list(client: nuvio.debrid.PremiumizeApiClient, provider: nuvio.debrid.DebridProvider, api_key: str, mut out: Vec<CloudLibraryItem>) -> Option<str>
+    needs { http.Client } {
+    let response = match try client.list_all_items(api_key) {
+        .Err(e) => return .Some(nuvio.core.redact(transport_message(e))),
+        .Ok(r) => r,
+    }
+    let failed = match response.body {
+        .Some(b) => std.text.lower(b.status ?? "") == "error",
+        .None => false,
+    }
+    if !response.is_successful() || failed {
+        if response.body is .Some(b) {
+            if b.message is .Some(m) { return .Some(m.clone()) }
+            if b.code is .Some(c) { return .Some(c.clone()) }
+        }
+        return .Some(response.raw_body.trim().clone())
+    }
+    let files: Vec<nuvio.debrid.PremiumizeCloudFileDto> = []
+    if response.body is .Some(b) && b.files is .Some(list) {
+        for f in list { files.push(f.clone()) }
+    }
+    let items = premiumize_cloud_items_from_files(files, provider.id, provider.display_name)
+    for item in items { out.push(item.clone()) }
+    .None
+}
+
+fn load_cloud(credentials: [nuvio.debrid.DebridServiceCredential]) -> CloudLibraryUiState needs { http.Client } {
+    let providers: Vec<CloudLibraryProviderState> = []
+    for credential in credentials {
+        let items: Vec<CloudLibraryItem> = []
+        let error: Option<str> = .None
+        if credential.provider.id == "torbox" {
+            let client = nuvio.debrid.TorboxApiClient {}
+            let kinds: Vec<CloudLibraryItemType> = [.Torrent, .Usenet, .WebDownload]
+            for kind in kinds {
+                if error.is_none() { error = torbox_list(client, credential.provider, credential.api_key, kind, mut items) }
+            }
+        } else {
+            error = premiumize_list(nuvio.debrid.PremiumizeApiClient {}, credential.provider, credential.api_key, mut items)
+        }
+        if error.is_some() { items = [] }
+        providers.push(CloudLibraryProviderState { provider: credential.provider.clone(), error_message: error, items: move items })
+    }
+    CloudLibraryUiState { is_loaded: true, is_enabled: true, is_refreshing: false, providers: move providers }
+}
+
+// Loads the list when it was never loaded, when the keys changed, or when `force`.
+pub fn CloudLibraryService.refresh(c: CloudLibraryService, core: nuvio.core.Core, profile_id: i32, force: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let settings = debrid_settings_of(core, profile_id)
+    if !settings.cloud_library_enabled {
+        c.state.with { mut s =>
+            s.connection_keys = []
+            s.ui = CloudLibraryUiState { is_loaded: true, is_enabled: false }
+        }
+        return
+    }
+    let credentials = cloud_credentials(settings)
+    let keys = connection_keys_of(credentials)
+    let joined = std.text.join(keys, "\n")
+    let stale = c.state.with { mut s => !s.ui.is_loaded || !s.ui.is_enabled || std.text.join(s.connection_keys, "\n") != joined }
+    if !force && !stale { return }
+    let loaded = load_cloud(credentials)
+    c.state.with { mut s =>
+        s.connection_keys = keys.clone()
+        s.ui = loaded.clone()
+    }
+}
+
+// A playable address for a file, asking the service when the list did not carry one.
+pub fn CloudLibraryService.resolve_playback(c: CloudLibraryService, core: nuvio.core.Core, profile_id: i32, item: CloudLibraryItem, file: CloudLibraryFile) -> CloudLibraryPlaybackResult
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let settings = debrid_settings_of(core, profile_id)
+    if !settings.cloud_library_enabled { return .Failed { message: .Some("Cloud library is disabled.") } }
+    if !file.playable { return .NotPlayable }
+    let api_key: str = ""
+    let all = cloud_credentials(settings)
+    for credential in all {
+        if credential.provider.id == item.provider_id { api_key = credential.api_key.clone() }
+    }
+    if api_key.is_empty() { return .MissingCredentials }
+    let filename: Option<str> = if file.name.trim().is_empty() { .None } else { .Some(file.name.clone()) }
+    let url: str = file.playback_url ?? ""
+    let size = file.size_bytes
+    if url.trim().is_empty() {
+        url = ""
+        let file_id: str = file.id ?? ""
+        if item.provider_id == "torbox" {
+            let client = nuvio.debrid.TorboxApiClient {}
+            let answer = match item.item_type {
+                .Torrent => try client.request_cloud_torrent_download_link(api_key, item.id, file_id),
+                .Usenet => try client.request_cloud_usenet_download_link(api_key, item.id, file_id),
+                .WebDownload => try client.request_cloud_web_download_link(api_key, item.id, file_id),
+                .File => return .Failed { message: .None },
+            }
+            let response = match answer {
+                .Err(e) => return .Failed { message: .Some(nuvio.core.redact(transport_message(e))) },
+                .Ok(r) => r,
+            }
+            let refused = match response.body {
+                .Some(b) => b.success == .Some(false),
+                .None => false,
+            }
+            if !response.is_successful() || refused {
+                let message: Option<str> = .None
+                if response.body is .Some(b) {
+                    if b.detail is .Some(d) { message = .Some(d.clone()) } else if b.error is .Some(e) { message = .Some(e.clone()) }
+                }
+                return .Failed { message }
+            }
+            if response.body is .Some(b) && b.data is .Some(link) { url = link.clone() }
+        } else {
+            if file_id.trim().is_empty() { return .Failed { message: .None } }
+            let premiumize = nuvio.debrid.PremiumizeApiClient {}
+            let response = match try premiumize.item_details(api_key, file_id) {
+                .Err(e) => return .Failed { message: .Some(nuvio.core.redact(transport_message(e))) },
+                .Ok(r) => r,
+            }
+            let refused = match response.body {
+                .Some(b) => std.text.lower(b.status ?? "") == "error",
+                .None => false,
+            }
+            if !response.is_successful() || refused {
+                let message: Option<str> = .None
+                if response.body is .Some(b) {
+                    if b.message is .Some(m) { message = .Some(m.clone()) } else if b.code is .Some(code) { message = .Some(code.clone()) }
+                }
+                return .Failed { message }
+            }
+            if response.body is .Some(b) {
+                if b.link is .Some(link) { url = link.clone() }
+                if b.name is .Some(n) && !n.trim().is_empty() { filename = .Some(n.clone()) }
+                if b.size is .Some(s) { size = .Some(s) }
+            }
+        }
+        if url.trim().is_empty() { return .Failed { message: .None } }
+    }
+    let address = url.clone()
+    c.state.with { mut s =>
+        let next = with_resolved_playback_url(s.ui, item, file, address)
+        s.ui = move next
+    }
+    .Success { url: move url, filename, video_size_bytes: size }
+}
+
+fn json_rows(rows: [str]) -> str { "[${std.text.join(rows.to_vec(), ",")}]" }
+
+fn cloud_file_json(file: CloudLibraryFile) -> str {
+    let out = std.bytes.Bytes.new()
+    nuvio.account.put_str(mut out, "key", file.stable_key())
+    nuvio.account.put_str(mut out, "name", file.name)
+    nuvio.account.put_key(mut out, "size")
+    match file.size_bytes { .Some(n) => out.push_i64(n), .None => out.push_str("null") }
+    nuvio.account.put_bool(mut out, "playable", file.playable)
+    nuvio.account.finish_object(move out)
+}
+
+fn cloud_item_json(item: CloudLibraryItem) -> str {
+    let files: Vec<str> = []
+    for f in item.files { files.push(cloud_file_json(f)) }
+    let out = std.bytes.Bytes.new()
+    nuvio.account.put_str(mut out, "key", item.stable_key())
+    nuvio.account.put_str(mut out, "name", item.name)
+    nuvio.account.put_str(mut out, "type", std.text.lower(item.item_type.name()))
+    nuvio.account.put_str(mut out, "status", item.status ?? "")
+    nuvio.account.put_key(mut out, "size")
+    match item.size_bytes { .Some(n) => out.push_i64(n), .None => out.push_str("null") }
+    nuvio.account.put_key(mut out, "progress")
+    match item.progress_fraction { .Some(p) => out.push_str(nuvio.core.kotlin_float_to_string(p)), .None => out.push_str("null") }
+    nuvio.account.put_key(mut out, "files")
+    out.push_str(json_rows(files))
+    nuvio.account.finish_object(move out)
+}
+
+pub fn cloud_snapshot_json(state: CloudLibraryUiState) -> str {
+    let providers: Vec<str> = []
+    for p in state.providers {
+        let items: Vec<str> = []
+        for item in p.items { items.push(cloud_item_json(item)) }
+        let out = std.bytes.Bytes.new()
+        nuvio.account.put_str(mut out, "id", p.provider.id)
+        nuvio.account.put_str(mut out, "name", p.provider.display_name)
+        nuvio.account.put_opt_str(mut out, "error", p.error_message)
+        nuvio.account.put_key(mut out, "items")
+        out.push_str(json_rows(items))
+        providers.push(nuvio.account.finish_object(move out))
+    }
+    "{\"enabled\":${state.is_enabled},\"loading\":${state.is_refreshing},\"loaded\":${state.is_loaded},\"providers\":${json_rows(providers)}}"
+}

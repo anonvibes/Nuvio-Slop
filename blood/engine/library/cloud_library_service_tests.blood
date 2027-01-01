@@ -1,0 +1,20 @@
+namespace nuvio.library
+
+test "a connected Torbox account fills the cloud screen" {
+    let body = "{\"success\":true,\"data\":[{\"id\":1,\"name\":\"Film.mkv\",\"progress\":1,\"files\":[{\"id\":0,\"name\":\"Film.mkv\",\"size\":10,\"mimetype\":\"video/x-matroska\"}]}]}"
+    let stub = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(body) })
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(move stub) } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        let cloud = CloudLibraryService.new()
+        defer CloudLibraryService.close(move cloud)
+        let debrid = nuvio.debrid.DebridSettingsRepository.new()
+        defer nuvio.debrid.DebridSettingsRepository.close(move debrid)
+        let _ = debrid.set_provider_api_key(core.storage, 1i32, "torbox", "test-key")
+        let _ = debrid.set_cloud_library_enabled(core.storage, 1i32, true)
+        cloud.refresh(core, 1i32, false)
+        let screen = cloud_snapshot_json(cloud.ui_state())
+        assert screen.starts_with("{\"enabled\":true,\"loading\":false,\"loaded\":true,\"providers\":[{\"id\":\"torbox\",\"name\":\"Torbox\",\"error\":null,")
+        assert screen.contains("\"progress\":1.0,\"files\":[{\"key\":\"0\",\"name\":\"Film.mkv\",\"size\":10,\"playable\":true}]")
+    }
+}

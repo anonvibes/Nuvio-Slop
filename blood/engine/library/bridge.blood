@@ -2,7 +2,7 @@ namespace nuvio.library
 
 // The area's state inside `nuvio.App`, `library.snapshot` and `library.remove`
 // (desktop_bridge_runtime.rs) and `library.extras`, `library.setLayout`, `library.setSort`
-// (library_extras_bridge.rs). `library.add` needs the add-on metadata service and is not registered.
+// (library_extras_bridge.rs), and `cloud.snapshot`, `cloud.refresh`. `library.add` needs the add-on metadata service and is not registered.
 
 pub const LIBRARY_TOPIC: str = "library"
 pub const LIBRARY_EXTRAS_TOPIC: str = "libraryExtras"
@@ -11,12 +11,14 @@ priv const DISPLAY_KEY: str = "library_display_settings_payload"
 
 pub struct Service {
     pub library: LibraryService,
+    pub cloud: CloudLibraryService,
 }
 
-pub fn Service.new() -> Service { Service { library: LibraryService.new() } }
+pub fn Service.new() -> Service { Service { library: LibraryService.new(), cloud: CloudLibraryService.new() } }
 
 pub fn Service.close(move s: Service) {
-    let Service { library } = move s
+    let Service { library, cloud } = move s
+    CloudLibraryService.close(move cloud)
     LibraryService.close(move library)
 }
 
@@ -127,6 +129,8 @@ pub fn pull_all(app: nuvio.App, profile_id: i32)
 
 pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     match method {
+        // These wait for the cloud service, so they run beside other calls.
+        "cloud.snapshot" | "cloud.refresh" => .Some(nuvio.bridge.MethodOptions.beside()),
         "library.snapshot" | "library.remove" | "library.extras" | "library.setLayout" | "library.setSort" => .Some(nuvio.bridge.MethodOptions.serial()),
         _ => .None,
     }
@@ -142,6 +146,12 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     if call.method == "library.snapshot" { return library_snapshot(app) }
     if call.method == "library.extras" { return library_extras_snapshot(app) }
     let profile = nuvio.watch.active_profile_id(app)
+    if call.method == "cloud.snapshot" || call.method == "cloud.refresh" {
+        app.library.cloud.refresh(app.core, profile, call.method == "cloud.refresh")
+        let screen = cloud_snapshot_json(app.library.cloud.ui_state())
+        app.bridge.emit(CLOUD_TOPIC, screen.clone())
+        return screen
+    }
     if call.method == "library.remove" {
         let media_id = call.str_param("id")?
         let media_type = call.str_param("type")?
