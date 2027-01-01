@@ -214,19 +214,6 @@ fn HomeRepository.publish(r: HomeRepository, plan: HomePlan, is_loading: bool, w
     }
 }
 
-// The stored row settings applied to today's rows. Nothing is saved back: collections are not loaded here,
-// and saving without them would lose the user's collection choices.
-fn load_home_settings(core: nuvio.core.Core, profile_id: i32, definitions: Vec<HomeCatalogDefinition>,
-    addons: Vec<nuvio.content.ManagedAddon>) -> HomeCatalogSettingsSnapshot needs { std.sys.Fs } {
-    let state = HomeCatalogSettings {}
-    let stored: str = core.storage.get_string(HOME_CATALOG_SETTINGS_STORE,
-        nuvio.core.profile_key("home_catalog_settings", profile_id)) ?? ""
-    state.load(stored)
-    let collections: Vec<Collection> = []
-    let _ = state.sync_catalogs(definitions, addons, collections, 0)
-    state.snapshot()
-}
-
 /// Loads the rows of the enabled add-ons (of the KidsScreen add-on alone for a Kids profile).
 pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on_update: () -> ())
     needs { http.Client, std.sys.Fs, std.sys.Clock } {
@@ -246,7 +233,7 @@ pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on
     if definitions.is_empty() {
         for a in active { if a.manifest.is_none() { pending = true } }
     }
-    let settings = load_home_settings(app.core, profile_id, definitions.clone(), active.clone())
+    let settings = home_settings_state(app.core, profile_id, active.clone()).snapshot()
     let cache_keys: Vec<str> = []
     for d in definitions {
         let key = d.cache_key()

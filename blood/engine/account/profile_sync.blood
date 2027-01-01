@@ -1,0 +1,379 @@
+namespace nuvio.account
+
+// ProfileSettingsSync and ProviderCredentialSync from sync.rs: the account's saved settings and provider
+// keys for the active profile. Rust also uploads an edit as soon as it is made; here an edit is uploaded
+// by the next sync (start, sign-in or profile switch).
+
+const RETIRED_COMMENTS_STORE: str = "nuvio_trakt_comments"
+const RETIRED_COMMENTS_KEY: str = "trakt_comments_enabled"
+
+fn stored_text(core: nuvio.core.Core, store: str, key: str, profile_id: i32) -> str needs { std.sys.Fs } {
+    core.storage.get_string(store, nuvio.core.profile_key(key, profile_id)) ?? ""
+}
+
+fn put_stored_text(core: nuvio.core.Core, store: str, key: str, profile_id: i32, value: str)
+    needs { std.sys.Fs, std.sys.Clock } {
+    core.storage.put_string(store, nuvio.core.profile_key(key, profile_id), .Some(value.clone()))
+}
+
+fn quoted(core: nuvio.core.Core, store: str, key: str, profile_id: i32) -> str needs { std.sys.Fs } {
+    std.json.encode(stored_text(core, store, key, profile_id).trim().clone())
+}
+
+fn without_credentials(feature: str, entries: Vec<Entry>) -> str {
+    without_profile_credentials(feature, value_of_entries(entries)).encode()
+}
+
+fn bool_text(value: bool) -> str {
+    let text: str = if value { "true" } else { "false" }
+    text.clone()
+}
+
+/// This device's settings record, in Rust's shape.
+pub fn export_settings_blob(core: nuvio.core.Core, profile_id: i32) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let theme = export_theme_to_sync(core, profile_id)
+    let poster = quoted(core, "nuvio_poster_card_style", "poster_card_style", profile_id)
+    let pattern = quoted(core, "nuvio_custom_poster_url", "custom_poster_url_pattern", profile_id)
+    let screens = ""
+    let screen_key = nuvio.core.profile_key("custom_poster_enabled_screens", profile_id)
+    if core.storage.get_string_set("nuvio_custom_poster_url", screen_key) is .Some(keys) {
+        let sorted = keys.clone()
+        sorted.sort()
+        screens = std.text.join(sorted, ",")
+        if screens.is_empty() { screens = "none" }
+    }
+    let depth = quoted(core, "nuvio_card_depth_style", "card_depth_style_payload", profile_id)
+    let player = nuvio.player_settings.PlayerSettingsStorage { profile_id: profile_id }.export_to_sync_payload(core.storage)
+    let badges = nuvio.streams.export_badge_sync_payload(core, profile_id)
+    let p2p_repository = nuvio.debrid.P2pSettingsRepository.new()
+    p2p_repository.ensure_loaded(core.storage, profile_id)
+    let p2p = p2p_repository.ui_state()
+    nuvio.debrid.P2pSettingsRepository.close(move p2p_repository)
+    let debrid = nuvio.debrid.DebridSettingsStorage { profile_id: profile_id }.export_to_sync_payload(core.storage)
+    let tmdb = without_profile_credentials(TMDB_FEATURE, nuvio.metadata.export_tmdb_sync_payload(core.storage, profile_id))
+    let mdblist = without_profile_credentials(MDBLIST_FEATURE,
+        nuvio.metadata.mdblist.export_mdblist_sync_payload(core.storage, profile_id))
+    let meta = quoted(core, "nuvio_meta_screen_settings", "meta_screen_settings", profile_id)
+    let collection_mobile = quoted(core, "nuvio_collection_mobile_settings", "collection_mobile_settings", profile_id)
+    let watching = quoted(core, "nuvio_continue_watching_preferences", "continue_watching_preferences", profile_id)
+    let tracking = std.json.encode((nuvio.tracking.load_tracking_settings_payload(core.storage, profile_id) ?? "").trim().clone())
+    let retired = "{}"
+    let retired_key = nuvio.core.profile_key(RETIRED_COMMENTS_KEY, profile_id)
+    if core.storage.get_boolean(RETIRED_COMMENTS_STORE, retired_key) is .Some(value) {
+        retired = "{\"$RETIRED_COMMENTS_KEY\":${encode_sync_boolean(value).encode()}}"
+    }
+    let alerts = bool_text(nuvio.social.episode_release_notifications_enabled(core, profile_id))
+    let text = ""
+    text.push("{\"version\":4,\"features\":{\"theme_settings\":$theme,\"poster_card_style_settings_payload\":$poster,")
+    text.push("\"custom_poster_url_pattern\":$pattern,\"custom_poster_enabled_screens\":${std.json.encode(screens)},")
+    text.push("\"card_depth_style_settings_payload\":$depth,")
+    text.push("\"player_settings\":${without_credentials(PLAYER_FEATURE, player)},\"stream_badge_settings\":$badges,")
+    text.push("\"p2p_settings\":{\"p2p_enabled\":${bool_text(p2p.p2p_enabled)},\"enable_upload\":${bool_text(p2p.enable_upload)},")
+    text.push("\"hide_torrent_stats\":${bool_text(p2p.hide_torrent_stats)}},")
+    text.push("\"debrid_settings\":${without_credentials(DEBRID_FEATURE, debrid)},\"tmdb_settings\":${tmdb.encode()},")
+    text.push("\"mdblist_settings\":${mdblist.encode()},\"meta_screen_settings_payload\":$meta,")
+    text.push("\"collection_mobile_settings_payload\":$collection_mobile,\"continue_watching_settings_payload\":$watching,")
+    text.push("\"trakt_settings_payload\":$tracking,\"trakt_comments_settings\":$retired,")
+    text.push("\"notifications_settings\":{\"episode_release_alerts_enabled\":$alerts}}}")
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(value) = move parsed else { return .None }
+    normalize_blob(value)
+}
+
+fn feature(blob: std.json.Value, key: str) -> std.json.Value {
+    let features = field_of(blob, "features") ?? std.json.Value.Null
+    field_of(features, key) ?? std.json.Value.Null
+}
+
+fn feature_text(blob: std.json.Value, key: str) -> str {
+    let value = feature(blob, key)
+    let text: str = value.as_str() ?? ""
+    text.clone()
+}
+
+/// Writes a record that went through `normalize_blob` into this profile's storage.
+pub fn apply_settings_blob(core: nuvio.core.Core, profile_id: i32, blob: std.json.Value)
+    needs { std.sys.Fs, std.sys.Clock } {
+    replace_theme_from_sync(core, profile_id, feature(blob, "theme_settings"))
+    put_stored_text(core, "nuvio_poster_card_style", "poster_card_style", profile_id,
+        feature_text(blob, "poster_card_style_settings_payload"))
+    nuvio.home.save_custom_poster_pattern(core.storage, profile_id, feature_text(blob, "custom_poster_url_pattern"))
+    let screens = feature_text(blob, "custom_poster_enabled_screens")
+    let screen_key = nuvio.core.profile_key("custom_poster_enabled_screens", profile_id)
+    if screens.trim().is_empty() {
+        core.storage.remove("nuvio_custom_poster_url", screen_key)
+    } else {
+        let keys: Vec<str> = []
+        for part in screens.split(",") { keys.push(part.clone()) }
+        core.storage.put_string_set("nuvio_custom_poster_url", screen_key, keys.view_of())
+    }
+    put_stored_text(core, "nuvio_card_depth_style", "card_depth_style_payload", profile_id,
+        feature_text(blob, "card_depth_style_settings_payload"))
+
+    let player = nuvio.player_settings.PlayerSettingsStorage { profile_id: profile_id }
+    let local_player = value_of_entries(player.export_to_sync_payload(core.storage))
+    let intro_key = player.load_string(core.storage, "introdb_api_key")
+    player.replace_from_sync_payload(core.storage,
+        preserving_local_profile_credentials(PLAYER_FEATURE, feature(blob, "player_settings"), local_player))
+    if intro_key is .Some(key) { player.save_string(core.storage, "introdb_api_key", .Some(key.clone())) }
+
+    nuvio.streams.replace_badge_settings_from_sync(core, profile_id, feature(blob, "stream_badge_settings"))
+
+    let p2p = feature(blob, "p2p_settings")
+    if p2p.is_object() {
+        let repository = nuvio.debrid.P2pSettingsRepository.new()
+        repository.ensure_loaded(core.storage, profile_id)
+        repository.set_p2p_enabled(core.storage, profile_id, flag_value(p2p, "p2p_enabled"))
+        repository.set_enable_upload(core.storage, profile_id, flag_value(p2p, "enable_upload"))
+        repository.set_hide_torrent_stats(core.storage, profile_id, flag_value(p2p, "hide_torrent_stats"))
+        nuvio.debrid.P2pSettingsRepository.close(move repository)
+    }
+
+    let debrid = nuvio.debrid.DebridSettingsStorage { profile_id: profile_id }
+    let local_debrid = value_of_entries(debrid.export_to_sync_payload(core.storage))
+    debrid.replace_from_sync_payload(core.storage,
+        preserving_local_profile_credentials(DEBRID_FEATURE, feature(blob, "debrid_settings"), local_debrid))
+
+    let local_tmdb = nuvio.metadata.export_tmdb_sync_payload(core.storage, profile_id)
+    nuvio.metadata.replace_tmdb_from_sync_payload(core.storage, profile_id,
+        preserving_local_profile_credentials(TMDB_FEATURE, feature(blob, "tmdb_settings"), local_tmdb))
+    let local_mdblist = nuvio.metadata.mdblist.export_mdblist_sync_payload(core.storage, profile_id)
+    nuvio.metadata.mdblist.replace_mdblist_from_sync_payload(core.storage, profile_id,
+        preserving_local_profile_credentials(MDBLIST_FEATURE, feature(blob, "mdblist_settings"), local_mdblist))
+
+    put_stored_text(core, "nuvio_meta_screen_settings", "meta_screen_settings", profile_id,
+        feature_text(blob, "meta_screen_settings_payload"))
+    put_stored_text(core, "nuvio_collection_mobile_settings", "collection_mobile_settings", profile_id,
+        feature_text(blob, "collection_mobile_settings_payload"))
+    put_stored_text(core, "nuvio_continue_watching_preferences", "continue_watching_preferences", profile_id,
+        feature_text(blob, "continue_watching_settings_payload"))
+    nuvio.tracking.save_tracking_settings_payload(core.storage, profile_id, feature_text(blob, "trakt_settings_payload"))
+
+    let retired_key = nuvio.core.profile_key(RETIRED_COMMENTS_KEY, profile_id)
+    core.storage.remove(RETIRED_COMMENTS_STORE, retired_key)
+    if decode_sync_boolean(feature(blob, "trakt_comments_settings"), RETIRED_COMMENTS_KEY) is .Some(value) {
+        core.storage.put_boolean(RETIRED_COMMENTS_STORE, retired_key, value)
+    }
+    let alerts = flag_value(feature(blob, "notifications_settings"), "episode_release_alerts_enabled")
+    nuvio.social.set_episode_release_notifications(core, profile_id, alerts)
+}
+
+fn flag_value(group: std.json.Value, key: str) -> bool {
+    let value = field_of(group, key) ?? std.json.Value.Null
+    value.as_bool() ?? false
+}
+
+fn push_settings_blob(core: nuvio.core.Core, profile_id: i32, blob: std.json.Value) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let client = current_client_id(core) ?? ""
+    let platform = std.json.encode(DESKTOP_SYNC_PLATFORM.clone())
+    let params = "{\"p_profile_id\":$profile_id,\"p_platform\":$platform,\"p_settings_json\":${blob.encode()},\"p_origin_client_id\":${std.json.encode(client)}}"
+    match try core.supabase.rpc("sync_push_profile_settings_blob", params) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+fn save_synced_record(core: nuvio.core.Core, profile_id: i32, user_id: str, blob: std.json.Value)
+    needs { std.sys.Fs, std.sys.Clock } {
+    put_stored_text(core, "nuvio_tmdb_settings", "synced_profile_settings", profile_id, "$user_id\n${blob.encode()}")
+}
+
+fn synced_record(core: nuvio.core.Core, profile_id: i32, user_id: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let stored = stored_text(core, "nuvio_tmdb_settings", "synced_profile_settings", profile_id)
+    let at: Option<u64> = try stored.find("\n")
+    let .Some(split) = at else { return .None }
+    if stored[0..split] != user_id { return .None }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(stored[split + 1..stored.len()])
+    let .Some(value) = move parsed else { return .None }
+    normalize_blob(value)
+}
+
+fn same_blob(a: Option<std.json.Value>, b: std.json.Value) -> bool {
+    match a {
+        .Some(x) => same_json(x, b),
+        .None => false,
+    }
+}
+
+/// Brings this device and the cloud into line for one profile. A setting changed here since the last
+/// sync is merged and uploaded, never overwritten unread.
+pub fn sync_settings(core: nuvio.core.Core, profile_id: i32, user_id: str)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let pending_key = nuvio.core.profile_key("tmdb_pending_preferences", profile_id)
+    let pending = core.storage.get_string("nuvio_tmdb_settings", pending_key)
+    let synced = synced_record(core, profile_id, user_id)
+    let .Some(local) = export_settings_blob(core, profile_id) else { return }
+    let unsent = pending.is_some() || (synced.is_some() && !same_blob(copy_value_option(synced), local))
+
+    let platform = std.json.encode(DESKTOP_SYNC_PLATFORM.clone())
+    let asked = try core.supabase.rpc("sync_pull_profile_settings_blob",
+        "{\"p_profile_id\":$profile_id,\"p_platform\":$platform}")
+    let answer = match move asked {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    // An answer that is not a list of rows is a failed download.
+    let row: Option<std.json.Value> = first_row(answer) catch { _ => return }
+    let remote_json: Option<std.json.Value> = .None
+    let updated_at: Option<str> = .None
+    if row is .Some(found) {
+        if field_of(found, "settings_json") is .Some(settings) {
+            if !settings.is_null() {
+                if !settings.is_object() { return }
+                remote_json = .Some(copy_value(settings))
+            }
+        }
+        if field_of(found, "updated_at") is .Some(when) {
+            if when.as_str() is .Some(text) { updated_at = .Some(text.clone()) }
+        }
+    }
+    if remote_json.is_none() && unsent {
+        if push_settings_blob(core, profile_id, local) {
+            core.storage.remove("nuvio_tmdb_settings", pending_key)
+            save_synced_record(core, profile_id, user_id, local)
+        }
+        return
+    }
+    // A record that cannot be read is never replaced.
+    let source: std.json.Value = match remote_json {
+        .Some(v) => copy_value(v),
+        .None => copy_value(local),
+    }
+    let .Some(remote) = normalize_blob(source) else { return }
+    if same_json(remote, local) {
+        core.storage.remove("nuvio_tmdb_settings", pending_key)
+        save_synced_record(core, profile_id, user_id, local)
+        return
+    }
+    let local_wins = keep_unsent_settings(pending_settings_edited_at(pending), updated_at, !same_blob(copy_value_option(synced), remote))
+    let reconciled = reconcile_settings(copy_value_option(synced), local, remote, local_wins)
+    // What was changed here while the cloud copy was being fetched stays.
+    let .Some(now) = export_settings_blob(core, profile_id) else { return }
+    let merged = merge_settings(local, now, reconciled, true)
+    if !same_json(merged, now) {
+        let .Some(blob) = normalize_blob(merged) else { return }
+        apply_settings_blob(core, profile_id, blob)
+    }
+    if same_json(merged, remote) {
+        core.storage.remove("nuvio_tmdb_settings", pending_key)
+        if export_settings_blob(core, profile_id) is .Some(held) { save_synced_record(core, profile_id, user_id, held) }
+    } else {
+        // What the cloud holds, so a failed upload is still seen as unsent.
+        save_synced_record(core, profile_id, user_id, remote)
+        if export_settings_blob(core, profile_id) is .Some(held) {
+            if push_settings_blob(core, profile_id, held) {
+                core.storage.remove("nuvio_tmdb_settings", pending_key)
+                save_synced_record(core, profile_id, user_id, held)
+            }
+        }
+    }
+}
+
+// ---- provider keys -------------------------------------------------------------------------------
+
+priv struct KeyPlace {
+    provider: str
+    field: str
+    store: str
+    key: str
+}
+
+fn key_places() -> Vec<KeyPlace> {
+    let out: Vec<KeyPlace> = []
+    for p in nuvio.debrid.all_providers() {
+        out.push(KeyPlace { provider: "debrid:${p.id}", field: "api_key", store: "nuvio_debrid_settings",
+            key: nuvio.debrid.provider_api_key_key(p.id) })
+    }
+    out.push(KeyPlace { provider: "tmdb", field: "api_key", store: "nuvio_tmdb_settings", key: "tmdb_api_key" })
+    out.push(KeyPlace { provider: "mdblist", field: "api_key", store: "nuvio_mdblist_settings", key: "mdblist_api_key" })
+    out.push(KeyPlace { provider: "animeskip", field: "client_id", store: "nuvio_player_settings", key: "animeskip_client_id" })
+    out.push(KeyPlace { provider: "introdb", field: "api_key", store: "nuvio_player_settings", key: "introdb_api_key" })
+    out
+}
+
+fn push_keys(core: nuvio.core.Core, profile_id: i32, values: Vec<ProviderCredentialValue>) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let parts: Vec<str> = []
+    for v in values {
+        parts.push("{\"provider\":${std.json.encode(v.provider.clone())},\"credential_json\":{\"${v.field}\":${std.json.encode(v.value.trim().clone())}}}")
+    }
+    let client = current_client_id(core) ?? ""
+    let params = "{\"p_profile_id\":$profile_id,\"p_credentials\":[${std.text.join(parts, ",")}],\"p_origin_client_id\":${std.json.encode(client)}}"
+    match try core.supabase.rpc("sync_push_provider_credentials", params) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+fn copy_key(v: ProviderCredentialValue) -> ProviderCredentialValue {
+    ProviderCredentialValue { provider: v.provider.clone(), field: v.field.clone(), value: v.value.clone() }
+}
+
+/// The account's provider keys over this device's. A key changed here since the last sync is uploaded
+/// first, so its older value is not pulled over it.
+pub fn sync_provider_keys(core: nuvio.core.Core, profile_id: i32, user_id: str)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let places = key_places()
+    let local: Vec<ProviderCredentialValue> = []
+    let unsent: Vec<ProviderCredentialValue> = []
+    for place in places {
+        let value = stored_text(core, place.store, place.key, profile_id).trim().clone()
+        // Rust's own mark for an edit not uploaded yet.
+        let pending = core.storage.get_string(PENDING_PROVIDER_CREDENTIALS_STORE,
+            pending_credential_key(profile_id, place.provider))
+        if pending is .Some(waiting) {
+            value = waiting.trim().clone()
+            put_stored_text(core, place.store, place.key, profile_id, value)
+        }
+        let item = ProviderCredentialValue { provider: place.provider.clone(), field: place.field.clone(), value: value }
+        let before = core.storage.get_string(PENDING_PROVIDER_CREDENTIALS_STORE,
+            nuvio.core.profile_key("synced_${place.provider}", profile_id))
+        let changed = match before {
+            .Some(text) => text != "$user_id\n${item.value}",
+            .None => false,
+        }
+        if pending.is_some() || changed { unsent.push(copy_key(item)) }
+        local.push(item)
+    }
+    if !unsent.is_empty() && !push_keys(core, profile_id, unsent) { return }
+    for item in unsent {
+        core.storage.remove(PENDING_PROVIDER_CREDENTIALS_STORE, pending_credential_key(profile_id, item.provider))
+    }
+    let asked = try core.supabase.rpc("sync_pull_provider_credentials", "{\"p_profile_id\":$profile_id}")
+    let answer = match move asked {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    if !answer.is_array() { return }
+    let rows: Vec<SupabaseProviderCredential> = []
+    for i in 0..answer.len() {
+        let row = answer.at(i) catch { _ => return }
+        let .Some(provider) = field_of(row, "provider") else { return }
+        let .Some(name) = provider.as_str() else { return }
+        let .Some(credential) = field_of(row, "credential_json") else { return }
+        rows.push(SupabaseProviderCredential { provider: name.clone(), credential_json: credential })
+    }
+    let has_row: Set<str> = []
+    for row in rows { has_row.insert(std.text.ascii_lower_str(row.provider)) }
+    let snapshot = ProviderCredentialSnapshot { profile_id: profile_id, values: local }
+    let merged: Option<ProviderCredentialSnapshot> = try merge_remote_credentials(snapshot, rows)
+    let .Some(remote) = move merged else { return }
+    let missing: Vec<ProviderCredentialValue> = []
+    for i in 0..remote.values.len() {
+        let value = copy_key(remote.values[i])
+        // Just uploaded: this device's copy is the newer one.
+        let sent = false
+        for u in unsent { if u.provider == value.provider { sent = true } }
+        if !sent && value.value != stored_text(core, places[i].store, places[i].key, profile_id).trim() {
+            put_stored_text(core, places[i].store, places[i].key, profile_id, value.value)
+        }
+        if !sent && !value.value.is_empty() && !has_row.contains(value.provider) { missing.push(copy_key(value)) }
+    }
+    if !missing.is_empty() && !push_keys(core, profile_id, missing) { return }
+    for place in places {
+        let value = stored_text(core, place.store, place.key, profile_id).trim().clone()
+        core.storage.put_string(PENDING_PROVIDER_CREDENTIALS_STORE,
+            nuvio.core.profile_key("synced_${place.provider}", profile_id), .Some("$user_id\n$value"))
+    }
+}

@@ -50,6 +50,10 @@ Compare with `node blood/tools/compare.mjs` (needs `cargo build --profile quick`
 
 Differs from Rust or missing:
 - `session.guest` and sign-in answer after the work is done; Rust answers first and finishes later.
+- After sign-in the account's saved settings, provider keys, plugins, collections and Home layout are now
+  fetched (`account/profile_sync.blood`, `home/collection_repository.blood`, `home/home_settings_sync.blood`).
+  A setting or key changed here is uploaded by the next sync (start, sign-in, profile switch), not at once.
+  No periodic re-sync and no device registration; media servers belong to the servers area.
 - `profiles.addons.snapshot`, `profiles.kids.configure`, `authOptions.deviceStart/deviceCancel`,
   `advanced.clearContinueWatchingCache` are missing; copying add-ons or settings to a new profile answers
   "not available".

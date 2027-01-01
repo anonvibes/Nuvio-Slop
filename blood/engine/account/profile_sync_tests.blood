@@ -1,0 +1,67 @@
+namespace nuvio.account
+
+// Against a stand-in server; no account.
+
+fn reply(mut config: http.ClientStubConfig, rpc: str, body: str) {
+    config.routes.push(http.StubRoute.text(.Post, .Exact { path: "/rest/v1/rpc/$rpc" }, 200u16, body))
+}
+
+fn sync_server() -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str("null") })
+    reply(mut config, "sync_pull_profile_settings_blob",
+        "[{\"settings_json\":{\"version\":4,\"features\":{\"poster_card_style_settings_payload\":\"card\",\"custom_poster_enabled_screens\":\"none\",\"notifications_settings\":{\"episode_release_alerts_enabled\":true}}},\"updated_at\":\"2026-01-01T00:00:00Z\"}]")
+    reply(mut config, "sync_pull_provider_credentials",
+        "[{\"provider\":\"tmdb\",\"credential_json\":{\"api_key\":\" remote-key \"}}]")
+    reply(mut config, "sync_pull_collections",
+        "[{\"collections_json\":[{\"id\":\"c1\",\"title\":\"Mine\",\"extra\":1}]}]")
+    reply(mut config, "sync_pull_home_catalog_settings",
+        "[{\"settings_json\":{\"hide_unreleased_content\":true,\"items\":[]}}]")
+    move config
+}
+
+test "the account's settings, keys, collections and Home layout are saved here" {
+    provide { http.Client.Stub(sync_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let core = nuvio.core.Core.for_tests(.Some("https://nuvio.example"))?
+        defer nuvio.core.Core.close(move core)
+        sync_settings(core, 1, "user-1")
+        assert (core.storage.get_string("nuvio_poster_card_style", "poster_card_style_1") ?? "") == "card"
+        assert nuvio.social.episode_release_notifications_enabled(core, 1)
+        assert synced_record(core, 1, "user-1").is_some()
+        assert synced_record(core, 1, "someone-else").is_none()
+        sync_provider_keys(core, 1, "user-1")
+        assert (core.storage.get_string("nuvio_tmdb_settings", "tmdb_api_key_1") ?? "") == "remote-key"
+        assert nuvio.home.pull_collections(core, 1)
+        let saved = nuvio.home.load_collections(core, 1)
+        assert saved.collections.len() == 1u64
+        assert nuvio.home.collections_json(saved).contains("\"extra\":1")
+        let addons: Vec<nuvio.content.ManagedAddon> = []
+        nuvio.home.pull_home_settings(core, 1, addons)
+        let stored: str = core.storage.get_string("nuvio_home_catalog_settings", "home_catalog_settings_1") ?? ""
+        assert stored.contains("\"hideUnreleasedContent\":true") || stored.contains("\"hide_unreleased_content\":true")
+    }
+}
+
+test "a key changed here is uploaded, not overwritten" {
+    provide { http.Client.Stub(sync_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let core = nuvio.core.Core.for_tests(.Some("https://nuvio.example"))?
+        defer nuvio.core.Core.close(move core)
+        sync_provider_keys(core, 1, "user-1")
+        core.storage.put_string("nuvio_tmdb_settings", "tmdb_api_key_1", .Some("typed-here"))
+        sync_provider_keys(core, 1, "user-1")
+        assert (core.storage.get_string("nuvio_tmdb_settings", "tmdb_api_key_1") ?? "") == "typed-here"
+    }
+}
+
+test "an unreadable answer changes nothing" {
+    let bad = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 500u16, body: std.bytes.of_str("no") })
+    provide { http.Client.Stub(bad), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let core = nuvio.core.Core.for_tests(.Some("https://nuvio.example"))?
+        defer nuvio.core.Core.close(move core)
+        core.storage.put_string("nuvio_tmdb_settings", "tmdb_api_key_1", .Some("mine"))
+        sync_settings(core, 1, "user-1")
+        sync_provider_keys(core, 1, "user-1")
+        assert !nuvio.home.pull_collections(core, 1)
+        assert (core.storage.get_string("nuvio_tmdb_settings", "tmdb_api_key_1") ?? "") == "mine"
+        assert synced_record(core, 1, "user-1").is_none()
+    }
+}

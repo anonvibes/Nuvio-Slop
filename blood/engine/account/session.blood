@@ -381,12 +381,38 @@ pub fn load_profile_data(app: nuvio.App)
     if app.account.user_id() is .None { return }
     let profile = app.account.active_profile_id()
     let epoch = app.bridge.epoch()
+    // Saved settings and provider keys are an account's; a guest has none.
+    let account_id: Option<str> = match app.account.auth_state() {
+        .Authenticated { user_id, is_anonymous, session_pending, .. } =>
+            if is_anonymous || session_pending { .None } else { .Some(user_id.clone()) },
+        _ => .None,
+    }
+    if account_id is .Some(user_id) {
+        sync_settings(app.core, profile, user_id)
+        if overtaken(app, epoch) { return }
+        sync_provider_keys(app.core, profile, user_id)
+        if overtaken(app, epoch) { return }
+        app.player_settings.repository.clear_local_state()
+        app.tracking.debrid.on_profile_changed(app.core.storage, profile)
+        for topic in ["appearance", "settings", "playbackSettings", "dataSaver", "tmdb", "debrid", "tracking"] {
+            publish(app, topic)
+        }
+    }
     app.content.addons.pull_from_server(app.core, app.bridge, profile)
     if overtaken(app, epoch) { return }
     // A new guest profile starts with the built-in catalogue add-on; this does nothing for an account.
     app.content.addons.seed_default_addons_if_empty(app.core, app.bridge, profile)
     if overtaken(app, epoch) { return }
     publish(app, "addons")
+    if account_id is .Some(_) {
+        let _plugins = nuvio.streams.pull_plugins_from_server(app.core, profile)
+        if overtaken(app, epoch) { return }
+        publish(app, "plugins")
+        let _ = nuvio.home.pull_collections(app.core, profile)
+        if overtaken(app, epoch) { return }
+        nuvio.home.pull_home_settings(app.core, profile, nuvio.content.enabled_addons(app.content.addons.ui_state().addons.view_of()))
+        if overtaken(app, epoch) { return }
+    }
     nuvio.watch.pull_all(app, profile)
     if overtaken(app, epoch) { return }
     publish(app, "watched")

@@ -1,0 +1,113 @@
+namespace nuvio.home
+
+// CollectionStorage, CollectionRepository and CollectionSyncService from collection.rs. Nothing is held
+// in memory: each step reads the saved list and writes it back.
+
+const COLLECTIONS_STORE: str = "nuvio_collections"
+
+pub struct SavedCollections {
+    pub collections: Vec<Collection>
+    /// The stored JSON, whose unknown fields survive a save.
+    pub raw: std.json.Value
+    /// The list could not be read: it must not be uploaded over the account's.
+    pub incomplete: bool
+}
+
+fn collections_key(name: str, profile_id: i32) -> str { nuvio.core.profile_key(name, profile_id) }
+
+fn unsent_mark(core: nuvio.core.Core, profile_id: i32) -> str needs { std.sys.Fs } {
+    core.storage.get_string(COLLECTIONS_STORE, collections_key("collections_unsent", profile_id)) ?? ""
+}
+
+fn set_unsent_mark(core: nuvio.core.Core, profile_id: i32, mark: str) needs { std.sys.Fs, std.sys.Clock } {
+    core.storage.put_string(COLLECTIONS_STORE, collections_key("collections_unsent", profile_id), .Some(mark.clone()))
+}
+
+fn empty_list() -> std.json.Value {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse("[]")
+    parsed ?? std.json.Value.Null
+}
+
+pub fn load_collections(core: nuvio.core.Core, profile_id: i32) -> SavedCollections needs { std.sys.Fs, std.sys.Clock } {
+    let none: Vec<Collection> = []
+    if !core.storage.is_readable(COLLECTIONS_STORE) {
+        return SavedCollections { collections: none, raw: empty_list(), incomplete: true }
+    }
+    let waiting = unsent_mark(core, profile_id) == "waiting"
+    let payload: str = core.storage.get_string(COLLECTIONS_STORE, collections_key("collections", profile_id)) ?? ""
+    if nuvio.content.is_blank(payload) {
+        return SavedCollections { collections: none, raw: empty_list(), incomplete: waiting }
+    }
+    let raw: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(payload)
+    let decoded: Result<Vec<Collection>, std.json.Bad> = try std.json.decode<Vec<Collection>>(payload)
+    if raw is .Ok(value) && decoded is .Ok(list) {
+        return SavedCollections { collections: deduplicated_by_id(list), raw: value.clone(), incomplete: waiting }
+    }
+    core.storage.keep_unreadable(COLLECTIONS_STORE, collections_key("collections", profile_id), payload)
+    set_unsent_mark(core, profile_id, "waiting")
+    SavedCollections { collections: none, raw: empty_list(), incomplete: true }
+}
+
+/// The list as it is stored and uploaded.
+pub fn collections_json(saved: SavedCollections) -> str {
+    merge_collections_json(.Some(saved.raw.clone()), saved.collections.view_of())
+}
+
+/// Saves an edited list. `owed` marks an account's edit that the server has not received yet.
+pub fn save_collections(core: nuvio.core.Core, profile_id: i32, saved: SavedCollections, owed: bool)
+    needs { std.sys.Fs, std.sys.Clock } {
+    core.storage.put_string(COLLECTIONS_STORE, collections_key("collections", profile_id), .Some(collections_json(saved)))
+    if owed && !saved.incomplete { set_unsent_mark(core, profile_id, "true") }
+}
+
+pub fn push_collections(core: nuvio.core.Core, profile_id: i32)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let saved = load_collections(core, profile_id)
+    if saved.incomplete { return }
+    let text = collections_json(saved)
+    let client = nuvio.account.current_client_id(core) ?? ""
+    let params = "{\"p_profile_id\":$profile_id,\"p_collections_json\":$text,\"p_origin_client_id\":${std.json.encode(client)}}"
+    match try core.supabase.rpc("sync_push_collections", params) {
+        .Ok(_) => {
+            if collections_json(load_collections(core, profile_id)) == text { set_unsent_mark(core, profile_id, "false") }
+        },
+        .Err(_) => {},
+    }
+}
+
+/// The account's list replaces this one, unless an edit here never reached the server. False when the
+/// server could not be asked or its answer not read.
+pub fn pull_collections(core: nuvio.core.Core, profile_id: i32) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let asked = try core.supabase.rpc("sync_pull_collections", "{\"p_profile_id\":$profile_id}")
+    let answer = match move asked {
+        .Ok(v) => v,
+        .Err(_) => return false,
+    }
+    if !answer.is_array() { return false }
+    let _ = load_collections(core, profile_id)
+    // An edit that never uploaded, or was made during this download, wins over the server copy.
+    if unsent_mark(core, profile_id) == "true" {
+        push_collections(core, profile_id)
+        return true
+    }
+    if answer.len() == 0 {
+        // The server has no list to protect.
+        if unsent_mark(core, profile_id) == "waiting" { set_unsent_mark(core, profile_id, "false") }
+        return true
+    }
+    let row = answer.at(0) catch { _ => return false }
+    let text: str = "[]"
+    if row.get_view("collections_json") is .Some(value) {
+        if !value.is_null() { text = value.encode() }
+    }
+    let raw: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(text)
+    let decoded: Result<Vec<Collection>, std.json.Bad> = try std.json.decode<Vec<Collection>>(text)
+    if raw is .Ok(value) && decoded is .Ok(list) {
+        if unsent_mark(core, profile_id) == "waiting" { set_unsent_mark(core, profile_id, "false") }
+        save_collections(core, profile_id,
+            SavedCollections { collections: deduplicated_by_id(list), raw: value.clone(), incomplete: false }, false)
+        return true
+    }
+    false
+}

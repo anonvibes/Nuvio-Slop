@@ -1,0 +1,43 @@
+namespace nuvio.home
+
+// HomeCatalogSettingsSyncService (home_catalog_settings.rs). The home layout is never uploaded.
+
+/// The rows of the enabled add-ons and the saved collections, with the stored choices applied.
+pub fn home_settings_state(core: nuvio.core.Core, profile_id: i32, addons: Vec<nuvio.content.ManagedAddon>) -> HomeCatalogSettings
+    needs { std.sys.Fs, std.sys.Clock } {
+    let state = HomeCatalogSettings {}
+    let stored: str = core.storage.get_string(HOME_CATALOG_SETTINGS_STORE,
+        nuvio.core.profile_key("home_catalog_settings", profile_id)) ?? ""
+    state.load(stored)
+    let definitions = build_home_catalog_definitions(addons.view_of())
+    let collections = load_collections(core, profile_id).collections
+    let _ = state.sync_catalogs(definitions, addons, collections, 0)
+    state
+}
+
+pub fn pull_home_settings(core: nuvio.core.Core, profile_id: i32, addons: Vec<nuvio.content.ManagedAddon>)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let platform = std.json.encode("home_catalog_shared")
+    let asked = try core.supabase.rpc("sync_pull_home_catalog_settings",
+        "{\"p_profile_id\":$profile_id,\"p_platform\":$platform}")
+    let answer = match move asked {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    if !answer.is_array() || answer.len() == 0 { return }
+    let row = answer.at(0) catch { _ => return }
+    let .Some(settings) = row.get_view("settings_json") else { return }
+    if !settings.is_object() { return }
+    let parsed: Result<SyncHomeCatalogPayload, std.json.Bad> = try std.json.decode<SyncHomeCatalogPayload>(settings.encode())
+    let .Ok(remote) = move parsed else { return }
+    let state = home_settings_state(core, profile_id, addons)
+    let local = state.snapshot()
+    // Older clients leave these out; that must not reset them.
+    if settings.get_view("show_catalog_type").is_none() { remote.show_catalog_type = local.show_catalog_type }
+    if settings.get_view("hide_unreleased_content").is_none() { remote.hide_unreleased_content = local.hide_unreleased_content }
+    state.apply_from_remote(remote)
+    if state.persist() is .Some(payload) {
+        core.storage.put_string(HOME_CATALOG_SETTINGS_STORE,
+            nuvio.core.profile_key("home_catalog_settings", profile_id), .Some(payload))
+    }
+}
