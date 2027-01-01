@@ -333,3 +333,65 @@ pub fn save_app_icon(core: nuvio.core.Core, option: AppIconOption) needs { std.s
     core.storage.put_string(APP_ICON_STORE, "selected_icon", app_icon_platform_name(option))
     core.storage.put_string(APP_ICON_STORE, "selected_icon_key", .Some(app_icon_key(option)))
 }
+
+// ---- Theme settings sync -------------------------------------------------------------------------
+
+const SELECTED_THEME_KEY: str = "selected_theme"
+const CUSTOM_THEME_COLORS_KEY: str = "custom_theme_colors"
+const LIQUID_GLASS_KEY: str = "liquid_glass_native_tab_bar_enabled"
+
+// Which theme settings are synced, in the order the payload is written.
+pub fn synced_theme_settings() -> nuvio.core.SyncedSettings {
+    .{
+        store: THEME_STORE.clone(),
+        keys: [
+            SELECTED_THEME_KEY, CUSTOM_THEME_COLORS_KEY, AMOLED_KEY, LIQUID_GLASS_KEY, NAVIGATION_LAYOUT_KEY,
+            NAV_BAR_STYLE_KEY, NAV_BAR_GLOW_KEY,
+        ],
+        text_keys: [SELECTED_THEME_KEY, CUSTOM_THEME_COLORS_KEY, NAVIGATION_LAYOUT_KEY, NAV_BAR_STYLE_KEY],
+    }
+}
+
+pub fn export_theme_to_sync(core: nuvio.core.Core, profile_id: i32) -> str needs { std.sys.Fs } {
+    synced_theme_settings().export(core.storage, profile_id)
+}
+
+pub fn replace_theme_from_sync(core: nuvio.core.Core, profile_id: i32, payload: std.json.Value)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let changes = synced_theme_settings().replace_from(profile_id, payload)
+    core.storage.put_strings(THEME_STORE, changes)
+}
+
+// ---- Community lists -----------------------------------------------------------------------------
+
+fn fetch_community(url: str, failed: str) -> std.json.Value needs { http.Client } fails { nuvio.bridge.BridgeError } {
+    // The address and the answer stay out of errors and logs.
+    let response = try nuvio.core.http_get(url, [])
+    let reply = match move response {
+        .Ok(r) => r,
+        .Err(_) => fail nuvio.bridge.BridgeError.failed(failed),
+    }
+    if !reply.is_success() {
+        fail nuvio.bridge.BridgeError.failed(failed)
+    }
+    let body = try json_object(reply.text())
+    match move body {
+        .Ok(v) => v,
+        .Err(_) => fail nuvio.bridge.BridgeError.failed(failed),
+    }
+}
+
+// `url` comes from the build's settings; empty when this build has none.
+pub fn fetch_contributors(url: str) -> Vec<CommunityContributor> needs { http.Client } fails { nuvio.bridge.BridgeError } {
+    if url.is_empty() {
+        fail nuvio.bridge.BridgeError.failed("Unable to load contributors.")
+    }
+    parse_contributors(fetch_community(url, "Couldn't load contributors right now.")?)
+}
+
+pub fn fetch_supporters(url: str) -> Vec<CommunitySupporter> needs { http.Client } fails { nuvio.bridge.BridgeError } {
+    if url.is_empty() {
+        fail nuvio.bridge.BridgeError.failed("Supporters API is not configured. Add DONATIONS_BASE_URL to local.properties.")
+    }
+    parse_supporters(fetch_community(url, "Couldn't load supporters right now.")?)
+}

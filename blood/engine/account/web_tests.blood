@@ -1,0 +1,41 @@
+namespace nuvio.account
+
+fn answering(status: u16, body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: status, body: std.bytes.of_str(body) })
+}
+
+test "a refused setup request is reported, not ignored" {
+    provide { http.Client.Stub(answering(500u16, "null")) } {
+        let result = try service_request("https://kids.example", "/v1/configurations/c/clone", .Some("{\"maxRating\":\"PG\"}"), .Some("token"), false)
+        match result {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.code == "KIDSSCREEN_REQUEST_FAILED",
+        }
+    }
+}
+
+test "community lists come from the configured address" {
+    provide { http.Client.Stub(answering(200u16, "{\"contributors\":[{\"name\":\"a\",\"total\":1}]}")) } {
+        assert fetch_contributors("https://community.example/c")?.len() == 1
+        let none = try fetch_contributors("")
+        assert none.is_err()
+    }
+}
+
+test "titles are checked once, remembered and saved, and fail closed" {
+    let answer = "{\"items\":[{\"type\":\"movie\",\"id\":\"1\",\"allowed\":true},{\"type\":\"movie\",\"id\":\"2\",\"allowed\":false}]}"
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(answering(200u16, answer)) } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        let profile = kids_test_profile("http://127.0.0.1:7879", "config")
+        let cache = KidsCache.new()
+        let refs: Vec<KidsRef> = [movie("1"), movie("2"), movie("3")]
+        let result = check_titles(core, mut cache, profile, refs)
+        assert result.allowed.len() == 1 && result.unavailable.len() == 1
+        let stored = core.storage.get_string(VERDICT_STORE, stored_policy(profile)) ?? ""
+        assert stored.contains("movie|2") && !stored.contains("movie|3")
+        let fresh = KidsCache.new()
+        let again = check_titles(core, mut fresh, profile, [movie("1")])
+        assert again.allowed.len() == 1
+    }
+}

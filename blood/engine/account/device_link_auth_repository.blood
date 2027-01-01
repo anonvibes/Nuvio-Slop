@@ -1,0 +1,91 @@
+namespace nuvio.account
+
+// Port of engine-rs/src/account/device_link_auth_repository.rs: the states and what is sent.
+// Signing in and registering need the account service client, which is not ported yet.
+
+pub const MAX_CONSECUTIVE_POLL_FAILURES: u32 = 3
+pub const MAX_POLL_ATTEMPTS: u32 = 120
+pub const OFFICIAL_LINK_URL: str = "https://nuvio.tv/link"
+pub const REGISTRATION_INTERVAL_MS: i64 = 900000
+
+@derive(Eq, Show)
+pub enum DeviceLinkAuthState {
+    Idle,
+    Starting,
+    AwaitingApproval { code: str, web_url: str },
+    Approved,
+    Expired,
+    Error { message: str },
+}
+
+// The first six letters and digits (ASCII), upper case, split in the middle: "ABC-123".
+pub fn format_device_link_code(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let count: u64 = 0
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !is_ascii_alnum(b) {
+            continue
+        }
+        if count == 6 {
+            break
+        }
+        if count == 3 {
+            out.push_byte('-')
+        }
+        out.push_byte(if b >= 'a' && b <= 'z' { b - 32 } else { b })
+        count += 1
+    }
+    out.to_str() catch { _ => "" }
+}
+
+// The system name and version, leaving out whichever is blank.
+pub fn device_platform(os_name: str, os_version: str) -> str {
+    let name = os_name.trim().clone()
+    let version = os_version.trim().clone()
+    if name.is_empty() {
+        return version
+    }
+    if version.is_empty() {
+        return name
+    }
+    "$name $version"
+}
+
+// Java's `os.name` and `os.version` on Windows.
+pub fn java_windows_os(major: u32, minor: u32, build: u32, workstation: bool) -> (str, str) {
+    let name: str = "Windows"
+    if major == 10 && workstation {
+        name = if build >= 22000 { "Windows 11" } else { "Windows 10" }
+    } else if major == 10 {
+        name = if build >= 26040 {
+            "Windows Server 2025"
+        } else if build >= 20348 {
+            "Windows Server 2022"
+        } else if build >= 17763 {
+            "Windows Server 2019"
+        } else {
+            "Windows Server 2016"
+        }
+    } else if major == 6 && minor == 3 {
+        name = "Windows 8.1"
+    }
+    (name, "$major.$minor")
+}
+
+// What the server is told about this computer.
+pub fn device_registration_params(
+    installation_id: str,
+    client_version: str,
+    client_name: str,
+    device_name: str,
+    platform: str,
+) -> str {
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "p_installation_id", installation_id)
+    put_str(mut out, "p_client_name", client_name)
+    put_str(mut out, "p_client_version", client_version)
+    put_str(mut out, "p_platform", platform)
+    put_str(mut out, "p_device_name", device_name)
+    finish_object(move out)
+}

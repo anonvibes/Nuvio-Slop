@@ -1,0 +1,118 @@
+namespace nuvio.account
+
+// Port of engine-rs/src/account/auth_repository.rs: the saved keys, messages and how a sign-in failure
+// is read. The session itself needs the account service client, which is not ported yet.
+
+pub const KEY_HAD_ACCOUNT_SESSION: str = "had_account_session"
+pub const KEY_SIGNED_OUT_NOTICE: str = "signed_out_notice"
+pub const KEY_ANONYMOUS_USER_ID: str = "anonymous_user_id"
+pub const KEY_LAST_ACCOUNT_USER_ID: str = "last_account_user_id"
+pub const KEY_LAST_ACCOUNT_SERVER: str = "last_account_server"
+pub const SIGNED_OUT_NOTICE: str = "You have been signed out of Nuvio. Please sign in again."
+pub const SIGN_OUT_FAILED: str = "Sign-out failed"
+pub const OTHER_ACCOUNT_NOTICE: str = "Your other Nuvio app is signed in to a different account. Close and reopen Nuvio."
+
+// The message the server sent with a failed request, if it sent one.
+pub fn auth_error_description(message: str) -> Option<str> {
+    let trimmed = message.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    .Some(trimmed.clone())
+}
+
+// Everything a failure says, lower-cased (ASCII), for the checks below. `causes` are the error texts,
+// `code` and `body` those of the server's answer when there was one.
+pub fn auth_messages(causes: Vec<str>, code: Option<str>, body: std.json.Value) -> str {
+    let text = ""
+    for cause in causes {
+        text.push(cause)
+        text.push(" ")
+    }
+    if code is .Some(c) {
+        text.push(c)
+        text.push(" ")
+    }
+    for key in ["error", "error_code", "error_description", "msg", "details"] {
+        if field_of(body, key) is .Some(v) {
+            if v.as_str() is .Some(value) {
+                text.push(value.clone())
+                text.push(" ")
+            }
+        }
+    }
+    std.text.ascii_lower_str(text)
+}
+
+fn contains_any(text: str, markers: Vec<str>) -> bool {
+    for marker in markers {
+        if text.contains(marker) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn is_jwt_expired_error(messages: str) -> bool {
+    messages.contains("jwt expired")
+}
+
+pub fn is_invalid_session_error(status: Option<u16>, messages: str) -> bool {
+    if status == .Some(401u16) {
+        return true
+    }
+    contains_any(messages, ["session not found", "session_not_found", "invalid session", "invalid token", "invalid jwt"])
+        || is_deleted_account_error(messages)
+}
+
+pub fn is_invalid_refresh_error(status: Option<u16>, messages: str) -> bool {
+    if status != .Some(400u16) && status != .Some(401u16) && status != .Some(403u16) {
+        return false
+    }
+    contains_any(messages, [
+        "invalid refresh token", "refresh token is not valid", "refresh token not found", "refresh_token_not_found",
+        "invalid_grant", "session not found", "session_not_found", "invalid session",
+    ])
+}
+
+fn is_word_byte(b: u8) -> bool {
+    is_ascii_alnum(b) || b == '_'
+}
+
+fn starts_at(text: str, at: u64, phrase: str) -> bool {
+    at + phrase.len() <= text.len() && text.byte(at) == phrase.byte(0) && text[at..text.len()].starts_with(phrase)
+}
+
+// "user" as its own word followed, within 40 characters of the same sentence, by what became of them.
+fn says_user_is_gone(text: str) -> bool {
+    let i: u64 = 0
+    while (i + 4 <= text.len()) {
+        let own_word = starts_at(text, i, "user")
+            && (i == 0 || !is_word_byte(text.byte(i - 1)))
+            && (i + 4 == text.len() || !is_word_byte(text.byte(i + 4)))
+        if own_word {
+            let at = i + 4
+            let skipped: u64 = 0
+            while (at < text.len() && skipped <= 40) {
+                if starts_at(text, at, "does not exist") || starts_at(text, at, "not found") || starts_at(text, at, "deleted") {
+                    return true
+                }
+                let b = text.byte(at)
+                if b == '.' || b == '\n' {
+                    break
+                }
+                at += 1
+                skipped += 1
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+// A missing table such as user_profiles is not a deleted account.
+pub fn is_deleted_account_error(messages: str) -> bool {
+    messages.contains("user_not_found")
+        || says_user_is_gone(messages)
+        || (messages.contains("foreign key") && (messages.contains("auth.users") || messages.contains("user_id")))
+}

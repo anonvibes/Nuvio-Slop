@@ -636,3 +636,127 @@ pub fn save_verdicts(core: nuvio.core.Core, cache: std.Map<str, Verdict>, profil
     needs { std.sys.Fs, std.sys.Clock } {
     core.storage.put_string(VERDICT_STORE, stored_policy(profile), .Some(verdicts_to_json(cache, profile, now)))
 }
+
+// ---- The KidsScreen service ----------------------------------------------------------------------
+
+fn service_failure(path: str) -> nuvio.bridge.BridgeError {
+    let message = if path.ends_with("/clone-owned") {
+        "Could not update the saved kids configuration. Check your Nuvio sign-in and connection."
+    } else {
+        "KidsScreen rejected the request. Check the server and TMDB API key"
+    }
+    nuvio.bridge.BridgeError.of("KIDSSCREEN_REQUEST_FAILED", message)
+}
+
+fn service_unavailable() -> nuvio.bridge.BridgeError {
+    nuvio.bridge.BridgeError.of("KIDSSCREEN_UNAVAILABLE", "KidsScreen is unavailable. Start the server and try again")
+}
+
+fn service_call(url: str, body: Option<str>, token: Option<str>, delete: bool, total_ms: u64) -> nuvio.core.HttpResponse
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    let request: http.ClientRequest = match body {
+        .Some(text) => if delete { http.ClientRequest.delete(url) } else { http.ClientRequest.post(url).with_json_body(text.clone()) },
+        .None => if delete { http.ClientRequest.delete(url) } else { http.ClientRequest.get(url) },
+    }
+    request = move request.with_timeout(http.ClientTimeout { connect_ms: 5000, headers_ms: total_ms, total_ms: total_ms })
+    if token is .Some(value) {
+        try {
+            request = move request.with_header("Authorization", "Bearer $value")?
+        } catch {
+            _ => fail nuvio.core.HttpError.Network { kind: "request" }
+        }
+    }
+    nuvio.core.send(move request)?
+}
+
+// A POST when there is a body, a DELETE when `delete`. The answer is the JSON object the service sent
+// ("null" for a DELETE). Neither the address nor the answer is logged.
+pub fn service_request(base: str, path: str, body: Option<str>, token: Option<str>, delete: bool) -> str
+    needs { http.Client } fails { nuvio.bridge.BridgeError } {
+    let url = "${service_base(base)?}$path"
+    let sent = try service_call(url, body, token, delete, 50000)
+    let response = match move sent {
+        .Ok(r) => r,
+        .Err(_) => fail service_unavailable(),
+    }
+    if !response.is_success() {
+        fail service_failure(path)
+    }
+    if delete {
+        return "null"
+    }
+    let text = response.text()
+    let parsed = try json_object(text)
+    match move parsed {
+        .Ok(v) => if !v.is_object() { fail service_failure(path) },
+        .Err(_) => fail service_failure(path),
+    }
+    text
+}
+
+// Allowed or denied per title; None when the request failed.
+pub fn request_verdicts(profile: NuvioProfile, batch: Vec<KidsRef>) -> Option<std.Map<KidsRef, bool>>
+    needs { http.Client } {
+    let .Some(service) = profile.kids_service_url else { return .None }
+    let .Some(config) = profile.kids_config_id else { return .None }
+    let checked = try service_base(service)
+    let base = match move checked {
+        .Ok(b) => b,
+        .Err(_) => return .None,
+    }
+    let sent = try service_call("$base/$config/check", .Some(check_request_body(batch)), .None, false, 50000)
+    let response = match move sent {
+        .Ok(r) => r,
+        .Err(_) => return .None,
+    }
+    if !response.is_success() {
+        return .None
+    }
+    let result = json_object(response.text()) catch { _ => return .None }
+    .Some(verdict_rows(result))
+}
+
+pub const CHECK_BATCH: u64 = 200
+
+// What one engine remembers about kids verdicts. The caller guards it with a lock.
+pub struct KidsCache {
+    pub verdicts: std.Map<str, Verdict>,
+    pub loaded_policies: std.Set<str>,
+}
+
+pub fn KidsCache.new() -> KidsCache {
+    .{ verdicts: std.Map.new<str, Verdict>(), loaded_policies: std.Set.new<str>() }
+}
+
+// Asks about every title without a live verdict (in batches, one after another), remembers and saves
+// the decisions, and returns what is allowed now. Fails closed.
+pub fn check_titles(core: nuvio.core.Core, mut cache: KidsCache, profile: NuvioProfile, refs: Vec<KidsRef>) -> CheckResult
+    needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    if cache.loaded_policies.insert(policy_key(profile)) {
+        restore_saved_verdicts(core, mut cache.verdicts, profile, nuvio.core.now_millis())
+    }
+    let missing = missing_refs(cache.verdicts, profile, refs, nuvio.core.now_millis())
+    if !missing.is_empty() {
+        if cache.verdicts.len() > MAX_VERDICTS {
+            cache.verdicts = std.Map.new<str, Verdict>()
+        }
+        let decided = false
+        let start: u64 = 0
+        while (start < missing.len()) {
+            let end = if start + CHECK_BATCH < missing.len() { start + CHECK_BATCH } else { missing.len() }
+            let batch: Vec<KidsRef> = []
+            for i in start..end {
+                batch.push(copy_ref(missing[i]))
+            }
+            let rows = request_verdicts(profile, batch)
+            if record_verdicts(mut cache.verdicts, profile, batch, rows, nuvio.core.now_millis()) {
+                decided = true
+            }
+            start = end
+        }
+        if decided {
+            save_verdicts(core, cache.verdicts, profile, nuvio.core.now_millis())
+        }
+    }
+    check_result(cache.verdicts, profile, refs, nuvio.core.now_millis())
+}
