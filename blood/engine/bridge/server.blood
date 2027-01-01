@@ -1,0 +1,485 @@
+namespace nuvio.bridge
+
+// The protocol server the Tauri shell talks to:
+//   POST /rpc     {"id","method","params":{},"epoch"?} -> {"id","epoch","result"} | {"id","epoch","error":{..}}
+//   WS   /events  the server pushes {"topic","epoch","revision","data"}; first snapshots first
+// Both need `Authorization: Bearer <token>`. One loop owns every socket; one worker runs ordinary calls in
+// turn, others run the slow lookups and snapshots beside it.
+
+const BESIDE_WORKERS: u64 = 4
+const LOOPBACK: u32 = 2130706433
+const LISTENER: u64 = 9223372036854775808
+
+enum Job {
+    Rpc { conn: u64, work: Accepted }
+    Snapshots { conn: u64 }
+    Get { conn: u64, path: str, query: str }
+}
+
+enum Done {
+    Reply { conn: u64, reply: HttpReply }
+    Snapshot { conn: u64, topic: str, data: str, epoch: u64, version: u64 }
+}
+
+pub struct Queues {
+    serial: std.sync.Channel<Job>
+    beside: std.sync.Channel<Job>
+    done: std.sync.Channel<Done>
+}
+
+fn Queues.new() -> Queues {
+    Queues { serial: std.sync.Channel.new(0), beside: std.sync.Channel.new(0), done: std.sync.Channel.new(0) }
+}
+
+fn Queues.release(move q: Queues) {
+    let Queues { serial, beside, done } = move q
+    std.sync.Channel.release(move serial)
+    std.sync.Channel.release(move beside)
+    std.sync.Channel.release(move done)
+}
+
+fn send_snapshots(app: nuvio.App, q: Queues, conn: u64)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    let epoch = app.bridge.epoch()
+    let topics = nuvio.snapshot_topics()
+    let versions: Vec<u64> = []
+    for i in 0..topics.len() { versions.push(app.bridge.topic_version(topics[i])) }
+    for i in 0..topics.len() {
+        let .Some(data) = nuvio.snapshot(app, topics[i]) else { continue }
+        if epoch != app.bridge.epoch() { return }
+        let _ = q.done.try_send(Done.Snapshot { conn, topic: topics[i].clone(), data: data.clone(), epoch, version: versions[i] })
+    }
+}
+
+fn run_job(app: nuvio.App, q: Queues, move job: Job)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    match move job {
+        .Rpc { conn, work } => {
+            let reply = perform(app, move work)
+            let _ = q.done.try_send(Done.Reply { conn, reply: move reply })
+        },
+        .Snapshots { conn } => send_snapshots(app, q, conn),
+        .Get { conn, path, query } => {
+            let reply = nuvio.http_get(app, path, query) ?? HttpReply.empty(404u16)
+            let _ = q.done.try_send(Done.Reply { conn, reply: move reply })
+        },
+    }
+}
+
+fn worker(app: nuvio.App, q: Queues, beside: bool)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    loop (turn: u64 = 0) {
+        let job = if beside { q.beside.recv() catch { _ => break } } else { q.serial.recv() catch { _ => break } }
+        run_job(app, q, move job)
+        continue(turn + 1)
+    }
+}
+
+struct Conn {
+    id: u64
+    raw: i32
+    fd: std.os.Fd
+    inbox: std.bytes.Bytes
+    outbox: std.bytes.Bytes
+    /// An events screen.
+    socket: bool
+    /// A request is with a worker; the next one waits.
+    busy: bool
+    /// Close once the outbox is sent.
+    closing: bool
+    writable_watched: bool
+}
+
+struct Server {
+    clients: Vec<Conn>
+    next_id: u64
+}
+
+fn Server.find_raw(s: Server, raw: i32) -> Option<u64> {
+    let items = s.clients.view_linear()
+    for i in 0..items.len() {
+        if items[i].raw == raw { return .Some(i) }
+    }
+    .None
+}
+
+fn Server.find_id(s: Server, id: u64) -> Option<u64> {
+    let items = s.clients.view_linear()
+    for i in 0..items.len() {
+        if items[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn Server.take(mut s: Server, index: u64) -> Option<Conn> {
+    try { .Some(s.clients.swap_remove(index)?) } catch { std.NotFound {} => .None }
+}
+
+/// Handles one complete request at the front of the inbox. False when none is complete.
+fn next_request(app: nuvio.App, q: Queues, token: str, mut c: Conn) -> bool {
+    let data = c.inbox.view_of()
+    let .Some(head_len) = head_length(data) else {
+        if data.len() > MAX_HEAD_BYTES { c.closing = true }
+        return false
+    }
+    let .Some(head) = parse_head(data[0..head_len]) else {
+        push_reply(mut c.outbox, HttpReply.empty(400u16))
+        c.closing = true
+        return false
+    }
+    if head.header("transfer-encoding").is_some() {
+        push_reply(mut c.outbox, HttpReply.empty(411u16))
+        c.closing = true
+        return false
+    }
+    let length: u64 = 0
+    if head.header("content-length") is .Some(text) {
+        let n: Option<u64> = try std.num.parse_u64(text)
+        length = n ?? MAX_REQUEST_BYTES + 1
+    }
+    if length > MAX_REQUEST_BYTES {
+        push_reply(mut c.outbox, HttpReply.empty(413u16))
+        c.closing = true
+        return false
+    }
+    if data.len() < head_len + length { return false }
+    let body = data[head_len..head_len + length].to_vec()
+    c.inbox.consume(head_len + length)
+    if head.header("connection") is .Some(v) && std.text.eq_ignore_ascii_case(v, "close") { c.closing = true }
+    let allowed = authorized(head.header("authorization") ?? "", token)
+    if head.path == "/rpc" {
+        if head.method != "POST" {
+            push_reply(mut c.outbox, HttpReply.empty(405u16))
+        } else if !allowed {
+            push_reply(mut c.outbox, error_reply(401u16, "", app.bridge.epoch(), "unauthorized", "Invalid bridge token"))
+        } else {
+            match admit(app.bridge, body.view_of()) {
+                .Refused { reply } => push_reply(mut c.outbox, reply),
+                .Run { work } => {
+                    c.busy = true
+                    let beside = work.options.concurrent
+                    let job = Job.Rpc { conn: c.id, work: work.clone() }
+                    if beside {
+                        let _ = q.beside.try_send(move job)
+                    } else {
+                        let _ = q.serial.try_send(move job)
+                    }
+                },
+            }
+        }
+    } else if head.path == "/events" {
+        let key = head.header("sec-websocket-key") ?? ""
+        if head.method != "GET" {
+            push_reply(mut c.outbox, HttpReply.empty(405u16))
+        } else if !allowed {
+            push_reply(mut c.outbox, HttpReply.empty(401u16))
+        } else if key.is_empty() || !std.text.eq_ignore_ascii_case(head.header("upgrade") ?? "", "websocket") {
+            push_reply(mut c.outbox, HttpReply.empty(426u16))
+        } else {
+            c.outbox.push_str("HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ")
+            c.outbox.push_str(websocket_accept(key))
+            c.outbox.push_str("\r\n\r\n")
+            c.socket = true
+            c.closing = false
+            app.bridge.add_listener()
+            let _ = q.beside.try_send(Job.Snapshots { conn: c.id })
+        }
+    } else if head.method == "GET" {
+        c.busy = true
+        let _ = q.beside.try_send(Job.Get { conn: c.id, path: head.path.clone(), query: head.query.clone() })
+    } else {
+        push_reply(mut c.outbox, HttpReply.empty(404u16))
+    }
+    true
+}
+
+fn handle_input(app: nuvio.App, q: Queues, token: str, mut c: Conn) {
+    loop (turn: u64 = 0) {
+        if c.socket {
+            match read_frame(c.inbox.view_of()) {
+                .Incomplete => break,
+                .Refused => {
+                    c.closing = true
+                    break
+                },
+                .Read { frame } => {
+                    c.inbox.consume(frame.used)
+                    if frame.opcode == 8 {
+                        push_frame(mut c.outbox, 8u8, frame.payload.view_of())
+                        c.closing = true
+                        break
+                    }
+                    if frame.opcode == 9 { push_frame(mut c.outbox, 10u8, frame.payload.view_of()) }
+                },
+            }
+        } else {
+            if c.busy || c.closing { break }
+            if !next_request(app, q, token, mut c) { break }
+        }
+        continue(turn + 1)
+    }
+}
+
+/// Reads what is there. False when the other side is gone.
+fn read_some(mut c: Conn) -> bool needs { std.sys.Net } {
+    try {
+        let n = std.sys.Net.recv_upto(c.fd, mut c.inbox, 65536u64)?
+        n > 0
+    } catch {
+        err => err.kind is .WouldBlock
+    }
+}
+
+/// Sends what the socket will take. False when it failed for good.
+fn write_some(mut c: Conn) -> bool needs { std.sys.Net } {
+    let alive = true
+    let sent: u64 = loop (at: u64 = 0) {
+        if at >= c.outbox.len() { break at }
+        let n: u64 = 0
+        let stop = false
+        try {
+            n = std.sys.Net.send_from(c.fd, c.outbox, at)?
+        } catch {
+            err => {
+                stop = true
+                if !(err.kind is .WouldBlock) { alive = false }
+            }
+        }
+        if stop || n == 0 { break at }
+        continue(at + n)
+    }
+    c.outbox.consume(sent)
+    alive
+}
+
+fn hang_up(app: nuvio.App, mut poll: std.sys.Poller, move c: Conn) needs { std.sys.Net, std.sys.Poll } {
+    let Conn { id, raw, fd, inbox, outbox, socket, busy, closing, writable_watched } = move c
+    if socket { app.bridge.drop_listener() }
+    try { std.sys.Poll.deregister(mut poll, raw)? } catch { std.sys.IoError { .. } => {} }
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Flushes a connection and keeps or closes it.
+fn settle(app: nuvio.App, mut s: Server, mut poll: std.sys.Poller, move c: Conn, dead: bool)
+    needs { std.sys.Net, std.sys.Poll } {
+    let keep = !dead && write_some(mut c) && !(c.closing && c.outbox.len() == 0)
+    if !keep {
+        hang_up(app, mut poll, move c)
+        return
+    }
+    let want = c.outbox.len() > 0
+    if want != c.writable_watched {
+        let interest = if want { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) }
+        try {
+            std.sys.Poll.modify(mut poll, c.raw, std.sys.Token { raw: c.raw.to_u64() + 1 }, interest)?
+            c.writable_watched = want
+        } catch {
+            std.sys.IoError { .. } => {}
+        }
+    }
+    s.clients.push_linear(move c)
+}
+
+fn accept_all(mut s: Server, mut poll: std.sys.Poller, listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll } {
+    loop (turn: u64 = 0) {
+        let next: Option<std.os.Fd> = try {
+            .Some(std.sys.Net.accept_nonblocking(listener)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        match move next {
+            .None => break,
+            .Some(fd) => {
+                let raw = fd.borrow().raw_fd()
+                let ready = try {
+                    std.sys.Net.set_nonblocking(fd, true)?
+                    std.sys.Poll.register(mut poll, raw, std.sys.Token { raw: raw.to_u64() + 1 }, std.sys.Interest.of(.Readable))?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false
+                }
+                if ready {
+                    s.next_id += 1
+                    s.clients.push_linear(Conn {
+                        id: s.next_id,
+                        raw,
+                        fd: move fd,
+                        inbox: std.bytes.Bytes.new(),
+                        outbox: std.bytes.Bytes.new(),
+                        socket: false,
+                        busy: false,
+                        closing: false,
+                        writable_watched: false,
+                    })
+                } else {
+                    std.sys.Net.close_quiet(move fd)
+                }
+            },
+        }
+        continue(turn + 1)
+    }
+}
+
+fn print_logs(app: nuvio.App) needs { std.sys.Stdio } {
+    let lines = app.bridge.take_logs()
+    for i in 0..lines.len() { std.sys.Stdio.eprintln(lines[i]) }
+}
+
+/// Hands finished work and new events to their connections.
+fn deliver(app: nuvio.App, q: Queues, token: str, mut s: Server, mut poll: std.sys.Poller)
+    needs { std.sys.Net, std.sys.Poll } {
+    loop (turn: u64 = 0) {
+        let next: Option<Done> = match q.done.try_recv() {
+            .Ok(done) => Option.Some(done),
+            .Err(_) => Option.None,
+        }
+        match move next {
+            .None => break,
+            .Some(done) => match move done {
+                .Reply { conn, reply } => {
+                    if s.find_id(conn) is .Some(i) && s.take(i) is .Some(c) {
+                        let c = move c
+                        push_reply(mut c.outbox, reply)
+                        c.busy = false
+                        handle_input(app, q, token, mut c)
+                        settle(app, mut s, mut poll, move c, false)
+                    }
+                },
+                .Snapshot { conn, topic, data, epoch, version } => {
+                    // Dropped when the profile changed or the topic was emitted meanwhile.
+                    if epoch == app.bridge.epoch() && app.bridge.topic_version(topic) == version
+                        && nuvio.filter_event(app, topic, data.clone()) is .Some(safe)
+                        && s.find_id(conn) is .Some(i) && s.take(i) is .Some(c) {
+                        let c = move c
+                        push_frame(mut c.outbox, 1u8, std.bytes.of_str(app.bridge.event_json(topic, safe)).view_of())
+                        settle(app, mut s, mut poll, move c, false)
+                    }
+                },
+            },
+        }
+        continue(turn + 1)
+    }
+    let events = app.bridge.take_events()
+    if events.len() == 0 { return }
+    let frames = std.bytes.Bytes.new()
+    for i in 0..events.len() {
+        if nuvio.filter_event(app, events[i].topic, events[i].data.clone()) is .Some(safe) {
+            push_frame(mut frames, 1u8, std.bytes.of_str(app.bridge.event_json(events[i].topic, safe)).view_of())
+        }
+    }
+    let screens: Vec<u64> = []
+    let items = s.clients.view_linear()
+    for i in 0..items.len() {
+        if items[i].socket && !items[i].closing { screens.push(items[i].id) }
+    }
+    for n in 0..screens.len() {
+        if s.find_id(screens[n]) is .Some(i) && s.take(i) is .Some(c) {
+            let c = move c
+            c.outbox.push_bytes(frames.view_of())
+            settle(app, mut s, mut poll, move c, false)
+        }
+    }
+}
+
+fn pending(s: Server) -> bool {
+    let items = s.clients.view_linear()
+    for i in 0..items.len() {
+        if items[i].busy || items[i].outbox.len() > 0 { return true }
+    }
+    false
+}
+
+fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut poll: std.sys.Poller)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Poll.register(mut poll, listener.borrow().raw_fd(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    let s = Server { clients: Vec.new_linear<Conn>(), next_id: 0u64 }
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let stopping_turns: u64 = 0
+    let failure: Option<std.sys.IoError> = loop (turn: u64 = 0) {
+        let wait: u64 = if pending(s) { 2000000u64 } else { 15000000u64 }
+        let broke: Option<std.sys.IoError> = try {
+            let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(wait))?
+            .None
+        } catch {
+            err => .Some(err)
+        }
+        if broke is .Some(err) { break .Some(err.clone()) }
+        for i in 0..ready.len() {
+            let ev = ready[i]
+            if ev.token.raw == LISTENER {
+                accept_all(mut s, mut poll, listener)
+            } else {
+                let raw = (ev.token.raw - 1).to_i32()
+                if s.find_raw(raw) is .Some(at) && s.take(at) is .Some(c) {
+                    let c = move c
+                    let dead = false
+                    if ev.readable || ev.hangup || ev.error {
+                        dead = !read_some(mut c)
+                        if !dead { handle_input(app, q, token, mut c) }
+                    }
+                    settle(app, mut s, mut poll, move c, dead)
+                }
+            }
+        }
+        ready.clear()
+        deliver(app, q, token, mut s, mut poll)
+        print_logs(app)
+        if app.bridge.shutdown_requested() {
+            stopping_turns += 1
+            // The last reply goes out first; never wait more than about three seconds.
+            if (stopping_turns > 5 && !pending(s)) || stopping_turns > 200 { break .None }
+        }
+        continue(turn + 1)
+    }
+    let Server { clients, next_id } = move s
+    let rest = move clients
+    while rest.len() > 0 {
+        let .Some(c) = try_pop(mut rest) else { break }
+        hang_up(app, mut poll, move c)
+    }
+    Vec.drain_with<Conn>(move rest) { move c => hang_up(app, mut poll, move c) }
+    if failure is .Some(err) { fail err.clone() }
+}
+
+fn try_pop(mut clients: Vec<Conn>) -> Option<Conn> {
+    if clients.len() == 0 { return .None }
+    try { .Some(clients.swap_remove(0u64)?) } catch { std.NotFound {} => .None }
+}
+
+/// A listening socket on 127.0.0.1 and the port the system chose.
+pub fn listen() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(LOOPBACK), 0u16), std.sys.ListenOptions {})?
+    errdefer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let port = std.sys.Net.local_port(listener)?
+    (move listener, port)
+}
+
+/// Serves until "app.shutdown". `ready` runs once the server accepts calls.
+pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    defer std.sys.Net.close_quiet(move listener)
+    let poll = std.sys.Poll.open()?
+    let q = Queues.new()
+    let outcome: Option<std.sys.IoError> = .None
+    scope {
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        workers.push_linear(fork { worker(app, q, false) })
+        for i in 0..BESIDE_WORKERS {
+            workers.push_linear(fork { worker(app, q, true) })
+        }
+        outcome = try {
+            event_loop(app, q, token, listener, mut poll)?
+            .None
+        } catch {
+            err => .Some(err)
+        }
+        std.sync.Channel.close(q.serial)
+        std.sync.Channel.close(q.beside)
+        workers.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
+    Queues.release(move q)
+    try { std.sys.Poll.close(mut poll)? } catch { std.sys.IoError { .. } => {} }
+    if outcome is .Some(err) { fail err.clone() }
+}

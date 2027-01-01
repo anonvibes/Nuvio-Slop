@@ -4,16 +4,16 @@ test "events carry epoch and revision, and old epochs are dropped" {
     let hub = Hub.new()
     defer Hub.close(move hub)
     hub.emit("a", "{}")
-    assert hub.take_frames().len() == 0
+    assert hub.take_events().len() == 0
     assert hub.topic_version("a") == 1
     hub.add_listener()
     hub.emit("a", "{\"x\":1}")
-    let frames = hub.take_frames()
-    assert frames.len() == 1
-    assert frames[0] == "{\"topic\":\"a\",\"epoch\":1,\"revision\":1,\"data\":{\"x\":1}}"
+    let events = hub.take_events()
+    assert events.len() == 1
+    assert hub.event_json(events[0].topic, events[0].data) == "{\"topic\":\"a\",\"epoch\":1,\"revision\":1,\"data\":{\"x\":1}}"
     hub.emit("a", "{}")
     assert hub.bump_epoch() == 2
-    assert hub.take_frames().len() == 0
+    assert hub.take_events().len() == 0
 }
 
 test "params read like kotlin primitives" {

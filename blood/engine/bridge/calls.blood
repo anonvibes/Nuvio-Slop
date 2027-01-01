@@ -1,0 +1,209 @@
+namespace nuvio.bridge
+
+// The rules around one call (bridge/mod.rs `rpc`): what is refused at once, and what a worker answers.
+
+/// A call that passed the checks made on arrival and waits for a worker.
+pub struct Accepted {
+    pub call: Call
+    pub options: MethodOptions
+    pub request_epoch: Option<u64>
+    /// This playback.start's turn.
+    pub playback: Option<u64>
+}
+
+pub enum Admission {
+    Refused { reply: HttpReply }
+    Run { work: Accepted }
+}
+
+pub fn error_reply(status: u16, id: str, epoch: u64, code: str, message: str) -> HttpReply {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"id\":")
+    std.json.push_str(mut out, id)
+    out.push_str(",\"epoch\":")
+    out.push_u64(epoch)
+    out.push_str(",\"error\":{\"code\":")
+    std.json.push_str(mut out, code)
+    out.push_str(",\"message\":")
+    std.json.push_str(mut out, message)
+    out.push_str("}}")
+    HttpReply.json(status, out.to_str() catch { _ => "" })
+}
+
+pub fn result_reply(id: str, epoch: u64, result: str) -> HttpReply {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"id\":")
+    std.json.push_str(mut out, id)
+    out.push_str(",\"epoch\":")
+    out.push_u64(epoch)
+    out.push_str(",\"result\":")
+    out.push_str(result)
+    out.push_str("}")
+    HttpReply.json(200u16, out.to_str() catch { _ => "" })
+}
+
+/// Cut to 500 characters; blank becomes "Operation failed".
+pub fn safe_message(message: str) -> str {
+    let end: u64 = 0
+    let count: u64 = 0
+    for c in message.chars() {
+        if count == MAX_ERROR_MESSAGE_CHARS { break }
+        let u: u32 = c
+        end += if u < 128 { 1u64 } else if u < 2048 { 2u64 } else if u < 65536 { 3u64 } else { 4u64 }
+        count += 1
+    }
+    let cut: str = message[0..end].clone()
+    if cut.trim().is_empty() { "Operation failed" } else { cut }
+}
+
+fn primitive(request: std.json.Value, key: str) -> Option<str> {
+    let .Some(v) = request.get_view(key) else { return .None }
+    match v {
+        .Str { value } => .Some(value.clone()),
+        .Number { value } => .Some(value.text.clone()),
+        .Bool { value } => {
+            let t: str = if value { "true" } else { "false" }
+            .Some(t)
+        },
+        .Null | .List { .. } | .Object { .. } => .None,
+    }
+}
+
+fn epoch_of(request: std.json.Value) -> Option<u64> {
+    let .Some(v) = request.get_view("epoch") else { return .None }
+    let text: str = match v {
+        .Str { value } => value.clone(),
+        .Number { value } => value.text.clone(),
+        .Null | .Bool { .. } | .List { .. } | .Object { .. } => "",
+    }
+    let n: Option<u64> = try std.num.parse_u64(text)
+    n
+}
+
+fn char_count(text: str) -> u64 {
+    let n: u64 = 0
+    for c in text.chars() { n += 1 }
+    n
+}
+
+/// The checks made on arrival. `options_of` is `nuvio.method_options` (with "app.shutdown" built in).
+pub fn admit(hub: Hub, body: [u8]) -> Admission {
+    let epoch = hub.epoch()
+    let text: Option<str> = try std.text.from_utf8_slice(body)
+    let parsed: Option<std.json.Value> = match text {
+        .Some(t) => {
+            let v: Option<std.json.Value> = try std.json.decode<std.json.Value>(t)
+            v
+        },
+        .None => .None,
+    }
+    let .Some(request) = parsed else {
+        return .Refused { reply: error_reply(400u16, "", epoch, "invalid_request", "Request body must be a JSON object") }
+    }
+    if !request.is_object() {
+        return .Refused { reply: error_reply(400u16, "", epoch, "invalid_request", "Request body must be a JSON object") }
+    }
+    let id = primitive(request, "id") ?? ""
+    let method = primitive(request, "method") ?? ""
+    let params: std.json.Value = .Null
+    if request.get_view("params") is .Some(p) { params = p.to_owned() }
+    if !params.is_object() {
+        return .Refused { reply: error_reply(400u16, id, epoch, "invalid_request", "params must be a JSON object") }
+    }
+    if id.trim().is_empty() || char_count(id) > MAX_ID_LENGTH || method.trim().is_empty() {
+        return .Refused { reply: error_reply(400u16, id, epoch, "invalid_request", "id and method are required") }
+    }
+    let request_epoch = epoch_of(request)
+    let options = options_of(method)
+    if !options.epoch_optional && request_epoch.is_none() {
+        return .Refused { reply: error_reply(400u16, id, epoch, "invalid_request", "epoch is required for this method") }
+    }
+    if request_epoch is .Some(e) && e != epoch {
+        return .Refused { reply: error_reply(409u16, id, epoch, "stale_epoch", "Request epoch is stale") }
+    }
+    // A stop, a shutdown or a newer start cancels a start that still waits for its turn.
+    let playback: Option<u64> = .None
+    if method == "playback.start" {
+        playback = .Some(hub.next_playback())
+    } else if method == "playback.stop" || method == "app.shutdown" {
+        let _ = hub.next_playback()
+    }
+    .Run { work: Accepted {
+        call: Call { id: move id, method: move method, epoch, params: move params },
+        options,
+        request_epoch,
+        playback,
+    } }
+}
+
+pub fn options_of(method: str) -> MethodOptions {
+    if nuvio.method_options(method) is .Some(found) { return found }
+    if method == "app.shutdown" { return MethodOptions { concurrent: true, epoch_optional: true } }
+    MethodOptions.serial()
+}
+
+fn run_handler(app: nuvio.App, move call: Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { BridgeError } {
+    if nuvio.method_options(call.method).is_none() {
+        if call.method == "app.shutdown" {
+            app.bridge.request_shutdown()
+            return "{}"
+        }
+        fail BridgeError.failed("Unknown method: ${call.method}")
+    }
+    let filtered = nuvio.filter_request(app, move call)?
+    nuvio.dispatch(app, filtered)?
+}
+
+fn failed(hub: Hub, id: str, method: str, code: str, message: str) -> HttpReply {
+    // Messages are left out of the log: they can contain add-on URLs.
+    hub.log("BridgeRpc", "$method failed code=$code")
+    if code == "stale_epoch" {
+        error_reply(409u16, id, hub.epoch(), "stale_epoch", "Request epoch is stale")
+    } else {
+        error_reply(200u16, id, hub.epoch(), code, safe_message(message))
+    }
+}
+
+/// Runs an accepted call and makes its reply. Ordinary calls must all come through one worker.
+pub fn perform(app: nuvio.App, move work: Accepted) -> HttpReply
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    let Accepted { call, options, request_epoch, playback } = move work
+    let id: str = call.id.clone()
+    let method: str = call.method.clone()
+    let epoch_at_start = call.epoch
+    if !options.concurrent && request_epoch is .Some(e) && e != app.bridge.epoch() {
+        return failed(app.bridge, id, method, "stale_epoch", "")
+    }
+    if playback is .Some(mine) && mine != app.bridge.playback_generation() {
+        return failed(app.bridge, id, method, "operation_failed", "Playback was cancelled")
+    }
+    let failures = app.core.storage.save_failures()
+    let code: str = ""
+    let message: str = ""
+    let result: str = ""
+    try {
+        result = run_handler(app, move call)?
+    } catch {
+        BridgeError { code: c, message: m } => {
+            code = c.clone()
+            message = m.clone()
+        }
+    }
+    if !code.is_empty() { return failed(app.bridge, id, method, code, message) }
+    // A call that "worked" but could not save is an error.
+    if app.core.storage.save_failures() != failures {
+        return failed(app.bridge, id, method, "operation_failed", nuvio.core.SAVE_FAILED_MESSAGE)
+    }
+    nuvio.after_call(app, method, options.concurrent)
+    if epoch_at_start != app.bridge.epoch() && !options.epoch_changing && !options.answer_when_stale {
+        return error_reply(409u16, id, app.bridge.epoch(), "stale_epoch", "Request became stale while running")
+    }
+    let committed = app.bridge.epoch()
+    let safe = nuvio.filter_reply(app, method, move result)
+    if committed != app.bridge.epoch() {
+        return error_reply(409u16, id, app.bridge.epoch(), "stale_epoch", "Profile changed while checking content")
+    }
+    result_reply(id, app.bridge.epoch(), safe)
+}

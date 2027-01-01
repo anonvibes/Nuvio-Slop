@@ -1,0 +1,190 @@
+namespace nuvio.bridge
+
+// The HTTP and WebSocket bytes the server reads and writes. Pure: no sockets here.
+
+/// Longest request head accepted.
+pub const MAX_HEAD_BYTES: u64 = 65536
+
+pub struct HttpReply {
+    pub status: u16
+    pub content_type: str
+    pub body: Vec<u8>
+}
+
+pub fn HttpReply.json(status: u16, body: str) -> HttpReply {
+    HttpReply { status, content_type: "application/json", body: std.bytes.of_str(body) }
+}
+
+pub fn HttpReply.empty(status: u16) -> HttpReply {
+    HttpReply { status, content_type: "", body: [] }
+}
+
+pub struct Header {
+    /// Lower case.
+    pub name: str
+    pub value: str
+}
+
+pub struct Head {
+    pub method: str
+    pub path: str
+    pub query: str
+    pub headers: Vec<Header>
+}
+
+pub fn Head.header(h: Head, name: str) -> Option<str> {
+    for i in 0..h.headers.len() {
+        if h.headers[i].name == name { return .Some(h.headers[i].value.clone()) }
+    }
+    .None
+}
+
+/// Bytes of the head including the blank line, or None while it is incomplete.
+pub fn head_length(data: [u8]) -> Option<u64> {
+    let i: u64 = 0
+    while i + 4 <= data.len() {
+        if data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n' { return .Some(i + 4) }
+        i += 1
+    }
+    .None
+}
+
+/// None when the head is not HTTP.
+pub fn parse_head(data: [u8]) -> Option<Head> {
+    let parsed: Option<str> = try std.text.from_utf8_slice(data)
+    let .Some(text) = parsed else { return .None }
+    let lines = text.split("\r\n")
+    if lines.len() == 0 { return .None }
+    let first = lines[0].split(" ")
+    if first.len() != 3 || !first[2].starts_with("HTTP/1.") { return .None }
+    let target: str = first[1].clone()
+    let path: str = target.clone()
+    let query: str = ""
+    for i in 0..target.len() {
+        if target.byte(i) == '?' {
+            path = target[0..i].clone()
+            query = target[i + 1..target.len()].clone()
+            break
+        }
+    }
+    let headers: Vec<Header> = []
+    for n in 1..lines.len() {
+        let line: str = lines[n].clone()
+        for i in 0..line.len() {
+            if line.byte(i) == ':' {
+                let name: str = line[0..i].clone()
+                headers.push(Header {
+                    name: std.text.ascii_lower_str(name),
+                    value: line[i + 1..line.len()].trim().clone(),
+                })
+                break
+            }
+        }
+    }
+    .Some(Head { method: first[0].clone(), path: move path, query: move query, headers: move headers })
+}
+
+fn status_text(status: u16) -> str {
+    if status == 101 { "Switching Protocols" }
+    else if status == 200 { "OK" }
+    else if status == 400 { "Bad Request" }
+    else if status == 401 { "Unauthorized" }
+    else if status == 404 { "Not Found" }
+    else if status == 405 { "Method Not Allowed" }
+    else if status == 409 { "Conflict" }
+    else if status == 411 { "Length Required" }
+    else if status == 413 { "Payload Too Large" }
+    else if status == 426 { "Upgrade Required" }
+    else { "Status" }
+}
+
+pub fn push_reply(mut out: std.bytes.Bytes, reply: HttpReply) {
+    out.push_str("HTTP/1.1 ")
+    out.push_u64(reply.status.to_u64())
+    out.push_str(" ")
+    out.push_str(status_text(reply.status))
+    if !reply.content_type.is_empty() {
+        out.push_str("\r\ncontent-type: ")
+        out.push_str(reply.content_type)
+    }
+    out.push_str("\r\ncontent-length: ")
+    out.push_u64(reply.body.len())
+    out.push_str("\r\n\r\n")
+    out.push_bytes(reply.body.view_of())
+}
+
+/// Constant-time comparison with the token, with or without "Bearer ".
+pub fn authorized(header: str, token: str) -> bool {
+    let supplied: str = if header.starts_with("Bearer ") { header[7..header.len()].clone() } else { header.clone() }
+    if token.is_empty() || supplied.len() != token.len() { return false }
+    let diff: u8 = 0u8
+    for i in 0..token.len() {
+        diff = diff | (supplied.byte(i) ^ token.byte(i))
+    }
+    diff == 0
+}
+
+/// `Sec-WebSocket-Accept` for a client key.
+pub fn websocket_accept(key: str) -> str {
+    let h = std.crypto.Sha1.new()
+    h.update(std.bytes.of_str("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").view_of())
+    let digest: Vec<u8> = Vec.filled(20u64, 0u8)
+    std.crypto.Sha1.finish_into_wipe(mut h, mut digest)
+    std.enc.base64_str(digest.view_of(), .Standard)
+}
+
+/// One unmasked server frame (1 = text, 8 = close, 10 = pong).
+pub fn push_frame(mut out: std.bytes.Bytes, opcode: u8, payload: [u8]) {
+    out.push_byte(128u8 + opcode)
+    let n = payload.len()
+    if n < 126 {
+        out.push_byte(n.to_u8())
+    } else if n < 65536 {
+        out.push_byte(126u8)
+        out.push_u16_be(n.to_u16())
+    } else {
+        out.push_byte(127u8)
+        out.push_u64_be(n)
+    }
+    out.push_bytes(payload)
+}
+
+pub struct Frame {
+    pub opcode: u8
+    /// Unmasked.
+    pub payload: Vec<u8>
+    /// Bytes this frame took from the input.
+    pub used: u64
+}
+
+pub enum FrameRead {
+    Incomplete
+    /// Too large to be from our shell.
+    Refused
+    Read { frame: Frame }
+}
+
+/// One frame from a client. Screens only send pings and closes, so large frames are refused.
+pub fn read_frame(data: [u8]) -> FrameRead {
+    if data.len() < 2 { return .Incomplete }
+    let opcode = data[0] & 15u8
+    let masked = data[1] >= 128
+    let length: u64 = (data[1] & 127u8).to_u64()
+    let at: u64 = 2
+    if length == 126 {
+        if data.len() < 4 { return .Incomplete }
+        length = data[2].to_u64() * 256 + data[3].to_u64()
+        at = 4
+    } else if length == 127 {
+        return .Refused
+    }
+    let key_at = at
+    if masked { at += 4 }
+    if data.len() < at + length { return .Incomplete }
+    let payload: Vec<u8> = []
+    for i in 0..length {
+        let b = data[at + i]
+        payload.push(if masked { b ^ data[key_at + i % 4] } else { b })
+    }
+    .Read { frame: Frame { opcode, payload: move payload, used: at + length } }
+}

@@ -1,6 +1,6 @@
 namespace nuvio
 
-// The one place an area plugs its bridge methods in: add your lines, change nobody else's.
+// The one place an area plugs into the server: add your lines, change nobody else's.
 // See core/README.md.
 
 /// None: no area has this method.
@@ -9,9 +9,9 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     .None
 }
 
-/// Runs a method; the answer is the "result" JSON text.
+/// Runs a method; the answer is the "result" JSON text. Called only when `method_options` knows it.
 pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, http.Client, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
     fails { nuvio.bridge.BridgeError } {
     // if nuvio.account.method_options(call.method).is_some() { return nuvio.account.handle(app, call)? }
     fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
@@ -19,12 +19,39 @@ pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
 
 /// What a newly connected screen is sent first, in this order.
 pub fn snapshot_topics() -> Vec<str> {
-    let topics: Vec<str> = []
-    topics
+    [
+        "session", "home", "library", "addons", "settings", "playback", "profiles", "appearance", "downloads",
+        "dataSaver", "plugins", "servers", "libraryExtras", "cloud", "watched", "homeExtras", "authOptions", "party",
+        "catalog", "discover", "searchHistory",
+    ]
 }
 
 /// The first data of a topic; None sends nothing.
 pub fn snapshot(app: App, topic: str) -> Option<str>
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, http.Client, std.tasks.Tasks } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    .None
+}
+
+// Rules applied to every call and event (Rust `BridgeFilters`: Plex art links, Kids checks). They pass
+// everything through until the owning areas add theirs.
+
+/// Before a handler runs; a failure refuses the call.
+pub fn filter_request(app: App, move call: nuvio.bridge.Call) -> nuvio.bridge.Call fails { nuvio.bridge.BridgeError } {
+    call
+}
+
+/// A handler's answer, made safe for the profile.
+pub fn filter_reply(app: App, method: str, move result: str) -> str { result }
+
+/// An event's data; None drops the event.
+pub fn filter_event(app: App, topic: str, move data: str) -> Option<str> { .Some(data) }
+
+/// Runs after a handler succeeded, before the reply (`beside` = the call ran beside others).
+pub fn after_call(app: App, method: str, beside: bool)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {}
+
+/// Extra plain GET routes on the same port, NOT behind the bearer token (Rust `add_routes`, "/plex-art").
+pub fn http_get(app: App, path: str, query: str) -> Option<nuvio.bridge.HttpReply>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
     .None
 }

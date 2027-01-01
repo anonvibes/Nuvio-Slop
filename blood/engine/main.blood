@@ -1,5 +1,80 @@
 namespace nuvio
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("nuvio engine (Blood port)\n")?
+// Child process entry point (port of main.rs). The one-time bearer secret arrives on stdin, never argv.
+
+/// The first line of stdin, trimmed.
+fn read_token() -> str needs { std.sys.Stdio } {
+    let buffer = std.bytes.Bytes.new()
+    loop (turn: u64 = 0) {
+        let n: u64 = 0
+        try { n = std.sys.Stdio.read_in(mut buffer)? } catch { std.sys.IoError { .. } => {} }
+        if n == 0 || std.bytes.find_byte(buffer, 0u64, buffer.len(), '\n') < buffer.len() || buffer.len() > 4096 { break }
+        continue(turn + 1)
+    }
+    let end = std.bytes.find_byte(buffer, 0u64, buffer.len(), '\n')
+    let line: Option<str> = try std.text.from_utf8_slice(buffer.view_of()[0..end])
+    (line ?? "").trim().clone()
+}
+
+fn start_failed(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Nuvio bridge failed to start: ${nuvio.core.redact(message)}")
+    2
+}
+
+/// The handshake line the shell waits for. Field order matches the Kotlin one.
+fn announce(port: u16, token: str) -> bool needs { std.sys.Stdio } {
+    let line = std.bytes.Bytes.new()
+    line.push_str("NUVIO_BRIDGE_READY {\"protocol\":1,\"port\":")
+    line.push_u64(port.to_u64())
+    line.push_str(",\"token\":")
+    std.json.push_str(mut line, token)
+    line.push_str("}\n")
+    try {
+        std.sys.Stdio.write_out(line.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+fn run(token: str, move app: App) -> u8
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.tasks.Tasks } {
+    let status: u8 = 0u8
+    try {
+        let (listener, port) = nuvio.bridge.listen()?
+        if announce(port, token) {
+            nuvio.bridge.serve(app, token, move listener)?
+        } else {
+            std.sys.Net.close_quiet(move listener)
+            status = start_failed("could not write the ready line")
+        }
+    } catch {
+        std.sys.IoError { .. } => status = start_failed("the local server stopped")
+    }
+    App.close(move app)
+    status
+}
+
+pub fn main() -> u8
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.TlsRoots, std.sys.Dns } {
+    let token = read_token()
+    if token.is_empty() { return start_failed("Missing bridge token on stdin") }
+    if token.len() < 32 { return start_failed("Bridge token must contain at least 32 characters") }
+    let opened = try nuvio.core.Core.from_env()
+    match move opened {
+        .Err(error) => start_failed(error.message),
+        .Ok(core) => {
+            provide {
+                crypto.awslc.Sys,
+                crypto.awslc.Live,
+                tls.awslc.Sys,
+                tls.awslc.Live,
+                std.tasks.PoolTasks,
+                http.DnsLookup,
+                http.Client.Live,
+            } {
+                run(token, App.new(move core))
+            }
+        },
+    }
 }

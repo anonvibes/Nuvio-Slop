@@ -1,0 +1,74 @@
+namespace nuvio.bridge
+
+test "reads a request head" {
+    let raw = std.bytes.of_str("POST /rpc?a=1 HTTP/1.1\r\nAuthorization: Bearer t\r\nContent-Length: 2\r\n\r\n{}")
+    let n = head_length(raw.view_of()) ?? 0u64
+    assert n == raw.len() - 2
+    let .Some(head) = parse_head(raw.view_of()[0..n]) else { assert false
+        return }
+    assert head.method == "POST"
+    assert head.path == "/rpc"
+    assert head.query == "a=1"
+    assert (head.header("authorization") ?? "") == "Bearer t"
+    assert (head.header("content-length") ?? "") == "2"
+}
+
+test "token check" {
+    assert authorized("Bearer abc", "abc")
+    assert authorized("abc", "abc")
+    assert !authorized("Bearer abd", "abc")
+    assert !authorized("Bearer abcd", "abc")
+    assert !authorized("", "abc")
+}
+
+test "websocket accept key from the RFC" {
+    assert websocket_accept("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+}
+
+test "client frames are unmasked" {
+    let ping: Vec<u8> = [137u8, 130u8, 1u8, 2u8, 3u8, 4u8, 105u8, 107u8]
+    match read_frame(ping.view_of()) {
+        .Read { frame } => {
+            assert frame.opcode == 9
+            assert frame.used == 8
+            assert (std.text.from_utf8_slice(frame.payload.view_of()) ?? "") == "hi"
+        },
+        .Incomplete | .Refused => assert false,
+    }
+}
+
+fn check_refused(hub: Hub, body: str, status: u16, code: str) needs { std.test.Asserts } {
+    let bytes = std.bytes.of_str(body)
+    match admit(hub, bytes.view_of()) {
+        .Refused { reply } => {
+            assert reply.status == status
+            assert (std.text.from_utf8_slice(reply.body.view_of()) ?? "").contains(code)
+        },
+        .Run { .. } => assert false,
+    }
+}
+
+test "calls are refused or accepted as in the Rust server" {
+    let hub = Hub.new()
+    defer Hub.close(move hub)
+    check_refused(hub, "[]", 400u16, "invalid_request")
+    check_refused(hub, "{\"id\":\"1\",\"method\":\"m\",\"params\":[]}", 400u16, "params must be a JSON object")
+    check_refused(hub, "{\"method\":\"m\",\"params\":{}}", 400u16, "id and method are required")
+    check_refused(hub, "{\"id\":\"1\",\"method\":\"m\",\"params\":{}}", 400u16, "epoch is required for this method")
+    check_refused(hub, "{\"id\":\"1\",\"method\":\"m\",\"params\":{},\"epoch\":2}", 409u16, "stale_epoch")
+    let shutdown = std.bytes.of_str("{\"id\":7,\"method\":\"app.shutdown\",\"params\":{}}")
+    match admit(hub, shutdown.view_of()) {
+        .Run { work } => assert work.call.id == "7" && work.options.concurrent,
+        .Refused { .. } => assert false,
+    }
+    assert hub.playback_generation() == 1
+}
+
+test "replies and cut error messages" {
+    let reply = result_reply("a\"b", 3u64, "{}")
+    assert (std.text.from_utf8_slice(reply.body.view_of()) ?? "") == "{\"id\":\"a\\\"b\",\"epoch\":3,\"result\":{}}"
+    assert safe_message("   ") == "Operation failed"
+    let long: str = ""
+    for i in 0..600u64 { long.push("é") }
+    assert safe_message(long).len() == 1000
+}

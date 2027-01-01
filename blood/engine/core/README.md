@@ -22,7 +22,8 @@ In `<area>/bridge.blood`:
     }
 
 Then add one line each to `routes.blood` `method_options` and `dispatch` (and `snapshot_topics`/`snapshot`).
-A handler may need any of: Fs, Clock, Random, Env, Stdio, http.Client, std.tasks.Tasks.
+A handler may need any of: Fs, Clock, Random, http.Client, std.tasks.Tasks. Not Stdio or Env (worker threads
+cannot use them; read env at startup): log with `app.bridge.log(tag, message)`.
 Rust `bridge.register(name, options, handler)` = the two functions above. Blood cannot store a handler.
 
 - Errors: `BridgeError.failed(msg)`, `.invalid(msg)`, `.of(code, msg)`, `.stale()`.
@@ -47,7 +48,7 @@ collectors: after changing a value, emit the topic (or call the code that cares)
 a Mutex must be released: add it to `App.close` (`std.sync.Mutex.into_inner(move m)`).
 
 ## Other
-`now_millis()`, `now_iso()`, `millis_to_iso`, `iso_to_millis`, `redact`, `log_line(tag, msg)`.
+`now_millis()`, `now_iso()`, `millis_to_iso`, `iso_to_millis`, `redact`; logging: `app.bridge.log(tag, msg)` (`log_line` is main thread only).
 
 ## Tests
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
@@ -59,3 +60,6 @@ MemFs tests run natively (`blood test <dir>`); `--engine vm` refuses them. Nativ
 No system clang? User-local on Ubuntu: `apt-get download clang-21 libclang-common-21-dev libgcc-16-dev`,
 `dpkg-deb -x` each into a folder, put `--gcc-install-dir=<folder>/usr/lib/gcc/x86_64-linux-gnu/16` in
 `<folder>/usr/lib/llvm-21/bin/clang.cfg`, set `BLOOD_CC` to that `clang` (not a wrapper script).
+
+Before pushing bridge code run `blood build` in `engine/`: `blood check` does not catch a handler that uses
+something worker threads may not.
