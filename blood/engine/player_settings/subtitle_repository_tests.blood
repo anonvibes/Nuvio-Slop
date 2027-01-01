@@ -1,0 +1,85 @@
+namespace nuvio.player_settings
+
+// The subtitle cases of Rust's tests_panel.rs / tests_selection.rs that concern this file, plus
+// tests pinning request building, parsing, merging and the video hash.
+
+priv fn test_request() -> SubtitleAddonRequest {
+    SubtitleAddonRequest { url: "https://a.example/subtitles/movie/tt1.json", addon_id: "org.a", addon_name: "A" }
+}
+
+test "request_extras_make_the_path_segment" {
+    let hints = nuvio.streams.StreamBehaviorHints { video_size: .Some(10i64) }
+    let extras = SubtitleRequestExtras.from_hints(hints, .Some("https://h.example/dir/My Film.mkv?token=1"))
+    assert extras.is_some()
+    if extras is .Some(found) {
+        let segment: str = found.to_path_segment() ?? ""
+        assert segment.starts_with("videoSize=10&filename=My")
+        assert segment.ends_with("Film.mkv")
+    }
+    assert SubtitleRequestExtras.from_hints(nuvio.streams.StreamBehaviorHints {}, .Some("https://h.example/play")).is_none()
+}
+
+test "addon_answers_are_parsed_in_request_order" {
+    let body = "{\"subtitles\":[{\"url\":\"https://s.example/1.srt\",\"lang\":\"eng\",\"id\":\"x\"},{\"lang\":\"fre\"},{\"url\":\"u2\"}]}"
+    let config = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://a.example/subtitles/movie/tt1.json"), 200, body))
+    provide { http.Client.Stub(move config), std.tasks.PoolTasks } {
+        let found = load_addon_subtitles([test_request()], 10000u64, { request, found =>
+            assert request.addon_id == "org.a"
+            assert found.is_some()
+        })
+        assert found.len() == 2
+        assert found[0].id == "x"
+        assert found[0].language == "en"
+        assert found[1].id == "org.a_2"
+        assert found[1].language == "unknown"
+    }
+}
+
+test "stream_subtitles_come_first_and_local_files_are_dropped" {
+    let stream: Vec<nuvio.streams.StreamSubtitle> = [
+        nuvio.streams.StreamSubtitle { url: "https://s.example/a.srt", language: "en" },
+        nuvio.streams.StreamSubtitle { url: "file:///tmp/b.srt", language: "en" },
+    ]
+    let addon: Vec<AddonSubtitle> = [AddonSubtitle { id: "https://s.example/a.srt", url: "https://s.example/a.srt" }, AddonSubtitle { id: "c", url: "c" }]
+    let merged = merge_stream_and_addon_subtitles(addon, stream)
+    assert merged.len() == 2
+    assert merged[0].display == "en"
+    assert is_local_subtitle_uri(" /home/x.srt")
+    assert !is_local_subtitle_uri("https://s.example/a.srt")
+}
+
+test "hash_is_written_as_sixteen_hex_digits" {
+    assert hex16(0x1234u64) == "0000000000001234"
+    assert hex16(0xffffffffffffffffu64) == "ffffffffffffffff"
+    assert subtitle_extension("https://s.example/a.vtt?x=.zip") == "vtt"
+    assert subtitle_extension("https://s.example/download") == "srt"
+    assert file_uri("/tmp/a b.srt") == "file:///tmp/a%20b.srt"
+}
+
+test "external_player_gets_only_preferred_language_subtitles" {
+    let body = "{\"subtitles\":[{\"url\":\"https://s.example/1.srt\",\"lang\":\"eng\"},{\"url\":\"https://s.example/2.srt\",\"lang\":\"fre\"}]}"
+    let config = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://a.example/subtitles/movie/tt1.json"), 200, body))
+    let addons: Vec<nuvio.content.ManagedAddon> = [nuvio.content.ManagedAddon {
+        manifest_url: "https://a.example/manifest.json",
+        manifest: .Some(nuvio.content.AddonManifest {
+            id: "org.a", name: "A", description: "", version: "1", logo_url: .None,
+            resources: [nuvio.content.AddonResource { name: "subtitles", types: ["movie"] }],
+            types: ["movie"],
+            transport_url: "https://a.example/manifest.json",
+        }),
+    }]
+    provide { http.Client.Stub(move config), std.tasks.PoolTasks, std.sys.Env.Empty } {
+        let repository = SubtitleRepository.new()
+        let found = fetch_for_external_player(repository, addons, "movie", "tt1", "fr", .None, .None, 2000i64)
+        assert found.len() == 1
+        assert found[0].url == "https://s.example/2.srt"
+        assert !repository.is_loading()
+        repository.fetch_addon_subtitles(addons, "movie", "tt1", .None)
+        assert repository.addon_subtitles().len() == 2
+        repository.clear()
+        assert repository.addon_subtitles().is_empty()
+        repository.close()
+    }
+}

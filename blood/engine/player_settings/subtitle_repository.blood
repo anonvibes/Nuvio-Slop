@@ -1,0 +1,636 @@
+namespace nuvio.player_settings
+
+// Port of subtitle_repository.rs. The add-on list is passed in: Blood has no add-on repository
+// service to read it from yet.
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SubtitleAddonRequest {
+    pub url: str,
+    pub addon_id: str,
+    pub addon_name: str,
+}
+
+pub struct SubtitleRequestExtras {
+    pub filename: Option<str> = .None,
+    pub video_size: Option<i64> = .None,
+    pub video_hash: Option<str> = .None,
+}
+
+priv fn trimmed_non_blank(value: Option<str>) -> Option<str> {
+    let .Some(text) = value else { return .None }
+    let trimmed = nuvio.content.uni_trim(text)
+    if trimmed.is_empty() { .None } else { .Some(trimmed.clone()) }
+}
+
+pub fn SubtitleRequestExtras.to_path_segment(extras: SubtitleRequestExtras) -> Option<str> {
+    let parts: Vec<str> = []
+    if trimmed_non_blank(extras.video_hash) is .Some(hash) {
+        parts.push("videoHash=${nuvio.content.encode_addon_path_segment(hash)}")
+    }
+    if extras.video_size is .Some(size) {
+        if size > 0 { parts.push("videoSize=$size") }
+    }
+    if trimmed_non_blank(extras.filename) is .Some(name) {
+        parts.push("filename=${nuvio.content.encode_addon_path_segment(name)}")
+    }
+    if parts.is_empty() { .None } else { .Some(std.text.join(parts, "&")) }
+}
+
+priv fn file_name_of_url(source_url: str) -> Option<str> {
+    let path = source_url[0..source_url.find("?") ?? source_url.len()]
+    let start: u64 = 0
+    for i in 0..path.len() {
+        if path[i..i + 1].starts_with("/") { start = i + 1 }
+    }
+    let name: str = path[start..path.len()].clone()
+    if !nuvio.content.is_blank(name) && name.contains(".") { .Some(name) } else { .None }
+}
+
+/// Extras from stream behavior hints, with a filename fallback taken from the playback URL.
+pub fn SubtitleRequestExtras.from_hints(
+    hints: nuvio.streams.StreamBehaviorHints,
+    source_url: Option<str>,
+) -> Option<SubtitleRequestExtras> {
+    let filename: Option<str> = hints.filename.clone()
+    if filename.is_none() {
+        if source_url is .Some(url) { filename = file_name_of_url(url) }
+    }
+    let extras = SubtitleRequestExtras { filename: filename, video_size: hints.video_size, video_hash: hints.video_hash.clone() }
+    if extras.to_path_segment().is_some() { .Some(extras) } else { .None }
+}
+
+priv fn canonical_subtitle_type(type_: str) -> str {
+    if std.text.eq_ignore_ascii_case(type_, "tv") { "series" } else { std.text.lower(type_) }
+}
+
+priv fn supports_subtitle_type(resource: nuvio.content.AddonResource, type_: str, video_id: str) -> bool {
+    let canonical = canonical_subtitle_type(type_)
+    let type_matches = resource.types.is_empty()
+    for i in 0..resource.types.len() {
+        if std.text.eq_ignore_ascii_case(canonical_subtitle_type(resource.types[i]), canonical) { type_matches = true }
+    }
+    if !type_matches { return false }
+    if resource.id_prefixes.is_empty() { return true }
+    for i in 0..resource.id_prefixes.len() {
+        if video_id.starts_with(resource.id_prefixes[i]) { return true }
+    }
+    false
+}
+
+pub fn build_subtitle_request_url(
+    manifest_url: str,
+    type_: str,
+    video_id: str,
+    extras: Option<SubtitleRequestExtras>,
+) -> str {
+    let segment: Option<str> = match extras {
+        .Some(e) => e.to_path_segment(),
+        .None => .None,
+    }
+    nuvio.content.build_addon_resource_url(manifest_url, "subtitles", canonical_subtitle_type(type_), video_id, segment)
+}
+
+/// Kotlin `addonSubtitleRequests`.
+pub fn addon_subtitle_requests(
+    addons: [nuvio.content.ManagedAddon],
+    type_: str,
+    video_id: str,
+    extras: Option<SubtitleRequestExtras>,
+) -> Vec<SubtitleAddonRequest> {
+    let out: Vec<SubtitleAddonRequest> = []
+    if nuvio.servers.ServerItemRef.is_server_id(.Some(video_id.clone())) { return out }
+    let request_type = canonical_subtitle_type(type_)
+    let enabled = nuvio.content.enabled_addons(addons)
+    for i in 0..enabled.len() {
+        let .Some(manifest) = enabled[i].manifest else { continue }
+        let supported = false
+        for j in 0..manifest.resources.len() {
+            let name: str = manifest.resources[j].name.clone()
+            if (std.text.eq_ignore_ascii_case(name, "subtitles") || std.text.eq_ignore_ascii_case(name, "subtitle"))
+                && supports_subtitle_type(manifest.resources[j], request_type, video_id) {
+                supported = true
+            }
+        }
+        if supported {
+            out.push(SubtitleAddonRequest {
+                url: build_subtitle_request_url(manifest.transport_url, request_type, video_id, extras.clone()),
+                addon_id: manifest.id.clone(),
+                addon_name: enabled[i].display_title(),
+            })
+        }
+    }
+    out
+}
+
+priv fn parse_addon_subtitles(response: str, request: SubtitleAddonRequest) -> Option<Vec<AddonSubtitle>> {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(response)
+    let .Some(root) = move parsed else { return .None }
+    let out: Vec<AddonSubtitle> = []
+    match root {
+        .Object { .. } => {},
+        _ => { return .None },
+    }
+    let .Some(list) = root.get_view("subtitles") else { return .Some(out) }
+    match list {
+        .List { items } => {
+            for index in 0..items.len() {
+                let element = items[index].clone()
+                match element {
+                    .Object { .. } => {},
+                    _ => { continue },
+                }
+                let .Some(url) = nuvio.tracking.simkl.id_value(element, "url") else { continue }
+                let language: Option<str> = .None
+                for key in ["lang", "language", "languageCode", "locale", "label"] {
+                    if language.is_none() { language = nuvio.tracking.simkl.id_value(element, key) }
+                }
+                let language: str = move language ?? "unknown"
+                let provided_id = nuvio.tracking.simkl.id_value(element, "id")
+                let label: Option<str> = match provided_id {
+                    .Some(id) => if id != language && id != url { .Some(id.clone()) } else { .None },
+                    .None => .None,
+                }
+                out.push(AddonSubtitle {
+                    id: provided_id.clone() ?? "${request.addon_id}_$index",
+                    language: normalize_language_code(.Some(language.clone())) ?? language.clone(),
+                    display: "${language_label_for_code(.Some(language.clone()))} (${request.addon_name})",
+                    addon_name: .Some(request.addon_name.clone()),
+                    is_selected: false,
+                    label: move label,
+                    title: nuvio.tracking.simkl.id_value(element, "label"),
+                    url: move url,
+                })
+            }
+        },
+        _ => { return .None },
+    }
+    .Some(out)
+}
+
+const ADDON_TIMEOUT_MS: u64 = 10000
+
+/// None when the add-on could not be asked.
+priv fn fetch_one(request: SubtitleAddonRequest, timeout_ms: u64) -> Option<Vec<AddonSubtitle>> needs { http.Client } {
+    let url = nuvio.content.encode_unsafe_http_url_characters(request.url)
+    let outgoing = http.ClientRequest.get(url).with_timeout(
+        http.ClientTimeout { connect_ms: timeout_ms, headers_ms: timeout_ms, total_ms: timeout_ms })
+    let prepared = try (move outgoing).with_header("Accept", "application/json")
+    let .Ok(with_accept) = move prepared else { return .None }
+    let named = try (move with_accept).with_header("User-Agent", "okhttp/4.12.0")
+    let .Ok(ready) = move named else { return .None }
+    let replied = try http.execute_with_redirects(ready, http.RedirectConfig { max_redirects: 20u32 })
+    let .Ok(reply) = move replied else { return .None }
+    if reply.status < 200 || reply.status >= 300 { return .None }
+    let body = nuvio.core.lossy_text(reply.body.view_of())
+    if nuvio.content.is_blank(body) { return .None }
+    parse_addon_subtitles(body, request)
+}
+
+/// Kotlin `loadAddonSubtitles`: every add-on at once, results in request order. `on_loaded` is
+/// told about each answer, in request order (None for an add-on that could not be asked).
+@inline
+pub fn load_addon_subtitles(
+    requests: [SubtitleAddonRequest],
+    timeout_ms: u64,
+    on_loaded: (SubtitleAddonRequest, Option<Vec<AddonSubtitle>>) -> (),
+) -> Vec<AddonSubtitle> needs { http.Client, std.tasks.Tasks } {
+    let answers: std.sync.Mutex<Map<str, Vec<AddonSubtitle>>> = std.sync.Mutex.new(Map.new())
+    scope {
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for i in 0..requests.len() {
+            workers.push_linear(fork { ask(answers, "$i", requests[i].clone(), timeout_ms) })
+        }
+        workers.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
+    let found = std.sync.Mutex.into_inner(move answers)
+    let out: Vec<AddonSubtitle> = []
+    for i in 0..requests.len() {
+        let one: Option<Vec<AddonSubtitle>> = match found.lookup("$i") {
+            .Some(list) => .Some(list.clone()),
+            .None => .None,
+        }
+        let request = requests[i].clone()
+        let answer = one.clone()
+        on_loaded(request, answer)
+        if one is .Some(list) {
+            for j in 0..list.len() {
+                out.push(list[j].clone())
+            }
+        }
+    }
+    out
+}
+
+priv fn ask(
+    answers: std.sync.Mutex<Map<str, Vec<AddonSubtitle>>>,
+    key: str,
+    request: SubtitleAddonRequest,
+    timeout_ms: u64,
+) needs { http.Client } {
+    if fetch_one(request, timeout_ms) is .Some(list) {
+        answers.with { mut m => let _ = m.insert(key.clone(), list.clone()) }
+    }
+}
+
+pub fn is_local_subtitle_uri(uri: str) -> bool {
+    let trimmed = nuvio.content.uni_trim(uri)
+    let colon: Option<u64> = if trimmed.contains(":") { .Some(trimmed.find(":") ?? 0) } else { .None }
+    let scheme: str = match colon {
+        .Some(at) => std.text.lower(trimmed[0..at].clone()),
+        .None => "",
+    }
+    scheme == "file" || scheme == "content" || scheme == "android.resource" || (colon.is_none() && trimmed.starts_with("/"))
+}
+
+/// Kotlin `StreamSubtitle.toAddonSubtitle()`.
+pub fn to_addon_subtitle(subtitle: nuvio.streams.StreamSubtitle) -> AddonSubtitle {
+    let display: str = match subtitle.name {
+        .Some(name) => if nuvio.content.is_blank(name) { subtitle.language.clone() } else { name.clone() },
+        .None => subtitle.language.clone(),
+    }
+    AddonSubtitle {
+        id: subtitle.url.clone(),
+        url: subtitle.url.clone(),
+        language: subtitle.language.clone(),
+        display: move display,
+        addon_name: subtitle.name.clone(),
+        is_selected: false,
+    }
+}
+
+pub fn merge_stream_and_addon_subtitles(
+    addon_subtitles: [AddonSubtitle],
+    stream_subtitles: [nuvio.streams.StreamSubtitle],
+) -> Vec<AddonSubtitle> {
+    let all: Vec<AddonSubtitle> = []
+    for i in 0..stream_subtitles.len() {
+        if !is_local_subtitle_uri(stream_subtitles[i].url) { all.push(to_addon_subtitle(stream_subtitles[i])) }
+    }
+    let has_remote = !all.is_empty()
+    for i in 0..addon_subtitles.len() {
+        all.push(addon_subtitles[i].clone())
+    }
+    if !has_remote { return all }
+    let seen: Set<str> = []
+    let out: Vec<AddonSubtitle> = []
+    for i in 0..all.len() {
+        let key = "${all[i].id}|${all[i].url}"
+        if !seen.contains(key) {
+            seen.insert(key)
+            out.push(all[i].clone())
+        }
+    }
+    out
+}
+
+const HASH_CHUNK_SIZE: i64 = 65536
+const HASH_TIMEOUT_MS: u64 = 5000
+
+priv fn hash_request(move request: http.ClientRequest, headers: [(str, str)], skip_range: bool) -> http.ClientRequest fails { http.InvalidHeader } {
+    let r = move request.with_timeout(http.ClientTimeout { connect_ms: HASH_TIMEOUT_MS, headers_ms: HASH_TIMEOUT_MS, total_ms: HASH_TIMEOUT_MS })
+    for i in 0..headers.len() {
+        let (name, value) = headers[i].clone()
+        if skip_range && std.text.eq_ignore_ascii_case(name, "range") { continue }
+        r = move r.with_added_header(name, value)?
+    }
+    r
+}
+
+priv fn content_length(url: str, headers: [(str, str)]) -> Option<i64> needs { http.Client } {
+    let prepared = try hash_request(http.ClientRequest.head(url), headers, false)
+    let .Ok(request) = move prepared else { return .None }
+    let replied = try http.execute_with_redirects(request, http.RedirectConfig {})
+    let .Ok(reply) = move replied else { return .None }
+    if reply.status < 200 || reply.status >= 300 { return .None }
+    if reply.headers.get("accept-ranges") is .Some(ranges) {
+        if std.text.eq_ignore_ascii_case(ranges, "none") { return .None }
+    }
+    let .Some(length) = reply.headers.get("content-length") else { return .None }
+    let number: Option<i64> = try std.text.parse_i64(length)
+    let .Some(value) = move number else { return .None }
+    if value > 0 { .Some(value) } else { .None }
+}
+
+priv fn chunk_sum(url: str, headers: [(str, str)], offset: i64) -> Option<u64> needs { http.Client } {
+    let prepared = try hash_request(http.ClientRequest.get(url), headers, true)
+    let .Ok(plain) = move prepared else { return .None }
+    let ranged = try (move plain).with_header("Range", "bytes=$offset-${offset + HASH_CHUNK_SIZE - 1}")
+    let .Ok(request) = move ranged else { return .None }
+    let replied = try http.execute_with_redirects(request, http.RedirectConfig {})
+    let .Ok(reply) = move replied else { return .None }
+    if reply.status != 206 { return .None }
+    let size: u64 = HASH_CHUNK_SIZE.to_u64()
+    if reply.body.len() < size { return .None }
+    let sum: u64 = 0
+    let at: u64 = 0
+    while at < size {
+        let word: u64 = 0
+        let i: u64 = 8
+        while i > 0 {
+            i -= 1
+            word = word.wrapping_mul(256u64).wrapping_add(reply.body[at + i].to_u64())
+        }
+        sum = sum.wrapping_add(word)
+        at += 8
+    }
+    .Some(sum)
+}
+
+priv fn hex16(value: u64) -> str {
+    let bytes: Vec<u8> = []
+    let shift: u64 = 72057594037927936
+    let rest = value
+    for i in 0..8u64 {
+        bytes.push((rest / shift).to_u8())
+        rest = rest % shift
+        if shift > 1 { shift = shift / 256 }
+    }
+    std.enc.hex_str(bytes.view_of())
+}
+
+/// Kotlin `computeVideoHash` (OpenSubtitles hash): (hash, file size).
+pub fn compute_video_hash(url: str, headers: [(str, str)]) -> Option<(str, i64)> needs { http.Client } {
+    let .Some(file_size) = content_length(url, headers) else { return .None }
+    if file_size < HASH_CHUNK_SIZE * 2 { return .None }
+    let .Some(head) = chunk_sum(url, headers, 0i64) else { return .None }
+    let .Some(tail) = chunk_sum(url, headers, file_size - HASH_CHUNK_SIZE) else { return .None }
+    let size: u64 = file_size.to_u64()
+    .Some((hex16(size.wrapping_add(head).wrapping_add(tail)), file_size))
+}
+
+priv struct FetchState {
+    generation: u64 = 0,
+    addon_subtitles: Vec<AddonSubtitle> = [],
+    is_loading: bool = false,
+}
+
+/// Kotlin `object SubtitleRepository`. A fetch runs on the caller's task; a newer fetch or
+/// `clear` stops an older one from writing. Close it with `close`.
+pub struct SubtitleRepository {
+    priv state: std.sync.Mutex<FetchState>,
+}
+
+pub fn SubtitleRepository.new() -> SubtitleRepository {
+    SubtitleRepository { state: std.sync.Mutex.new(FetchState {}) }
+}
+
+pub fn SubtitleRepository.close(move r: SubtitleRepository) {
+    let SubtitleRepository { state } = move r
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+pub fn SubtitleRepository.addon_subtitles(r: SubtitleRepository) -> Vec<AddonSubtitle> {
+    r.state.with { mut s => s.addon_subtitles.clone() }
+}
+
+pub fn SubtitleRepository.is_loading(r: SubtitleRepository) -> bool {
+    r.state.with { mut s => s.is_loading }
+}
+
+pub fn SubtitleRepository.clear(r: SubtitleRepository) {
+    r.state.with { mut s =>
+        s.generation += 1
+        s.addon_subtitles = Vec.new()
+        s.is_loading = false
+    }
+}
+
+priv fn SubtitleRepository.start(r: SubtitleRepository) -> u64 {
+    r.state.with { mut s =>
+        s.generation += 1
+        s.is_loading = true
+        s.addon_subtitles = Vec.new()
+        s.generation
+    }
+}
+
+priv fn SubtitleRepository.finish(r: SubtitleRepository, generation: u64, found: Option<Vec<AddonSubtitle>>) {
+    r.state.with { mut s =>
+        if s.generation == generation {
+            if found is .Some(list) { s.addon_subtitles = list.clone() }
+            s.is_loading = false
+        }
+    }
+}
+
+priv fn order_of(names: [str], name: Option<str>) -> u64 {
+    if name is .Some(wanted) {
+        for i in 0..names.len() {
+            if names[i] == wanted { return i }
+        }
+    }
+    names.len()
+}
+
+priv fn SubtitleRepository.load(
+    r: SubtitleRepository,
+    generation: u64,
+    requests: [SubtitleAddonRequest],
+    timeout_ms: u64,
+) needs { http.Client, std.tasks.Tasks } {
+    if requests.is_empty() {
+        r.finish(generation, .None)
+        return
+    }
+    let names: Vec<str> = []
+    for i in 0..requests.len() {
+        if !names.contains(requests[i].addon_name) { names.push(requests[i].addon_name.clone()) }
+    }
+    let ordered = load_addon_subtitles(requests, timeout_ms, { request, found =>
+        if found is .Some(list) {
+            r.state.with { mut s =>
+                if s.generation == generation {
+                    // Keeps the list in add-on order while answers arrive.
+                    let merged: Vec<AddonSubtitle> = []
+                    let all = s.addon_subtitles.clone()
+                    for i in 0..list.len() {
+                        all.push(list[i].clone())
+                    }
+                    for rank in 0..names.len() + 1 {
+                        for i in 0..all.len() {
+                            if order_of(names, all[i].addon_name) == rank { merged.push(all[i].clone()) }
+                        }
+                    }
+                    s.addon_subtitles = move merged
+                }
+            }
+        }
+    })
+    r.finish(generation, .Some(ordered))
+}
+
+pub fn SubtitleRepository.fetch_addon_subtitles(
+    r: SubtitleRepository,
+    addons: [nuvio.content.ManagedAddon],
+    type_: str,
+    video_id: str,
+    extras: Option<SubtitleRequestExtras>,
+) needs { http.Client, std.tasks.Tasks } {
+    let generation = r.start()
+    r.load(generation, addon_subtitle_requests(addons, type_, video_id, extras), ADDON_TIMEOUT_MS)
+}
+
+/// Like `fetch_addon_subtitles`, but computes the video hash first.
+pub fn SubtitleRepository.fetch_addon_subtitles_with_hash_computation(
+    r: SubtitleRepository,
+    addons: [nuvio.content.ManagedAddon],
+    type_: str,
+    video_id: str,
+    extras: Option<SubtitleRequestExtras>,
+    source_url: str,
+    source_headers: [(str, str)],
+    on_extras_updated: SubtitleRequestExtras -> (),
+) needs { http.Client, std.tasks.Tasks } {
+    let generation = r.start()
+    let enriched: Option<SubtitleRequestExtras> = match compute_video_hash(source_url, source_headers) {
+        .Some((hash, file_size)) => {
+            let updated = extras.clone() ?? SubtitleRequestExtras {}
+            updated.video_hash = .Some(hash.clone())
+            if updated.video_size.is_none() { updated.video_size = .Some(file_size) }
+            on_extras_updated(updated.clone())
+            .Some(updated)
+        },
+        .None => extras.clone(),
+    }
+    r.load(generation, addon_subtitle_requests(addons, type_, video_id, enriched), ADDON_TIMEOUT_MS)
+}
+
+/// The languages to forward, with "Device language" turned into the device's own.
+pub fn forwarded_subtitle_languages(preferred_language: str, secondary_language: Option<str>) -> Vec<str>
+    needs { std.sys.Env } {
+    resolve_preferred_subtitle_language_targets(preferred_language, secondary_language, device_preferred_language_codes())
+}
+
+/// Kotlin `object SubtitleForwarder`: add-on subtitles in the preferred languages; an add-on that
+/// never answers only costs `timeout_ms`.
+pub fn fetch_for_external_player(
+    repository: SubtitleRepository,
+    addons: [nuvio.content.ManagedAddon],
+    type_: str,
+    video_id: str,
+    preferred_language: str,
+    secondary_language: Option<str>,
+    extras: Option<SubtitleRequestExtras>,
+    timeout_ms: i64,
+) -> Vec<SubtitleInput> needs { http.Client, std.tasks.Tasks, std.sys.Env } {
+    let limit: u64 = if timeout_ms <= 0 { 1u64 } else { timeout_ms.to_u64() }
+    let generation = repository.start()
+    repository.load(generation, addon_subtitle_requests(addons, type_, video_id, extras),
+        if limit < ADDON_TIMEOUT_MS { limit } else { ADDON_TIMEOUT_MS })
+    let targets = forwarded_subtitle_languages(preferred_language, secondary_language)
+    let found = repository.addon_subtitles()
+    let out: Vec<SubtitleInput> = []
+    for i in 0..found.len() {
+        let wanted = false
+        for j in 0..targets.len() {
+            if language_matches_preference(.Some(found[i].language.clone()), targets[j]) { wanted = true }
+        }
+        if wanted { out.push(SubtitleInput { url: found[i].url.clone(), name: found[i].display.clone() }) }
+    }
+    out
+}
+
+priv fn subtitle_extension(url: str) -> str {
+    let path = url[0..url.find("?") ?? url.len()]
+    let path = path[0..path.find("#") ?? path.len()]
+    let dot: Option<u64> = .None
+    for i in 0..path.len() {
+        if path[i..i + 1].starts_with(".") { dot = .Some(i) }
+    }
+    let .Some(at) = dot else { return "srt" }
+    let extension: str = path[at + 1..path.len()].clone()
+    // ASCII letters and digits only (real extensions; Rust also allows other alphabets).
+    let bytes = std.bytes.of_str(extension)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)) { return "srt" }
+    }
+    if bytes.len() == 0 || bytes.len() > 5 { "srt" } else { extension }
+}
+
+/// Kotlin `DesktopSubtitleFileCache.resolve` for a web link: download once into
+/// `<cache>/subtitle-files`. Returns the file's path.
+pub fn resolve_subtitle_file(cache_dir: str, url: str, headers: [(str, str)]) -> Option<str>
+    needs { http.Client, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let directory = "$cache_dir/subtitle-files"
+    let name = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(url)))
+    let target = "$directory/$name.${subtitle_extension(url)}"
+    let existing = try std.sys.Fs.stat(target)
+    if existing is .Ok(found) {
+        if found.kind == std.sys.FileKind.File && found.len > 0 { return .Some(target) }
+    }
+    let outgoing = http.ClientRequest.get(url).with_timeout(
+        http.ClientTimeout { connect_ms: 25000u64, headers_ms: 25000u64, total_ms: 25000u64 })
+    let has_agent = false
+    for i in 0..headers.len() {
+        let (key, _) = headers[i].clone()
+        if std.text.eq_ignore_ascii_case(key, "User-Agent") { has_agent = true }
+    }
+    if !has_agent {
+        let named = try (move outgoing).with_header("User-Agent", "Nuvio/1.0")
+        let .Ok(next) = move named else { return .None }
+        outgoing = move next
+    }
+    for i in 0..headers.len() {
+        let (key, value) = headers[i].clone()
+        let added = try (move outgoing).with_added_header(key, value)
+        let .Ok(next) = move added else { return .None }
+        outgoing = move next
+    }
+    let replied = try http.execute_with_redirects(outgoing, http.RedirectConfig {})
+    let .Ok(reply) = move replied else { return .None }
+    if reply.status < 200 || reply.status >= 300 { return .None }
+    let made = try std.sys.Fs.make_dir_all(directory)
+    if made is .Err(_) { return .None }
+    let uuid = try std.Uuid.v4()
+    let .Ok(id) = move uuid else { return .None }
+    let pending = "$directory/subtitle-$id.part"
+    let saved = try std.sys.Fs.write(pending, reply.body.clone())
+    let ok = false
+    if saved is .Ok(_) {
+        let renamed = try std.sys.Fs.rename(pending, target)
+        ok = renamed is .Ok(_)
+    }
+    let _ = try std.sys.Fs.remove(pending)
+    if ok { .Some(target) } else { .None }
+}
+
+/// `file://` form of an absolute path.
+priv fn file_uri(path: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("file://")
+    let bytes = std.bytes.of_str(path)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        let plain = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || b == 47 || b == 45 || b == 46 || b == 95 || b == 126
+        if plain {
+            out.push_byte(b)
+        } else {
+            let hex = std.text.lower(std.enc.hex_str([b]))
+            out.push_str("%")
+            out.push_str(hex)
+        }
+    }
+    out.to_str() catch { _ => "" }
+}
+
+/// Kotlin `SubtitleCacheProvider` (desktop actual): external players are only given files.
+pub fn cache_subtitles_for_external_player(cache_dir: str, subtitles: [SubtitleInput]) -> Option<Vec<SubtitleInput>>
+    needs { http.Client, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let out: Vec<SubtitleInput> = []
+    for i in 0..subtitles.len() {
+        let lower = std.text.lower(subtitles[i].url)
+        if !lower.starts_with("http://") && !lower.starts_with("https://") {
+            out.push(subtitles[i].clone())
+            continue
+        }
+        if resolve_subtitle_file(cache_dir, subtitles[i].url, []) is .Some(file) {
+            let cached = subtitles[i].clone()
+            cached.url = file_uri(file)
+            out.push(move cached)
+        }
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
