@@ -1,0 +1,64 @@
+namespace nuvio.core
+
+// Port of core/network/status.rs: is the internet and the Nuvio server reachable. Here one call probes and
+// answers; the caller decides when (a `concurrent` bridge method).
+
+const PROBE_TIMEOUT_MS: u64 = 4500
+const PUBLIC_PROBE_PRIMARY: str = "https://www.gstatic.com/generate_204"
+const PUBLIC_PROBE_FALLBACK: str = "https://cloudflare.com/cdn-cgi/trace"
+
+pub enum NetworkCondition {
+    Unknown
+    Checking
+    Online
+    NoInternet
+    ServersUnreachable
+}
+
+pub fn NetworkCondition.name(c: NetworkCondition) -> str {
+    match c {
+        .Unknown => "Unknown",
+        .Checking => "Checking",
+        .Online => "Online",
+        .NoInternet => "NoInternet",
+        .ServersUnreachable => "ServersUnreachable",
+    }
+}
+
+pub fn NetworkCondition.is_offline_like(c: NetworkCondition) -> bool {
+    match c {
+        .NoInternet | .ServersUnreachable => true,
+        .Unknown | .Checking | .Online => false,
+    }
+}
+
+fn probe_reachable(url: str, api_key: str) -> bool needs { http.Client } {
+    try {
+        let request = http.ClientRequest.get(url)
+            .with_timeout(http.ClientTimeout { connect_ms: PROBE_TIMEOUT_MS, headers_ms: PROBE_TIMEOUT_MS, total_ms: PROBE_TIMEOUT_MS })
+        if !api_key.is_empty() { request = (move request).with_header("apikey", api_key)? }
+        let reply = http.Client.execute(request)?
+        reply.status >= 100 && reply.status <= 599
+    } catch {
+        _ => false
+    }
+}
+
+/// Outside real mode nothing public is contacted and the internet counts as reachable. No configured
+/// server is not an outage.
+pub fn probe_network(real: bool, server: Supabase) -> NetworkCondition needs { http.Client } {
+    if real && !probe_reachable(PUBLIC_PROBE_PRIMARY, "") && !probe_reachable(PUBLIC_PROBE_FALLBACK, "") {
+        return NetworkCondition.NoInternet
+    }
+    let found: Result<ServerEndpoint, SupabaseError> = try server.endpoint()
+    match found {
+        .Err(_) => NetworkCondition.Online,
+        .Ok(endpoint) => {
+            let urls = rest_endpoint_urls(endpoint.url, server.fallback_url())
+            for i in 0..urls.len() {
+                if probe_reachable(urls[i], endpoint.key) { return NetworkCondition.Online }
+            }
+            NetworkCondition.ServersUnreachable
+        },
+    }
+}

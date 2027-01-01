@@ -1,0 +1,227 @@
+namespace nuvio.core
+
+// Port of the session half of core/supabase.rs and the session stores of core/test_account.rs.
+// A session is the JSON supabase-kt saves (`UserSession`).
+
+pub struct Session {
+    pub json: str
+}
+
+pub fn parse_json_object(text: str) -> Option<std.json.Value> {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(value) = parsed else { return .None }
+    if value.is_object() { .Some(value.clone()) } else { .None }
+}
+
+fn object_str(value: std.json.Value, key: str) -> str {
+    let .Some(found) = value.get_view(key) else { return "" }
+    (found.as_str() ?? "").clone()
+}
+
+fn Session.value(s: Session) -> std.json.Value { parse_json_object(s.json) ?? std.json.Value.Null }
+
+pub fn Session.access_token(s: Session) -> str { object_str(s.value(), "access_token") }
+pub fn Session.refresh_token(s: Session) -> str { object_str(s.value(), "refresh_token") }
+
+fn Session.user_field(s: Session, key: str) -> Option<str> {
+    let value = s.value()
+    let .Some(user) = value.get_view("user") else { return .None }
+    let .Some(found) = user.get_view(key) else { return .None }
+    let text: str = (found.as_str() ?? "").clone()
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+pub fn Session.user_id(s: Session) -> Option<str> { s.user_field("id") }
+pub fn Session.email(s: Session) -> Option<str> { s.user_field("email") }
+
+/// The `user` object as JSON, when there is one.
+pub fn Session.user_json(s: Session) -> Option<str> {
+    let value = s.value()
+    let .Some(user) = value.get_view("user") else { return .None }
+    if !user.is_object() { return .None }
+    .Some(std.json.Value.encode(user.clone()))
+}
+
+pub fn Session.expires_in(s: Session) -> i64 {
+    let value = s.value()
+    let .Some(found) = value.get_view("expires_in") else { return 0i64 }
+    found.as_i64() ?? 0i64
+}
+
+pub fn Session.expires_at_millis(s: Session) -> Option<i64> {
+    let value = s.value()
+    let raw: std.json.Value = std.json.Value.Null
+    if value.get_view("expiresAt") is .Some(found) {
+        raw = found.to_owned()
+    } else if value.get_view("expires_at") is .Some(found) {
+        raw = found.to_owned()
+    }
+    match raw {
+        .Str { value: text } => iso_to_millis(text),
+        .Number { .. } => match raw.as_i64() { .Some(seconds) => .Some(seconds * 1000i64), .None => .None },
+        .Null | .Bool { .. } | .List { .. } | .Object { .. } => .None,
+    }
+}
+
+pub fn Session.from_json(text: str) -> Option<Session> {
+    let .Some(value) = parse_json_object(text) else { return .None }
+    let .Some(token) = value.get_view("access_token") else { return .None }
+    if !token.is_str() { return .None }
+    .Some(Session { json: text.clone() })
+}
+
+/// Turns a token answer from the auth server into the saved shape.
+pub fn Session.from_server(text: str, now_ms: i64) -> Option<Session> {
+    let .Some(value) = parse_json_object(text) else { return .None }
+    let .Some(token) = value.get_view("access_token") else { return .None }
+    if !token.is_str() { return .None }
+    let expires_in: i64 = 3600i64
+    if value.get_view("expires_in") is .Some(found) { expires_in = found.as_i64() ?? 3600i64 }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    let first = true
+    let typed = false
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == "expires_at" || keys[i] == "expiresAt" { continue }
+                if keys[i] == "type" { typed = true }
+                push_member(mut out, mut first, keys[i], std.json.Value.encode(values[i].clone()))
+            }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => {},
+    }
+    let at = std.bytes.Bytes.new()
+    std.json.push_str(mut at, millis_to_iso(now_ms + expires_in * 1000i64))
+    push_member(mut out, mut first, "expiresAt", at.to_str() catch { _ => "\"\"" })
+    if !typed { push_member(mut out, mut first, "type", "\"\"") }
+    out.push_str("}")
+    .Some(Session { json: out.to_str() catch { _ => "{}" } })
+}
+
+fn push_member(mut out: std.bytes.Bytes, mut first: bool, key: str, encoded: str) {
+    if !first { out.push_str(",") }
+    first = false
+    std.json.push_str(mut out, key)
+    out.push_str(":")
+    out.push_str(encoded)
+}
+
+const SESSION_FIELDS: str = " access_token refresh_token provider_refresh_token provider_token expires_in token_type user type expiresAt "
+const USER_FIELDS: str = " app_metadata aud confirmation_sent_at confirmed_at created_at email email_confirmed_at factors id identities last_sign_in_at phone role updated_at user_metadata phone_change_sent_at new_phone email_change_sent_at new_email invited_at recovery_sent_at phone_confirmed_at action_link is_anonymous is_sso_user banned_until deleted_at "
+const IDENTITY_FIELDS: str = " id identity_data identity_id last_sign_in_at updated_at created_at provider user_id "
+const FACTOR_FIELDS: str = " id created_at updated_at status friendly_name factor_type last_challenged_at "
+
+fn listed(fields: str, name: str) -> bool { !name.is_empty() && !name.contains(" ") && fields.contains(" $name ") }
+
+fn keep_object(value: std.json.Value, fields: str) -> str {
+    match value {
+        .Object { keys, values } => {
+            let out = std.bytes.Bytes.new()
+            out.push_str("{")
+            let first = true
+            for i in 0..keys.len() {
+                if listed(fields, keys[i]) {
+                    push_member(mut out, mut first, keys[i], std.json.Value.encode(values[i].clone()))
+                }
+            }
+            out.push_str("}")
+            out.to_str() catch { _ => "{}" }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => std.json.Value.encode(value.clone()),
+    }
+}
+
+fn keep_items(value: std.json.Value, fields: str) -> str {
+    match value {
+        .List { items } => {
+            let out = std.bytes.Bytes.new()
+            out.push_str("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(",") }
+                out.push_str(keep_object(items[i].clone(), fields))
+            }
+            out.push_str("]")
+            out.to_str() catch { _ => "[]" }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .Object { .. } => std.json.Value.encode(value.clone()),
+    }
+}
+
+fn keep_user(value: std.json.Value) -> str {
+    match value {
+        .Object { keys, values } => {
+            let out = std.bytes.Bytes.new()
+            out.push_str("{")
+            let first = true
+            for i in 0..keys.len() {
+                if !listed(USER_FIELDS, keys[i]) { continue }
+                let encoded: str = if keys[i] == "identities" {
+                    keep_items(values[i].clone(), IDENTITY_FIELDS)
+                } else if keys[i] == "factors" {
+                    keep_items(values[i].clone(), FACTOR_FIELDS)
+                } else {
+                    std.json.Value.encode(values[i].clone())
+                }
+                push_member(mut out, mut first, keys[i], encoded)
+            }
+            out.push_str("}")
+            out.to_str() catch { _ => "{}" }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => std.json.Value.encode(value.clone()),
+    }
+}
+
+/// The saved form. supabase-kt reads it back without ignoring unknown keys, so only the fields its classes
+/// know are written.
+pub fn Session.to_json(s: Session) -> str {
+    let value = s.value()
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    let first = true
+    let (has_user, has_type, has_at) = (false, false, false)
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if !listed(SESSION_FIELDS, keys[i]) { continue }
+                if keys[i] == "user" { has_user = true }
+                if keys[i] == "type" { has_type = true }
+                if keys[i] == "expiresAt" { has_at = true }
+                let encoded: str = if keys[i] == "user" { keep_user(values[i].clone()) } else { std.json.Value.encode(values[i].clone()) }
+                push_member(mut out, mut first, keys[i], encoded)
+            }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => {},
+    }
+    if !has_user { push_member(mut out, mut first, "user", "null") }
+    if !has_type { push_member(mut out, mut first, "type", "\"\"") }
+    if !has_at && s.expires_at_millis() is .Some(millis) {
+        let at = std.bytes.Bytes.new()
+        std.json.push_str(mut at, millis_to_iso(millis))
+        push_member(mut out, mut first, "expiresAt", at.to_str() catch { _ => "\"\"" })
+    }
+    out.push_str("}")
+    out.to_str() catch { _ => "{}" }
+}
+
+/// supabase-kt's saved-session name: "sb-" + the address without scheme, '/' and '.' as '-', "-session".
+pub fn session_key(server_url: str) -> str {
+    let address: str = server_url.trim().clone()
+    while address.starts_with("https://") { address = address[8..address.len()].clone() }
+    while address.starts_with("http://") { address = address[7..address.len()].clone() }
+    while address.ends_with("/") { address = address[0..address.len() - 1].clone() }
+    "sb-${address.replace("/", "-").replace(".", "-")}-session"
+}
+
+/// The throwaway account's sign-in file: in its own data folder, one for each server address.
+pub fn test_session_file(data_root: str, server_url: str) -> str {
+    let key = session_key(server_url)
+    let name = std.bytes.Bytes.new()
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-'
+        name.push_byte(if ok { c } else { '_' })
+    }
+    let safe: str = name.to_str() catch { _ => "session" }
+    "$data_root/test_account_$safe.json"
+}

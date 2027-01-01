@@ -1,0 +1,12 @@
+namespace nuvio.core
+
+// Port of core/build.rs `AppVersionPolicy`: the version the app shows.
+
+pub fn display_version_name() -> str { DESKTOP_VERSION_NAME }
+
+pub fn display_version_code() -> i32 { DESKTOP_VERSION_CODE }
+
+/// The upstream version this build is based on, when it differs from the shown one.
+pub fn based_on_version_name() -> Option<str> {
+    if VERSION_NAME == DESKTOP_VERSION_NAME { .None } else { .Some(VERSION_NAME) }
+}

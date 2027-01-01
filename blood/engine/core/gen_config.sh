@@ -13,6 +13,9 @@ value() {
   printf '%s' "$v"
 }
 version=$(grep -E '^MARKETING_VERSION=' "$root/version/Version.xcconfig" | cut -d= -f2 | tr -d '\r')
+desktop="$root/version/DesktopVersion.properties"
+desktop_name=$(value NUVIO_DESKTOP_VERSION_NAME); [ -n "$desktop_name" ] || desktop_name=$(grep -E '^VERSION_NAME=' "$desktop" | cut -d= -f2 | tr -d '\r')
+desktop_code=$(value NUVIO_DESKTOP_VERSION_CODE); [ -n "$desktop_code" ] || desktop_code=$(grep -E '^VERSION_CODE=' "$desktop" | cut -d= -f2 | tr -d '\r')
 {
   echo 'namespace nuvio.core'
   echo
@@ -23,5 +26,7 @@ version=$(grep -E '^MARKETING_VERSION=' "$root/version/Version.xcconfig" | cut -
   echo "pub const SUPABASE_FALLBACK_URL: str = \"$(value NUVIO_SUPABASE_FALLBACK_URL)\""
   echo "pub const TMDB_API_KEY: str = \"$(value TMDB_API_KEY)\""
   echo "pub const VERSION_NAME: str = \"$version\""
+  echo "pub const DESKTOP_VERSION_NAME: str = \"$desktop_name\""
+  echo "pub const DESKTOP_VERSION_CODE: i32 = ${desktop_code}i32"
 } > "$here/config_values.blood"
 echo "config written"

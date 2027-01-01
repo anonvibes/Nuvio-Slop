@@ -1,0 +1,204 @@
+namespace nuvio.core
+
+// Ports of the tests in core/supabase.rs and core/network/*.rs. The server is `http.Client.Stub`.
+
+fn stub(status: u16, body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status, body: std.bytes.of_str(body) })
+}
+
+fn saved(user: str, token: str, expires_at_seconds: i64) -> str {
+    "{\"access_token\":\"access-$token\",\"refresh_token\":\"refresh-$token\",\"expires_in\":3600,\"expires_at\":$expires_at_seconds,\"token_type\":\"bearer\",\"user\":{\"id\":\"$user\"}}"
+}
+
+fn client(url: str) -> Supabase needs { std.sys.Fs } fails { SupabaseError } {
+    Supabase.new(SupabaseOptions { endpoint: .Some(ServerEndpoint.of(url, "k")) })?
+}
+
+/// Signed in as "u", not yet due for renewal.
+fn signed_in(url: str) -> Supabase needs { std.sys.Fs, std.sys.Clock } fails { SupabaseError } {
+    let server = client(url)?
+    let session = Session { json: saved("u", "old", now_millis() / 1000i64 + 600i64) }
+    server.import_session(session)
+    server
+}
+
+test "the saved session holds only what kotlin reads" {
+    let answer = "{\"access_token\":\"a\",\"refresh_token\":\"r\",\"expires_in\":3600,\"expires_at\":1,\"token_type\":\"bearer\",\"weak_password\":{},\"user\":{\"id\":\"u\",\"aud\":\"x\",\"extra\":1,\"identities\":[{\"id\":\"i\",\"email\":\"e\"}]}}"
+    let .Some(session) = Session.from_server(answer, 0i64) else { assert false; return }
+    let text = session.to_json()
+    let .Some(value) = parse_json_object(text) else { assert false; return }
+    let .Some(at) = value.get_view("expiresAt") else { assert false; return }
+    assert (at.as_str() ?? "") == "1970-01-01T01:00:00Z"
+    assert value.get_view("expires_at").is_none() && value.get_view("weak_password").is_none()
+    assert text.contains("\"user\":{\"id\":\"u\",\"aud\":\"x\",\"identities\":[{\"id\":\"i\"}]}")
+    assert text.contains("\"type\":\"\"")
+    assert (session.user_id() ?? "") == "u"
+}
+
+test "session names match supabase-kt" {
+    assert session_key(" https://abc.example.co/ ") == "sb-abc-example-co-session"
+    assert test_session_file("/d", "http://127.0.0.1:8000") == "/d/test_account_sb-127-0-0-1_8000-session.json"
+}
+
+test "the official server is refused outside real mode" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let options = SupabaseOptions {
+            endpoint: .Some(ServerEndpoint.of("https://api.nuvio.tv", "k")),
+        }
+        if !SUPABASE_URL.is_empty() {
+            let refused = try Supabase.new(SupabaseOptions { endpoint: .Some(ServerEndpoint.of(SUPABASE_URL, "k")) })
+            match move refused {
+                .Ok(c) => {
+                    Supabase.close(move c)
+                    assert false
+                },
+                .Err(_) => assert true,
+            }
+        }
+        let unset = Supabase.new(SupabaseOptions {})?
+        assert (try unset.endpoint()).is_err()
+        Supabase.close(move unset)
+    }
+}
+
+test "a sign-in renewed by another app is used instead of the old refresh token" {
+    provide { http.Client.Stub(stub(400u16, "{\"error\":\"invalid_grant\"}")), std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Live } {
+        let server = signed_in("https://a.example")?
+        defer Supabase.close(move server)
+        server.save_session_elsewhere(Session { json: saved("u", "new", now_millis() / 1000i64 + 3600i64) })
+        assert server.refresh_session()?.refresh_token() == "refresh-new"
+        assert (server.access_token()?.clone() ?? "") == "access-new"
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "forgetting a sign-in never deletes another account's" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let server = signed_in("https://a.example")?
+        defer Supabase.close(move server)
+        server.save_session_elsewhere(Session { json: saved("someone-else", "other", now_millis() / 1000i64 + 3600i64) })
+        assert (server.other_saved_account() ?? "") == "someone-else"
+        assert server.clear_session()
+        assert server.current_session().is_none()
+        assert (server.other_saved_account() ?? "").is_empty()
+    }
+}
+
+test "signing in saves the session and later calls use its token" {
+    let reply = "{\"access_token\":\"fresh\",\"refresh_token\":\"r\",\"expires_in\":3600,\"user\":{\"id\":\"u\",\"email\":\"u@example.test\"}}"
+    provide { http.Client.Stub(stub(200u16, reply)), std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Live } {
+        let server = client("https://a.example")?
+        defer Supabase.close(move server)
+        let session = server.sign_in_with_password("u@example.test", "pw")?
+        assert (session.email() ?? "") == "u@example.test"
+        let _ = server.rpc("get_sync_owner", "")?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+        assert sent[0].url == "https://a.example/auth/v1/token?grant_type=password"
+        assert (sent[0].headers.get("Authorization") ?? "") == "Bearer k"
+        assert sent[1].url == "https://a.example/rest/v1/rpc/get_sync_owner"
+        assert (sent[1].headers.get("Authorization") ?? "") == "Bearer fresh"
+        assert (sent[1].headers.get("apikey") ?? "") == "k"
+    }
+}
+
+test "a read moves to the fallback address and a write does not" {
+    let config = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(http.Method.Get, http.StubMatch.Url { url: "https://b.example/rest/v1/t?select=*" }, 200u16, "[1]"))
+        .with_default_reply(http.StubReply.Ok { status: 502u16, body: std.bytes.of_str("{}") })
+    provide { http.Client.Stub(move config), std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Live } {
+        let server = client("https://a.example")?
+        defer Supabase.close(move server)
+        server.set_fallback_url("https://b.example")
+        let rows = PostgrestQuery.from("t").select("*").run(server)?
+        assert std.json.Value.encode(rows) == "[1]"
+        match try server.rpc("sync_push_x", "{}") {
+            .Ok(_) => assert false,
+            .Err(e) => assert (e.status() ?? 0u16) == 502,
+        }
+        assert http.ClientStubCtrl.request_count() == 3
+    }
+}
+
+test "errors carry the server's message" {
+    provide { http.Client.Stub(stub(401u16, "{\"error_code\":\"bad_jwt\",\"msg\":\"Token is bad\"}")), std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Live } {
+        let server = client("https://a.example")?
+        defer Supabase.close(move server)
+        match try server.rpc("x", "") {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message() == "Token is bad",
+        }
+    }
+}
+
+test "fallback rewrites only primary requests" {
+    assert (fallback_url_for("https://a.example/", "https://b.example", "https://a.example/rest/v1/x?y=1") ?? "") == "https://b.example/rest/v1/x?y=1"
+    assert fallback_url_for("https://a.example", "https://A.example/", "https://a.example/x").is_none()
+    assert fallback_url_for("https://a.example", "https://b.example", "https://c.example/x").is_none()
+}
+
+test "rate limits: retry delays and safe reads" {
+    assert retry_after_delay_millis(.Some("30"), 0i64, 1000i64) == 30000
+    assert retry_after_delay_millis(.Some("Wed, 21 Oct 2015 07:28:00 GMT"), 1445412470000i64, 1000i64) == 10000
+    assert retry_after_delay_millis(.Some("invalid"), 0i64, 1000i64) == 1000
+    assert backend_retry_delay_millis(0u32, .None, 0i64, 250i64) == 1250
+    assert backend_retry_delay_millis(10u32, .None, 0i64, 500i64) == 30500
+    assert backend_retry_delay_millis(0u32, .Some("60"), 0i64, 250i64) == 60250
+    assert is_safe_backend_retry_request("GET", "/rest/v1/plugins")
+    assert is_safe_backend_retry_request("POST", "/rest/v1/rpc/sync_pull_library_delta")
+    assert is_safe_backend_retry_request("POST", "/rest/v1/rpc/get_my_member_access")
+    assert !is_safe_backend_retry_request("POST", "/rest/v1/rpc/sync_push_watch_progress")
+    assert !is_safe_backend_retry_request("DELETE", "/rest/v1/library")
+    assert should_apply_backend_cooldown(429u16, .None)
+    assert should_apply_backend_cooldown(503u16, .Some("10"))
+    assert !should_apply_backend_cooldown(503u16, .None)
+    assert !should_apply_backend_cooldown(500u16, .Some("10"))
+}
+
+test "discovery builds the address and reads the document" {
+    let url = discovery_url(" my.server:8000/base/.well-known/nuvio ")?
+    assert url == "https://my.server:8000/base/.well-known/nuvio"
+    match try discovery_url("https://u@my.server") {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.name() == "InvalidUrl",
+    }
+    let document = "{\"version\":1,\"service\":\"Nuvio\",\"self_hosted\":true,\"backend_url\":\"https://my.server/\",\"publishable_key\":\" k \",\"capabilities\":{\"email_password_auth\":true},\"x\":1}"
+    let parsed = parse_discovery(url, document)?
+    assert parsed.backend_url == "https://my.server"
+    assert parsed.publishable_key == "k"
+    assert parsed.is_secure()
+}
+
+test "a server that could not be saved leaves the old one active" {
+    provide { std.sys.Host } {
+        let core = Core.open(CoreOptions {})?
+        defer Core.close(move core)
+        let custom = ServerConfiguration {
+            backend_url: "https://example.invalid",
+            publishable_key: "key",
+            capabilities: ServerCapabilities { email_password_auth: true },
+            is_custom: true,
+        }
+        let file = "${core.storage.root}/server_configuration.properties"
+        std.sys.Fs.make_dir_all("$file/in-the-way")?
+        assert !save_custom_server(core.storage, custom)
+        assert !active_server_configuration(core.storage).is_custom
+        std.sys.Fs.remove_tree(file)?
+        assert save_custom_server(core.storage, custom)
+        core.apply_server_configuration()?
+        assert core.supabase.endpoint()?.url == "https://example.invalid"
+        assert use_official_server(core.storage)
+        assert !active_server_configuration(core.storage).is_custom
+    }
+}
+
+test "the network probe reports what it can reach" {
+    provide { http.Client.Stub(stub(200u16, "")), std.sys.MemFs } {
+        let server = client("https://a.example")?
+        defer Supabase.close(move server)
+        assert probe_network(true, server).name() == "Online"
+        http.ClientStubCtrl.set_default_reply(.Some(http.StubReply.Err { kind: http.RequestError.Cancelled }))
+        assert probe_network(false, server).name() == "ServersUnreachable"
+        assert probe_network(true, server).name() == "NoInternet"
+    }
+}

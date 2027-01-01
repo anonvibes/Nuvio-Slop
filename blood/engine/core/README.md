@@ -37,6 +37,15 @@ Methods take the store name first: `get_string(store, key)`, `put_string(store, 
 `try_put_string(s)`, `contains`, `entries`, `remove`, `clear_profile_data(id)`, `wipe`, `keep_unreadable`.
 Rust `store("x").update(..)` = read with `entries`, then one `put_strings`/`try_put_strings`.
 
+## Nuvio server (`app.core.supabase`, port of SupabaseClient)
+`rpc(name, params_json)`, `invoke_function(name, body_json)`, `request(method, path, query, body, headers)`,
+`storage_download(bucket, path)`, `PostgrestQuery.from("t").select("*").eq("id", "5").run(app.core.supabase)`.
+All return `std.json.Value`, fail `nuvio.core.SupabaseError` (`.message()`, `.status()`), and need
+`{ http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }`. Sign-in: `sign_in_with_password`, `sign_up`,
+`sign_out`, `current_session()`, `current_user_id()`, `session_generation()` (changes on sign-in/out/renewal).
+Server choice: `active_server_configuration`, `save_custom_server`, `use_official_server`, then
+`app.core.apply_server_configuration()`; `discover_server(address)`; `probe_network(real, supabase)`.
+
 ## HTTP (`needs { http.Client }`)
 `nuvio.core.http_get(url, headers)`, `get_text`, `post_json(url, headers, json_text)`, `send(request)` for
 custom `http.ClientRequest`s. No redirects, 30 s. Errors: `HttpError.Status` / `.Network`.

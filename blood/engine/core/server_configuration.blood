@@ -1,0 +1,107 @@
+namespace nuvio.core
+
+// Port of core/network/server_configuration.rs: the official server, or a self-hosted one saved in the
+// `server_configuration` store. After saving, call `core.apply_server_configuration()`.
+
+const SERVER_STORE: str = "server_configuration"
+
+pub struct ServerCapabilities {
+    pub email_password_auth: bool = false
+    pub tv_login: bool = false
+    pub watch_party: bool = false
+    /// Opt in only when sync_pull_media_servers/sync_push_media_servers are deployed.
+    pub media_server_sync: bool = false
+}
+
+pub struct ServerConfiguration {
+    pub backend_url: str
+    pub publishable_key: str
+    pub capabilities: ServerCapabilities
+    pub is_custom: bool = false
+    pub discovery_url: Option<str> = .None
+    pub fallback_backend_url: Option<str> = .None
+}
+
+pub fn ServerConfiguration.is_secure(c: ServerConfiguration) -> bool {
+    c.backend_url.len() >= 8 && std.text.eq_ignore_ascii_case(c.backend_url[0..8], "https://")
+}
+
+pub fn official_url() -> str {
+    let url: str = SUPABASE_URL.trim().clone()
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    url
+}
+
+pub fn official_fallback_url() -> str {
+    let url: str = SUPABASE_FALLBACK_URL.trim().clone()
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    url
+}
+
+pub fn official_configuration() -> ServerConfiguration {
+    let fallback = official_fallback_url()
+    ServerConfiguration {
+        backend_url: official_url(),
+        publishable_key: SUPABASE_ANON_KEY.trim().clone(),
+        // TV/device-link sign-in is switched off here, so its UI stays hidden.
+        capabilities: ServerCapabilities { email_password_auth: true, tv_login: false, watch_party: true, media_server_sync: false },
+        is_custom: false,
+        fallback_backend_url: if fallback.is_empty() { .None } else { .Some(move fallback) },
+    }
+}
+
+pub fn load_custom_server(storage: Storage) -> Option<ServerConfiguration> needs { std.sys.Fs } {
+    if !(storage.get_boolean(SERVER_STORE, "custom_enabled") ?? false) { return .None }
+    let raw_url: str = storage.get_string(SERVER_STORE, "backend_url") ?? ""
+    let raw_key: str = storage.get_string(SERVER_STORE, "publishable_key") ?? ""
+    let backend_url: str = raw_url.trim().clone()
+    let key: str = raw_key.trim().clone()
+    let email_password_auth = storage.get_boolean(SERVER_STORE, "email_password_auth") ?? false
+    let tv_login = storage.get_boolean(SERVER_STORE, "tv_login") ?? false
+    if backend_url.is_empty() || key.is_empty() || !email_password_auth { return .None }
+    .Some(ServerConfiguration {
+        backend_url: move backend_url,
+        publishable_key: move key,
+        capabilities: ServerCapabilities {
+            email_password_auth,
+            tv_login,
+            watch_party: storage.get_boolean(SERVER_STORE, "watch_party") ?? false,
+            media_server_sync: false,
+        },
+        is_custom: true,
+        discovery_url: storage.get_string(SERVER_STORE, "discovery_url"),
+    })
+}
+
+/// The server in use.
+pub fn active_server_configuration(storage: Storage) -> ServerConfiguration needs { std.sys.Fs } {
+    load_custom_server(storage) ?? official_configuration()
+}
+
+fn flag_text(value: bool) -> str { if value { "true" } else { "false" } }
+
+/// False when it could not be saved: the old server stays active.
+pub fn save_custom_server(storage: Storage, c: ServerConfiguration) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    storage.try_put_strings(SERVER_STORE, [
+        Change { key: "custom_enabled", value: .Some("true") },
+        Change { key: "backend_url", value: .Some(c.backend_url.clone()) },
+        Change { key: "publishable_key", value: .Some(c.publishable_key.clone()) },
+        Change { key: "email_password_auth", value: .Some(flag_text(c.capabilities.email_password_auth)) },
+        Change { key: "tv_login", value: .Some(flag_text(c.capabilities.tv_login)) },
+        Change { key: "watch_party", value: .Some(flag_text(c.capabilities.watch_party)) },
+        Change { key: "discovery_url", value: c.discovery_url.clone() },
+    ])
+}
+
+/// False when it could not be saved: the old server stays active.
+pub fn use_official_server(storage: Storage) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    storage.try_put_strings(SERVER_STORE, [
+        Change { key: "custom_enabled", value: .None },
+        Change { key: "backend_url", value: .None },
+        Change { key: "publishable_key", value: .None },
+        Change { key: "email_password_auth", value: .None },
+        Change { key: "tv_login", value: .None },
+        Change { key: "watch_party", value: .None },
+        Change { key: "discovery_url", value: .None },
+    ])
+}

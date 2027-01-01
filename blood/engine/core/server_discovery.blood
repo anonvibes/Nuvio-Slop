@@ -1,0 +1,179 @@
+namespace nuvio.core
+
+// Port of core/network/server_discovery.rs: reading a self-hosted server's `/.well-known/nuvio` document.
+
+const DISCOVERY_PATH: str = "/.well-known/nuvio"
+const CANONICAL_OFFICIAL_BACKEND: str = "https://api.nuvio.tv"
+const DISCOVERY_TIMEOUT_MS: u64 = 15000
+const MAX_DOCUMENT_BYTES: u64 = 65536
+
+pub enum ServerDiscoveryError {
+    InvalidUrl
+    OfficialServer
+    ConnectionFailed
+    HttpError { status: u16 }
+    ResponseTooLarge
+    InvalidDocument
+    UnsupportedVersion
+    WrongService
+    NotSelfHosted
+    MissingConfiguration
+    UnsupportedAuthentication
+}
+
+/// The failure's name, as the Rust enum is printed.
+pub fn ServerDiscoveryError.name(e: ServerDiscoveryError) -> str {
+    match e {
+        .InvalidUrl => "InvalidUrl",
+        .OfficialServer => "OfficialServer",
+        .ConnectionFailed => "ConnectionFailed",
+        .HttpError { .. } => "HttpError",
+        .ResponseTooLarge => "ResponseTooLarge",
+        .InvalidDocument => "InvalidDocument",
+        .UnsupportedVersion => "UnsupportedVersion",
+        .WrongService => "WrongService",
+        .NotSelfHosted => "NotSelfHosted",
+        .MissingConfiguration => "MissingConfiguration",
+        .UnsupportedAuthentication => "UnsupportedAuthentication",
+    }
+}
+
+struct WebAddress {
+    scheme: str
+    host: str
+    port: Option<u16>
+    path: str
+    query: str
+    fragment: str
+    has_userinfo: bool
+}
+
+fn web_address(value: str) -> Option<WebAddress> {
+    let parsed: Option<std.url.Url> = try std.url.parse(value)
+    let .Some(u) = parsed else { return .None }
+    let scheme = std.text.ascii_lower_str(u.scheme)
+    if !(scheme == "http" || scheme == "https") || u.host.is_empty() { return .None }
+    let query: str = u.query.clone() ?? ""
+    let fragment: str = u.fragment.clone() ?? ""
+    .Some(WebAddress {
+        scheme: move scheme,
+        host: std.text.ascii_lower_str(u.host),
+        port: u.port,
+        path: u.path.clone(),
+        query: move query,
+        fragment: move fragment,
+        has_userinfo: !u.userinfo.is_empty(),
+    })
+}
+
+fn default_port(scheme: str) -> u16 { if scheme == "https" { 443u16 } else { 80u16 } }
+
+fn origin_of(a: WebAddress) -> str {
+    let port: str = ""
+    if a.port is .Some(p) && p != default_port(a.scheme) { port = ":$p" }
+    // An IPv6 address needs its brackets back.
+    let host: str = if a.host.contains(":") && !a.host.starts_with("[") { "[${a.host}]" } else { a.host.clone() }
+    "${a.scheme}://$host$port"
+}
+
+fn trim_slashes_end(text: str) -> str {
+    let out: str = text.clone()
+    while out.ends_with("/") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+pub fn discovery_url(input: str) -> str fails { ServerDiscoveryError } {
+    let normalized: str = input.trim().clone()
+    if normalized.is_empty() { fail ServerDiscoveryError.InvalidUrl }
+    let with_scheme: str = if normalized.contains("://") { normalized.clone() } else { "https://$normalized" }
+    let .Some(address) = web_address(with_scheme) else { fail ServerDiscoveryError.InvalidUrl }
+    if address.has_userinfo { fail ServerDiscoveryError.InvalidUrl }
+    let path: str = address.path.clone()
+    if path.ends_with(DISCOVERY_PATH) { path = path[0..path.len() - DISCOVERY_PATH.len()].clone() }
+    "${origin_of(address)}${trim_slashes_end(path)}$DISCOVERY_PATH"
+}
+
+fn normalize_backend_url(value: str) -> str fails { ServerDiscoveryError } {
+    let .Some(address) = web_address(value.trim()) else { fail ServerDiscoveryError.MissingConfiguration }
+    if address.has_userinfo || !address.query.is_empty() || !address.fragment.trim().is_empty() {
+        fail ServerDiscoveryError.MissingConfiguration
+    }
+    trim_slashes_end("${origin_of(address)}${address.path}")
+}
+
+fn required_str(value: std.json.Value, key: str) -> str fails { ServerDiscoveryError } {
+    let .Some(found) = value.get_view(key) else { fail ServerDiscoveryError.InvalidDocument }
+    let .Some(text) = found.as_str() else { fail ServerDiscoveryError.InvalidDocument }
+    text.clone()
+}
+
+fn optional_flag(value: std.json.Value, key: str) -> bool fails { ServerDiscoveryError } {
+    let .Some(found) = value.get_view(key) else { return false }
+    let .Some(flag) = found.as_bool() else { fail ServerDiscoveryError.InvalidDocument }
+    flag
+}
+
+pub fn parse_discovery(discovered_at: str, document: str) -> ServerConfiguration fails { ServerDiscoveryError } {
+    let .Some(root) = parse_json_object(document) else { fail ServerDiscoveryError.InvalidDocument }
+    let .Some(version_value) = root.get_view("version") else { fail ServerDiscoveryError.InvalidDocument }
+    let .Some(version) = version_value.as_i64() else { fail ServerDiscoveryError.InvalidDocument }
+    let service = required_str(root, "service")?
+    let .Some(hosted_value) = root.get_view("self_hosted") else { fail ServerDiscoveryError.InvalidDocument }
+    let .Some(self_hosted) = hosted_value.as_bool() else { fail ServerDiscoveryError.InvalidDocument }
+    let raw_backend = required_str(root, "backend_url")?
+    let raw_key = required_str(root, "publishable_key")?
+    let .Some(capability_view) = root.get_view("capabilities") else { fail ServerDiscoveryError.InvalidDocument }
+    if !capability_view.is_object() { fail ServerDiscoveryError.InvalidDocument }
+    let capabilities = capability_view.to_owned()
+    let email = optional_flag(capabilities, "email_password_auth")?
+    let tv = optional_flag(capabilities, "tv_login")?
+    let party = optional_flag(capabilities, "watch_party")?
+    if version != 1 { fail ServerDiscoveryError.UnsupportedVersion }
+    if !std.text.eq_ignore_ascii_case(service, "nuvio") { fail ServerDiscoveryError.WrongService }
+    if !self_hosted { fail ServerDiscoveryError.NotSelfHosted }
+    let backend_url = normalize_backend_url(raw_backend)?
+    let key: str = raw_key.trim().clone()
+    if key.is_empty() { fail ServerDiscoveryError.MissingConfiguration }
+    if !email { fail ServerDiscoveryError.UnsupportedAuthentication }
+    ServerConfiguration {
+        backend_url: move backend_url,
+        publishable_key: move key,
+        capabilities: ServerCapabilities { email_password_auth: email, tv_login: tv, watch_party: party, media_server_sync: false },
+        is_custom: true,
+        discovery_url: .Some(discovered_at.clone()),
+    }
+}
+
+fn same_backend(candidate: str, backend: str) -> bool {
+    let .Some(a) = web_address(candidate) else { return false }
+    let .Some(b) = web_address(backend) else { return false }
+    a.host == b.host && (a.port ?? default_port(a.scheme)) == (b.port ?? default_port(b.scheme))
+}
+
+pub fn is_official_discovery(candidate_url: str) -> bool {
+    same_backend(candidate_url, SUPABASE_URL) || same_backend(candidate_url, CANONICAL_OFFICIAL_BACKEND)
+}
+
+/// Kotlin `ServerDiscoveryService.discover`. Redirects are followed, but never from https to http.
+pub fn discover_server(input: str) -> ServerConfiguration needs { http.Client } fails { ServerDiscoveryError } {
+    let url = discovery_url(input)?
+    if is_official_discovery(url) { fail ServerDiscoveryError.OfficialServer }
+    let version: str = if VERSION_NAME.trim().is_empty() { "dev" } else { VERSION_NAME }
+    let status: u16 = 0u16
+    let body: Vec<u8> = []
+    try {
+        let request = http.ClientRequest.get(url)
+            .with_timeout(http.ClientTimeout { connect_ms: CONNECT_TIMEOUT_MS, headers_ms: DISCOVERY_TIMEOUT_MS, total_ms: DISCOVERY_TIMEOUT_MS })
+            .with_max_response_bytes(MAX_DOCUMENT_BYTES)
+            .with_header("Accept", "application/json")?
+            .with_header("User-Agent", "Mobile/$version")?
+        let reply = http.execute_with_redirects(request, http.RedirectConfig {})?
+        status = reply.status
+        body = reply.body.clone()
+    } catch {
+        _ => fail ServerDiscoveryError.ConnectionFailed
+    }
+    if status < 200 || status > 299 { fail ServerDiscoveryError.HttpError { status } }
+    if body.len() > MAX_DOCUMENT_BYTES { fail ServerDiscoveryError.ResponseTooLarge }
+    parse_discovery(url, lossy_text(body.view_of()))?
+}

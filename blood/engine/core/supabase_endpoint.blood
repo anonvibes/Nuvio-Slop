@@ -1,0 +1,38 @@
+namespace nuvio.core
+
+// Port of core/network/supabase_endpoint.rs (Kotlin `SupabaseEndpointConfig.kt`): the fallback address and
+// when it is used.
+
+fn endpoint_normalized(url: str) -> str {
+    let out: str = url.trim().clone()
+    while out.ends_with("/") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+pub fn has_fallback(primary: str, fallback: str) -> bool {
+    let first = endpoint_normalized(primary)
+    let second = endpoint_normalized(fallback)
+    !second.is_empty() && !std.text.eq_ignore_ascii_case(second, first)
+}
+
+pub fn rest_endpoint_urls(primary: str, fallback: str) -> Vec<str> {
+    let urls: Vec<str> = []
+    let first = endpoint_normalized(primary)
+    if !first.is_empty() { urls.push("$first/rest/v1/") }
+    if has_fallback(primary, fallback) { urls.push("${endpoint_normalized(fallback)}/rest/v1/") }
+    urls
+}
+
+pub fn fallback_url_for(primary: str, fallback: str, request_url: str) -> Option<str> {
+    let first = endpoint_normalized(primary)
+    if !has_fallback(primary, fallback) || first.is_empty() { return .None }
+    let url: str = request_url.trim().clone()
+    if url.len() < first.len() || !std.text.eq_ignore_ascii_case(url[0..first.len()], first) { return .None }
+    let second = endpoint_normalized(fallback)
+    let rest: str = url[first.len()..url.len()].clone()
+    .Some("$second$rest")
+}
+
+pub fn is_origin_failure_status(status: u16) -> bool {
+    (status >= 520 && status <= 526) || (status >= 502 && status <= 504)
+}

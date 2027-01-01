@@ -1,0 +1,713 @@
+namespace nuvio.core
+
+// Port of core/supabase.rs: the Nuvio server client (Auth, PostgREST, RPC, functions, storage).
+// 10 s timeout, one retry for reads, the fallback address and the rate-limit cooldown.
+// The official server is refused unless the engine runs in real or test-account mode.
+
+const SERVER_TIMEOUT_MS: u64 = 10000
+const TRANSFER_TIMEOUT_MS: u64 = 120000
+const CLIENT_INFO: str = "supabase-kt/3.4.1"
+
+pub enum SupabaseError {
+    /// No server address is set (the default outside real mode until a test sets one).
+    NotConfigured
+    /// The official server was asked for outside real or test-account mode.
+    Refused
+    NoSession
+    /// Non-2xx answer. `message` comes from the server's JSON error body when present.
+    Http { status: u16, code: Option<str>, message: str, body: str }
+    Network { kind: str }
+    Decode { detail: str }
+}
+
+/// What Rust's `error.to_string()` gives.
+pub fn SupabaseError.message(e: SupabaseError) -> str {
+    match e {
+        .NotConfigured => "The server is not configured",
+        .Refused => "The official server is not allowed outside real mode",
+        .NoSession => "Not signed in",
+        .Http { message, .. } => message.clone(),
+        .Network { kind } => "network error: $kind",
+        .Decode { detail } => "invalid response: $detail",
+    }
+}
+
+pub fn SupabaseError.status(e: SupabaseError) -> Option<u16> {
+    match e {
+        .Http { status, .. } => .Some(status),
+        .NotConfigured | .Refused | .NoSession | .Network { .. } | .Decode { .. } => .None,
+    }
+}
+
+pub struct SupabaseOptions {
+    /// Real or test-account mode: the official server is allowed.
+    pub official_allowed: bool = false
+    pub endpoint: Option<ServerEndpoint> = .None
+    /// Where the sign-in is kept between runs; None keeps it in memory only.
+    pub session_file: Option<str> = .None
+    /// The official server's fallback address, used when `endpoint` is that server.
+    pub official_url: str = ""
+    pub official_fallback: str = ""
+}
+
+struct SupabaseState {
+    url: str
+    key: str
+    fallback: str
+    /// The signed-in session as JSON; empty when signed out.
+    session: str
+    /// Empty: the sign-in is kept in `memory` only.
+    file: str
+    memory: str
+    cooldown_until: i64
+    /// Grows with every change of the signed-in session.
+    generation: u64
+}
+
+/// Safe to use from any thread.
+pub struct Supabase {
+    official_allowed: bool
+    official_url: str
+    official_fallback: str
+    priv state: std.sync.Mutex<SupabaseState>
+    priv refresh_lock: std.sync.Semaphore
+}
+
+fn fallback_of(official_url: str, official_fallback: str, url: str) -> str {
+    if !official_url.is_empty() && std.text.eq_ignore_ascii_case(url, official_url) { official_fallback.clone() } else { "" }
+}
+
+fn read_saved(file: str) -> str needs { std.sys.Fs } {
+    try {
+        let text = std.sys.Fs.read_text(file)?
+        if text.trim().is_empty() { "" } else { text }
+    } catch {
+        std.sys.IoError { .. } => "",
+        _ => ""
+    }
+}
+
+pub fn Supabase.new(options: SupabaseOptions) -> Supabase needs { std.sys.Fs } fails { SupabaseError } {
+    let url: str = ""
+    let key: str = ""
+    if options.endpoint is .Some(e) {
+        if !options.official_allowed && is_official_server(e.url) { fail SupabaseError.Refused }
+        url = e.url.clone()
+        key = e.key.clone()
+    }
+    let file: str = options.session_file.clone() ?? ""
+    let session: str = ""
+    if !file.is_empty() && Session.from_json(read_saved(file)) is .Some(saved) { session = saved.json.clone() }
+    let state = SupabaseState {
+        fallback: fallback_of(options.official_url, options.official_fallback, url),
+        url: move url,
+        key: move key,
+        session: move session,
+        file: move file,
+        memory: "",
+        cooldown_until: 0i64,
+        generation: 0u64,
+    }
+    Supabase {
+        official_allowed: options.official_allowed,
+        official_url: options.official_url.clone(),
+        official_fallback: options.official_fallback.clone(),
+        state: std.sync.Mutex.new(move state),
+        refresh_lock: std.sync.Semaphore.new(1u64),
+    }
+}
+
+/// Holds a lock, so it must be closed once.
+pub fn Supabase.close(move s: Supabase) {
+    let Supabase { official_allowed, official_url, official_fallback, state, refresh_lock } = move s
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+// ---- server address ----------------------------------------------------------------------
+
+/// Point at another server. Same gate as `new`.
+pub fn Supabase.set_endpoint(s: Supabase, endpoint: Option<ServerEndpoint>) fails { SupabaseError } {
+    let url: str = ""
+    let key: str = ""
+    if endpoint is .Some(e) {
+        if !s.official_allowed && is_official_server(e.url) { fail SupabaseError.Refused }
+        url = e.url.clone()
+        key = e.key.clone()
+    }
+    let fallback = fallback_of(s.official_url, s.official_fallback, url)
+    s.state.with(|mut st| {
+        st.url = url.clone()
+        st.key = key.clone()
+        st.fallback = fallback.clone()
+    })
+}
+
+/// After the server changed: forget the cooldown, point at `endpoint` and load the session saved in
+/// `session_file` (None: memory only).
+pub fn Supabase.reset(s: Supabase, endpoint: Option<ServerEndpoint>, session_file: Option<str>) needs { std.sys.Fs } fails { SupabaseError } {
+    s.set_endpoint(endpoint)?
+    let file: str = session_file.clone() ?? ""
+    let saved: str = ""
+    if !file.is_empty() && Session.from_json(read_saved(file)) is .Some(found) { saved = found.json.clone() }
+    s.state.with(|mut st| {
+        st.cooldown_until = 0i64
+        st.file = file.clone()
+        st.session = if file.is_empty() { st.memory.clone() } else { saved.clone() }
+        st.generation += 1
+    })
+}
+
+pub fn Supabase.endpoint(s: Supabase) -> ServerEndpoint fails { SupabaseError } {
+    let (url, key) = s.state.with(|mut st| (st.url.clone(), st.key.clone()))
+    if url.is_empty() { fail SupabaseError.NotConfigured }
+    if !s.official_allowed && is_official_server(url) { fail SupabaseError.Refused }
+    ServerEndpoint { url: url.clone(), key: key.clone() }
+}
+
+/// The fallback address of the active server (only the official one has it); empty when none.
+pub fn Supabase.fallback_url(s: Supabase) -> str { s.state.with(|mut st| st.fallback.clone()) }
+
+/// Tests only: sets the fallback address.
+pub fn Supabase.set_fallback_url(s: Supabase, url: str) { s.state.with(|mut st| { st.fallback = url.clone() }) }
+
+// ---- session -------------------------------------------------------------------------------
+
+pub fn Supabase.current_session(s: Supabase) -> Option<Session> {
+    let json: str = s.state.with(|mut st| st.session.clone())
+    if json.is_empty() { .None } else { .Some(Session { json: move json }) }
+}
+
+/// Compare it around work to notice a sign-in, sign-out or renewal.
+pub fn Supabase.session_generation(s: Supabase) -> u64 { s.state.with(|mut st| st.generation) }
+
+pub fn Supabase.current_user_id(s: Supabase) -> Option<str> {
+    let .Some(session) = s.current_session() else { return .None }
+    session.user_id()
+}
+
+fn Supabase.saved_session(s: Supabase) -> Option<Session> needs { std.sys.Fs } {
+    let (file, memory) = s.state.with(|mut st| (st.file.clone(), st.memory.clone()))
+    let text: str = if file.is_empty() { memory.clone() } else { read_saved(file) }
+    Session.from_json(text)
+}
+
+/// Writes the saved copy only, as another app sharing it would.
+pub fn Supabase.save_session_elsewhere(s: Supabase, session: Session) needs { std.sys.Fs } {
+    let text = session.to_json()
+    let file: str = s.state.with(|mut st| st.file.clone())
+    if file.is_empty() {
+        s.state.with(|mut st| { st.memory = text.clone() })
+    } else {
+        try { std.sys.write_text(file, text)? } catch { std.sys.IoError { .. } => {} }
+    }
+}
+
+fn Supabase.set_current(s: Supabase, json: str) {
+    s.state.with(|mut st| {
+        st.session = json.clone()
+        st.generation += 1
+    })
+}
+
+fn Supabase.store_session(s: Supabase, session: Session) needs { std.sys.Fs } {
+    s.save_session_elsewhere(session)
+    s.set_current(session.json)
+}
+
+/// The other account whose sign-in is saved now, when another app replaced this one's.
+pub fn Supabase.other_saved_account(s: Supabase) -> Option<str> needs { std.sys.Fs } {
+    let .Some(current) = s.current_user_id() else { return .None }
+    let .Some(saved) = s.saved_session() else { return .None }
+    let .Some(id) = saved.user_id() else { return .None }
+    if id == current { .None } else { .Some(id.clone()) }
+}
+
+/// Takes over the saved sign-in when another app (which shares it) renewed it since this one was loaded.
+/// A refresh token works once, so using the old one again would sign both apps out.
+fn Supabase.adopt_renewed(s: Supabase, used: str) -> Option<Session> needs { std.sys.Fs } {
+    let .Some(saved) = s.saved_session() else { return .None }
+    let .Some(current) = s.current_session() else { return .None }
+    let saved_user: str = saved.user_id() ?? ""
+    let current_user: str = current.user_id() ?? ""
+    let token = saved.refresh_token()
+    let .Some(expires) = saved.expires_at_millis() else { return .None }
+    let renewed = saved_user == current_user && !token.is_empty() && token != used
+        && expires > (current.expires_at_millis() ?? 0i64)
+    if !renewed { return .None }
+    s.set_current(saved.json)
+    .Some(Session { json: saved.json.clone() })
+}
+
+pub fn Supabase.import_session(s: Supabase, session: Session) needs { std.sys.Fs } { s.store_session(session) }
+
+/// Forget the session locally without telling the server. False means the saved copy is still on this
+/// computer; the running app is signed out either way.
+pub fn Supabase.clear_session(s: Supabase) -> bool needs { std.sys.Fs } {
+    // Never delete another account's sign-in, saved by another app since this one was loaded.
+    let other = s.other_saved_account().is_some()
+    let cleared = true
+    if !other {
+        let file: str = s.state.with(|mut st| st.file.clone())
+        if file.is_empty() {
+            s.state.with(|mut st| { st.memory = "" })
+        } else {
+            try {
+                if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+            } catch {
+                std.sys.IoError { .. } => cleared = false
+            }
+        }
+    }
+    s.set_current("")
+    cleared
+}
+
+/// Under a minute of life left.
+fn expires_soon(session: Session, now_ms: i64) -> bool {
+    match session.expires_at_millis() {
+        .Some(at) => at - now_ms < 60000i64,
+        .None => false,
+    }
+}
+
+// ---- transport -----------------------------------------------------------------------------
+
+struct Outgoing {
+    method: str
+    url: str
+    body: Option<str>
+    headers: Vec<(str, str)>
+    apikey: str
+    bearer: str
+    timeout_ms: u64
+}
+
+struct Answer {
+    status: u16
+    retry_after: Option<str>
+    body: Vec<u8>
+}
+
+fn method_of(name: str) -> http.Method {
+    if name == "POST" { http.Method.Post }
+    else if name == "PUT" { http.Method.Put }
+    else if name == "PATCH" { http.Method.Patch }
+    else if name == "DELETE" { http.Method.Delete }
+    else if name == "HEAD" { http.Method.Head }
+    else { http.Method.Get }
+}
+
+fn add_header(move request: http.ClientRequest, name: str, value: str) -> http.ClientRequest fails { SupabaseError } {
+    try {
+        (move request).with_header(name, value)?
+    } catch {
+        _ => fail SupabaseError.Network { kind: "request" }
+    }
+}
+
+/// One attempt. The error is the transport failure kind.
+fn attempt(out: Outgoing, url: str) -> Answer needs { http.Client } fails { SupabaseError } {
+    let request = http.ClientRequest.new(method_of(out.method), url).with_timeout(
+        http.ClientTimeout { connect_ms: CONNECT_TIMEOUT_MS, headers_ms: out.timeout_ms, total_ms: out.timeout_ms })
+    request = add_header(move request, "User-Agent", backend_user_agent())?
+    request = add_header(move request, "X-Client-Info", CLIENT_INFO)?
+    request = add_header(move request, "apikey", out.apikey)?
+    request = add_header(move request, "Authorization", "Bearer ${out.bearer}")?
+    for i in 0..out.headers.len() {
+        let (name, value) = out.headers[i].clone()
+        request = add_header(move request, name, value)?
+    }
+    if out.body is .Some(text) { request = (move request).with_json_body(text.clone()) }
+    try {
+        let reply = http.Client.execute(request)?
+        Answer { status: reply.status, retry_after: reply.headers.get("retry-after"), body: reply.body.clone() }
+    } catch {
+        e => fail SupabaseError.Network { kind: failure_kind(e) }
+    }
+}
+
+fn failure_kind(error: http.ClientError) -> str {
+    match error {
+        .Request { kind, .. } => match kind {
+            .Timeout { .. } => "timeout",
+            .Connect { .. } | .Dns { .. } | .Tls { .. } => "connect",
+            .Transport { .. } | .BodyRead { .. } => "closed",
+            .InvalidUrl { .. } | .InvalidHeader { .. } | .Insecure | .PrivateAddress { .. } | .Downgrade { .. }
+                | .BadRedirect { .. } | .TooManyRedirects { .. } | .Cancelled => "request",
+        },
+        .Response { .. } => "decode",
+    }
+}
+
+/// 0 to 1000 ms.
+fn random_jitter_ms() -> i64 needs { std.sys.Random } {
+    try {
+        let seed = std.sys.Random.bytes(2u64)?
+        (seed.byte(0).to_i64() * 256i64 + seed.byte(1).to_i64()) % (MAXIMUM_JITTER_MS + 1i64)
+    } catch {
+        std.os.Errno { .. } => 0i64
+    }
+}
+
+fn sleep_millis(millis: i64) needs { std.sys.Clock } {
+    if millis > 0 { std.time.sleep(std.time.millis(millis)) }
+}
+
+fn Supabase.wait_for_cooldown(s: Supabase) needs { std.sys.Clock } {
+    loop (turn: u64 = 0) {
+        let until: i64 = s.state.with(|mut st| st.cooldown_until)
+        let wait = until - now_millis()
+        if wait <= 0 || turn > 100 { break }
+        sleep_millis(wait)
+        continue(turn + 1)
+    }
+}
+
+/// `BackendRateLimitPlugin` + `HttpRequestRetry`: one retry, only for reads.
+fn Supabase.send_with_policy(s: Supabase, out: Outgoing, path: str) -> Answer
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    let safe = is_safe_backend_retry_request(out.method, path)
+    let primary = s.endpoint()?
+    let fallback_url = fallback_url_for(primary.url, s.fallback_url(), out.url)
+    s.wait_for_cooldown()
+    let first: Result<Answer, SupabaseError> = try attempt(out, out.url)
+    match move first {
+        .Ok(answer) => {
+            let cooldown = should_apply_backend_cooldown(answer.status, answer.retry_after)
+            let now = now_millis()
+            if cooldown {
+                let until = now + retry_after_delay_millis(answer.retry_after, now, DEFAULT_RETRY_DELAY_MS)
+                s.state.with(|mut st| { if until > st.cooldown_until { st.cooldown_until = until } })
+            }
+            let retryable = is_retryable_backend_response(answer.status)
+            let use_fallback = fallback_url.is_some() && is_origin_failure_status(answer.status)
+            if !safe || !(retryable || use_fallback) { return answer }
+            let delay: i64 = if retryable {
+                backend_retry_delay_millis(1u32, answer.retry_after, now, random_jitter_ms())
+            } else {
+                100i64
+            }
+            let target: str = if use_fallback && !cooldown { fallback_url.clone() ?? out.url.clone() } else { out.url.clone() }
+            sleep_millis(delay)
+            attempt(out, target)?
+        },
+        .Err(error) => {
+            let origin = match error {
+                .Network { kind } => kind == "timeout" || kind == "connect" || kind == "closed",
+                .NotConfigured | .Refused | .NoSession | .Http { .. } | .Decode { .. } => false,
+            }
+            if !safe || !origin || fallback_url.is_none() { fail error }
+            sleep_millis(100i64)
+            attempt(out, fallback_url.clone() ?? out.url.clone())?
+        },
+    }
+}
+
+fn pick_text(body: std.json.Value, names: [str]) -> Option<str> {
+    for i in 0..names.len() {
+        if body.get_view(names[i]) is .Some(found) && found.as_str() is .Some(text) { return .Some(text.clone()) }
+    }
+    .None
+}
+
+/// Sends and turns a non-2xx answer into `SupabaseError.Http`.
+fn Supabase.finish(s: Supabase, out: Outgoing, path: str) -> Vec<u8>
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    let answer = s.send_with_policy(out, path)?
+    if answer.status >= 200 && answer.status < 300 { return answer.body.clone() }
+    let text = lossy_text(answer.body.view_of())
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let body: std.json.Value = parsed.clone() ?? std.json.Value.Null
+    let status = answer.status
+    fail SupabaseError.Http {
+        status,
+        code: pick_text(body, ["error_code", "code", "error"]),
+        message: pick_text(body, ["msg", "message", "error_description", "error"]) ?? "HTTP $status",
+        body: move text,
+    }
+}
+
+fn decode_body(bytes: Vec<u8>) -> std.json.Value fails { SupabaseError } {
+    let text = lossy_text(bytes.view_of())
+    if text.trim().is_empty() { return std.json.Value.Null }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(value) = parsed else { fail SupabaseError.Decode { detail: "not JSON" } }
+    value.clone()
+}
+
+fn with_query(url: str, query: [(str, str)]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(url)
+    let base: str = out.to_str() catch { _ => "" }
+    let text: str = base.clone()
+    for i in 0..query.len() {
+        let (name, value) = query[i].clone()
+        let pair: str = ""
+        std.url.encode_form(mut pair, name)
+        pair.push("=")
+        std.url.encode_form(mut pair, value)
+        let joiner: str = if i == 0 { "?" } else { "&" }
+        text = "$text$joiner$pair"
+    }
+    text
+}
+
+/// A signed-in user's token when there is one, otherwise the publishable key.
+fn Supabase.bearer(s: Supabase, endpoint: ServerEndpoint) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    s.access_token()?.clone() ?? endpoint.key.clone()
+}
+
+/// Any request to the server as the signed-in user (or the publishable key). `path` starts with '/'.
+/// JSON text in, JSON out (Null when the server sends nothing).
+pub fn Supabase.request(s: Supabase, method: str, path: str, query: [(str, str)], body: Option<str>, headers: [(str, str)]) -> std.json.Value
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    let endpoint = s.endpoint()?
+    let bearer = s.bearer(endpoint)?
+    let extra: Vec<(str, str)> = []
+    for i in 0..headers.len() { extra.push(headers[i].clone()) }
+    let out = Outgoing {
+        method: method.clone(),
+        url: with_query("${endpoint.url}$path", query),
+        body: body.clone(),
+        headers: move extra,
+        apikey: endpoint.key.clone(),
+        bearer: move bearer,
+        timeout_ms: SERVER_TIMEOUT_MS,
+    }
+    decode_body(s.finish(out, path)?)?
+}
+
+/// A request with a given bearer token and no session handling.
+fn Supabase.request_with_token(s: Supabase, method: str, path: str, body: Option<str>, token: Option<str>) -> std.json.Value
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    let endpoint = s.endpoint()?
+    let out = Outgoing {
+        method: method.clone(),
+        url: "${endpoint.url}$path",
+        body: body.clone(),
+        headers: [],
+        apikey: endpoint.key.clone(),
+        bearer: token.clone() ?? endpoint.key.clone(),
+        timeout_ms: SERVER_TIMEOUT_MS,
+    }
+    let route: str = path.clone()
+    let mark = std.bytes.find_byte(std.bytes.of_str(route), 0u64, route.len(), '?')
+    decode_body(s.finish(out, route[0..mark].clone())?)?
+}
+
+// ---- auth ------------------------------------------------------------------------------------
+
+fn json_pair(first_name: str, first: str, second_name: str, second: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    std.json.push_str(mut out, first_name)
+    out.push_str(":")
+    std.json.push_str(mut out, first)
+    if !second_name.is_empty() {
+        out.push_str(",")
+        std.json.push_str(mut out, second_name)
+        out.push_str(":")
+        std.json.push_str(mut out, second)
+    }
+    out.push_str("}")
+    out.to_str() catch { _ => "{}" }
+}
+
+/// The session a token call answers with, not yet saved.
+fn Supabase.token_answer(s: Supabase, path_and_query: str, body: str) -> Session
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    let answer = s.request_with_token("POST", "/auth/v1/$path_and_query", .Some(body.clone()), .None)?
+    let .Some(session) = Session.from_server(std.json.Value.encode(answer), now_millis()) else {
+        fail SupabaseError.Decode { detail: "auth answer has no session" }
+    }
+    session
+}
+
+pub fn Supabase.sign_in_with_password(s: Supabase, email: str, password: str) -> Session
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    let session = s.token_answer("token?grant_type=password", json_pair("email", email, "password", password))?
+    s.store_session(session)
+    session
+}
+
+/// None when the server wants the e-mail confirmed first (no session yet).
+pub fn Supabase.sign_up(s: Supabase, email: str, password: str) -> Option<Session>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    let answer = s.request_with_token("POST", "/auth/v1/signup", .Some(json_pair("email", email, "password", password)), .None)?
+    let .Some(session) = Session.from_server(std.json.Value.encode(answer), now_millis()) else { return .None }
+    s.store_session(session)
+    .Some(move session)
+}
+
+/// Caller holds the refresh lock.
+fn Supabase.refresh_with(s: Supabase, refresh_token: str) -> Session
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    let token: str = refresh_token.clone()
+    if s.adopt_renewed(token) is .Some(renewed) {
+        if !expires_soon(renewed, now_millis()) { return Session { json: renewed.json.clone() } }
+        token = renewed.refresh_token()
+    }
+    let answer: Result<Session, SupabaseError> = try s.token_answer("token?grant_type=refresh_token", json_pair("refresh_token", token, "", ""))
+    // Signed out, switched or renewed while the server was answering: the answer is out of date.
+    let .Some(current) = s.current_session() else { fail SupabaseError.NoSession }
+    if current.refresh_token() != token { return Session { json: current.json.clone() } }
+    match move answer {
+        .Ok(session) => {
+            s.store_session(session)
+            session
+        },
+        .Err(error) => match s.adopt_renewed(token) {
+            .Some(renewed) => Session { json: renewed.json.clone() },
+            .None => fail error,
+        },
+    }
+}
+
+pub fn Supabase.refresh_session(s: Supabase) -> Session
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    let .Some(session) = s.current_session() else { fail SupabaseError.NoSession }
+    let seen = session.access_token()
+    s.refresh_lock.acquire(1u64)
+    defer s.refresh_lock.release(1u64)
+    // Someone else may have refreshed while we waited.
+    if s.current_session() is .Some(current) && current.access_token() != seen { return Session { json: current.json.clone() } }
+    s.refresh_with(session.refresh_token())?
+}
+
+/// A valid access token, refreshed first when it expires within 60 s. None when signed out.
+pub fn Supabase.access_token(s: Supabase) -> Option<str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    let .Some(session) = s.current_session() else { return .None }
+    if !expires_soon(session, now_millis()) { return .Some(session.access_token()) }
+    let renewed: Result<Session, SupabaseError> = try s.refresh_session()
+    match move renewed {
+        .Ok(fresh) => .Some(fresh.access_token()),
+        // Offline: keep using the old token, as supabase-kt keeps the session.
+        .Err(error) => match error {
+            .Network { .. } => .Some(session.access_token()),
+            .NotConfigured | .Refused | .NoSession | .Http { .. } | .Decode { .. } => fail error,
+        },
+    }
+}
+
+/// supabase-kt `alwaysAutoRefresh`, as a step to call now and then: renews the session once 90% of its
+/// life is over, and signs out when the server no longer accepts it.
+pub fn Supabase.refresh_if_due(s: Supabase) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(session) = s.current_session() else { return }
+    let lifetime = session.expires_in()
+    let .Some(expires) = session.expires_at_millis() else { return }
+    if lifetime == 0 || session.refresh_token().is_empty() || now_millis() < expires - lifetime * 100i64 { return }
+    let renewed: Result<Session, SupabaseError> = try s.refresh_session()
+    match move renewed {
+        .Ok(_) => {},
+        .Err(error) => {
+            if error.status() is .Some(status) && status >= 400 && status < 500 && status != 429 {
+                let _ = s.clear_session()
+            }
+        },
+    }
+}
+
+/// Tells the server (best effort) and always forgets the session locally. False as in `clear_session`.
+pub fn Supabase.sign_out(s: Supabase) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if s.current_session().is_some() {
+        let _ = try s.request("POST", "/auth/v1/logout", [("scope", "local")], .None, [])
+    }
+    s.clear_session()
+}
+
+pub fn Supabase.retrieve_user(s: Supabase) -> std.json.Value
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    s.request("GET", "/auth/v1/user", [], .None, [])?
+}
+
+/// For a token that is not the stored session yet.
+pub fn Supabase.retrieve_user_with(s: Supabase, access_token: str) -> std.json.Value
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    s.request_with_token("GET", "/auth/v1/user", .None, .Some(access_token.clone()))?
+}
+
+// ---- RPC, functions, storage, PostgREST ----------------------------------------------------
+
+/// POST /rest/v1/rpc/<function>. `params` is a JSON object as text; empty means `{}`.
+pub fn Supabase.rpc(s: Supabase, function: str, params: str) -> std.json.Value
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    let body: str = if params.is_empty() || params == "null" { "{}" } else { params.clone() }
+    s.request("POST", "/rest/v1/rpc/$function", [], .Some(move body), [])?
+}
+
+pub fn Supabase.invoke_function(s: Supabase, function: str, body: str) -> std.json.Value
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    s.request("POST", "/functions/v1/$function", [], .Some(body.clone()), [])?
+}
+
+pub fn Supabase.storage_download(s: Supabase, bucket: str, path: str) -> Vec<u8>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    let endpoint = s.endpoint()?
+    let bearer = s.bearer(endpoint)?
+    let clean: str = path.clone()
+    while clean.starts_with("/") { clean = clean[1..clean.len()].clone() }
+    let route = "/storage/v1/object/$bucket/$clean"
+    let out = Outgoing {
+        method: "GET",
+        url: "${endpoint.url}$route",
+        body: .None,
+        headers: [],
+        apikey: endpoint.key.clone(),
+        bearer: move bearer,
+        timeout_ms: TRANSFER_TIMEOUT_MS,
+    }
+    s.finish(out, route)?
+}
+
+/// A PostgREST select under construction: `PostgrestQuery.from("t").select("*").eq("id", "5").run(client)`.
+pub struct PostgrestQuery {
+    pub table: str
+    pub query: Vec<(str, str)>
+}
+
+pub fn PostgrestQuery.from(table: str) -> PostgrestQuery { PostgrestQuery { table: table.clone(), query: [] } }
+
+fn PostgrestQuery.add(move q: PostgrestQuery, name: str, value: str) -> PostgrestQuery {
+    let PostgrestQuery { table, query } = move q
+    query.push((name.clone(), value.clone()))
+    PostgrestQuery { table: move table, query: move query }
+}
+
+/// "*" for all columns.
+pub fn PostgrestQuery.select(move q: PostgrestQuery, columns: str) -> PostgrestQuery { (move q).add("select", columns) }
+
+/// `filter("age", "gte", "18")` sends `age=gte.18`.
+pub fn PostgrestQuery.filter(move q: PostgrestQuery, column: str, operator: str, value: str) -> PostgrestQuery {
+    (move q).add(column, "$operator.$value")
+}
+
+pub fn PostgrestQuery.eq(move q: PostgrestQuery, column: str, value: str) -> PostgrestQuery { (move q).filter(column, "eq", value) }
+
+pub fn PostgrestQuery.order(move q: PostgrestQuery, column: str, ascending: bool) -> PostgrestQuery {
+    let direction: str = if ascending { "asc" } else { "desc" }
+    let term = "$column.$direction"
+    let PostgrestQuery { table, query } = move q
+    let joined: Vec<(str, str)> = []
+    let found = false
+    for i in 0..query.len() {
+        let (name, value) = query[i].clone()
+        if name == "order" {
+            found = true
+            joined.push((move name, "$value,$term"))
+        } else {
+            joined.push((move name, move value))
+        }
+    }
+    if !found { joined.push(("order", move term)) }
+    PostgrestQuery { table: move table, query: move joined }
+}
+
+pub fn PostgrestQuery.limit(move q: PostgrestQuery, count: u64) -> PostgrestQuery { (move q).add("limit", "$count") }
+
+/// An array of rows, or Null when the server sends nothing.
+pub fn PostgrestQuery.run(q: PostgrestQuery, s: Supabase) -> std.json.Value
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
+    s.request("GET", "/rest/v1/${q.table}", q.query.view_of(), .None, [])?
+}

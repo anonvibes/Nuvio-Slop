@@ -1,0 +1,71 @@
+namespace nuvio.core
+
+// Port of core/network/rate_limit.rs (Kotlin `BackendRateLimit.kt`): cooldown after 429/503 and which
+// requests may be retried. The cooldown moment itself is held by `Supabase`.
+
+pub const DEFAULT_RETRY_DELAY_MS: i64 = 1000i64
+const MAXIMUM_FALLBACK_DELAY_MS: i64 = 30000i64
+pub const MAXIMUM_JITTER_MS: i64 = 1000i64
+
+pub fn is_retryable_backend_response(status: u16) -> bool { status == 429 || status == 503 }
+
+pub fn should_apply_backend_cooldown(status: u16, retry_after: Option<str>) -> bool {
+    let header: str = retry_after.clone() ?? ""
+    status == 429 || (status == 503 && !header.trim().is_empty())
+}
+
+pub fn is_safe_backend_retry_request(method: str, path: str) -> bool {
+    if std.text.eq_ignore_ascii_case(method, "GET") || std.text.eq_ignore_ascii_case(method, "HEAD") { return true }
+    if !std.text.eq_ignore_ascii_case(method, "POST") { return false }
+    let .Some(at) = std.text.find_sub_in(path, 0u64, path.len(), "/rpc/") else { return false }
+    let start = at + 5
+    let end = start
+    while end < path.len() && path.byte(end) != '/' && path.byte(end) != '?' { end += 1 }
+    let rpc: str = path[start..end].clone()
+    if rpc.starts_with("sync_pull_") || rpc.starts_with("sync_get_") { return true }
+    for name in ["get_avatar_catalog", "get_member_profile_avatar_catalog", "get_member_profile_background_catalog",
+        "get_my_member_access", "get_my_membership_overview", "get_sync_code", "get_sync_overview", "get_sync_owner"] {
+        if rpc == name { return true }
+    }
+    false
+}
+
+/// "Wed, 21 Oct 2015 07:28:00 GMT" (the HTTP date form) as epoch milliseconds.
+fn http_date_to_millis(text: str) -> Option<i64> {
+    if text.len() != 29 || !text.ends_with(" GMT") { return .None }
+    let months = "JanFebMarAprMayJunJulAugSepOctNovDec"
+    let name: str = text[8..11].clone()
+    let month: u64 = 0
+    for m in 0..12u64 {
+        let candidate: str = months[m * 3..m * 3 + 3].clone()
+        if candidate == name { month = m + 1 }
+    }
+    if month == 0 { return .None }
+    let number: str = if month < 10 { "0$month" } else { "$month" }
+    let day: str = text[5..7].clone()
+    let year: str = text[12..16].clone()
+    let clock: str = text[17..25].clone()
+    iso_to_millis("$year-$number-${day}T${clock}Z")
+}
+
+pub fn retry_after_delay_millis(retry_after: Option<str>, now_ms: i64, fallback_ms: i64) -> i64 {
+    let header: str = retry_after.clone() ?? ""
+    let value: str = header.trim().clone()
+    let seconds: Option<i64> = try std.text.parse_i64(value)
+    if seconds is .Some(s) {
+        return if s < 0 { 0i64 } else if s > 1000000000i64 { 1000000000000i64 } else { s * 1000i64 }
+    }
+    if http_date_to_millis(value) is .Some(date) {
+        return if date > now_ms { date - now_ms } else { 0i64 }
+    }
+    if fallback_ms > 0 { fallback_ms } else { 0i64 }
+}
+
+pub fn backend_retry_delay_millis(retry_count: u32, retry_after: Option<str>, now_ms: i64, jitter_ms: i64) -> i64 {
+    let exponential: i64 = DEFAULT_RETRY_DELAY_MS
+    let steps: u32 = if retry_count > 5u32 { 5u32 } else { retry_count }
+    for _ in 0u32..steps { exponential *= 2i64 }
+    if exponential > MAXIMUM_FALLBACK_DELAY_MS { exponential = MAXIMUM_FALLBACK_DELAY_MS }
+    let jitter: i64 = if jitter_ms < 0 { 0i64 } else if jitter_ms > MAXIMUM_JITTER_MS { MAXIMUM_JITTER_MS } else { jitter_ms }
+    retry_after_delay_millis(retry_after, now_ms, exponential) + jitter
+}

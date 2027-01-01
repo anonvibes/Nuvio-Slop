@@ -23,8 +23,8 @@ pub struct Core {
     pub real: bool
     pub test_account: bool
     pub storage: Storage
-    /// The Nuvio server to talk to, if any. None in the default mode.
-    pub server: Option<ServerEndpoint>
+    /// The Nuvio server client (sign-in, database, functions). Not configured in the default mode.
+    pub supabase: Supabase
     /// A throwaway folder, removed by `Core.close`.
     priv temp: Option<str>
 }
@@ -81,7 +81,7 @@ fn open_storage(data: str, cache: str) -> Storage needs { std.sys.Fs } fails { C
 }
 
 pub fn Core.open(options: CoreOptions) -> Core
-    needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { CoreError } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { CoreError } {
     let real = options.real
     if options.test_account { check_test_account(options)? }
     // A server override gets an in-memory sign-in, which must never be paired with the real data folder.
@@ -118,23 +118,61 @@ pub fn Core.open(options: CoreOptions) -> Core
     errdefer Storage.close(move storage)
     if !real && options.data_dir.is_some() { claim_test_folder(storage)? }
 
-    let official = real || options.test_account
+    let test_account = options.test_account
+    let official = real || test_account
+    // A server picked earlier in this folder would be a server override: test mode starts on the official one.
+    if test_account && !use_official_server(storage) { refuse(SAVE_FAILED_MESSAGE)? }
     let server: Option<ServerEndpoint> = match options.supabase_url {
         .Some(url) => {
             let fallback: str = if real { SUPABASE_ANON_KEY } else { "" }
             .Some(ServerEndpoint.of(url, options.supabase_key.clone() ?? fallback))
         },
-        .None => if official && !SUPABASE_URL.trim().is_empty() {
-            .Some(ServerEndpoint.of(SUPABASE_URL, options.supabase_key.clone() ?? SUPABASE_ANON_KEY))
-        } else {
-            .None
+        .None => {
+            let custom: Option<ServerConfiguration> = if real { load_custom_server(storage) } else { .None }
+            if custom is .Some(c) {
+                .Some(ServerEndpoint.of(c.backend_url, c.publishable_key))
+            } else if official && !SUPABASE_URL.trim().is_empty() {
+                .Some(ServerEndpoint.of(SUPABASE_URL, options.supabase_key.clone() ?? SUPABASE_ANON_KEY))
+            } else {
+                .None
+            }
         },
     }
-    Core { real, test_account: options.test_account, storage: move storage, server: move server, temp: move temp }
+    // The real app's saved sign-in lives in the Windows registry, which is not ported: real mode keeps
+    // the sign-in in memory. The test account keeps it in a file in its own data folder.
+    let session_file: Option<str> = if test_account {
+        let url: str = match server { .Some(e) => e.url.clone(), .None => SUPABASE_URL }
+        .Some(test_session_file(storage.root, url))
+    } else {
+        .None
+    }
+    let supabase = try {
+        Supabase.new(SupabaseOptions {
+            official_allowed: official,
+            endpoint: move server,
+            session_file: move session_file,
+            official_url: official_url(),
+            official_fallback: official_fallback_url(),
+        })?
+    } catch {
+        e => fail CoreError { message: e.message() }
+    }
+    Core { real, test_account, storage: move storage, supabase: move supabase, temp: move temp }
+}
+
+/// After `save_custom_server` or `use_official_server`: point the client at it and load its saved sign-in.
+pub fn Core.apply_server_configuration(core: Core) needs { std.sys.Fs } fails { SupabaseError } {
+    let active = active_server_configuration(core.storage)
+    let session_file: Option<str> = if core.test_account {
+        .Some(test_session_file(core.storage.root, active.backend_url))
+    } else {
+        .None
+    }
+    core.supabase.reset(.Some(ServerEndpoint.of(active.backend_url, active.publishable_key)), session_file)?
 }
 
 /// Reads the NUVIO_ENGINE_* variables. This is what the binary uses.
-pub fn Core.from_env() -> Core needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { CoreError } {
+pub fn Core.from_env() -> Core needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { CoreError } {
     Core.open(CoreOptions {
         real: (env_value(ENV_REAL) ?? "") == "1",
         test_account: (env_value(ENV_TEST_ACCOUNT) ?? "") == "1",
@@ -153,12 +191,19 @@ pub fn Core.for_tests(supabase_url: Option<str>) -> Core needs { std.sys.Fs } fa
         .None => .None,
     }
     let storage = open_storage("/nuvio-test/data", "/nuvio-test/cache")?
-    Core { real: false, test_account: false, storage: move storage, server: move server, temp: .None }
+    errdefer Storage.close(move storage)
+    let supabase = try {
+        Supabase.new(SupabaseOptions { endpoint: move server })?
+    } catch {
+        e => fail CoreError { message: e.message() }
+    }
+    Core { real: false, test_account: false, storage: move storage, supabase: move supabase, temp: .None }
 }
 
 /// A Core holds locks, so it must be closed once: `defer Core.close(move core)`.
 pub fn Core.close(move core: Core) needs { std.sys.Fs } {
-    let Core { real, test_account, storage, server, temp } = move core
+    let Core { real, test_account, storage, supabase, temp } = move core
+    Supabase.close(move supabase)
     Storage.close(move storage)
     if temp is .Some(folder) {
         try { std.sys.Fs.remove_tree(folder)? } catch { std.sys.IoError { .. } => {} }

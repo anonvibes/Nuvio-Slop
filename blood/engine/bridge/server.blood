@@ -7,6 +7,8 @@ namespace nuvio.bridge
 // turn, others run the slow lookups and snapshots beside it.
 
 const BESIDE_WORKERS: u64 = 4
+/// How often the sign-in is checked for renewal.
+const REFRESH_CHECK_MS: i64 = 30000i64
 const LOOPBACK: u32 = 2130706433
 const LISTENER: u64 = 9223372036854775808
 
@@ -14,6 +16,8 @@ enum Job {
     Rpc { conn: u64, work: Accepted }
     Snapshots { conn: u64 }
     Get { conn: u64, path: str, query: str }
+    /// Renew the saved sign-in when it is due.
+    Refresh
 }
 
 enum Done {
@@ -59,6 +63,7 @@ fn run_job(app: nuvio.App, q: Queues, move job: Job)
             let _ = q.done.try_send(Done.Reply { conn, reply: move reply })
         },
         .Snapshots { conn } => send_snapshots(app, q, conn),
+        .Refresh => app.core.supabase.refresh_if_due(),
         .Get { conn, path, query } => {
             let reply = nuvio.http_get(app, path, query) ?? HttpReply.empty(404u16)
             let _ = q.done.try_send(Done.Reply { conn, reply: move reply })
@@ -395,6 +400,7 @@ fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut po
     let s = Server { clients: Vec.new_linear<Conn>(), next_id: 0u64 }
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     let stopping_turns: u64 = 0
+    let refresh_at: i64 = nuvio.core.now_millis() + REFRESH_CHECK_MS
     let failure: Option<std.sys.IoError> = loop (turn: u64 = 0) {
         let wait: u64 = if pending(s) { 2000000u64 } else { 15000000u64 }
         let broke: Option<std.sys.IoError> = try {
@@ -422,6 +428,10 @@ fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut po
             }
         }
         ready.clear()
+        if nuvio.core.now_millis() >= refresh_at {
+            refresh_at = nuvio.core.now_millis() + REFRESH_CHECK_MS
+            let _ = q.beside.try_send(Job.Refresh)
+        }
         deliver(app, q, token, mut s, mut poll)
         print_logs(app)
         if app.bridge.shutdown_requested() {
