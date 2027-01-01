@@ -1,0 +1,31 @@
+namespace nuvio.library
+
+fn library_stub(body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(body) })
+}
+
+fn saved_film(id: str) -> LibraryItem { LibraryItem { id: id.clone(), type_: "movie", name: "Film", saved_at_epoch_ms: 0i64 } }
+
+test "a saved title is kept, sent and removed" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null, http.Client.Stub(library_stub("null")) } {
+        let core = nuvio.core.Core.for_tests(.Some("http://127.0.0.1:1"))?
+        defer nuvio.core.Core.close(move core)
+        core.supabase.import_session(nuvio.core.Session { json: "{\"access_token\":\"t\",\"refresh_token\":\"r\",\"expires_at\":9999999999,\"user\":{\"id\":\"u1\"}}" })
+        let bridge = nuvio.bridge.Hub.new()
+        defer nuvio.bridge.Hub.close(move bridge)
+        let library = LibraryService.new()
+        defer LibraryService.close(move library)
+        assert library.toggle_saved(core, 1i32, saved_film("tt1"))
+        assert library.is_saved("tt1", "movie")
+        library.push_pending(core, bridge)
+        assert !library.snapshot().has_pending_push()
+        let again = LibraryService.new()
+        defer LibraryService.close(move again)
+        again.ensure_loaded(core, 1i32)
+        assert again.ui_state().sections.len() == 1
+        assert again.ui_state().sections[0].display_title == "Movie"
+        assert again.remove(core, 1i32, "tt1") == 1
+        assert !again.is_saved("tt1", "movie")
+        assert again.snapshot().has_pending_push()
+    }
+}

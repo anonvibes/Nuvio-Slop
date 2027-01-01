@@ -1,0 +1,258 @@
+namespace nuvio.library
+
+// The service part of engine-rs/src/library/library_repository.rs for the local library and Nuvio
+// Sync. Tracking-provider libraries are not a source here (blood/status/library.md). Server calls
+// happen on the calling thread, and a change is sent at once (no 500 ms debounce).
+
+pub const LIBRARY_STORE: str = "nuvio_library"
+priv const LIBRARY_LOG_TAG: str = "LibraryRepository"
+
+pub struct LibraryService {
+    pub state: std.sync.Mutex<LibraryLocalState>,
+}
+
+pub fn LibraryService.new() -> LibraryService {
+    LibraryService { state: std.sync.Mutex.new(LibraryLocalState.new()) }
+}
+
+pub fn LibraryService.close(move s: LibraryService) {
+    let LibraryService { state } = move s
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+fn library_store_key(profile_id: i32) -> str { "library_$profile_id" }
+
+fn save_library(storage: nuvio.core.Storage, snapshot: LibraryLocalSnapshot) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_string(LIBRARY_STORE, library_store_key(snapshot.token.profile_id), .Some(encode_library_payload(snapshot)))
+}
+
+fn load_library_locked(mut s: LibraryLocalState, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    let current = s.snapshot()
+    if current.has_loaded && current.token.profile_id == profile_id { return }
+    let transition = s.begin_profile_load(profile_id)
+    let key = library_store_key(profile_id)
+    let raw: str = storage.get_string(LIBRARY_STORE, key) ?? ""
+    let stored = match decode_library_payload(raw.trim()) {
+        .Some(payload) => payload.clone(),
+        .None => {
+            if !raw.trim().is_empty() { storage.keep_unreadable(LIBRARY_STORE, key, raw) }
+            StoredLibraryPayload {}
+        }
+    }
+    let _ = s.complete_profile_load(transition.snapshot.token, profile_id, stored)
+}
+
+pub fn LibraryService.ensure_loaded(l: LibraryService, core: nuvio.core.Core, profile_id: i32)
+    needs { std.sys.Fs, std.sys.Clock } {
+    l.state.with { mut s => load_library_locked(mut s, core.storage, profile_id) }
+}
+
+pub fn LibraryService.clear_local_state(l: LibraryService) {
+    l.state.with { mut s => let _ = s.reset() }
+}
+
+pub fn LibraryService.snapshot(l: LibraryService) -> LibraryLocalSnapshot {
+    l.state.with { mut s => s.snapshot() }
+}
+
+// Newest saved first, grouped by content type, the groups in title order.
+pub fn local_library_ui_state(snapshot: LibraryLocalSnapshot) -> LibraryUiState {
+    let items = snapshot.items.clone()
+    items.sort_by { a, b => b.saved_at_epoch_ms.cmp(a.saved_at_epoch_ms) }
+    let sections: Vec<LibrarySection> = []
+    for item in items {
+        let found = false
+        for i in 0..sections.len() {
+            if sections[i].type_ == item.type_ {
+                sections[i].items.push(item.clone())
+                found = true
+                break
+            }
+        }
+        if !found {
+            sections.push(LibrarySection {
+                type_: item.type_.clone(),
+                display_title: to_library_display_title(item.type_),
+                items: [item.clone()],
+            })
+        }
+    }
+    sections.sort_by { a, b => a.display_title.cmp(b.display_title) }
+    LibraryUiState { source_mode: .Local, items: move items, sections: move sections, is_loading: snapshot.is_loading }
+}
+
+pub fn LibraryService.ui_state(l: LibraryService) -> LibraryUiState {
+    local_library_ui_state(l.snapshot())
+}
+
+pub fn LibraryService.is_saved(l: LibraryService, id: str, content_type: str) -> bool {
+    l.state.with { mut s => s.contains(id, content_type) }
+}
+
+pub fn LibraryService.saved_item(l: LibraryService, id: str) -> Option<LibraryItem> {
+    l.state.with { mut s => s.find_by_id(id) }
+}
+
+// Saves the title, or removes it when it is already saved. True: it is saved now. Send with
+// `push_pending`.
+pub fn LibraryService.toggle_saved(l: LibraryService, core: nuvio.core.Core, profile_id: i32, item: LibraryItem) -> bool
+    needs { std.sys.Fs, std.sys.Clock } {
+    let saved = item.clone()
+    saved.saved_at_epoch_ms = nuvio.core.now_millis()
+    l.state.with { mut s =>
+        load_library_locked(mut s, core.storage, profile_id)
+        let toggled = s.toggle(saved.clone())
+        save_library(core.storage, toggled.snapshot)
+        toggled.saved
+    }
+}
+
+// How many rows went.
+pub fn LibraryService.remove(l: LibraryService, core: nuvio.core.Core, profile_id: i32, id: str) -> u64
+    needs { std.sys.Fs, std.sys.Clock } {
+    l.state.with { mut s =>
+        load_library_locked(mut s, core.storage, profile_id)
+        let removal = s.remove_by_id(id)
+        if removal.count > 0 { save_library(core.storage, removal.snapshot) }
+        removal.count
+    }
+}
+
+// ---- Nuvio Sync ------------------------------------------------------------------------------
+
+fn library_rpc(core: nuvio.core.Core, function: str, params: str) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.watch.SyncError } {
+    nuvio.watch.sync_rpc(core, function, params)?.encode()
+}
+
+fn unreadable() -> nuvio.watch.SyncError { nuvio.watch.SyncError { message: "the server answer could not be read" } }
+
+fn library_pull_snapshot(core: nuvio.core.Core, profile_id: i32) -> Vec<LibraryItem>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.watch.SyncError } {
+    let out: Vec<LibraryItem> = []
+    let offset: i32 = 0
+    while (true) {
+        let text = library_rpc(core, "sync_pull_library",
+            nuvio.watch.profile_params(profile_id, ",\"p_limit\":${LIBRARY_SNAPSHOT_PAGE_SIZE},\"p_offset\":$offset"))?
+        let page: Vec<LibrarySyncItem> = try { std.json.decode<Vec<LibrarySyncItem>>(text)? } catch {
+            std.json.Bad { .. } => fail unreadable()
+        }
+        for row in page { out.push(row.to_library_item()) }
+        if page.len() < LIBRARY_SNAPSHOT_PAGE_SIZE.to_u64() { break }
+        offset += LIBRARY_SNAPSHOT_PAGE_SIZE
+    }
+    out
+}
+
+fn library_pull_delta(core: nuvio.core.Core, profile_id: i32, since: i64) -> Vec<LibraryDeltaEvent>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.watch.SyncError } {
+    let text = library_rpc(core, "sync_pull_library_delta",
+        nuvio.watch.profile_params(profile_id, ",\"p_since_event_id\":$since,\"p_limit\":${LIBRARY_DELTA_PAGE_SIZE}"))?
+    let page: Vec<LibraryDeltaSyncItem> = try { std.json.decode<Vec<LibraryDeltaSyncItem>>(text)? } catch {
+        std.json.Bad { .. } => fail unreadable()
+    }
+    let out: Vec<LibraryDeltaEvent> = []
+    for row in page { out.push(row.to_delta_event()) }
+    out
+}
+
+fn library_batches(core: nuvio.core.Core, function: str, key: str, profile_id: i32, rows: [str])
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.watch.SyncError } {
+    let size = LIBRARY_MUTATION_BATCH_SIZE.to_u64()
+    let at: u64 = 0
+    while (at < rows.len()) {
+        let end = std.num.min(at + size, rows.len())
+        let batch: str = ""
+        for i in at..end {
+            if i > at { batch.push(",") }
+            batch.push(rows[i])
+        }
+        let params = nuvio.watch.with_origin(core, nuvio.watch.profile_params(profile_id, ",\"$key\":[$batch]"))
+        let _ = library_rpc(core, function, params)?
+        at = end
+    }
+}
+
+// Sends the changes the server does not have yet. A failure leaves them queued.
+pub fn LibraryService.push_pending(l: LibraryService, core: nuvio.core.Core, bridge: nuvio.bridge.Hub)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let pending = l.snapshot()
+    if !pending.has_pending_push() || nuvio.watch.signed_in_user(core).is_none() { return }
+    let profile_id = pending.token.profile_id
+    let upserts: Vec<str> = []
+    for key in pending.pending_upsert_keys {
+        if nuvio.servers.ServerItemRef.is_server_id(.Some(key.content_id.clone())) { continue }
+        let wanted = library_item_key(key.content_id, key.content_type)
+        for item in pending.items {
+            if library_item_key(item.id, item.type_) == wanted {
+                upserts.push(std.json.encode(item.to_sync_item()))
+                break
+            }
+        }
+    }
+    let deletes: Vec<str> = []
+    for key in pending.pending_delete_keys {
+        if !nuvio.servers.ServerItemRef.is_server_id(.Some(key.content_id.clone())) { deletes.push(std.json.encode(key.clone())) }
+    }
+    try {
+        library_batches(core, "sync_push_library_items", "p_items", profile_id, upserts)?
+        library_batches(core, "sync_delete_library_items", "p_keys", profile_id, deletes)?
+        l.state.with { mut s =>
+            if s.mark_push_completed(pending) is .Some(done) { save_library(core.storage, done) }
+        }
+    } catch {
+        nuvio.watch.SyncError { message } => bridge.log(LIBRARY_LOG_TAG, "Failed to push library delta: $message")
+    }
+}
+
+fn LibraryService.pull_changes(l: LibraryService, core: nuvio.core.Core, profile_id: i32)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.watch.SyncError } {
+    let before = l.snapshot()
+    let token = before.token
+    if !before.delta_initialized {
+        let cursor = nuvio.watch.decode_long(nuvio.watch.sync_rpc(core, "sync_get_library_delta_cursor",
+            nuvio.watch.profile_params(profile_id, ""))?)?
+        let server = library_pull_snapshot(core, profile_id)?
+        let applied = l.state.with { mut s =>
+            match s.apply_server_items(token, server, cursor) {
+                .Some(done) => {
+                    save_library(core.storage, done.snapshot)
+                    true
+                }
+                .None => false,
+            }
+        }
+        if !applied { return }
+    }
+    let at: i64 = l.snapshot().delta_cursor_event_id
+    while (true) {
+        let current = l.state.with { mut s => s.is_current(token) }
+        if !current { return }
+        let events = library_pull_delta(core, profile_id, at)?
+        if events.is_empty() { break }
+        let next: Option<i64> = l.state.with { mut s =>
+            match s.apply_delta_events(token, events) {
+                .Some(done) => {
+                    save_library(core.storage, done)
+                    .Some(done.delta_cursor_event_id)
+                }
+                .None => .None,
+            }
+        }
+        let .Some(cursor) = next else { return }
+        if cursor <= at { fail nuvio.watch.SyncError { message: "cursor did not advance" } }
+        at = cursor
+        if events.len() < LIBRARY_DELTA_PAGE_SIZE.to_u64() { break }
+    }
+}
+
+// Pulls the account's library, then retries what was never sent.
+pub fn LibraryService.pull_from_server(l: LibraryService, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, profile_id: i32)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    l.ensure_loaded(core, profile_id)
+    if nuvio.watch.signed_in_user(core).is_none() { return }
+    try { l.pull_changes(core, profile_id)? } catch {
+        nuvio.watch.SyncError { message } => bridge.log(LIBRARY_LOG_TAG, "Failed to pull library from server: $message")
+    }
+    l.push_pending(core, bridge)
+}
