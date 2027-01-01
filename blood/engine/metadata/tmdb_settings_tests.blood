@@ -1,0 +1,46 @@
+namespace nuvio.metadata
+
+fn proxy(enabled: bool, service: Option<str>, config: Option<str>) -> str {
+    kids_tmdb_proxy_url(enabled, config, service) ?? "<none>"
+}
+
+test "only the pinned https kids screen origin gets a proxy url" {
+    let id = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    let origin = "https://kids-screen.vercel.app"
+    let good = "https://kids-screen.vercel.app/v1/configurations/$id/tmdb"
+    assert proxy(true, .Some(origin.clone()), .Some(id.clone())) == good
+    assert proxy(true, .Some("HTTPS://Kids-Screen.Vercel.App:443/"), .Some(id.clone())) == good
+    let refused: Vec<str> = [
+        "https://evil.example",
+        "https://kids-screen.vercel.app.evil.example",
+        "http://kids-screen.vercel.app",
+        "https://kids-screen.vercel.app/path",
+        "https://kids-screen.vercel.app?next=https://evil.example",
+        "https://user:pass@kids-screen.vercel.app",
+        "https://kids-screen.vercel.app:8443",
+        "https://kids-screen.vercel.app:443@evil.example",
+        "https://kids-screen.vercel.app:@evil.example",
+        "https://kids-screen.vercel.app@evil.example",
+    ]
+    for service in refused {
+        std.test.assert_eq(service, proxy(true, .Some(service.clone()), .Some(id.clone())), "<none>")
+    }
+    assert proxy(true, .None, .Some(id.clone())) == "<none>"
+    assert proxy(false, .Some(origin.clone()), .Some(id.clone())) == "<none>"
+    assert proxy(true, .Some(origin.clone()), .None) == "<none>"
+    assert proxy(true, .Some(origin.clone()), .Some("short")) == "<none>"
+    assert proxy(true, .Some(origin.clone()), .Some("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")) == "<none>"
+}
+
+test "settings are written with the same names and defaults" {
+    let json = std.json.encode(default_tmdb_settings())
+    assert json == """
+        {"enabled":false,"apiKey":"","language":"en","useTrailers":true,"useArtwork":true,"useBasicInfo":true,"useDetails":true,"useCredits":true,"useProductions":true,"useNetworks":true,"useEpisodes":true,"useSeasonPosters":true,"useMoreLikeThis":true,"useCollections":true}
+        """
+    let stored = std.json.decode<TmdbSettings>("{\"enabled\":true,\"apiKey\":\" \"}")?
+    assert stored.enabled && stored.language == "en" && stored.use_collections
+    assert !has_api_key(stored)
+    assert normalize_language(.Some(" pt_BR ")) == "pt-BR"
+    assert normalize_language(.None) == ""
+    assert tmdb_sync_keys().len() == 13
+}

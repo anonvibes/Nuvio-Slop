@@ -1,0 +1,32 @@
+namespace nuvio.metadata
+
+test "lookup ids lose their prefixes and episode numbers" {
+    assert tmdb_lookup_id("tmdb:series:1399:1:1") == "1399"
+    assert tmdb_lookup_id("tmdb:862") == "862"
+    assert tmdb_lookup_id("tt0111161/extra") == "tt0111161"
+    assert tmdb_lookup_id("  ") == ""
+    assert starts_with_tt("TT1")
+    assert !starts_with_tt("t")
+    assert normalize_media_type(" Series ") == "tv"
+    assert normalize_media_type("Film") == "movie"
+    assert normalize_media_type("Anime") == "anime"
+}
+
+test "tmdb urls encode values and let a later name replace an earlier one" {
+    let query: Vec<QueryParam> = [
+        QueryParam { name: "language", value: "en" },
+        QueryParam { name: "empty", value: " " },
+        QueryParam { name: "with", value: "a b&c=/~*" },
+        QueryParam { name: "language", value: "pt-BR" },
+    ]
+    let url = build_tmdb_url("/movie/862", "k y", query.view_of())
+    assert url == "https://api.themoviedb.org/3/movie/862?api_key=k%20y&language=pt-BR&with=a%20b%26c%3D%2F~%2A"
+}
+
+test "entity routes and rails" {
+    assert entity_kind_route(entity_kind_from_route(" NETWORK ")) == "network"
+    assert entity_kind_route(entity_kind_from_route("anything")) == "company"
+    assert entity_media_value(TmdbEntityMediaType.Tv) == "tv"
+    assert entity_rail_value(TmdbEntityRailType.TopRated) == "top_rated"
+    assert entity_rail_sort(TmdbEntityRailType.Recent, TmdbEntityMediaType.Tv) == "first_air_date.desc"
+}

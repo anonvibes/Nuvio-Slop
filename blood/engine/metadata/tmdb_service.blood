@@ -1,0 +1,103 @@
+namespace nuvio.metadata
+
+// TmdbService.kt, `buildTmdbUrl`, and the entity kinds at the end of TmdbMetadataService.kt.
+
+pub fn starts_with_tt(value: str) -> bool {
+    value.len() >= 2 && std.text.ascii_lower(value.byte(0)) == 116 && std.text.ascii_lower(value.byte(1)) == 116
+}
+
+// The id part of a video id: "tmdb:series:1399:1:1" gives "1399".
+pub fn tmdb_lookup_id(video_id: str) -> str {
+    let id = without_prefix(without_prefix(without_prefix(video_id, "tmdb:"), "movie:"), "series:")
+    unicode_trim(first_part(first_part(id, ":"), "/"))
+}
+
+fn without_prefix(text: str, prefix: str) -> str {
+    if text.starts_with(prefix) { text[prefix.len()..text.len()].clone() } else { text.clone() }
+}
+
+pub fn normalize_media_type(media_type: str) -> str {
+    let lower = std.text.lower(unicode_trim(media_type))
+    match lower {
+        "movie" | "film" => "movie",
+        "tv" | "series" | "show" | "tvshow" => "tv",
+        _ => lower.clone(),
+    }
+}
+
+pub struct QueryParam {
+    pub name: str
+    pub value: str
+}
+
+pub fn build_tmdb_url(endpoint: str, api_key: str, query: [QueryParam]) -> str {
+    build_tmdb_url_with_base("https://api.themoviedb.org/3", endpoint, api_key, query)
+}
+
+// Blank values are left out; a repeated name keeps its place and takes the later value.
+pub fn build_tmdb_url_with_base(base: str, endpoint: str, api_key: str, query: [QueryParam]) -> str {
+    let params: Map<str, str> = Map.new()
+    params.insert("api_key", api_key.clone())
+    for pair in query {
+        if !unicode_trim(pair.value).is_empty() {
+            params.insert(pair.name.clone(), pair.value.clone())
+        }
+    }
+    let joined: Vec<str> = []
+    for name in params.keys_view() {
+        let value = params.get(name) ?? ""
+        let text = "$name="
+        std.url.encode_component(mut text, value)
+        joined.push(move text)
+    }
+    let path = without_prefix(endpoint, "/")
+    let query_text = std.text.join(joined, "&")
+    "$base/$path?$query_text"
+}
+
+@derive(Copy)
+pub enum TmdbEntityKind { Company, Network }
+
+pub fn entity_kind_route(kind: TmdbEntityKind) -> str {
+    match kind {
+        .Company => "company",
+        .Network => "network",
+    }
+}
+
+pub fn entity_kind_from_route(value: str) -> TmdbEntityKind {
+    if std.text.eq_ignore_ascii_case(unicode_trim(value), "network") { TmdbEntityKind.Network } else { TmdbEntityKind.Company }
+}
+
+@derive(Copy)
+pub enum TmdbEntityMediaType { Movie, Tv }
+
+pub fn entity_media_value(media: TmdbEntityMediaType) -> str {
+    match media {
+        .Movie => "movie",
+        .Tv => "tv",
+    }
+}
+
+@derive(Copy)
+pub enum TmdbEntityRailType { Popular, TopRated, Recent }
+
+pub fn entity_rail_value(rail: TmdbEntityRailType) -> str {
+    match rail {
+        .Popular => "popular",
+        .TopRated => "top_rated",
+        .Recent => "recent",
+    }
+}
+
+// The `sort_by` TMDB's discover call takes for a rail.
+pub fn entity_rail_sort(rail: TmdbEntityRailType, media: TmdbEntityMediaType) -> str {
+    match rail {
+        .Popular => "popularity.desc",
+        .TopRated => "vote_average.desc",
+        .Recent => match media {
+            .Movie => "primary_release_date.desc",
+            .Tv => "first_air_date.desc",
+        },
+    }
+}

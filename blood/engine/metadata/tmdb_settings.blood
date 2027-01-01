@@ -1,0 +1,90 @@
+namespace nuvio.metadata
+
+// TmdbSettings.kt, the storage keys, and the kids-screen proxy address of TmdbTransport.kt.
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct TmdbSettings {
+    pub enabled: bool = false
+    pub api_key: str = ""
+    pub language: str = "en"
+    pub use_trailers: bool = true
+    pub use_artwork: bool = true
+    pub use_basic_info: bool = true
+    pub use_details: bool = true
+    pub use_credits: bool = true
+    pub use_productions: bool = true
+    pub use_networks: bool = true
+    pub use_episodes: bool = true
+    pub use_season_posters: bool = true
+    pub use_more_like_this: bool = true
+    pub use_collections: bool = true
+}
+
+pub fn default_tmdb_settings() -> TmdbSettings { TmdbSettings {} }
+
+pub fn has_api_key(settings: TmdbSettings) -> bool { !unicode_trim(settings.api_key).is_empty() }
+
+pub const TMDB_ENABLED_KEY: str = "tmdb_enabled"
+pub const TMDB_API_KEY_KEY: str = "tmdb_api_key"
+pub const TMDB_PENDING_API_KEY_KEY: str = "tmdb_pending_api_key"
+pub const TMDB_LANGUAGE_KEY: str = "tmdb_language"
+pub const TMDB_STORE_NAME: str = "nuvio_tmdb_settings"
+
+// The order of the exported payload, which sync compares as text.
+pub fn tmdb_sync_keys() -> Vec<str> {
+    [
+        "tmdb_enabled",
+        "tmdb_language",
+        "tmdb_use_trailers",
+        "tmdb_use_artwork",
+        "tmdb_use_basic_info",
+        "tmdb_use_details",
+        "tmdb_use_credits",
+        "tmdb_use_productions",
+        "tmdb_use_networks",
+        "tmdb_use_episodes",
+        "tmdb_use_season_posters",
+        "tmdb_use_more_like_this",
+        "tmdb_use_collections",
+    ]
+}
+
+pub fn normalize_language(value: Option<str>) -> str {
+    let .Some(v) = value else { return "" }
+    unicode_trim(v).replace("_", "-")
+}
+
+fn is_config_id(id: str) -> bool {
+    if id.len() != 43 { return false }
+    loop (i: u64 = 0) {
+        if i >= id.len() { break true }
+        let b = id.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45
+        if !ok { break false }
+        continue(i + 1)
+    }
+}
+
+// Only the pinned HTTPS origin, with no path, query, fragment or sign-in part. This is stricter
+// than Rust's URL parser (which also repairs odd spellings): an unusual spelling gets no proxy.
+fn is_kids_service(url: str) -> bool {
+    let text = std.text.ascii_lower_str(unicode_trim(url))
+    let origins: Vec<str> = ["https://kids-screen.vercel.app:443", "https://kids-screen.vercel.app:", "https://kids-screen.vercel.app"]
+    for origin in origins {
+        if text.starts_with(origin) {
+            let rest = text[origin.len()..text.len()]
+            return rest == "" || rest == "/" || rest == "?" || rest == "#" || rest == "/?" || rest == "/#" || rest == "?#" || rest == "/?#"
+        }
+    }
+    false
+}
+
+// `kidsTmdbProxyUrl(profile)`: a Nuvio session token is never sent to a synced or custom address.
+pub fn kids_tmdb_proxy_url(kids_enabled: bool, kids_config_id: Option<str>, kids_service_url: Option<str>) -> Option<str> {
+    if !kids_enabled { return .None }
+    let .Some(id) = kids_config_id else { return .None }
+    let .Some(service) = kids_service_url else { return .None }
+    if !is_config_id(id) || !is_kids_service(service) { return .None }
+    .Some("https://kids-screen.vercel.app/v1/configurations/$id/tmdb")
+}
