@@ -1,0 +1,360 @@
+namespace nuvio.content
+
+// MetaScreenSettingsRepository.kt. `MetaScreenSettings` is the repository's state; storage and the
+// published flow wait for core.
+
+@derive(std.Json, std.Eq, Copy)
+@std.Json(rename_all: "SCREAMING_SNAKE_CASE")
+pub enum MetaScreenSectionKey {
+    Actions, Overview, Production, Cast, Comments, Trailers, Episodes, Details, Collection, MoreLikeThis,
+}
+
+/// Definition order (Kotlin `definitions`). Comments is stored but no longer shown.
+fn meta_section_definitions() -> Vec<MetaScreenSectionKey> {
+    [
+        .Actions, .Overview, .Episodes, .Production, .Cast, .Comments, .Trailers, .Details, .Collection, .MoreLikeThis,
+    ]
+}
+
+priv struct SectionText {
+    title: str
+    description: str
+}
+
+fn section_text(key: MetaScreenSectionKey) -> Option<SectionText> {
+    match key {
+        .Actions => .Some(SectionText { title: "Actions", description: "Play and save controls." }),
+        .Overview => .Some(SectionText { title: "Overview", description: "Synopsis, ratings, genres, and core credits." }),
+        .Episodes => .Some(SectionText { title: "Episodes", description: "Seasons and episode list for series." }),
+        .Production => .Some(SectionText { title: "Production", description: "Studios and networks." }),
+        .Cast => .Some(SectionText { title: "Cast", description: "Principal cast list." }),
+        .Comments => .None,
+        .Trailers => .Some(SectionText { title: "Trailers", description: "Trailer rail and playback shortcuts." }),
+        .Details => .Some(SectionText { title: "Details", description: "Runtime, status, release, language, and related info." }),
+        .Collection => .Some(SectionText { title: "Collection", description: "Related collection or franchise rail." }),
+        .MoreLikeThis => .Some(SectionText { title: "More Like This", description: "Recommendation rail." }),
+    }
+}
+
+pub fn MetaScreenSectionKey.can_be_tabbed(k: MetaScreenSectionKey) -> bool {
+    k != .Actions && k != .Overview
+}
+
+/// Kotlin enum `name`.
+pub fn MetaScreenSectionKey.name(k: MetaScreenSectionKey) -> str {
+    match k {
+        .Actions => "ACTIONS",
+        .Overview => "OVERVIEW",
+        .Production => "PRODUCTION",
+        .Cast => "CAST",
+        .Comments => "COMMENTS",
+        .Trailers => "TRAILERS",
+        .Episodes => "EPISODES",
+        .Details => "DETAILS",
+        .Collection => "COLLECTION",
+        .MoreLikeThis => "MORE_LIKE_THIS",
+    }
+}
+
+pub fn MetaScreenSectionKey.from_name(name: str) -> Option<MetaScreenSectionKey> {
+    for k in meta_section_definitions() {
+        if k.name() == name { return .Some(k) }
+    }
+    .None
+}
+
+pub fn desktop_hero_owned_meta_section_keys() -> Vec<MetaScreenSectionKey> {
+    [.Actions, .Overview]
+}
+
+@derive(std.Eq)
+pub struct MetaScreenSectionItem {
+    pub key: MetaScreenSectionKey
+    pub title: str
+    pub description: str
+    pub enabled: bool
+    pub order: i32
+    pub tab_group: Option<i32>
+}
+
+@derive(std.Eq, Copy)
+pub enum MetaScreenBackgroundMode { Normal, Cinematic, DominantColor }
+
+pub fn MetaScreenBackgroundMode.uses_backdrop_background(m: MetaScreenBackgroundMode) -> bool {
+    m != .Normal
+}
+
+pub fn MetaScreenBackgroundMode.parse(raw: Option<str>) -> Option<MetaScreenBackgroundMode> {
+    let .Some(r) = raw else { return .None }
+    let low = r.lower()
+    match low {
+        "normal" => .Some(MetaScreenBackgroundMode.Normal),
+        "cinematic" => .Some(MetaScreenBackgroundMode.Cinematic),
+        "dominant_color" => .Some(MetaScreenBackgroundMode.DominantColor),
+        _ => .None,
+    }
+}
+
+pub fn MetaScreenBackgroundMode.persist(mode: MetaScreenBackgroundMode) -> str {
+    match mode {
+        .Normal => "normal",
+        .Cinematic => "cinematic",
+        .DominantColor => "dominant_color",
+    }
+}
+
+pub fn MetaScreenBackgroundMode.from_legacy_cinematic(enabled: bool) -> MetaScreenBackgroundMode {
+    if enabled { .Cinematic } else { .DominantColor }
+}
+
+/// The desktop default is the list.
+@derive(std.Eq, Copy)
+pub enum MetaEpisodeCardStyle { Horizontal, List }
+
+pub fn MetaEpisodeCardStyle.parse(raw: Option<str>) -> Option<MetaEpisodeCardStyle> {
+    let .Some(r) = raw else { return .None }
+    let low = r.lower()
+    match low {
+        "horizontal" => .Some(MetaEpisodeCardStyle.Horizontal),
+        "list" => .Some(MetaEpisodeCardStyle.List),
+        _ => .None,
+    }
+}
+
+pub fn MetaEpisodeCardStyle.persist(style: MetaEpisodeCardStyle) -> str {
+    match style {
+        .Horizontal => "horizontal",
+        .List => "list",
+    }
+}
+
+@derive(std.Eq)
+pub struct MetaScreenSettingsUiState {
+    pub items: Vec<MetaScreenSectionItem> = []
+    pub background_mode: MetaScreenBackgroundMode = .DominantColor
+    pub hero_trailer_playback: bool = false
+    pub desktop_hero_trailer_autoplay: bool = true
+    pub tab_layout: bool = false
+    pub episode_card_style: MetaEpisodeCardStyle = .List
+    pub blur_unwatched_episodes: bool = false
+    pub poster_transition_enabled: bool = false
+    pub show_overall_ratings: bool = true
+    pub episode_ratings_visibility: EpisodeRatingsVisibility = .ShowAll
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct StoredSection {
+    key: str
+    enabled: bool = true
+    order: i32 = 0
+    tab_group: Option<i32>
+}
+
+@derive(std.Json)
+struct StoredMetaScreenPayload {
+    items: Vec<StoredSection> = []
+    background_mode: Option<str>
+    @std.Json(rename: "cinematicBackground")
+    cinematic_background: bool = false
+    hero_trailer_playback: bool = false
+    desktop_hero_trailer_autoplay: bool = true
+    @std.Json(rename: "tvStyleLayout")
+    tab_layout: bool = false
+    @std.Json(rename: "episodeCardStyle")
+    episode_card_style: str = "list"
+    blur_unwatched_episodes: bool = false
+    poster_transition_enabled: bool = false
+    show_overall_ratings: bool = true
+    episode_ratings_visibility: str = "SHOW_ALL"
+}
+
+/// The repository's plain fields; `items` of `values` is rebuilt from `preferences` by `state`.
+pub struct MetaScreenSettings {
+    priv preferences: Vec<StoredSection> = []
+    pub values: MetaScreenSettingsUiState = MetaScreenSettingsUiState {}
+}
+
+fn MetaScreenSettings.find(s: MetaScreenSettings, key: MetaScreenSectionKey) -> Option<u64> {
+    let name = key.name()
+    for i in 0..s.preferences.len() {
+        if s.preferences[i].key == name { return .Some(i) }
+    }
+    .None
+}
+
+fn MetaScreenSettings.order_of(s: MetaScreenSettings, key: MetaScreenSectionKey) -> i32 {
+    match s.find(key) {
+        .Some(i) => s.preferences[i].order,
+        .None => 2147483647,
+    }
+}
+
+fn MetaScreenSettings.ordered_keys(s: MetaScreenSettings) -> Vec<MetaScreenSectionKey> {
+    let out: Vec<MetaScreenSectionKey> = []
+    for key in meta_section_definitions() {
+        let order = s.order_of(key)
+        out.push(key)
+        // Insertion keeps equal orders in definition order.
+        let at = out.len() - 1
+        while at > 0 && s.order_of(out[at - 1]) > order {
+            let before = out[at - 1]
+            out[at - 1] = out[at]
+            out[at] = before
+            at -= 1
+        }
+    }
+    out
+}
+
+/// Gives every section a preference, numbered in the current order.
+pub fn MetaScreenSettings.normalize(mut s: MetaScreenSettings) {
+    let normalized: Vec<StoredSection> = []
+    let keys = s.ordered_keys()
+    for i in 0..keys.len() {
+        let enabled = true
+        let tab_group: Option<i32> = .None
+        if s.find(keys[i]) is .Some(at) {
+            enabled = s.preferences[at].enabled
+            tab_group = s.preferences[at].tab_group
+        }
+        normalized.push(StoredSection { key: keys[i].name(), enabled, order: i.to_i64().to_i32(), tab_group })
+    }
+    s.preferences = normalized.clone()
+}
+
+/// What `ensure_loaded` does with the stored text; an unreadable one leaves the defaults.
+pub fn MetaScreenSettings.load(mut s: MetaScreenSettings, payload: str) {
+    let parsed: Option<StoredMetaScreenPayload> = try std.json.decode<StoredMetaScreenPayload>(uni_trim(payload))
+    if parsed is .Some(p) {
+        let background: MetaScreenBackgroundMode = MetaScreenBackgroundMode.parse(p.background_mode)
+            ?? MetaScreenBackgroundMode.from_legacy_cinematic(p.cinematic_background)
+        let style: MetaEpisodeCardStyle = MetaEpisodeCardStyle.parse(.Some(p.episode_card_style.clone())) ?? .List
+        s.values = MetaScreenSettingsUiState {
+            background_mode: background,
+            hero_trailer_playback: p.hero_trailer_playback,
+            desktop_hero_trailer_autoplay: p.desktop_hero_trailer_autoplay,
+            tab_layout: p.tab_layout,
+            episode_card_style: style,
+            blur_unwatched_episodes: p.blur_unwatched_episodes,
+            poster_transition_enabled: p.poster_transition_enabled,
+            show_overall_ratings: p.show_overall_ratings,
+            episode_ratings_visibility: EpisodeRatingsVisibility.parse(p.episode_ratings_visibility),
+        }
+        let preferences: Vec<StoredSection> = []
+        for item in p.items {
+            if MetaScreenSectionKey.from_name(item.key).is_none() { continue }
+            let replaced = false
+            for i in 0..preferences.len() {
+                if preferences[i].key == item.key {
+                    preferences[i] = item.clone()
+                    replaced = true
+                    break
+                }
+            }
+            if !replaced { preferences.push(item.clone()) }
+        }
+        s.preferences = preferences.clone()
+    }
+    s.normalize()
+}
+
+pub fn MetaScreenSettings.state(s: MetaScreenSettings) -> MetaScreenSettingsUiState {
+    let items: Vec<MetaScreenSectionItem> = []
+    for key in s.ordered_keys() {
+        let .Some(text) = section_text(key) else { continue }
+        let enabled = true
+        let order: i32 = 0
+        let tab_group: Option<i32> = .None
+        if s.find(key) is .Some(at) {
+            enabled = s.preferences[at].enabled
+            order = s.preferences[at].order
+            tab_group = s.preferences[at].tab_group
+        }
+        items.push(MetaScreenSectionItem { key, title: text.title.clone(), description: text.description.clone(), enabled, order, tab_group })
+    }
+    let out = s.values.clone()
+    out.items = items.clone()
+    out
+}
+
+/// The text to store.
+pub fn MetaScreenSettings.payload(s: MetaScreenSettings) -> str {
+    let items: Vec<StoredSection> = []
+    for key in s.ordered_keys() {
+        if s.find(key) is .Some(at) { items.push(s.preferences[at].clone()) }
+    }
+    let v = s.values.clone()
+    std.json.encode(StoredMetaScreenPayload {
+        items: items.clone(),
+        background_mode: .Some(MetaScreenBackgroundMode.persist(v.background_mode)),
+        cinematic_background: v.background_mode.uses_backdrop_background(),
+        hero_trailer_playback: v.hero_trailer_playback,
+        desktop_hero_trailer_autoplay: v.desktop_hero_trailer_autoplay,
+        tab_layout: v.tab_layout,
+        episode_card_style: MetaEpisodeCardStyle.persist(v.episode_card_style),
+        blur_unwatched_episodes: v.blur_unwatched_episodes,
+        poster_transition_enabled: v.poster_transition_enabled,
+        show_overall_ratings: v.show_overall_ratings,
+        episode_ratings_visibility: v.episode_ratings_visibility.name(),
+    })
+}
+
+/// False when the section may not be tabbed or the group is full; nothing changes then.
+pub fn MetaScreenSettings.set_tab_group(mut s: MetaScreenSettings, key: MetaScreenSectionKey, group_id: Option<i32>) -> bool {
+    if !key.can_be_tabbed() { return false }
+    if group_id.is_some() {
+        // At most 3 sections per group.
+        let name = key.name()
+        let count: u64 = 0
+        for p in s.preferences {
+            if p.tab_group == group_id && p.key != name && p.key != "COMMENTS" { count += 1 }
+        }
+        if count >= 3 { return false }
+    }
+    let .Some(at) = s.find(key) else { return false }
+    s.preferences[at].tab_group = group_id
+    true
+}
+
+pub fn MetaScreenSettings.set_enabled(mut s: MetaScreenSettings, key: MetaScreenSectionKey, enabled: bool) -> bool {
+    let .Some(at) = s.find(key) else { return false }
+    s.preferences[at].enabled = enabled
+    true
+}
+
+pub fn MetaScreenSettings.reset_to_defaults(mut s: MetaScreenSettings) {
+    s.preferences.clear()
+    s.values = MetaScreenSettingsUiState {}
+    s.normalize()
+}
+
+pub fn MetaScreenSettings.move_by_key(mut s: MetaScreenSettings, from_key: MetaScreenSectionKey, to_key: MetaScreenSectionKey) -> bool {
+    if from_key == to_key { return false }
+    let ordered = s.ordered_keys()
+    let from: Option<u64> = .None
+    let to: Option<u64> = .None
+    for i in 0..ordered.len() {
+        if ordered[i] == from_key { from = .Some(i) }
+        if ordered[i] == to_key { to = .Some(i) }
+    }
+    let .Some(f) = from else { return false }
+    let .Some(t) = to else { return false }
+    let rest: Vec<MetaScreenSectionKey> = []
+    for i in 0..ordered.len() {
+        if i != f { rest.push(ordered[i]) }
+    }
+    let moved: Vec<MetaScreenSectionKey> = []
+    for i in 0..ordered.len() {
+        if i == t {
+            moved.push(from_key)
+        } else {
+            let at: u64 = if i < t { i } else { i - 1 }
+            moved.push(rest[at])
+        }
+    }
+    for i in 0..moved.len() {
+        if s.find(moved[i]) is .Some(at) { s.preferences[at].order = i.to_i64().to_i32() }
+    }
+    true
+}

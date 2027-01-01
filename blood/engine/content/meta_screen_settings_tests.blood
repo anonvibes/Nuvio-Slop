@@ -1,0 +1,57 @@
+namespace nuvio.content
+
+// Kotlin RatingsSettingsTest (desktop) on the state, without storage.
+
+fn loaded(payload: str) -> MetaScreenSettings {
+    let s = MetaScreenSettings {}
+    s.load(payload)
+    s
+}
+
+test "choices round trip through the stored payload" {
+    let s = loaded("")
+    s.values.show_overall_ratings = false
+    s.values.episode_ratings_visibility = .HideUnwatchedEpisodes
+    let payload = s.payload()
+    s.reset_to_defaults()
+    assert s.values.show_overall_ratings
+    let back = loaded(payload)
+    assert !back.values.show_overall_ratings
+    assert back.values.episode_ratings_visibility == .HideUnwatchedEpisodes
+}
+
+test "older and unknown payloads keep ratings visible" {
+    let a = loaded("{\"blur_unwatched_episodes\":true}")
+    assert a.values.show_overall_ratings
+    assert a.values.blur_unwatched_episodes
+    let b = loaded("{\"episode_ratings_visibility\":\"future\",\"show_overall_ratings\":false,\"cinematicBackground\":true}")
+    assert !b.values.show_overall_ratings
+    assert b.values.episode_ratings_visibility == .ShowAll
+    assert b.values.background_mode == .Cinematic
+}
+
+test "the stored text matches the rust engine" {
+    let s = loaded("{\"items\":[{\"key\":\"CAST\",\"order\":0,\"tabGroup\":1},{\"key\":\"NOPE\"}]}")
+    let text = s.payload()
+    assert text.starts_with("{\"items\":[{\"key\":\"CAST\",\"enabled\":true,\"order\":0,\"tabGroup\":1},{\"key\":\"ACTIONS\",\"enabled\":true,\"order\":1,\"tabGroup\":null},")
+    assert text.ends_with("],\"background_mode\":\"dominant_color\",\"cinematicBackground\":true,\"hero_trailer_playback\":false,\"desktop_hero_trailer_autoplay\":true,\"tvStyleLayout\":false,\"episodeCardStyle\":\"list\",\"blur_unwatched_episodes\":false,\"poster_transition_enabled\":false,\"show_overall_ratings\":true,\"episode_ratings_visibility\":\"SHOW_ALL\"}")
+}
+
+test "sections move, group and hide" {
+    let s = loaded("")
+    assert s.state().items.len() == 9
+    assert s.move_by_key(.MoreLikeThis, .Actions)
+    assert s.state().items[0].key == .MoreLikeThis
+    assert s.state().items[1].key == .Actions
+    assert s.move_by_key(.MoreLikeThis, .Details)
+    assert s.state().items[0].key == .Actions
+    assert !s.set_tab_group(.Actions, .Some(1))
+    assert s.set_tab_group(.Cast, .Some(1))
+    assert s.set_tab_group(.Trailers, .Some(1))
+    assert s.set_tab_group(.Details, .Some(1))
+    assert !s.set_tab_group(.Collection, .Some(1))
+    assert s.set_enabled(.Cast, false)
+    let shown = s.state()
+    assert shown.items[4].key == .Cast
+    assert !shown.items[4].enabled
+}
