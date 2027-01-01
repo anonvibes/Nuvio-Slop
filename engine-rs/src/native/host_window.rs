@@ -26,13 +26,11 @@ pub struct HostWindowOptions {
     pub title: String,
     pub width: i32,
     pub height: i32,
-    /// Keep the window out of Alt+Tab (excludeEmbeddedPlaybackWindowFromTaskSwitcher).
-    pub exclude_from_task_switcher: bool,
 }
 
 impl Default for HostWindowOptions {
     fn default() -> Self {
-        Self { title: "Nuvio".into(), width: 1280, height: 720, exclude_from_task_switcher: false }
+        Self { title: "Nuvio".into(), width: 1280, height: 720 }
     }
 }
 
@@ -47,7 +45,6 @@ mod imp {
     use std::sync::mpsc;
 
     const WM_NUVIO_CLOSE: u32 = WM_APP + 0x4E;
-    const WM_NUVIO_TITLE: u32 = WM_APP + 0x4F;
     const CLASS_NAME: &str = "NuvioRustPlayerHost";
 
     struct WindowState {
@@ -104,11 +101,6 @@ mod imp {
                 GetClientRect(hwnd, &mut rect);
                 FillRect(wparam as isize, &rect, GetStockObject(BLACK_BRUSH));
                 1
-            }
-            WM_NUVIO_TITLE => {
-                let title = Box::from_raw(lparam as *mut Vec<u16>);
-                SetWindowTextW(hwnd, title.as_ptr());
-                0
             }
             WM_NUVIO_CLOSE => {
                 DestroyWindow(hwnd);
@@ -171,13 +163,8 @@ mod imp {
                     let state = Box::into_raw(Box::new(WindowState { callback }));
                     let class_name = wide(CLASS_NAME);
                     let title = wide(&options.title);
-                    let ex_style = if options.exclude_from_task_switcher {
-                        0x0000_0080 /* WS_EX_TOOLWINDOW */ | 0x0800_0000 /* WS_EX_NOACTIVATE */
-                    } else {
-                        0
-                    };
                     let hwnd = CreateWindowExW(
-                        ex_style,
+                        0,
                         class_name.as_ptr(),
                         title.as_ptr(),
                         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
@@ -222,23 +209,6 @@ mod imp {
             unsafe { IsWindow(self.hwnd) != 0 }
         }
 
-        pub fn set_title(&self, title: &str) {
-            let text = Box::into_raw(Box::new(wide(title)));
-            if unsafe { PostMessageW(self.hwnd, WM_NUVIO_TITLE, 0, text as isize) } == 0 {
-                drop(unsafe { Box::from_raw(text) });
-            }
-        }
-
-        pub fn bring_to_front(&self) {
-            unsafe { SetForegroundWindow(self.hwnd) };
-        }
-
-        pub fn client_size(&self) -> (i32, i32) {
-            let mut rect = RECT::default();
-            unsafe { GetClientRect(self.hwnd, &mut rect) };
-            (rect.right - rect.left, rect.bottom - rect.top)
-        }
-
         /// Destroys the window and joins its thread. Dispose the player first: its windows are children.
         pub fn close(mut self) {
             self.close_inner();
@@ -272,9 +242,6 @@ impl HostWindow {
     }
     pub fn hwnd(&self) -> isize { 0 }
     pub fn is_open(&self) -> bool { false }
-    pub fn set_title(&self, title: &str) {}
-    pub fn bring_to_front(&self) {}
-    pub fn client_size(&self) -> (i32, i32) { (0, 0) }
     pub fn close(self) {}
 }
 
@@ -287,15 +254,12 @@ mod tests {
         let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let seen = events.clone();
         let window = HostWindow::open(
-            HostWindowOptions { title: "nuvio test".into(), width: 320, height: 180, exclude_from_task_switcher: true },
+            HostWindowOptions { title: "nuvio test".into(), width: 320, height: 180 },
             Arc::new(move |event| seen.lock().push(event)),
         )
         .expect("window opens");
         assert!(window.is_open());
         let hwnd = window.hwnd();
-        let (w, h) = window.client_size();
-        assert!(w > 0 && h > 0);
-        window.set_title("renamed");
         window.close();
         assert_eq!(unsafe { crate::native::win32::IsWindow(hwnd) }, 0);
         assert!(events.lock().iter().any(|e| matches!(e, HostWindowEvent::Resized(..))));

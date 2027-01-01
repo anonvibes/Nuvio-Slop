@@ -510,7 +510,6 @@ impl HomeBridge {
         self.upcoming.reset();
     }
 
-    /// Kotlin `HomeBridge.dispatch`.
     pub(crate) async fn dispatch(&self, method: &str, params: &Map<String, Value>) -> BridgeReply {
         let app = self.core.app();
         Ok(match method {
@@ -611,7 +610,6 @@ struct ActiveCatalog {
     target: CatalogTarget,
 }
 
-/// Kotlin `object CatalogBridge`.
 pub struct CatalogBridge {
     core: Arc<Core>,
     active: Mutex<Option<ActiveCatalog>>,
@@ -641,7 +639,6 @@ impl CatalogBridge {
         }
     }
 
-    /// Kotlin `CatalogBridge.dispatch`.
     pub(crate) fn dispatch(&self, method: &str, params: &Map<String, Value>) -> BridgeReply {
         let app = self.core.app();
         let search = &app.home.search_repository;
@@ -865,7 +862,6 @@ fn enum_value<T: Copy>(kind: &str, value: &str, values: &[(&str, T)]) -> Result<
         .ok_or_else(|| BridgeError::failed(format!("Unknown {kind}: {value}")))
 }
 
-/// Kotlin `object CollectionsBridge`.
 pub struct CollectionsBridge {
     core: Arc<Core>,
 }
@@ -890,7 +886,6 @@ impl CollectionsBridge {
         }
     }
 
-    /// Kotlin `CollectionsBridge.dispatch`.
     pub(crate) fn dispatch(&self, method: &str, p: &Map<String, Value>) -> BridgeReply {
         let app = self.core.app();
         let repository = &app.home.collection_repository;
@@ -1105,7 +1100,6 @@ impl CollectionsBridge {
             "editingFolder": editing,
             "showFolderEditor": state.show_folder_editor, "showCatalogPicker": state.show_catalog_picker,
             "showTmdbSourcePicker": state.show_tmdb_source_picker,
-            "genrePickerSourceIndex": state.genre_picker_source_index,
             "tmdbBuilderMode": builder_mode,
         });
         // Split in two: one `json!` this size exceeds the macro recursion limit.

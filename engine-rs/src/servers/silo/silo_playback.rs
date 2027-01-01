@@ -2,8 +2,10 @@
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
+
+use super::silo_models::{nd, wire};
 
 const PROTOCOL_VERSION: i32 = 3;
 const MAX_ATTEMPTED_KEYS: usize = 16;
@@ -19,18 +21,6 @@ const DIRECT_CONTAINERS: &[&str] =
     &["mkv", "matroska", "mp4", "m4v", "mov", "webm", "avi", "ts", "mpegts", "m2ts", "wmv", "asf", "flv", "ogg"];
 const HLS_CONTAINERS: &[&str] = &["m3u8", "hls", "ts", "mp4"];
 const NO_LANGUAGE_CODES: &[&str] = &["und", "mul", "zxx", "mis"];
-
-fn nd<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
-    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
-}
-
-macro_rules! wire {
-    ($($name:ident { $($(#[$meta:meta])* $field:ident : $kind:ty),* $(,)? })*) => {$(
-        #[derive(Clone, Default, Deserialize)]
-        #[serde(default)]
-        pub(crate) struct $name { $($(#[$meta])* pub $field: $kind),* }
-    )*};
-}
 
 wire! {
     PlaybackCapabilitiesWire {

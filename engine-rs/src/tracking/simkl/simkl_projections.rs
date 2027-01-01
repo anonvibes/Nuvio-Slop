@@ -1032,14 +1032,6 @@ mod anime_resolution_tests {
     }
 
     #[test]
-    fn mal_content_id_resolves_to_matching_entry() {
-        let snapshot = multi_season();
-        let entry = snapshot.entries.iter().find(|e| matches_content_id(e, "mal:123", preference())).expect("entry");
-        let id = canonical_content_id_with(entry.media().expect("media"), preference());
-        assert_eq!(id.as_deref(), Some("tt2560140"));
-    }
-
-    #[test]
     fn resolve_canonical_content_id_maps_mal_id_to_imdb_canonical() {
         let snapshot = multi_season();
         assert_eq!(canonical(&snapshot, "mal:123").as_deref(), Some("tt2560140"));

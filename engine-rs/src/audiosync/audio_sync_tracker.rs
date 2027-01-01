@@ -4,7 +4,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use super::audio_sync_platform::{kround, to_fixed};
+use super::audio_sync_platform::kround;
 use super::speech_timeline::{SpeechSegment, SpeechTimeline, DEFAULT_JOIN_GAP_FRAMES, FRAME_DURATION_MS};
 use super::subtitle_audio_aligner::{
     self as aligner, Estimate, PreparedSpeech, CANDIDATE_SCALES, DETECTOR_BIAS_MS, EDGE_MARGIN_MS,
@@ -66,7 +66,7 @@ impl fmt::Display for SubtitleSyncModel {
             .segments
             .iter()
             .map(|s| {
-                format!("from={}ms scale={} shift={}ms", s.from_media_ms, to_fixed(s.scale, 5), kround(s.shift_ms))
+                format!("from={}ms scale={:.5} shift={}ms", s.from_media_ms, s.scale, kround(s.shift_ms))
             })
             .collect();
         write!(f, "[{}]", parts.join(", "))

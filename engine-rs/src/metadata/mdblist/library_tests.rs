@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use super::auth::{is_cancelled, MdbListTokens, MdbListUser};
 use super::http::MdbListApiException;
 use super::library::*;
-use super::library_writer_tests::{library_snapshot, seed_library, LIST_KEY};
+use super::library_writer_tests::{count, library, library_snapshot, seed_library, LIST_KEY};
 use super::projection::{in_addon_numbering, EpisodeMappingEntry, MdbListEpisodeMapping, MdbListProgressProjection};
 use super::sync::AUTOMATIC_INTERVAL_MS;
 use super::sync_tests::{episode, SyncHarness};
@@ -42,9 +42,6 @@ fn lists_body(version: Option<&str>) -> String {
 }
 fn service(s: &SyncHarness) -> &MdbListLibraryService {
     &s.h.tracker().library
-}
-fn library(s: &SyncHarness) -> MdbListLibrarySnapshot {
-    s.repository().current_snapshot().unwrap().library.clone().expect("a library")
 }
 fn stored_library(s: &SyncHarness) -> MdbListLibrarySnapshot {
     let stored: MdbListSyncSnapshot = serde_json::from_str(&s.stored(1).unwrap()).unwrap();
@@ -90,11 +87,8 @@ fn set(keys: &[&str]) -> BTreeSet<String> {
 fn query_of(s: &SyncHarness, index: usize) -> BTreeMap<String, String> {
     s.h.engine.request(index).query.into_iter().collect()
 }
-fn count_in(library: &MdbListLibrarySnapshot, key: &str) -> usize {
-    library.items_by_list.get(key).expect("a list").len()
-}
 /// Switches to profile 2 (account 84) while the first request is in flight.
-fn switch_on_request(s: &SyncHarness) {
+pub(crate) fn switch_on_request(s: &SyncHarness) {
     let app = s.h.app.clone();
     let expires = s.h.now() + 120_000;
     s.h.engine.on_request(move |_| {
@@ -285,7 +279,7 @@ async fn liked_lists_become_read_only_tabs_and_keep_their_cache_when_mdblist_can
     user_refresh(&s).await.unwrap();
     let library = library(&s);
     assert_eq!(vec![79776], library.liked_lists.iter().map(|l| l.id).collect::<Vec<_>>());
-    assert_eq!(1, count_in(&library, key));
+    assert_eq!(1, count(&library, key));
 }
 
 fn imdb_top() -> MdbListExternalList {
@@ -366,7 +360,7 @@ async fn libraries_cached_with_an_older_item_order_download_their_lists_once_mor
             "/lists/user", "/watchlist/items", "/external/lists/user", "/lists/liked"],
         s.h.engine.paths()
     );
-    assert_eq!(1, count_in(&library(&s), LIST_KEY));
+    assert_eq!(1, count(&library(&s), LIST_KEY));
 }
 
 #[tokio::test]
@@ -380,7 +374,7 @@ async fn manual_and_version_changed_refreshes_download_the_list_contents_again()
             vec!["/lists/user", "/watchlist/items", "/lists/7/items", "/external/lists/user", "/lists/liked"],
             s.h.engine.paths()
         );
-        assert_eq!(1, count_in(&library(&s), LIST_KEY));
+        assert_eq!(1, count(&library(&s), LIST_KEY));
     }
 }
 

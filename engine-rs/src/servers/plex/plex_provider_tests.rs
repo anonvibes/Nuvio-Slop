@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::app::App;
+use crate::servers::test_support::{event, ok, param, reference};
 use crate::servers::plex::plex_mapper::legacy_guid_ids;
 use crate::testing::{test_app, FakeServer, Recorded};
 use crate::tracking::TrackingExternalIds;
@@ -63,18 +64,6 @@ fn shows() -> ServerLibrary {
     ServerLibrary { id: "2".into(), name: "TV Shows".into(), kind: ServerMediaKind::Series, selected: true }
 }
 
-fn ok(body: Value) -> (u16, Value) {
-    (200, body)
-}
-
-fn param(request: &Recorded, name: &str) -> Option<String> {
-    url::form_urlencoded::parse(request.query.as_bytes()).find(|(k, _)| k == name).map(|(_, v)| v.into_owned())
-}
-
-fn reference(item_id: &str) -> ServerItemRef {
-    ServerItemRef { connection_id: "c1".into(), item_id: item_id.into() }
-}
-
 fn movie_item_with(audio_codec: &str, channels: i32) -> Value {
     json!({ "MediaContainer": { "Metadata": [{
         "ratingKey": "10", "key": "/library/metadata/10", "type": "movie", "title": "Heat", "duration": 600000,
@@ -107,10 +96,6 @@ fn request_with(direct_play_all: bool, allow_direct_play: bool) -> ServerPlaybac
         capabilities: ServerPlayerCapabilities { direct_play_all, allow_direct_play },
         ..request()
     }
-}
-
-fn event(kind: ServerPlaybackEventType, position_ms: i64, is_paused: bool) -> ServerPlaybackEvent {
-    ServerPlaybackEvent { kind, position_ms, is_paused }
 }
 
 const DECISION: &str = "/video/:/transcode/universal/decision";

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use parking_lot::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -15,19 +16,22 @@ const MP4: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fi
 const MOV: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/autosync/video_tx3g.mov"));
 
 #[derive(Default, Clone, Copy)]
-struct Behaviour {
+pub(crate) struct Behaviour {
     max_chunk: Option<usize>,
     fail_from: Option<usize>,
 }
 
-/// Serves one file with range support.
-async fn serve(data: Vec<u8>, behaviour: Behaviour) -> String {
+/// Serves the files with range support; returns the base URL and the number of requests seen.
+pub(crate) async fn serve(files: Vec<(&'static str, Vec<u8>)>, behaviour: Behaviour) -> (String, Arc<Mutex<usize>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/file", listener.local_addr().unwrap());
-    let data = Arc::new(data);
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let files: Arc<HashMap<&'static str, Vec<u8>>> = Arc::new(files.into_iter().collect());
+    let count = Arc::new(Mutex::new(0usize));
+    let seen = count.clone();
     tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
-            let data = data.clone();
+            let files = files.clone();
+            let seen = seen.clone();
             tokio::spawn(async move {
                 let mut request = Vec::new();
                 let mut buffer = [0u8; 1024];
@@ -37,25 +41,29 @@ async fn serve(data: Vec<u8>, behaviour: Behaviour) -> String {
                         Ok(n) => request.extend_from_slice(&buffer[..n]),
                     }
                 }
-                let text = String::from_utf8_lossy(&request).to_lowercase();
-                let range = text.lines().find_map(|l| l.strip_prefix("range: bytes=")).and_then(|r| {
+                *seen.lock() += 1;
+                let text = String::from_utf8_lossy(&request).to_string();
+                let path = text.split_whitespace().nth(1).unwrap_or("").to_string();
+                let range = text.to_lowercase().lines().find_map(|l| l.strip_prefix("range: bytes=").map(str::to_string)).and_then(|r| {
                     let (a, b) = r.trim().split_once('-')?;
-                    Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?))
+                    Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()))
                 });
-                let (status, extra, body) = match range {
-                    Some((start, _)) if behaviour.fail_from.is_some_and(|f| start >= f) => {
-                        ("500 Error", String::new(), &data[0..0])
+                let data = files.get(path.as_str());
+                let (status, extra, body): (&str, String, &[u8]) = match (data, range) {
+                    (None, _) => ("404 Not Found", String::new(), &[]),
+                    (Some(_), Some((start, _))) if behaviour.fail_from.is_some_and(|f| start >= f) => {
+                        ("500 Error", String::new(), &[])
                     }
-                    Some((start, _)) if start >= data.len() => ("416 Range", String::new(), &data[0..0]),
-                    Some((start, end)) => {
-                        let mut end = end.min(data.len() - 1);
+                    (Some(data), Some((start, _))) if start >= data.len() => ("416 Range", String::new(), &[]),
+                    (Some(data), Some((start, end))) => {
+                        let mut end = end.unwrap_or(data.len() - 1).min(data.len() - 1);
                         if let Some(max) = behaviour.max_chunk {
                             end = end.min(start + max - 1);
                         }
                         let header = format!("Content-Range: bytes {start}-{end}/{}\r\n", data.len());
                         ("206 Partial Content", header, &data[start..=end])
                     }
-                    None => ("200 OK", String::new(), &data[..]),
+                    (Some(data), None) => ("200 OK", String::new(), &data[..]),
                 };
                 let head = format!(
                     "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
@@ -67,12 +75,12 @@ async fn serve(data: Vec<u8>, behaviour: Behaviour) -> String {
             });
         }
     });
-    url
+    (base, count)
 }
 
 async fn load(data: Vec<u8>, behaviour: Behaviour) -> Option<super::IndexedEmbeddedTimeline> {
-    let url = serve(data, behaviour).await;
-    EmbeddedSubtitleTimelineLoader::new(Core::for_tests(None)).load(&url, &HashMap::new()).await
+    let (base, _) = serve(vec![("/file", data)], behaviour).await;
+    EmbeddedSubtitleTimelineLoader::new(Core::for_tests(None)).load(&format!("{base}/file"), &HashMap::new()).await
 }
 
 #[tokio::test]
@@ -104,7 +112,8 @@ async fn quicktime_text_track_reports_no_index() {
 async fn subtitle_download_decodes_legacy_charset_and_truncates() {
     let text = "1\n00:00:01,000 --> 00:00:02,000\nZażółć gęślą jaźń\n";
     let (bytes, _, _) = encoding_rs::WINDOWS_1250.encode(text);
-    let url = serve(bytes.into_owned(), Behaviour::default()).await;
+    let (base, _) = serve(vec![("/file", bytes.into_owned())], Behaviour::default()).await;
+    let url = format!("{base}/file");
     let http = AutoSyncSubtitleHttp::new(Core::for_tests(None));
     let headers = HashMap::from([("Accept-Encoding".to_string(), "gzip".to_string())]);
 
@@ -122,16 +131,16 @@ fn vint_size(size: usize) -> Vec<u8> {
     out
 }
 
-fn id_bytes(id: u64) -> Vec<u8> {
+pub(crate) fn id_bytes(id: u64) -> Vec<u8> {
     let all = id.to_be_bytes();
     all[all.iter().position(|&b| b != 0).unwrap_or(7)..].to_vec()
 }
 
-fn elem(id: u64, payload: &[u8]) -> Vec<u8> {
+pub(crate) fn elem(id: u64, payload: &[u8]) -> Vec<u8> {
     [id_bytes(id), vint_size(payload.len()), payload.to_vec()].concat()
 }
 
-fn uint(id: u64, value: u64) -> Vec<u8> {
+pub(crate) fn uint(id: u64, value: u64) -> Vec<u8> {
     elem(id, &id_bytes(value))
 }
 

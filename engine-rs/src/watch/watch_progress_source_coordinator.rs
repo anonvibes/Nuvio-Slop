@@ -6,11 +6,6 @@ use crate::tracking::{TrackingProviderId, WatchProgressSource};
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct WatchProgressSourceTransitionState {
-    pub profile_id: Option<i32>,
-    /// Kotlin default DEFAULT_WATCH_PROGRESS_SOURCE.
-    pub requested_source: WatchProgressSource,
-    /// Kotlin default NUVIO_SYNC.
-    pub effective_source: WatchProgressSource,
     pub is_refreshing: bool,
     pub last_refresh_succeeded: Option<bool>,
 }
@@ -219,20 +214,15 @@ impl WatchProgressSourceCoordinator {
             return cancelled(&context);
         }
         self.ui_state.set(WatchProgressSourceTransitionState {
-            profile_id: Some(resolved.profile_id),
-            requested_source: resolved.requested_source,
-            effective_source: resolved.effective_source,
             is_refreshing: true,
             last_refresh_succeeded: None,
         });
-        let result = self.transition(resolved, refresh_if_unchanged, force_snapshot, generation).await;
+        let effects = AppEffects(self.core.app());
+        let result = transition_sources(&self.inner, &effects, resolved, refresh_if_unchanged, force_snapshot, generation).await;
         if generation != self.generation() {
             return cancelled(&resolved);
         }
         self.ui_state.modify(|state| {
-            state.profile_id = Some(resolved.profile_id);
-            state.requested_source = result.requested_source;
-            state.effective_source = result.effective_source;
             state.is_refreshing = false;
             state.last_refresh_succeeded = Some(result.succeeded());
         });
@@ -246,18 +236,6 @@ impl WatchProgressSourceCoordinator {
             );
         }
         result
-    }
-
-    /// Kotlin `WatchProgressSourceTransitionRunner.transition` (serialized by the transition mutex).
-    async fn transition(
-        &self,
-        context: SourceContext,
-        refresh_if_unchanged: bool,
-        force_snapshot: bool,
-        generation: u64,
-    ) -> WatchProgressSourceTransitionResult {
-        let effects = AppEffects(self.core.app());
-        transition_sources(&self.inner, &effects, context, refresh_if_unchanged, force_snapshot, generation).await
     }
 }
 

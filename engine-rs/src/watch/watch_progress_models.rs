@@ -138,14 +138,6 @@ impl WatchProgressEntry {
             .or_else(|| crate::library::cloud_library_provider_poster_url(self.provider_addon_id.as_deref()))
     }
     pub fn to_up_next_continue_watching_item(&self, next_episode: &crate::content::MetaVideo) -> ContinueWatchingItem {
-        let alert = super::continue_watching::calculate_release_alert_state(
-            self.last_updated_epoch_ms,
-            self.season_number,
-            next_episode.season,
-            next_episode.released.as_deref(),
-            super::continue_watching::parse_release_date_to_epoch_ms(next_episode.released.as_deref()),
-            super::continue_watching::WatchProgressClock::now_epoch_ms(),
-        );
         let resolved_poster = non_blank(self.poster.clone());
         let resolved_background = non_blank(self.background.clone());
         let current_thumb = non_blank(self.episode_thumbnail.clone());
@@ -171,13 +163,9 @@ impl WatchProgressEntry {
             pause_description: non_blank(next_episode.overview.clone()),
             released: non_blank(next_episode.released.clone()),
             is_next_up: true,
-            next_up_seed_season_number: self.season_number,
-            next_up_seed_episode_number: self.episode_number,
             resume_position_ms: 0,
             duration_ms: 0,
             progress_fraction: 0.0,
-            is_release_alert: alert.is_release_alert,
-            is_new_season_release: alert.is_new_season_release,
             ..Default::default()
         }
     }
@@ -185,18 +173,12 @@ impl WatchProgressEntry {
 
 fn non_blank(value: Option<String>) -> Option<String> { value.filter(|v| !v.trim().is_empty()) }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct WatchProgressUiState {
     pub source: WatchProgressSource,
     pub entries: Vec<WatchProgressEntry>,
     pub hidden_content_ids: BTreeSet<String>,
     pub has_loaded_remote_progress: bool,
-}
-
-impl Default for WatchProgressUiState {
-    fn default() -> Self {
-        Self { source: WatchProgressSource::default(), entries: Vec::new(), hidden_content_ids: BTreeSet::new(), has_loaded_remote_progress: false }
-    }
 }
 
 impl WatchProgressUiState {
@@ -266,18 +248,12 @@ pub struct ContinueWatchingItem {
     pub pause_description: Option<String>,
     pub released: Option<String>,
     pub is_next_up: bool,
-    pub next_up_seed_season_number: Option<i32>,
-    pub next_up_seed_episode_number: Option<i32>,
     pub resume_position_ms: i64,
     pub resume_progress_fraction: Option<f32>,
     pub duration_ms: i64,
     pub progress_fraction: f32,
-    pub is_release_alert: bool,
-    pub is_new_season_release: bool,
     pub raw_poster_url: Option<String>,
     pub raw_background_url: Option<String>,
-    pub shuffle_playback: bool,
-    pub is_watched: bool,
 }
 
 impl ContinueWatchingItem {

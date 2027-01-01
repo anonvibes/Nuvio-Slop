@@ -140,29 +140,6 @@ impl TmdbSettingsStorage {
     pub fn load_language(&self) -> Option<String> { self.load_string(LANGUAGE_KEY) }
     pub fn save_language(&self, language: &str) { self.save_string(LANGUAGE_KEY, language) }
 
-    pub fn load_use_trailers(&self) -> Option<bool> { self.load_boolean(USE_TRAILERS_KEY) }
-    pub fn save_use_trailers(&self, v: bool) { self.save_boolean(USE_TRAILERS_KEY, v) }
-    pub fn load_use_artwork(&self) -> Option<bool> { self.load_boolean(USE_ARTWORK_KEY) }
-    pub fn save_use_artwork(&self, v: bool) { self.save_boolean(USE_ARTWORK_KEY, v) }
-    pub fn load_use_basic_info(&self) -> Option<bool> { self.load_boolean(USE_BASIC_INFO_KEY) }
-    pub fn save_use_basic_info(&self, v: bool) { self.save_boolean(USE_BASIC_INFO_KEY, v) }
-    pub fn load_use_details(&self) -> Option<bool> { self.load_boolean(USE_DETAILS_KEY) }
-    pub fn save_use_details(&self, v: bool) { self.save_boolean(USE_DETAILS_KEY, v) }
-    pub fn load_use_credits(&self) -> Option<bool> { self.load_boolean(USE_CREDITS_KEY) }
-    pub fn save_use_credits(&self, v: bool) { self.save_boolean(USE_CREDITS_KEY, v) }
-    pub fn load_use_productions(&self) -> Option<bool> { self.load_boolean(USE_PRODUCTIONS_KEY) }
-    pub fn save_use_productions(&self, v: bool) { self.save_boolean(USE_PRODUCTIONS_KEY, v) }
-    pub fn load_use_networks(&self) -> Option<bool> { self.load_boolean(USE_NETWORKS_KEY) }
-    pub fn save_use_networks(&self, v: bool) { self.save_boolean(USE_NETWORKS_KEY, v) }
-    pub fn load_use_episodes(&self) -> Option<bool> { self.load_boolean(USE_EPISODES_KEY) }
-    pub fn save_use_episodes(&self, v: bool) { self.save_boolean(USE_EPISODES_KEY, v) }
-    pub fn load_use_season_posters(&self) -> Option<bool> { self.load_boolean(USE_SEASON_POSTERS_KEY) }
-    pub fn save_use_season_posters(&self, v: bool) { self.save_boolean(USE_SEASON_POSTERS_KEY, v) }
-    pub fn load_use_more_like_this(&self) -> Option<bool> { self.load_boolean(USE_MORE_LIKE_THIS_KEY) }
-    pub fn save_use_more_like_this(&self, v: bool) { self.save_boolean(USE_MORE_LIKE_THIS_KEY, v) }
-    pub fn load_use_collections(&self) -> Option<bool> { self.load_boolean(USE_COLLECTIONS_KEY) }
-    pub fn save_use_collections(&self, v: bool) { self.save_boolean(USE_COLLECTIONS_KEY, v) }
-
     fn load_string(&self, key: &str) -> Option<String> { self.store().get_string(&self.scoped(key)) }
     fn save_string(&self, key: &str, value: &str) { self.store().put_string(&self.scoped(key), Some(value)) }
     fn load_boolean(&self, key: &str) -> Option<bool> { self.store().get_boolean(&self.scoped(key)) }
@@ -319,25 +296,25 @@ impl TmdbSettingsRepository {
         self.invalidate_metadata();
     }
 
-    pub fn set_use_trailers(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_trailers, TmdbSettingsStorage::save_use_trailers) }
-    pub fn set_use_artwork(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_artwork, TmdbSettingsStorage::save_use_artwork) }
-    pub fn set_use_basic_info(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_basic_info, TmdbSettingsStorage::save_use_basic_info) }
-    pub fn set_use_details(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_details, TmdbSettingsStorage::save_use_details) }
-    pub fn set_use_credits(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_credits, TmdbSettingsStorage::save_use_credits) }
-    pub fn set_use_productions(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_productions, TmdbSettingsStorage::save_use_productions) }
-    pub fn set_use_networks(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_networks, TmdbSettingsStorage::save_use_networks) }
-    pub fn set_use_episodes(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_episodes, TmdbSettingsStorage::save_use_episodes) }
-    pub fn set_use_season_posters(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_season_posters, TmdbSettingsStorage::save_use_season_posters) }
-    pub fn set_use_more_like_this(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_more_like_this, TmdbSettingsStorage::save_use_more_like_this) }
-    pub fn set_use_collections(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_collections, TmdbSettingsStorage::save_use_collections) }
+    pub fn set_use_trailers(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_trailers, USE_TRAILERS_KEY) }
+    pub fn set_use_artwork(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_artwork, USE_ARTWORK_KEY) }
+    pub fn set_use_basic_info(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_basic_info, USE_BASIC_INFO_KEY) }
+    pub fn set_use_details(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_details, USE_DETAILS_KEY) }
+    pub fn set_use_credits(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_credits, USE_CREDITS_KEY) }
+    pub fn set_use_productions(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_productions, USE_PRODUCTIONS_KEY) }
+    pub fn set_use_networks(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_networks, USE_NETWORKS_KEY) }
+    pub fn set_use_episodes(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_episodes, USE_EPISODES_KEY) }
+    pub fn set_use_season_posters(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_season_posters, USE_SEASON_POSTERS_KEY) }
+    pub fn set_use_more_like_this(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_more_like_this, USE_MORE_LIKE_THIS_KEY) }
+    pub fn set_use_collections(&self, value: bool) { self.set_boolean(value, |s| &mut s.use_collections, USE_COLLECTIONS_KEY) }
 
-    fn set_boolean(&self, value: bool, field: fn(&mut TmdbSettings) -> &mut bool, persist: fn(&TmdbSettingsStorage, bool)) {
+    fn set_boolean(&self, value: bool, field: fn(&mut TmdbSettings) -> &mut bool, key: &str) {
         let _g = self.lock.lock();
         self.ensure_loaded();
         let mut next = self.ui_state.value();
         if *field(&mut next) == value { return; }
         *field(&mut next) = value;
-        persist(&self.core.app().metadata.tmdb_settings_storage, value);
+        self.core.app().metadata.tmdb_settings_storage.save_boolean(key, value);
         self.mark_preferences_changed();
         self.ui_state.set(next);
         self.invalidate_metadata();
@@ -365,17 +342,17 @@ impl TmdbSettingsRepository {
             enabled: storage.load_enabled().unwrap_or(!not_kids),
             api_key: storage.load_api_key().map(|k| k.trim().to_string()).unwrap_or_default(),
             language: stored_language.map(|l| normalize_language(Some(&l))).unwrap_or_else(|| "en".into()),
-            use_trailers: storage.load_use_trailers().unwrap_or(true),
-            use_artwork: storage.load_use_artwork().unwrap_or(true),
-            use_basic_info: storage.load_use_basic_info().unwrap_or(true),
-            use_details: storage.load_use_details().unwrap_or(true),
-            use_credits: storage.load_use_credits().unwrap_or(not_kids),
-            use_productions: storage.load_use_productions().unwrap_or(not_kids),
-            use_networks: storage.load_use_networks().unwrap_or(not_kids),
-            use_episodes: storage.load_use_episodes().unwrap_or(true),
-            use_season_posters: storage.load_use_season_posters().unwrap_or(true),
-            use_more_like_this: storage.load_use_more_like_this().unwrap_or(true),
-            use_collections: storage.load_use_collections().unwrap_or(true),
+            use_trailers: storage.load_boolean(USE_TRAILERS_KEY).unwrap_or(true),
+            use_artwork: storage.load_boolean(USE_ARTWORK_KEY).unwrap_or(true),
+            use_basic_info: storage.load_boolean(USE_BASIC_INFO_KEY).unwrap_or(true),
+            use_details: storage.load_boolean(USE_DETAILS_KEY).unwrap_or(true),
+            use_credits: storage.load_boolean(USE_CREDITS_KEY).unwrap_or(not_kids),
+            use_productions: storage.load_boolean(USE_PRODUCTIONS_KEY).unwrap_or(not_kids),
+            use_networks: storage.load_boolean(USE_NETWORKS_KEY).unwrap_or(not_kids),
+            use_episodes: storage.load_boolean(USE_EPISODES_KEY).unwrap_or(true),
+            use_season_posters: storage.load_boolean(USE_SEASON_POSTERS_KEY).unwrap_or(true),
+            use_more_like_this: storage.load_boolean(USE_MORE_LIKE_THIS_KEY).unwrap_or(true),
+            use_collections: storage.load_boolean(USE_COLLECTIONS_KEY).unwrap_or(true),
         };
         let changed = previous != next;
         self.ui_state.set(next);

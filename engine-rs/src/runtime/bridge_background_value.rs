@@ -77,21 +77,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cold_metadata_does_not_keep_the_request_mutex_held() {
+    async fn cold_metadata_keeps_the_old_value_until_it_arrives() {
         let (tx, rx) = oneshot::channel::<String>();
         let value = BridgeBackgroundValue::new("local progress".to_string());
-        let rpc_mutex = tokio::sync::Mutex::new(());
-        {
-            let _g = rpc_mutex.lock().await;
-            value.refresh(move || async move { Ok(rx.await?) });
-        }
-        let snapshot = tokio::time::timeout(Duration::from_millis(500), async {
-            let _g = rpc_mutex.lock().await;
-            "home snapshot"
-        })
-        .await
-        .unwrap();
-        assert_eq!(snapshot, "home snapshot");
+        value.refresh(move || async move { Ok(rx.await?) });
         assert_eq!(value.state.value(), "local progress");
         tx.send("enriched progress".into()).unwrap();
         settle().await;

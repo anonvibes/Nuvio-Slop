@@ -35,13 +35,13 @@ pub(crate) fn silo_kind(kind: &str) -> Option<ServerMediaKind> {
     }
 }
 
-fn imdb_id(value: &str) -> Option<String> {
+pub(crate) fn imdb_id(value: &str) -> Option<String> {
     let lower = value.trim().to_lowercase();
     let digits = lower.strip_prefix("tt")?;
     (!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())).then(|| lower.clone())
 }
 
-fn leading_digits(value: &str) -> Option<String> {
+pub(crate) fn leading_digits(value: &str) -> Option<String> {
     Some(value.chars().take_while(char::is_ascii_digit).collect::<String>()).filter(|d| !d.is_empty())
 }
 

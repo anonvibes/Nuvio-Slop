@@ -35,23 +35,7 @@ pub fn format_local_time(epoch_ms: i64) -> String {
 
 /// Kotlin `formatReleaseDateForDisplay`: the text unchanged when it holds no date.
 pub fn format_release_date_for_display(raw: &str) -> String {
-    format_release_date(raw, true)
-}
-
-pub fn format_release_date(raw: &str, include_year: bool) -> String {
-    match parse_episode_release_local_date(Some(raw)) {
-        Some(date) => format_calendar_date(&date, include_year, false),
-        None => raw.to_string(),
-    }
-}
-
-/// "d MMMM yyyy" / "d MMMM" (or "MMM"). `iso_date` is `yyyy-MM-dd`; anything else comes back unchanged.
-pub fn format_calendar_date(iso_date: &str, include_year: bool, abbreviated_month: bool) -> String {
-    let Ok(date) = NaiveDate::parse_from_str(iso_date, "%Y-%m-%d") else { return iso_date.to_string() };
-    let month = date.format(if abbreviated_month { "%b" } else { "%B" });
-    if include_year {
-        format!("{} {month} {}", date.day(), date.year())
-    } else {
-        format!("{} {month}", date.day())
-    }
+    let Some(iso_date) = parse_episode_release_local_date(Some(raw)) else { return raw.to_string() };
+    let Ok(date) = NaiveDate::parse_from_str(&iso_date, "%Y-%m-%d") else { return iso_date };
+    format!("{} {} {}", date.day(), date.format("%B"), date.year())
 }

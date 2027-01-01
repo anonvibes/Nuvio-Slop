@@ -57,6 +57,18 @@ impl BridgeError {
     }
 }
 
+pub(crate) fn invalid(message: impl Into<String>) -> BridgeError {
+    BridgeError::new("INVALID_ARGUMENT", message)
+}
+
+pub(crate) fn required_str(params: &Params, key: &str) -> Result<String, BridgeError> {
+    params.opt_str(key).ok_or_else(|| invalid(format!("{key} is required")))
+}
+
+pub(crate) fn required_bool(params: &Params, key: &str) -> Result<bool, BridgeError> {
+    params.opt_bool(key).ok_or_else(|| invalid(format!("{key} must be a boolean")))
+}
+
 impl From<anyhow::Error> for BridgeError {
     fn from(error: anyhow::Error) -> Self {
         match error.downcast::<BridgeError>() {
@@ -187,7 +199,7 @@ struct Inner {
     playback_generation: AtomicU64,
 }
 
-/// Cheap to clone. Reach it as `core.bridge` (or `app.bridge()`).
+/// Cheap to clone. Reach it as `core.bridge`.
 #[derive(Clone)]
 pub struct Bridge {
     inner: Arc<Inner>,
@@ -429,7 +441,7 @@ fn reply(status: StatusCode, body: Value) -> Response {
     (status, [(axum::http::header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
 }
 
-fn safe_message(message: &str) -> String {
+pub(crate) fn safe_message(message: &str) -> String {
     let cut: String = message.chars().take(MAX_ERROR_MESSAGE_CHARS).collect();
     if cut.trim().is_empty() { "Operation failed".into() } else { cut }
 }

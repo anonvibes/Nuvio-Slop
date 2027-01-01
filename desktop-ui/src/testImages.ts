@@ -18,5 +18,9 @@ export class FakeImage {
 /** Stays undecoded until the test calls `resolve()`. */
 export class ProbeImage extends FakeImage {
   resolve!: () => void;
-  decode = vi.fn(() => new Promise<void>(resolve => { this.resolve = resolve; }));
+  reject!: () => void;
+  decode = vi.fn(() => new Promise<void>((resolve, reject) => {
+    this.resolve = resolve;
+    this.reject = () => reject(new Error('Decode failed'));
+  }));
 }

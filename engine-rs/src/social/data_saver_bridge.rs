@@ -6,7 +6,9 @@ use serde_json::{json, Map, Value};
 
 use crate::app::App;
 use crate::bridge::{Bridge, BridgeError, BridgeResult, MethodOptions, Params};
-use crate::library::{DataUsePreset, DownloadFilterConfig, StreamResolutionTier, StreamSourceType, SETTING_TIERS};
+use crate::library::{
+    bitrate_choices_kbps, DataUsePreset, DownloadFilterConfig, StreamResolutionTier, StreamSourceType, SETTING_TIERS,
+};
 
 use super::data_saver::DataSaverPlaybackConfig;
 
@@ -14,21 +16,12 @@ fn invalid(message: impl Into<String>) -> BridgeError {
     BridgeError::new("INVALID_ARGUMENT", message.into())
 }
 
-fn content(params: &Params, key: &str) -> Option<String> {
-    match params.0.get(key)? {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
-}
-
 fn str_param(params: &Params, key: &str) -> Result<String, BridgeError> {
-    content(params, key).ok_or_else(|| invalid(format!("{key} is required")))
+    params.opt_str(key).ok_or_else(|| invalid(format!("{key} is required")))
 }
 
 fn bool_param(params: &Params, key: &str) -> Result<bool, BridgeError> {
-    match content(params, key) {
+    match params.opt_str(key) {
         Some(v) if v.eq_ignore_ascii_case("true") => Ok(true),
         Some(v) if v.eq_ignore_ascii_case("false") => Ok(false),
         _ => Err(invalid(format!("{key} must be a boolean"))),
@@ -36,7 +29,7 @@ fn bool_param(params: &Params, key: &str) -> Result<bool, BridgeError> {
 }
 
 fn long_param(params: &Params, key: &str) -> Result<i64, BridgeError> {
-    content(params, key).and_then(|v| v.parse().ok()).ok_or_else(|| invalid(format!("{key} must be a number")))
+    params.opt_str(key).and_then(|v| v.parse().ok()).ok_or_else(|| invalid(format!("{key} must be a number")))
 }
 
 fn lower(value: impl std::fmt::Debug) -> String {
@@ -126,17 +119,16 @@ fn dispatch(app: &Arc<App>, method: &str, params: &Params) -> BridgeResult {
 }
 
 pub fn snapshot(app: &Arc<App>) -> Value {
-    let access = &app.social.data_saver_desktop_access;
     app.social.data_saver_playback_repository.ensure_loaded();
     app.social.data_saver_settings_repository.ensure_loaded();
     let playback = app.social.data_saver_playback_repository.snapshot();
     let rules = app.social.data_saver_settings_repository.snapshot();
-    let tiers = access.setting_resolutions();
+    let tiers = &SETTING_TIERS;
     let mut targets = Map::new();
     let mut choices = Map::new();
     for tier in tiers {
         targets.insert(lower(tier), json!(playback.target_for(*tier)));
-        choices.insert(lower(tier), json!(access.bitrate_choices(*tier)));
+        choices.insert(lower(tier), json!(bitrate_choices_kbps(*tier)));
     }
     let mut levels = Map::new();
     for level in DataUsePreset::LEVELS {

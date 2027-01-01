@@ -4,19 +4,12 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::player_settings::SubtitleRequestExtras;
-use crate::streams::{StreamItem, StreamSubtitle};
-
 #[derive(Clone, Debug, Default)]
 pub struct PlayerLaunch {
     pub profile_id: i32,
     pub title: String,
     pub source_url: String,
-    pub source_audio_url: Option<String>,
     pub source_headers: HashMap<String, String>,
-    pub source_response_headers: HashMap<String, String>,
-    pub external_subtitles: Vec<StreamSubtitle>,
-    pub stream_type: Option<String>,
     pub logo: Option<String>,
     pub poster: Option<String>,
     pub background: Option<String>,
@@ -26,7 +19,6 @@ pub struct PlayerLaunch {
     pub episode_thumbnail: Option<String>,
     pub stream_title: String,
     pub stream_subtitle: Option<String>,
-    pub binge_group: Option<String>,
     pub pause_description: Option<String>,
     pub provider_name: String,
     pub provider_addon_id: Option<String>,
@@ -34,20 +26,7 @@ pub struct PlayerLaunch {
     pub video_id: Option<String>,
     pub parent_meta_id: String,
     pub parent_meta_type: String,
-    pub torrent_info_hash: Option<String>,
-    pub torrent_file_idx: Option<i32>,
-    pub torrent_filename: Option<String>,
-    pub torrent_trackers: Vec<String>,
     pub initial_position_ms: i64,
-    pub initial_progress_fraction: Option<f32>,
-    pub content_language: Option<String>,
-    pub subtitle_extras: Option<SubtitleRequestExtras>,
-    pub source_filename: Option<String>,
-    pub stream: Option<StreamItem>,
-    /// The source was taken from the reuse-last-link cache, not picked fresh from add-ons.
-    pub source_from_link_cache: bool,
-    /// The source was picked by auto source selection (or reused from the link cache).
-    pub source_auto_selected: bool,
 }
 
 /// Stored by name (`Fit`, `Fill`, ...), as Kotlin `enum.name`.

@@ -1,41 +1,11 @@
-*.iml
-.kotlin
-.gradle
-**/build/
-!src/**/build/
 local.properties
 .idea
 .DS_Store
 node_modules/
-__pycache__/
 logs/
 analysis/
-Docs
-# Keep the fork's desktop migration guide under version control on Windows too.
-!docs/
-docs/*
-!docs/DESKTOP_UI_REWRITE.md
-!docs/FORK_CHANGES.md
-!docs/KNOWN_ISSUES.md
-!docs/releases/
-docs/releases/*
-!docs/releases/*.md
-SUPPORTER_COSMETICS.md
 keystore/
-scripts/build-distribution.sh
-asset
-scripts/scrape_android_compose_animation_docs.py
-tools
-
-PERFORMANCE_FINDINGS.md
 
 dev/
 
-# Locally packaged portable rewrite build.
-/Nuvio-Rewrite.exe
-/Nuvio-Rewrite-Setup.exe
-/Nuvio-Setup.exe
-/Nuvio-Setup.msi
-/resources/backend/
-/release-assets/
 /.codex-remote-attachments/

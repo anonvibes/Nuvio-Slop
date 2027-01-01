@@ -58,16 +58,9 @@ fn sync_keys() -> Vec<String> {
         PREFERRED_RESOLVER_PROVIDER_ID_KEY,
         INSTANT_PLAYBACK_PREPARATION_LIMIT_KEY,
         STREAM_MAX_RESULTS_KEY,
-        STREAM_SORT_MODE_KEY,
-        STREAM_MINIMUM_QUALITY_KEY,
-        STREAM_DOLBY_VISION_FILTER_KEY,
-        STREAM_HDR_FILTER_KEY,
-        STREAM_CODEC_FILTER_KEY,
-        STREAM_PREFERENCES_KEY,
-        STREAM_NAME_TEMPLATE_KEY,
-        STREAM_DESCRIPTION_TEMPLATE_KEY,
     ]
     .iter()
+    .chain(&STRING_KEYS)
     .map(|k| k.to_string())
     .collect();
     keys.extend(DebridProviders::all().iter().map(|p| provider_api_key_key(&p.id)));

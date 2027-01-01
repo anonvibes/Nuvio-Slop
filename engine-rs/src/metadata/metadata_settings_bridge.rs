@@ -4,7 +4,9 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::app::App;
-use crate::bridge::{Bridge, BridgeError, BridgeResult, MethodOptions, Params};
+use crate::bridge::{
+    invalid as argument, required_bool as boolean, required_str as text, Bridge, BridgeError, BridgeResult, MethodOptions, Params,
+};
 use crate::content::meta_details_models::EpisodeRatingsVisibility;
 use crate::content::meta_screen_settings::{
     desktop_hero_owned_meta_section_keys, MetaEpisodeCardStyle, MetaScreenBackgroundMode, MetaScreenSectionItem,
@@ -16,14 +18,6 @@ fn visible_items(app: &App) -> Vec<MetaScreenSectionItem> {
     app.content.meta_screen_settings_repository.ui_state.with(|s| {
         s.items.iter().filter(|i| !owned.contains(&i.key)).cloned().collect()
     })
-}
-
-fn visibility_name(value: EpisodeRatingsVisibility) -> &'static str {
-    match value {
-        EpisodeRatingsVisibility::ShowAll => "show_all",
-        EpisodeRatingsVisibility::HideEpisodes => "hide_episodes",
-        EpisodeRatingsVisibility::HideUnwatchedEpisodes => "hide_unwatched_episodes",
-    }
 }
 
 pub fn snapshot(app: &App) -> Value {
@@ -50,19 +44,9 @@ pub fn snapshot(app: &App) -> Value {
         "episodeCardStyle": MetaEpisodeCardStyle::persist(state.episode_card_style),
         "blurUnwatchedEpisodes": state.blur_unwatched_episodes,
         "showOverallRatings": state.show_overall_ratings,
-        "episodeRatingsVisibility": visibility_name(state.episode_ratings_visibility),
+        "episodeRatingsVisibility": state.episode_ratings_visibility.name().to_ascii_lowercase(),
         "episodeShuffleAvailable": app.content.episode_shuffle_repository.ui_state.with(|s| s.available),
     })
-}
-
-fn argument(message: impl Into<String>) -> BridgeError {
-    BridgeError::new("INVALID_ARGUMENT", message.into())
-}
-fn text(params: &Params, key: &str) -> Result<String, BridgeError> {
-    params.opt_str(key).ok_or_else(|| argument(format!("{key} is required")))
-}
-fn boolean(params: &Params, key: &str) -> Result<bool, BridgeError> {
-    params.opt_bool(key).ok_or_else(|| argument(format!("{key} must be a boolean")))
 }
 
 fn set(app: &App, params: &Params) -> BridgeResult {
@@ -99,7 +83,7 @@ fn set(app: &App, params: &Params) -> BridgeResult {
                 EpisodeRatingsVisibility::HideUnwatchedEpisodes,
             ]
             .into_iter()
-            .find(|v| visibility_name(*v).eq_ignore_ascii_case(&value))
+            .find(|v| v.name().eq_ignore_ascii_case(&value))
             .ok_or_else(|| argument(format!("Unknown EpisodeRatingsVisibility: {value}")))?;
             repository.set_episode_ratings_visibility(visibility);
         }
@@ -198,12 +182,6 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
     method(app, bridge, "metadataSettings.reset", |app, _| {
         app.content.meta_screen_settings_repository.reset_to_defaults();
         Ok(snapshot(app))
-    });
-
-    let weak = Arc::downgrade(app);
-    bridge.register_snapshot("metadataSettings", move || {
-        let app = weak.upgrade();
-        async move { app.map(|app| snapshot(&app)) }
     });
 
     // Observer: every change of the meta screen settings is sent to the screen.

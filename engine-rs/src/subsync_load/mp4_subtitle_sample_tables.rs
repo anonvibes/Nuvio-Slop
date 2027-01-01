@@ -730,15 +730,5 @@ fn binary_search_floor(array: &[i64], value: i64) -> usize {
 }
 
 fn binary_search_ceil(array: &[i64], value: i64) -> usize {
-    match array.binary_search(&value) {
-        // Just past the last of equal values.
-        Ok(mut index) => {
-            index += 1;
-            while index < array.len() && array[index] == value {
-                index += 1;
-            }
-            index
-        }
-        Err(insertion) => insertion,
-    }
+    array.partition_point(|&x| x <= value)
 }

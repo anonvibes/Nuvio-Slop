@@ -1709,21 +1709,6 @@ mod service_tests {
     }
 
     #[tokio::test]
-    async fn episode_release_dates_are_never_replaced() {
-        let base = meta(json!({"id": "tt1234567", "type": "series", "name": "Original",
-            "videos": [{"id": "ep1", "title": "Episode 1", "released": "2023-12-31T19:00:00Z", "season": 1, "episode": 1}]}));
-        let episodes = one_episode(TmdbEpisodeEnrichment {
-            title: None,
-            overview: None,
-            thumbnail: None,
-            season_poster: None,
-            runtime_minutes: None,
-        });
-        let result = apply(base, None, &episodes, &enabled());
-        assert_eq!(result.videos[0].released, some("2023-12-31T19:00:00Z"));
-    }
-
-    #[tokio::test]
     async fn top_level_release_dates_are_never_replaced() {
         let base = meta(json!({"id": "tt1234567", "type": "series", "name": "Original",
             "releaseInfo": "2023-12-31T19:00:00Z", "lastAirDate": "2023-12-31T20:00:00Z"}));

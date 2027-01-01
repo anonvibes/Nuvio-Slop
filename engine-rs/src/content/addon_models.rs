@@ -6,7 +6,9 @@ pub const ADDON_PLAYER_RESOURCE: &str = "player";
 pub const ADDON_LIBRARY_RESOURCE: &str = "library";
 pub const RECOMMENDED_SUBTITLES_URL: &str = "https://opensubtitlesv3-pro.dexter21767.com/eyJsYW5ncyI6WyJlbmdsaXNoIl0sInNvdXJjZSI6ImFsbCIsImFpVHJhbnNsYXRlZCI6ZmFsc2UsImF1dG9BZGp1c3RtZW50IjpmYWxzZX0=/manifest.json";
 
-/// OfficialServerMode.kt: this build signs in to the official service, so fork-only writes stay off.
+/// Kotlin `OfficialServerMode.OFFICIAL_NUVIO_SERVER`: this build signs in to the official Nuvio service,
+/// so the fork-only writes (shared TMDB settings bucket, copying settings or home layout to another
+/// profile, managed subtitles add-on, default add-on for an empty profile) stay switched off.
 pub const OFFICIAL_NUVIO_SERVER: bool = true;
 
 const OPENSUBTITLES_PRO_BASE: &str = "https://opensubtitlesv3-pro.dexter21767.com/";

@@ -33,21 +33,6 @@ fn sorted_playable_episodes_place_specials_after_numbered_seasons() {
 }
 
 #[test]
-fn grouped_episodes_preserve_a_large_absolute_numbered_catalog() {
-    let count = 1_500;
-    let meta = show(
-        (1..=count)
-            .rev()
-            .map(|n| video(&format!("episode-{n}"), &format!("Episode {n}"), Some(1), Some(n)))
-            .collect(),
-    );
-    let grouped = meta.grouped_episodes_for_display();
-    assert_eq!(grouped.keys().copied().collect::<Vec<_>>(), vec![1]);
-    let episodes: Vec<Option<i32>> = grouped[&1].iter().map(|v| v.episode).collect();
-    assert_eq!(episodes, (1..=count).map(Some).collect::<Vec<_>>());
-}
-
-#[test]
 fn episodes_sent_out_of_order_are_listed_in_viewing_order_with_their_original_index() {
     // The order one addon sends How I Met Your Mother season 9 in, plus a special.
     let sent = [1, 2, 4, 3, 5, 7, 6, 8, 10, 13, 12, 14, 16, 18, 20, 9, 11, 15, 17, 19, 21, 22, 23, 24];

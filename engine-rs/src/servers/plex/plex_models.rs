@@ -5,6 +5,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
+use crate::content::content;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlexPin {
     pub id: i64,
@@ -88,17 +90,8 @@ pub(crate) const STREAM_SUBTITLE: i32 = 3;
 
 // Plex replies differ between versions (a number in some, a string in others, sometimes null): read them leniently.
 
-fn text(value: Value) -> Option<String> {
-    match value {
-        Value::String(s) => Some(s),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
-}
-
 fn os<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    Ok(text(Value::deserialize(d)?))
+    Ok(content(&Value::deserialize(d)?))
 }
 
 fn s<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {

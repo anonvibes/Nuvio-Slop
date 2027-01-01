@@ -142,9 +142,11 @@ describe('DetailsHeroTrailer', () => {
     bridge.call.mockResolvedValue({ videoUrl: 'https://v/8.mp4', audioUrl: null });
     const first = render(<DetailsHeroTrailer type="movie" id="tt-keep-1" enabled />);
     await waitFor(() => expect(document.querySelector('video')).not.toBeNull());
+    expect(screen.queryByRole('button', { name: /mute trailer/i })).toBeNull();
     document.querySelector('video')!.dispatchEvent(new Event('canplay'));
     (await screen.findByRole('button', { name: 'Mute trailer' })).click();
     await screen.findByRole('button', { name: 'Unmute trailer' });
+    expect(localStorage.getItem('nuvio.details.trailerMuted')).toBe('1');
     first.unmount();
     // Another title (a fresh page mount, or a full restart reading the same storage): still muted.
     render(<DetailsHeroTrailer type="movie" id="tt-keep-2" enabled />);
@@ -156,18 +158,6 @@ describe('DetailsHeroTrailer', () => {
     (await screen.findByRole('button', { name: 'Unmute trailer' })).click();
     await screen.findByRole('button', { name: 'Mute trailer' });
     expect(localStorage.getItem('nuvio.details.trailerMuted')).toBe('0');
-    localStorage.removeItem('nuvio.details.trailerMuted');
-  });
-  it('shows a mute toggle once the video can play and remembers the choice', async () => {
-    bridge.call.mockResolvedValue({ videoUrl: 'https://v/3.mp4', audioUrl: null });
-    render(<DetailsHeroTrailer type="movie" id="tt-mute" enabled />);
-    await waitFor(() => expect(document.querySelector('video')).not.toBeNull());
-    expect(screen.queryByRole('button', { name: /mute trailer/i })).toBeNull();
-    document.querySelector('video')!.dispatchEvent(new Event('canplay'));
-    const button = await screen.findByRole('button', { name: 'Mute trailer' });
-    button.click();
-    expect(await screen.findByRole('button', { name: 'Unmute trailer' })).toBeInTheDocument();
-    expect(localStorage.getItem('nuvio.details.trailerMuted')).toBe('1');
     localStorage.removeItem('nuvio.details.trailerMuted');
   });
 });

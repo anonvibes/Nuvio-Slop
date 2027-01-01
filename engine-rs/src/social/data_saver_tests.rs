@@ -58,13 +58,6 @@ fn a_lower_resolution_is_judged_against_its_own_target() {
 }
 
 #[test]
-fn a_lower_maximum_resolution_moves_the_cut_off_down() {
-    let hd = stream("Movie.720p.WEB-DL.x264", 3.0);
-    let fhd = stream("Movie.1080p.WEB-DL.x264", 6.0);
-    assert_eq!(order(&[&fhd, &hd], StreamResolutionTier::HD_720), [hd.name.clone()]);
-}
-
-#[test]
 fn auto_pick_follows_the_target_only_when_data_saver_is_on() {
     let remux = stream("Movie.1080p.BluRay.REMUX.x264", 30.0);
     let near = stream("Movie.1080p.WEB-DL.x264", 6.5);
@@ -103,16 +96,6 @@ fn data_saver_defaults_to_low_at_1080p_and_the_download_filter_to_balanced() {
     let rules = DataSaverSettingsRepository::new(Core::for_tests(None));
     assert_eq!(rules.defaults.max_resolution, StreamResolutionTier::FHD_1080);
     assert_eq!(DownloadFilterConfig::default().data_use_preset(), DataUsePreset::BALANCED);
-}
-
-#[test]
-fn a_level_scales_the_download_filter_too() {
-    let low = DataSaverPlaybackConfig::default().with_data_use(DataUsePreset::LOW);
-    assert_eq!(low.data_use_preset(), DataUsePreset::LOW);
-    let high = DownloadFilterConfig::default().with_data_use(DataUsePreset::HIGH);
-    assert_eq!(high.tier_bitrate_kbps(StreamResolutionTier::FHD_1080), 12_000);
-    assert_eq!(high.tier_bitrate_kbps(StreamResolutionTier::UHD_4K), 54_000);
-    assert_eq!(high.data_use_preset(), DataUsePreset::HIGH);
 }
 
 #[test]

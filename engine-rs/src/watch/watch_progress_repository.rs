@@ -66,26 +66,6 @@ pub fn should_store_watch_progress(position_ms: i64, duration_ms: i64) -> bool {
 pub fn is_watch_progress_complete(position_ms: i64, duration_ms: i64, is_ended: bool) -> bool {
     super::watching_domain::is_progress_complete(position_ms, duration_ms, is_ended)
 }
-pub fn resume_entry_for_series(entries: &[WatchProgressEntry], meta_id: &str) -> Option<WatchProgressEntry> {
-    let candidates = newest_by_progress_key_ordered(entries);
-    let normalized = meta_id.trim();
-    if normalized.is_empty() {
-        return None;
-    }
-    let content_candidates: Vec<&WatchProgressEntry> =
-        candidates.iter().filter(|e| e.parent_meta_id.trim() == normalized).collect();
-    let seed = content_candidates.first()?;
-    let has_series = content_candidates
-        .iter()
-        .any(|e| super::watching_domain::is_series_like_watching_content_type(Some(&e.parent_meta_type), false));
-    let requested_type = if has_series { "series".to_string() } else { seed.parent_meta_type.clone() };
-    let records: Vec<_> = candidates.iter().map(to_domain_progress_record).collect();
-    let record = super::watching_domain::resume_progress_for_series(
-        &super::watching_domain::WatchingContentRef { r#type: requested_type, id: normalized.to_string() },
-        &records,
-    )?;
-    candidates.iter().find(|e| resolved_progress_key(e) == record.identity_key).cloned()
-}
 pub fn continue_watching_entries(entries: &[WatchProgressEntry], limit: usize) -> Vec<WatchProgressEntry> {
     continue_watching_entries_with(entries, limit, true)
 }
@@ -233,13 +213,7 @@ pub fn newest_by_progress_key(entries: &[WatchProgressEntry]) -> HashMap<String,
     newest_by_progress_key_ordered(entries).into_iter().map(|e| (resolved_progress_key(&e), e)).collect()
 }
 fn max_fresh<'a>(items: impl Iterator<Item = &'a WatchProgressEntry>) -> Option<&'a WatchProgressEntry> {
-    let mut best: Option<&WatchProgressEntry> = None;
-    for item in items {
-        if best.map(|b| is_fresher_than(item, b)).unwrap_or(true) {
-            best = Some(item);
-        }
-    }
-    best
+    items.reduce(|best, item| if is_fresher_than(item, best) { item } else { best })
 }
 /// Reuses an existing opaque server key when playback updates the same logical content row.
 pub fn resolve_identity_for_upsert(entries: &[WatchProgressEntry], candidate: &WatchProgressEntry) -> WatchProgressEntry {
@@ -757,7 +731,7 @@ impl WatchProgressRepository {
                     if repo.active_source().provider_id() == Some(provider.provider_id()) {
                         repo.publish();
                         let has_loaded = repo.inner.lock().has_loaded;
-                        if has_loaded && !provider.provides_complete_metadata() {
+                        if has_loaded {
                             repo.resolve_remote_metadata();
                         }
                     }
@@ -962,7 +936,7 @@ impl WatchProgressRepository {
 
     pub async fn force_snapshot_refresh_from_server(&self, profile_id: i32) {
         let source = self.active_source();
-        self.refresh_for_source(source, profile_id, true).await;
+        self.refresh_for_source_changed(source, profile_id, false, true).await;
     }
 
     pub async fn clear_local_and_force_snapshot_refresh_from_server(&self, profile_id: i32) {
@@ -989,14 +963,7 @@ impl WatchProgressRepository {
             None => self.inner.lock().has_loaded_nuvio_remote_progress = false,
         }
         self.publish();
-        if self.active_progress_provider().map(|p| p.provides_complete_metadata()) != Some(true) {
-            self.resolve_remote_metadata();
-        }
-    }
-
-    /// Kotlin also passes `sourceChanged`; the coordinator uses `refresh_for_source_changed`.
-    pub async fn refresh_for_source(&self, source: WatchProgressSource, profile_id: i32, force: bool) -> bool {
-        self.refresh_for_source_changed(source, profile_id, false, force).await
+        self.resolve_remote_metadata();
     }
 
     pub async fn refresh_for_source_changed(
@@ -1199,7 +1166,7 @@ impl WatchProgressRepository {
 
     fn retry_metadata_when_providers_ready(&self, state: &crate::content::AddonsUiState) {
         let has_loaded = self.inner.lock().has_loaded;
-        if !has_loaded || self.active_progress_provider().map(|p| p.provides_complete_metadata()) == Some(true) {
+        if !has_loaded {
             return;
         }
         let Some(fingerprint) = provider_fingerprint(state) else { return };
@@ -1309,7 +1276,7 @@ impl WatchProgressRepository {
     /// Retries with a bounded back-off while continue-watching entries still lack metadata.
     fn schedule_incomplete_metadata_retry(&self, profile_id: i32, generation: u64) {
         let has_loaded = self.inner.lock().has_loaded;
-        if !has_loaded || self.active_progress_provider().map(|p| p.provides_complete_metadata()) == Some(true) {
+        if !has_loaded {
             return;
         }
         if !self.is_active_operation(profile_id, generation) {
@@ -1348,7 +1315,7 @@ impl WatchProgressRepository {
                 return;
             }
             let has_loaded = repo.inner.lock().has_loaded;
-            if !has_loaded || repo.active_progress_provider().map(|p| p.provides_complete_metadata()) == Some(true) {
+            if !has_loaded {
                 return;
             }
             repo.resolve_remote_metadata();
@@ -1605,11 +1572,6 @@ impl WatchProgressRepository {
     pub fn progress_for_video(&self, video_id: &str, parent_meta_id: Option<&str>, season_number: Option<i32>, episode_number: Option<i32>) -> Option<WatchProgressEntry> {
         self.ensure_loaded();
         resolve_progress_for_video(&self.current_entries(), video_id, parent_meta_id, season_number, episode_number)
-    }
-
-    pub fn resume_entry_for_series(&self, meta_id: &str) -> Option<WatchProgressEntry> {
-        self.ensure_loaded();
-        resume_entry_for_series(&self.current_entries(), meta_id)
     }
 
     pub fn continue_watching(&self) -> Vec<WatchProgressEntry> {
@@ -1955,10 +1917,7 @@ async fn run_metadata_resolution(
         let mut inner = repo.inner.lock();
         (inner.metadata_retry.finish_resolution(resolution, current), inner.has_loaded)
     };
-    if should_retry
-        && has_loaded
-        && repo.active_progress_provider().map(|p| p.provides_complete_metadata()) != Some(true)
-    {
+    if should_retry && has_loaded {
         repo.inner.lock().enrichment_attempts.clear();
         repo.resolve_remote_metadata();
     } else {

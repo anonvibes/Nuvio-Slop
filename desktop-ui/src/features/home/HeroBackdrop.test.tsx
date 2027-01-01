@@ -1,26 +1,16 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
 import { HeroBackdrop } from './HeroBackdrop';
+import { images, ProbeImage } from '../../testImages';
 
-type Probe = { onload: (() => void) | null; src: string; decode: ReturnType<typeof vi.fn>; resolve: () => void; reject: () => void };
-let probes: Probe[];
+const probes = images as ProbeImage[];
 let cached = false;
 beforeEach(() => {
-  probes = [];
+  images.length = 0;
   cached = false;
-  vi.stubGlobal('Image', class {
-    onload: (() => void) | null = null;
-    src = '';
-    decoding = '';
+  vi.stubGlobal('Image', class extends ProbeImage {
     complete = cached;
     naturalWidth = cached ? 1920 : 0;
-    resolve!: () => void;
-    reject!: () => void;
-    decode = vi.fn(() => new Promise<void>((resolve, reject) => {
-      this.resolve = resolve;
-      this.reject = () => reject(new Error('Decode failed'));
-    }));
-    constructor() { probes.push(this); }
   });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });

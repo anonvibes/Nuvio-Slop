@@ -1073,7 +1073,6 @@ fn validated_classpath(runtime_dir: &Path, contents: &str) -> Result<PathBuf, St
 fn safe_error_code(code: &str) -> String {
     const CODES: &[&str] = &[
         "DEVICE_AUTH_NOT_CONFIGURED",
-        "PARENT_REQUIRED",
         "SIGN_IN_REQUIRED",
         "KIDS_SETUP_INVALID",
         "KIDS_ADDON_DEPENDENTS",
@@ -1102,20 +1101,12 @@ fn safe_error_code(code: &str) -> String {
         "INVALID_ARGUMENT",
         "DOWNLOAD_NOT_FOUND",
         "INVALID_DOWNLOAD_STATE",
-        "UNKNOWN_OPERATION",
         "DOWNLOAD_OPERATION_FAILED",
-        "P2P_CONSENT_REQUIRED",
         "DETAILS_UNAVAILABLE",
         "AUTH_REQUIRED",
-        "AUTH_INVALID_CREDENTIALS",
-        "AUTH_EMAIL_IN_USE",
         "NOT_FOUND",
-        "CONFLICT",
         "UNAVAILABLE",
-        "TIMEOUT",
         "FORBIDDEN",
-        "UNAUTHORIZED",
-        "INTERNAL_ERROR",
         "PROFILE_CREATED_ADDON_COPY_FAILED",
         "PROFILE_CREATED_SETTINGS_COPY_FAILED",
         "PROFILE_PIN_UPDATE_FAILED",
@@ -1132,9 +1123,7 @@ fn safe_error_code(code: &str) -> String {
         "TAB_GROUP_LIMIT_REACHED",
         "SETTING_UPDATE_FAILED",
         "SETTING_NOT_SUPPORTED",
-        "SETTING_EXTERNALLY_CONTROLLED",
         "PERSISTENCE_FAILED",
-        "P2P_CACHE_CLEAR_FAILED",
         "PLUGIN_NOT_FOUND",
         "PLUGIN_SETTINGS_UNAVAILABLE",
         "PLUGIN_SETTINGS_INVALID",
@@ -1176,7 +1165,6 @@ fn validate_response(
 
 fn safe_error_message(code: &str) -> String {
     match safe_error_code(code).as_str() {
-        "PARENT_REQUIRED" => "Switch to an adult profile to change these settings.",
         "SIGN_IN_REQUIRED" => "Sign in to set up a kids profile.",
         "KIDS_SETUP_INVALID" => "Choose a secondary profile and a supported age rating.",
         "KIDS_ADDON_DEPENDENTS" => "Unlink other profiles sharing this profile's add-ons before enabling kids mode.",
@@ -1190,22 +1178,15 @@ fn safe_error_message(code: &str) -> String {
         "AUTH_REQUIRED" => "Please sign in to continue.",
         "PROFILE_PIN_REQUIRED" => "Enter this profile’s PIN to continue.",
         "PROFILE_PIN_REJECTED" => "The PIN is incorrect or temporarily locked. Try again later.",
-        "P2P_CONSENT_REQUIRED" => {
-            "Peer-to-peer playback must be enabled before playing this torrent."
-        }
         "DETAILS_UNAVAILABLE" => {
             "This title's details could not be loaded, so playback could not start. Try again."
         }
-        "AUTH_INVALID_CREDENTIALS" => "The sign-in details could not be verified.",
-        "AUTH_EMAIL_IN_USE" => "That email address is already in use.",
         "INVALID_ARGUMENT" => "Some of the supplied information is invalid.",
         "NOT_FOUND" => "The requested item could not be found.",
-        "CONFLICT" => "The operation conflicts with the current state.",
         "UNAVAILABLE" => "The service is temporarily unavailable.",
         "CAPABILITY_UNAVAILABLE" => "This feature is not available in this app build.",
         "DEVICE_AUTH_NOT_CONFIGURED" => "This sign-in method is not configured in this build.",
-        "TIMEOUT" => "The operation took too long to complete.",
-        "FORBIDDEN" | "UNAUTHORIZED" => "This operation is not allowed.",
+        "FORBIDDEN" => "This operation is not allowed.",
         "PROFILE_CREATED_ADDON_COPY_FAILED" => "Profile was created, but add-ons could not be copied. Open All profiles and edit it to retry.",
         "PROFILE_CREATED_SETTINGS_COPY_FAILED" => "Profile was created, but settings could not be copied. Open All profiles and edit it to adjust them.",
         "PROFILE_PIN_UPDATE_FAILED" => "The profile PIN could not be updated.",
@@ -1222,9 +1203,7 @@ fn safe_error_message(code: &str) -> String {
         "TAB_GROUP_LIMIT_REACHED" => "A tab group can contain at most three sections.",
         "SETTING_UPDATE_FAILED" => "The setting could not be changed.",
         "SETTING_NOT_SUPPORTED" => "This setting is not available here.",
-        "SETTING_EXTERNALLY_CONTROLLED" => "This setting is controlled outside the app.",
         "PERSISTENCE_FAILED" => "The setting could not be saved.",
-        "P2P_CACHE_CLEAR_FAILED" => "The torrent cache could not be cleared.",
         "PLUGIN_NOT_FOUND" => "The plugin provider was not found.",
         "PLUGIN_SETTINGS_UNAVAILABLE" => "This provider's settings could not be loaded.",
         "PLUGIN_SETTINGS_INVALID" => "This provider returned settings that cannot be shown.",

@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 use super::auth::MdbListAuthScope;
 use super::http::{query, MdbListApiException, MdbListHttpResponse};
 use super::values::*;
-use crate::core::time::now_millis;
+use crate::core::time::{millis_to_iso, now_millis};
 use crate::tracking::{
     TrackingExternalIds, TrackingHistoryItem, TrackingMediaKind, TrackingMediaReference, TrackingMutationResult,
     TrackingRefreshIntent, TrackingScrobbleAction, TrackingScrobbleEvent,
@@ -370,9 +370,9 @@ pub fn decode_scrobble_receipt(
                 .or_else(|| {
                     response.header("Date")
                         .and_then(|d| chrono::DateTime::parse_from_rfc2822(d).ok())
-                        .map(|d| instant_string(d.timestamp_millis()))
+                        .map(|d| millis_to_iso(d.timestamp_millis()))
                 })
-                .unwrap_or_else(|| instant_string(now_epoch_ms))
+                .unwrap_or_else(|| millis_to_iso(now_epoch_ms))
         }
     };
     Ok(MdbListScrobbleReceipt { target: resolved, action, progress, timestamp, playback_id: number(body, &["id"]).filter(|i| *i > 0) })
@@ -437,7 +437,7 @@ impl MdbListWrites {
                 let mapped: Vec<MdbListHistoryChange> = batch.iter().filter_map(|item| {
                     mutation_target(&snapshot, &item.media).map(|target| MdbListHistoryChange {
                         target,
-                        watched_at: (!remove).then(|| instant_string(item.watched_at_epoch_ms.unwrap_or_else(now_millis))),
+                        watched_at: (!remove).then(|| millis_to_iso(item.watched_at_epoch_ms.unwrap_or_else(now_millis))),
                     })
                 }).collect();
                 let mapped_count = mapped.len() as i32;
@@ -596,7 +596,7 @@ impl MdbListWrites {
                         r#type: target.r#type,
                         media: target.media.clone(),
                         rating: f64::from(rating),
-                        rated_at: instant_string(now_millis()),
+                        rated_at: millis_to_iso(now_millis()),
                         season: target.season,
                         episode: target.episode,
                         episode_tmdb_id: target.episode_tmdb_id,

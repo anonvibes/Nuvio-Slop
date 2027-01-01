@@ -92,7 +92,7 @@ pub(crate) struct SiloCredential {
 }
 
 /// Kotlin `coerceInputValues`: a null where a value belongs is the default.
-fn nd<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+pub(crate) fn nd<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
@@ -103,6 +103,7 @@ macro_rules! wire {
         pub(crate) struct $name { $($(#[$meta])* pub $field: $kind),* }
     )*};
 }
+pub(crate) use wire;
 
 wire! {
     SystemInfoWire { api_major: Option<i32> }

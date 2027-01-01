@@ -3,16 +3,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { PersonPage } from './PersonPage';
 import { EntityPage } from './EntityPage';
+import { VisibleObserver } from '../../testVisibleObserver';
 
 afterEach(cleanup);
-
-/** Reports every observed element as visible at once, so an entity rail's end loads its next page. */
-class VisibleObserver {
-  constructor(private readonly callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
-  observe() { this.callback([{ isIntersecting: true }]); }
-  unobserve() {}
-  disconnect() {}
-}
 
 const media = (id: string) => ({ id, type: 'movie', name: `Title ${id}`, poster: null, background: null, logo: null, description: null, releaseInfo: null, rating: null, genres: [] });
 const person = { tmdbId: 7, name: 'Ada Actor', biography: 'A life on screen.', birthday: '1970-01-01', deathday: null, placeOfBirth: 'Lagos', profilePhoto: null, movieCredits: [media('m1')], tvCredits: [media('t1')], popularCredits: [media('m1'), media('t1')], latestCredits: [media('m1')], upcomingCredits: [media('t1')], creditSummary: '2 titles · since 2001' };

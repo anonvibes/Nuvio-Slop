@@ -2830,9 +2830,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_requestFocus(JNIEn
     if (player) player->requestFocus();
 }
 
+static std::shared_ptr<WindowsMpvWebPlayer> playerForPipWindow(HWND hwnd) {
+    return playerFromHandle(static_cast<jlong>(reinterpret_cast<intptr_t>(GetPropW(hwnd, L"NuvioPipPlayer"))));
+}
+
 static LRESULT CALLBACK pipWindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     if (message == WM_CLOSE && GetPropW(hwnd, L"NuvioNativePip")) {
-        auto player = playerFromHandle(static_cast<jlong>(reinterpret_cast<intptr_t>(GetPropW(hwnd, L"NuvioPipPlayer"))));
+        auto player = playerForPipWindow(hwnd);
         if (player) player->requestPictureInPictureRestore();
         return 0;
     }
@@ -2980,13 +2984,9 @@ static LRESULT CALLBACK pipWindowSubclassProc(HWND hwnd, UINT message, WPARAM wP
     }
 
     if (message == WM_ENTERSIZEMOVE) {
-        HANDLE playerProp = GetPropW(hwnd, L"NuvioPipPlayer");
-        if (playerProp) {
-            jlong playerHandle = static_cast<jlong>(reinterpret_cast<intptr_t>(playerProp));
-            auto player = playerFromHandle(playerHandle);
-            if (player) {
-                player->notifyNativeResizeStarted();
-            }
+        auto player = playerForPipWindow(hwnd);
+        if (player) {
+            player->notifyNativeResizeStarted();
         }
     }
 
@@ -3000,13 +3000,9 @@ static LRESULT CALLBACK pipWindowSubclassProc(HWND hwnd, UINT message, WPARAM wP
             int w = clientRect.right - clientRect.left;
             int h = clientRect.bottom - clientRect.top;
             if (w > 0 && h > 0) {
-                HANDLE playerProp = GetPropW(hwnd, L"NuvioPipPlayer");
-                if (playerProp) {
-                    jlong playerHandle = static_cast<jlong>(reinterpret_cast<intptr_t>(playerProp));
-                    auto player = playerFromHandle(playerHandle);
-                    if (player) {
-                        player->syncNativeBounds(w, h);
-                    }
+                auto player = playerForPipWindow(hwnd);
+                if (player) {
+                    player->syncNativeBounds(w, h);
                 }
             }
         }
@@ -3016,21 +3012,17 @@ static LRESULT CALLBACK pipWindowSubclassProc(HWND hwnd, UINT message, WPARAM wP
     if (message == WM_EXITSIZEMOVE) {
         LRESULT res = oldProc ? CallWindowProcW(oldProc, hwnd, message, wParam, lParam)
                               : DefWindowProcW(hwnd, message, wParam, lParam);
-        HANDLE playerProp = GetPropW(hwnd, L"NuvioPipPlayer");
-        if (playerProp) {
-            jlong playerHandle = static_cast<jlong>(reinterpret_cast<intptr_t>(playerProp));
-            auto player = playerFromHandle(playerHandle);
-            if (player) {
-                RECT clientRect = {};
-                GetClientRect(hwnd, &clientRect);
-                int w = clientRect.right - clientRect.left;
-                int h = clientRect.bottom - clientRect.top;
-                if (w > 0 && h > 0) {
-                    player->syncNativeBounds(w, h);
-                }
-                player->notifyNativeResizeEnded();
-                player->requestFocus();
+        auto player = playerForPipWindow(hwnd);
+        if (player) {
+            RECT clientRect = {};
+            GetClientRect(hwnd, &clientRect);
+            int w = clientRect.right - clientRect.left;
+            int h = clientRect.bottom - clientRect.top;
+            if (w > 0 && h > 0) {
+                player->syncNativeBounds(w, h);
             }
+            player->notifyNativeResizeEnded();
+            player->requestFocus();
         }
         return res;
     }

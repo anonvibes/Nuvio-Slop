@@ -62,7 +62,6 @@ pub struct Service {
     pub server_user_state_projection: ServerUserStateProjection,
     /// Kotlin `ServerMatcher.shared`.
     pub server_matcher: ServerMatcher,
-    pub refused_server_types: RefusedServerTypes,
     pub plex_provider: Arc<PlexProvider>,
     pub silo_provider: Arc<SiloProvider>,
     pub jellyfin_provider: Arc<JellyfinProvider>,
@@ -93,7 +92,6 @@ impl Service {
             server_watched: ServerWatched::new(core.clone()),
             server_user_state_projection: ServerUserStateProjection::new(core.clone()),
             server_matcher: ServerMatcher::new(core.clone()),
-            refused_server_types: RefusedServerTypes::new(Box::new(crate::core::time::now_millis)),
             plex_provider,
             silo_provider,
             jellyfin_provider,
@@ -113,3 +111,5 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
 
 #[cfg(test)]
 mod provider_tests;
+#[cfg(test)]
+mod test_support;

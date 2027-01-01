@@ -92,22 +92,6 @@ describe('PosterHoverPreview', () => {
     expect(onOpen).toHaveBeenCalledTimes(2);
     expect(onCardClick).not.toHaveBeenCalled();
   });
-  it('dismisses on wheel over the card like the Kotlin preview', () => {
-    const onMouseLeave = vi.fn();
-    render(<PosterHoverPreview
-      item={{ id: 'wheel', type: 'movie', name: 'Wheel Movie', poster: null, background: null, logo: null, description: '', releaseInfo: '2026', rating: null, genres: [] }}
-      rect={{ left: 100, top: 80 } as DOMRect}
-      saved={false}
-      watched={false}
-      onOpen={() => {}}
-      onToggleWatched={() => {}}
-      onToggleSaved={() => {}}
-      onMouseEnter={() => {}}
-      onMouseLeave={onMouseLeave}
-    />);
-    fireEvent.wheel(document.querySelector('.poster-preview')!, { deltaY: 100, deltaX: 0 });
-    expect(onMouseLeave).toHaveBeenCalledTimes(1);
-  });
   it('mounts artwork only after it fully decodes and drops dead URLs', async () => {
     type Probe = { src: string; onload: (() => void) | null; onerror: (() => void) | null; decode: () => Promise<void>; decoding: string };
     const probes: Probe[] = [];

@@ -82,24 +82,11 @@ thread_local! {
     static REMOTE: RefCell<Option<Arc<dyn MdbListSyncRemote>>> = const { RefCell::new(None) };
 }
 /// The scripted sync remote when a test set one, else the real one over the fake engine.
-pub(crate) fn sync_remote(real: MdbListHttpSyncRemote) -> Box<dyn MdbListSyncRemote> {
-    match REMOTE.with(|r| r.borrow().clone()) {
-        Some(scripted) => Box::new(Shared(scripted)),
-        None => Box::new(real),
-    }
+pub(crate) fn sync_remote(real: MdbListHttpSyncRemote) -> Arc<dyn MdbListSyncRemote> {
+    REMOTE.with(|r| r.borrow().clone()).unwrap_or_else(|| Arc::new(real))
 }
 pub(crate) fn set_sync_remote(remote: Option<Arc<dyn MdbListSyncRemote>>) {
     REMOTE.with(|r| *r.borrow_mut() = remote);
-}
-struct Shared(Arc<dyn MdbListSyncRemote>);
-#[async_trait]
-impl MdbListSyncRemote for Shared {
-    async fn activities(&self) -> anyhow::Result<MdbListActivities> { self.0.activities().await }
-    async fn watched(&self) -> anyhow::Result<Vec<MdbListWatchedRecord>> { self.0.watched().await }
-    async fn journal(&self, since: &str) -> anyhow::Result<MdbListPage<MdbListJournalRecord>> { self.0.journal(since).await }
-    async fn playback(&self) -> anyhow::Result<Vec<MdbListPlayback>> { self.0.playback().await }
-    async fn dropped(&self) -> anyhow::Result<Vec<MdbListDroppedRecord>> { self.0.dropped().await }
-    async fn ratings(&self) -> anyhow::Result<Vec<MdbListRatingRecord>> { self.0.ratings().await }
 }
 
 pub const RATINGS: &str = r#"[{"imdb_id":"tt1234567","ratings":[{"source":"imdb","value":8.1}]}]"#;

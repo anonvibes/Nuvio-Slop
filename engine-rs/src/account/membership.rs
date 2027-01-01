@@ -230,7 +230,6 @@ impl MemberAccessRepository {
 #[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct MembershipOverview {
     #[serde(default)] pub tier: Option<String>,
-    #[serde(default)] pub entitlements: Vec<String>,
     #[serde(flatten)] pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -365,23 +364,14 @@ fn overview_from_row(row: &serde_json::Map<String, serde_json::Value>) -> Member
         ("status", json!(text("status").unwrap_or_else(|| "inactive".into()))),
         ("supporterSince", json!(text("supporter_since"))),
         ("providerConnected", json!(flag("provider_connected"))),
-        ("hasSubscription", json!(flag("has_subscription"))),
         ("subscriptionActive", json!(subscription)),
-        ("subscriptionStatus", json!(text("subscription_status"))),
-        ("billingProvider", json!(text("provider"))),
-        ("membershipLevel", json!(tier("membership_level"))),
-        ("currentPeriodEnd", json!(text("current_period_end"))),
-        ("cancelsAtPeriodEnd", json!(subscription && flag("cancels_at_period_end"))),
         ("hasActiveGrant", json!(grant)),
-        ("grantIsLifetime", json!(grant && flag("grant_is_lifetime"))),
-        ("grantExpiresAt", json!(granted(text("grant_expires_at")))),
         ("grantKind", json!(granted(text("grant_kind")))),
         ("grantTier", json!(granted(tier("grant_tier")))),
-        ("grantSource", json!(granted(text("grant_source")))),
     ] {
         extra.insert(key.to_string(), value);
     }
-    MembershipOverview { tier: tier("tier"), entitlements: Vec::new(), extra }
+    MembershipOverview { tier: tier("tier"), extra }
 }
 
 const PROFILE_BACKGROUND_BUCKET: &str = "membership-profile-backgrounds";

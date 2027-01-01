@@ -4,26 +4,18 @@
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
 
 use crate::core::storage::profile_key;
 use crate::core::{Core, StateFlow};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum P2pTorrentProfile { SOFT, BALANCED, FAST }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum P2pCacheSize { MEMORY_ONLY, NONE, GB_2, GB_5, GB_10 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct P2pSettingsUiState {
     pub p2p_enabled: bool,
     pub enable_upload: bool,
     pub hide_torrent_stats: bool,
-    pub torrent_profile: P2pTorrentProfile,
-    pub cache_size: P2pCacheSize,
 }
 impl Default for P2pSettingsUiState {
-    fn default() -> Self { Self { p2p_enabled: false, enable_upload: true, hide_torrent_stats: false, torrent_profile: P2pTorrentProfile::BALANCED, cache_size: P2pCacheSize::GB_2 } }
+    fn default() -> Self { Self { p2p_enabled: false, enable_upload: true, hide_torrent_stats: false } }
 }
 
 const SETTINGS_STORE: &str = "torrent_settings";
@@ -53,24 +45,10 @@ impl P2pSettingsRepository {
     fn load_from_disk(&self) {
         *self.has_loaded.lock() = true;
         let store = self.core.storage.store(SETTINGS_STORE);
-        let profile = store.get_string(&self.key("torrent_profile"));
-        let cache = store.get_string(&self.key("cache_size"));
         self.ui_state.set(P2pSettingsUiState {
             p2p_enabled: store.get_boolean(&self.key("p2p_enabled")).unwrap_or(false),
             enable_upload: store.get_boolean(&self.key("enable_upload")).unwrap_or(true),
             hide_torrent_stats: store.get_boolean(&self.key("hide_torrent_stats")).unwrap_or(false),
-            torrent_profile: match profile.as_deref() {
-                Some("SOFT") => P2pTorrentProfile::SOFT,
-                Some("FAST") => P2pTorrentProfile::FAST,
-                _ => P2pTorrentProfile::BALANCED,
-            },
-            cache_size: match cache.as_deref() {
-                Some("MEMORY_ONLY") => P2pCacheSize::MEMORY_ONLY,
-                Some("NONE") => P2pCacheSize::NONE,
-                Some("GB_5") => P2pCacheSize::GB_5,
-                Some("GB_10") => P2pCacheSize::GB_10,
-                _ => P2pCacheSize::GB_2,
-            },
         });
     }
 
@@ -91,10 +69,6 @@ impl P2pSettingsRepository {
         self.core.storage.store(SETTINGS_STORE).put_boolean(&self.key(key), value);
     }
 
-    fn save_string(&self, key: &str, value: &str) {
-        self.core.storage.store(SETTINGS_STORE).put_string(&self.key(key), Some(value));
-    }
-
     pub fn set_p2p_enabled(&self, enabled: bool) {
         if self.change(|s| s.p2p_enabled = enabled) { self.save_boolean("p2p_enabled", enabled) }
     }
@@ -103,11 +77,5 @@ impl P2pSettingsRepository {
     }
     pub fn set_hide_torrent_stats(&self, enabled: bool) {
         if self.change(|s| s.hide_torrent_stats = enabled) { self.save_boolean("hide_torrent_stats", enabled) }
-    }
-    pub fn set_torrent_profile(&self, profile: P2pTorrentProfile) {
-        if self.change(|s| s.torrent_profile = profile) { self.save_string("torrent_profile", &format!("{profile:?}")) }
-    }
-    pub fn set_cache_size(&self, size: P2pCacheSize) {
-        if self.change(|s| s.cache_size = size) { self.save_string("cache_size", &format!("{size:?}")) }
     }
 }

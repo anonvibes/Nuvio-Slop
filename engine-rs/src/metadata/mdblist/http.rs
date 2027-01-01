@@ -96,13 +96,7 @@ pub fn request_url(base_url: &str, request: &MdbListHttpRequest) -> Option<url::
         return None;
     }
     let mut url = url::Url::parse(base_url).ok()?;
-    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "::1" | "[::1]"));
-    if (url.scheme() != "https" && !local) || !url.username().is_empty() || url.password().is_some_and(|p| !p.is_empty()) {
-        return None;
-    }
     url.set_path(&request.path);
-    url.set_query(None);
-    url.set_fragment(None);
     if !request.query.is_empty() {
         url.query_pairs_mut().extend_pairs(request.query.iter());
     }

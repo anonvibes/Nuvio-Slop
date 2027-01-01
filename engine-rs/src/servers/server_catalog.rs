@@ -121,13 +121,6 @@ impl ServerCatalog {
             .collect()
     }
 
-    pub fn source_label(&self, target: &CatalogTarget) -> String {
-        let CatalogTarget::Server { connection_id, .. } = target else { return String::new() };
-        let app = self.core.app();
-        let repository = &app.servers.server_repository;
-        repository.connection(connection_id).map(|c| repository.source_label(&c)).unwrap_or_default()
-    }
-
     pub fn home_definitions(&self) -> Vec<HomeCatalogDefinition> {
         let mut definitions = self.resume_definitions();
         let app = self.core.app();

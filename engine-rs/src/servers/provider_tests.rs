@@ -114,9 +114,6 @@ impl ServerProvider for Fake {
     fn display_name(&self) -> &str {
         "Fake"
     }
-    fn minimum_version(&self) -> &str {
-        "1.0"
-    }
     fn capabilities(&self) -> &[ServerCapability] {
         &[ServerCapability::Search, ServerCapability::ExternalIdLookup, ServerCapability::UserStateWrite]
     }
@@ -530,7 +527,6 @@ async fn collection_cards_open_their_contents_as_a_catalog() {
         content_type: "collection".into(),
         collection_id: Some("c-popular".into()),
     };
-    assert_eq!(catalog.source_label(&target), "Fake \u{b7} Box");
 
     let page = catalog.page(&target, 0, SERVER_CATALOG_PAGE_SIZE).await.unwrap();
     assert_eq!(page.items.iter().map(|i| i.r#type.as_str()).collect::<Vec<_>>(), ["movie", "series"]);
@@ -636,7 +632,6 @@ async fn native_requests_produce_one_attributed_group() {
     let target = ServerPlaybackTarget { item: item_ref(FAKE, "42"), media_source_id: Some("src-42".into()) };
     assert_eq!(stream.server_target, Some(target));
     assert_eq!(stream.playable_direct_url(), None);
-    assert!(stream.has_playable_source());
     assert!(stream.needs_server_preparation());
     assert!(!stream.is_torrent_stream());
     assert!(stream.is_selectable_for_playback(false));

@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 
 use crate::core::Core;
+use crate::debrid::debrid_api_clients::java_string_hash;
 use crate::native::PlayerEngineController;
 use crate::player_runtime::PlayerChapter;
 use crate::player_settings::{AudioTrack, NightMode, PlayerLiveStats, PlayerMediaInfo, SubtitleStyleState, SubtitleTrack};
@@ -118,15 +119,6 @@ pub struct AutoSyncMpvCoordinator {
     platform: Arc<dyn AutoSyncMpvPlatform>,
     audio_fallback_factory: Option<AudioFallbackFactory>,
     state: Mutex<CoordinatorState>,
-}
-
-/// Same digits as java.lang.Integer.toHexString of Java `String.hashCode()`.
-fn java_hash_hex(s: &str) -> String {
-    let mut h: i32 = 0;
-    for unit in s.encode_utf16() {
-        h = h.wrapping_mul(31).wrapping_add(unit as i32);
-    }
-    format!("{:x}", h as u32)
 }
 
 fn starts_with_ignore_case(s: &str, prefix: &str) -> bool {
@@ -370,7 +362,7 @@ impl AutoSyncMpvCoordinator {
                 let within_tolerance =
                     tolerance > 0 && chosen_url == url && resolved.timeline.max_alignment_shift_ms() <= tolerance as f64;
                 if !within_tolerance {
-                    let path = this.write_retimed_subtitle(&chosen_url, &resolved, subtitle_language.as_deref()).await?;
+                    let path = this.write_retimed_subtitle(&chosen_url, &resolved).await?;
                     if token != this.current_token() {
                         return Ok(());
                     }
@@ -412,28 +404,16 @@ impl AutoSyncMpvCoordinator {
         &self,
         subtitle_url: &str,
         resolved: &AutoSyncResolvedTimeline,
-        language_hint: Option<&str>,
     ) -> anyhow::Result<Option<String>> {
-        let body = match &resolved.subtitle_body {
-            Some(b) => b.clone(),
-            None => {
-                let headers = if resolved.subtitle_headers.is_empty() {
-                    (self.get_subtitle_headers)(subtitle_url)
-                } else {
-                    resolved.subtitle_headers.clone()
-                };
-                let Some(app) = self.app() else { return Ok(None) };
-                app.subsync_auto.automatic_subtitle_sync.download_subtitle_body(subtitle_url, &headers, language_hint).await?
-            }
-        };
+        let body = resolved.subtitle_body.clone();
         let timeline = resolved.timeline.clone();
         let retimed = tokio::task::spawn_blocking(move || AutoSyncSubtitleTextRetimer::retime_timeline(&body, &timeline)).await?;
         let Some(retimed) = retimed else { return Ok(None) };
-        let prefix = format!("{}{}_", LIBMPV_AUTOSYNC_FILE_PREFIX, java_hash_hex(subtitle_url));
+        let prefix = format!("{}{:x}_", LIBMPV_AUTOSYNC_FILE_PREFIX, java_string_hash(subtitle_url));
         let extension = retimed_subtitle_extension(&retimed);
         Ok(self
             .platform
-            .write_subtitle_file(&format!("{}{}.{}", prefix, java_hash_hex(&retimed), extension), &prefix, &retimed)
+            .write_subtitle_file(&format!("{}{:x}.{}", prefix, java_string_hash(&retimed), extension), &prefix, &retimed)
             .await)
     }
 }

@@ -54,7 +54,6 @@ pub struct Service {
     pub supabase_progress_sync_adapter: Arc<SupabaseProgressSyncAdapter>,
     pub supabase_watched_sync_adapter: Arc<SupabaseWatchedSyncAdapter>,
     pub watched_bridge: WatchedBridge,
-    pub playback_resume_prompt: PlaybackResumePrompt,
 }
 
 impl Service {
@@ -70,7 +69,6 @@ impl Service {
             supabase_progress_sync_adapter: Arc::new(SupabaseProgressSyncAdapter::new(core.clone())),
             supabase_watched_sync_adapter: Arc::new(SupabaseWatchedSyncAdapter::new(core.clone())),
             watched_bridge: WatchedBridge::new(core.clone()),
-            playback_resume_prompt: PlaybackResumePrompt::default(),
         }
     }
 }

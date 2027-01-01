@@ -150,23 +150,9 @@ fn save_verdicts(app: &App, profile: &NuvioProfile) {
         .put_string(&stored_policy(profile), Some(&Value::Object(payload).to_string()));
 }
 
-fn normalize_service(raw: &str) -> Option<String> {
-    let text = raw.trim().trim_end_matches('/');
-    let url = url::Url::parse(text).ok()?;
-    let host = url.host_str()?;
-    let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1");
-    let secure = url.scheme() == "https" || (url.scheme() == "http" && local);
-    let bare = url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && matches!(url.path(), "" | "/");
-    (secure && bare).then(|| text.to_string())
-}
-
 /// Allowed/denied per title, omitting titles the service could not decide; None when the request failed.
 async fn request_verdicts(profile: &NuvioProfile, batch: &[Ref]) -> Option<HashMap<Ref, bool>> {
-    let base = normalize_service(profile.kids_service_url.as_deref()?)?;
+    let base = service_base(profile.kids_service_url.as_deref()?).ok()?;
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
@@ -872,12 +858,6 @@ mod configure_tests {
             assert_eq!(kids_owner_session_token(&trusted, url, Some("secret-session")), None, "{url}");
         }
     }
-
-    #[test]
-    fn a_service_address_needs_https_or_localhost() {
-        assert!(service_base("http://kids.example").is_err());
-        assert_eq!(service_base("http://localhost:3000/").unwrap(), "http://localhost:3000");
-    }
 }
 
 /// Kotlin `KidsBridgeTest`. Its progressive details case belongs to `runtime::kids_publish`.
@@ -1005,10 +985,11 @@ mod kids_bridge_tests {
 
     #[test]
     fn service_address_requires_https_except_on_loopback() {
-        assert_eq!(normalize_service("http://127.0.0.1:7879/").as_deref(), Some("http://127.0.0.1:7879"));
-        assert_eq!(normalize_service("https://kids.example").as_deref(), Some("https://kids.example"));
+        assert_eq!(service_base("http://127.0.0.1:7879/").unwrap(), "http://127.0.0.1:7879");
+        assert_eq!(service_base("http://localhost:3000/").unwrap(), "http://localhost:3000");
+        assert_eq!(service_base("https://kids.example").unwrap(), "https://kids.example");
         for url in ["http://kids.example", "file:///etc/passwd", "https://key@kids.example", "https://kids.example?key=secret"] {
-            assert_eq!(normalize_service(url), None, "{url}");
+            assert!(service_base(url).is_err(), "{url}");
         }
     }
 

@@ -9,7 +9,7 @@ use anyhow::anyhow;
 use regex::Regex;
 use serde_json::{Map, Value};
 
-use crate::streams::{StreamBehaviorHints, StreamItem, StreamSubtitle};
+use crate::streams::{subtitles, StreamBehaviorHints, StreamItem};
 use crate::watch::release_date::{is_episode_release_aired, now_epoch_ms, parse_episode_release_epoch_ms};
 use crate::watch::watching_domain::{self as domain, WatchingContentRef};
 use crate::watch::{WatchProgressEntry, WatchedItem};
@@ -338,25 +338,6 @@ fn trailers(meta: &Map<String, Value>) -> Vec<MetaTrailer> {
         .collect()
 }
 
-/// StreamParser.kt `JsonObject.subtitles()`.
-fn subtitles(obj: &Map<String, Value>) -> Vec<StreamSubtitle> {
-    let text = |o: &Map<String, Value>, key: &str| {
-        o.get(key).and_then(Value::as_str).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
-    };
-    array(obj, "subtitles")
-        .iter()
-        .filter_map(Value::as_object)
-        .filter_map(|s| {
-            Some(StreamSubtitle {
-                url: text(s, "url")?,
-                language: text(s, "lang").or_else(|| text(s, "language")).unwrap_or_else(|| "und".to_string()),
-                name: text(s, "label").or_else(|| text(s, "name")),
-                headers: None,
-            })
-        })
-        .collect()
-}
-
 fn embedded_streams(video: &Map<String, Value>) -> Vec<StreamItem> {
     array(video, "streams")
         .iter()
@@ -648,19 +629,6 @@ impl MetaDetails {
         )
     }
 
-    pub fn grouped_episodes_for_display(&self) -> GroupedEpisodes {
-        let numbered = self.sorted_playable_episodes();
-        let mut out = GroupedEpisodes::default();
-        if !numbered.is_empty() {
-            for video in numbered {
-                out.push(normalize_season_number(video.season), video);
-            }
-        } else if self.type_ != "series" && !self.videos.is_empty() {
-            out.0.push((normalize_season_number(None), self.videos.clone()));
-        }
-        out
-    }
-
     pub fn rating_reference(&self, episode: Option<&MetaVideo>) -> crate::tracking::TrackingMediaReference {
         let mut reference = crate::tracking::build_tracking_media_reference(
             &self.type_,
@@ -681,10 +649,6 @@ impl MetaDetails {
 }
 
 impl MetaVideo {
-    pub fn play_label(&self) -> String {
-        domain::play_label(self.season, self.episode)
-    }
-
     pub fn is_released_by(&self, today_iso_date: &str) -> bool {
         domain::is_released_by(today_iso_date, self.released.as_deref(), self.available, now_epoch_ms())
     }
@@ -758,10 +722,6 @@ pub fn normalize_season_number(season_number: Option<i32>) -> i32 {
 
 pub fn season_sort_key(season_number: Option<i32>) -> i32 {
     season_number.filter(|s| *s > SPECIALS_SEASON_NUMBER).unwrap_or(i32::MAX)
-}
-
-pub fn resume_label(entry: &WatchProgressEntry) -> String {
-    domain::resume_label(entry.season_number, entry.episode_number)
 }
 
 fn is_playable_youtube(trailer: &MetaTrailer) -> bool {
@@ -1110,53 +1070,5 @@ mod series_resolver_tests {
         let marks = [watched(2, 2, 300)];
         assert_eq!(action(&meta, &resume, &marks, true, false), expect("Resume S2 E4", "show:2:4", Some(15_000)));
         assert_eq!(action(&meta, &resume, &marks, false, false), expect("Next Up • S2 E3", "show:2:3", None));
-    }
-}
-
-/// Seasons in the order they are first seen (Kotlin's `groupBy` map): viewing order, specials last.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct GroupedEpisodes(Vec<(i32, Vec<MetaVideo>)>);
-
-impl GroupedEpisodes {
-    fn push(&mut self, season: i32, video: MetaVideo) {
-        match self.0.iter_mut().find(|(s, _)| *s == season) {
-            Some((_, videos)) => videos.push(video),
-            None => self.0.push((season, vec![video])),
-        }
-    }
-
-    pub fn keys(&self) -> impl Iterator<Item = &i32> {
-        self.0.iter().map(|(season, _)| season)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl std::ops::Index<&i32> for GroupedEpisodes {
-    type Output = Vec<MetaVideo>;
-
-    fn index(&self, season: &i32) -> &Vec<MetaVideo> {
-        &self.0.iter().find(|(s, _)| s == season).expect("no such season").1
-    }
-}
-
-#[cfg(test)]
-mod grouped_episodes_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn specials_are_listed_after_the_numbered_seasons() {
-        let meta: MetaDetails = serde_json::from_value(json!({ "id": "show", "type": "series", "name": "Show", "videos": [
-            { "id": "special", "title": "Special", "season": 0, "episode": 1 },
-            { "id": "s2", "title": "Two", "season": 2, "episode": 1 },
-            { "id": "s1", "title": "One", "season": 1, "episode": 1 },
-        ] }))
-        .expect("meta");
-        let grouped = meta.grouped_episodes_for_display();
-        assert_eq!(grouped.keys().copied().collect::<Vec<_>>(), vec![1, 2, SPECIALS_SEASON_NUMBER]);
-        assert_eq!(grouped[&SPECIALS_SEASON_NUMBER][0].id, "special");
     }
 }

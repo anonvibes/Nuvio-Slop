@@ -21,7 +21,6 @@ it('uses a two-column avatar grid with an active badge and only Add Profile', ()
   expect(screen.getByRole('menu')).toHaveStyle({ '--profile-columns': '2' });
   expect(screen.getByRole('menuitemradio', { name: 'Michael' })).toHaveAttribute('aria-checked', 'true');
   expect(screen.getByRole('menuitem', { name: 'Add Profile' })).toBeInTheDocument();
-  expect(screen.queryByText('Sign out')).not.toBeInTheDocument();
 });
 it('keeps the popup mounted throughout its closing animation on outside click and Escape', () => {
   vi.useFakeTimers();

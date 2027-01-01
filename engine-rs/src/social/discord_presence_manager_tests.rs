@@ -113,7 +113,7 @@ async fn rejected_episode_is_retried_without_name_and_assets_on_the_same_connect
     });
 
     assert!(client.connect().await);
-    let home = to_discord_activity(&PresenceSnapshot::Details { title: "Home".into() });
+    let home = idle_activity();
     let episode = to_discord_activity(&PresenceSnapshot::Player {
         title: "Dune: Prophecy".into(),
         episode_label: Some("S1E2 - Two Wolves".into()),
@@ -128,7 +128,7 @@ async fn rejected_episode_is_retried_without_name_and_assets_on_the_same_connect
 
     assert_eq!(opened.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(sent.len(), 3);
-    assert_eq!(sent[0]["details"], "Viewing Home");
+    assert_eq!(sent[0], json!({ "type": 3, "details": "Browsing Nuvio" }));
     assert_eq!(sent[1]["name"], "Dune: Prophecy");
     assert!(sent[1].get("assets").is_some());
     let retry = &sent[2];

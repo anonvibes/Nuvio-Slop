@@ -131,7 +131,7 @@ pub fn premiumize_device_authorization_token_result(
 }
 
 /// Kotlin `object DebridProviderApis` (+ `DebridProviderApi` implementations).
-pub struct DebridProviderApis { core: Arc<Core>, pub premiumize_client_id: String }
+pub struct DebridProviderApis { core: Arc<Core>, premiumize_client_id: String }
 impl DebridProviderApis {
     pub fn new(core: Arc<Core>) -> Self {
         // Kotlin `PremiumizeConfig.CLIENT_ID` (public default from composeApp/build.gradle.kts).
@@ -153,14 +153,6 @@ impl DebridProviderApis {
             Some(DebridProviders::PREMIUMIZE_ID) => app.debrid.premiumize_api_client.validate_api_key(api_key).await,
             _ => false,
         }
-    }
-
-    fn premiumize_client_id_or_error(&self) -> anyhow::Result<String> {
-        let id = self.premiumize_client_id.trim();
-        if id.is_empty() {
-            anyhow::bail!("Premiumize sign-in is missing PREMIUMIZE_CLIENT_ID.");
-        }
-        Ok(id.to_string())
     }
 
     pub async fn start_device_authorization(&self, provider_id: &str, app_name: &str) -> anyhow::Result<Option<DebridDeviceAuthorization>> {
@@ -188,15 +180,14 @@ impl DebridProviderApis {
                 }))
             }
             Some(DebridProviders::PREMIUMIZE_ID) => {
-                let client_id = self.premiumize_client_id_or_error()?;
-                let response = app.debrid.premiumize_api_client.start_device_authorization(&client_id).await?;
+                let response = app.debrid.premiumize_api_client.start_device_authorization(&self.premiumize_client_id).await?;
                 Ok(premiumize_device_authorization_from_response(response, DebridProviders::PREMIUMIZE_ID))
             }
             _ => Ok(None),
         }
     }
 
-    /// As `redeem_device_authorization`, but a failed request is an error (Kotlin throws).
+    /// A failed request is an error (Kotlin throws).
     pub async fn try_redeem_device_authorization(&self, provider_id: &str, device_code: &str) -> anyhow::Result<DebridDeviceAuthorizationTokenResult> {
         use DebridDeviceAuthorizationTokenResult as R;
         let app = self.core.app();
@@ -210,21 +201,14 @@ impl DebridProviderApis {
                 Ok(torbox_device_authorization_token_result(response))
             }
             Some(DebridProviders::PREMIUMIZE_ID) => {
-                let client_id = self.premiumize_client_id_or_error()?;
                 if normalized.is_empty() {
                     return Ok(R::Failed { message: None });
                 }
-                let response = app.debrid.premiumize_api_client.redeem_device_authorization(&client_id, normalized).await?;
+                let response = app.debrid.premiumize_api_client.redeem_device_authorization(&self.premiumize_client_id, normalized).await?;
                 Ok(premiumize_device_authorization_token_result(response))
             }
             _ => Ok(R::Unsupported),
         }
-    }
-
-    pub async fn redeem_device_authorization(&self, provider_id: &str, device_code: &str) -> DebridDeviceAuthorizationTokenResult {
-        self.try_redeem_device_authorization(provider_id, device_code)
-            .await
-            .unwrap_or(DebridDeviceAuthorizationTokenResult::Failed { message: None })
     }
 }
 
@@ -616,19 +600,4 @@ fn with_resolved_debrid_url(stream: &StreamItem, result: &DirectDebridResolveRes
         out.debrid_resolved = true;
     }
     out
-}
-
-/// PremiumizeDeviceAuthTest.kt: the missing client id case.
-#[cfg(test)]
-mod premiumize_client_id_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_missing_client_id_fails_before_the_device_flow_starts() {
-        let app = crate::testing::test_app(None);
-        let mut apis = DebridProviderApis::new(app.core.clone());
-        apis.premiumize_client_id = String::new();
-        let failed = apis.start_device_authorization("premiumize", "Nuvio").await;
-        assert!(failed.is_err_and(|e| e.to_string().contains("PREMIUMIZE_CLIENT_ID")));
-    }
 }

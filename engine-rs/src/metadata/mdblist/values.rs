@@ -123,13 +123,6 @@ pub fn timestamp_ms(value: &str) -> Decoded<i64> {
         .map(|t| t.and_utc().timestamp_millis())
         .map_err(|_| MdbListDecodingException)
 }
-/// Kotlin `Instant.toString()` for a millisecond instant.
-pub fn instant_string(epoch_ms: i64) -> String {
-    let format = if epoch_ms.rem_euclid(1000) == 0 { chrono::SecondsFormat::Secs } else { chrono::SecondsFormat::Millis };
-    chrono::DateTime::from_timestamp_millis(epoch_ms)
-        .unwrap_or_default()
-        .to_rfc3339_opts(format, true)
-}
 /// Kotlin `JsonObject.timestamp`: the first non-blank text, which must parse.
 pub fn timestamp(map: &Map<String, Value>, names: &[&str]) -> Decoded<Option<String>> {
     match text(map, names) {
@@ -707,6 +700,27 @@ fn watched_record(
     season_override: Option<i32>,
 ) -> Decoded<Option<MdbListWatchedRecord>> {
     let Some(watched_at) = timestamp(row, &["last_watched_at", "watched_at"])? else { return Ok(None) };
+    let (season, episode) = season_and_episode(r#type, target, season_override)?;
+    let is_episode = r#type == MdbListItemType::Episode;
+    let ids = child(target, "ids")?;
+    Ok(Some(MdbListWatchedRecord {
+        r#type,
+        media: media.clone(),
+        watched_at,
+        season,
+        episode,
+        episode_title: if is_episode { text(target, &["title", "name"]) } else { None },
+        episode_tmdb_id: if is_episode { ids.and_then(|i| number(i, &["tmdb", "tmdbid"])) } else { None },
+        episode_tvdb_id: if is_episode { ids.and_then(|i| number(i, &["tvdb", "tvdbid"])) } else { None },
+    }))
+}
+
+/// The season and episode numbers of `target`, which must be there when `type` calls for them.
+fn season_and_episode(
+    r#type: MdbListItemType,
+    target: &Map<String, Value>,
+    season_override: Option<i32>,
+) -> Decoded<(Option<i32>, Option<i32>)> {
     let season = match r#type {
         MdbListItemType::Season => integer(target, &["number", "season"]),
         MdbListItemType::Episode => season_override.or_else(|| integer(target, &["season"])),
@@ -720,17 +734,7 @@ fn watched_record(
     if is_episode && !episode.is_some_and(|e| e >= 1) {
         return Err(MdbListDecodingException);
     }
-    let ids = child(target, "ids")?;
-    Ok(Some(MdbListWatchedRecord {
-        r#type,
-        media: media.clone(),
-        watched_at,
-        season,
-        episode,
-        episode_title: if is_episode { text(target, &["title", "name"]) } else { None },
-        episode_tmdb_id: if is_episode { ids.and_then(|i| number(i, &["tmdb", "tmdbid"])) } else { None },
-        episode_tvdb_id: if is_episode { ids.and_then(|i| number(i, &["tvdb", "tvdbid"])) } else { None },
-    }))
+    Ok((season, episode))
 }
 
 // ---- MdbListUserRatingDecoder.kt ----
@@ -776,19 +780,8 @@ fn rating_record(r#type: MdbListItemType, row: &Map<String, Value>) -> Decoded<M
     let rating = text(row, &["rating_precise", "rating"]).and_then(|r| r.parse::<f64>().ok())
         .filter(|r| *r > 0.0 && *r <= 10.0)
         .ok_or(MdbListDecodingException)?;
-    let season = match r#type {
-        MdbListItemType::Season => integer(target, &["number", "season"]),
-        MdbListItemType::Episode => integer(target, &["season"]),
-        _ => None,
-    };
+    let (season, episode) = season_and_episode(r#type, target, None)?;
     let is_episode = r#type == MdbListItemType::Episode;
-    let episode = if is_episode { integer(target, &["number", "episode"]) } else { None };
-    if matches!(r#type, MdbListItemType::Season | MdbListItemType::Episode) && !season.is_some_and(|s| s >= 0) {
-        return Err(MdbListDecodingException);
-    }
-    if is_episode && !episode.is_some_and(|e| e >= 1) {
-        return Err(MdbListDecodingException);
-    }
     let ids = if is_episode { child(target, "ids")? } else { None };
     Ok(MdbListRatingRecord {
         r#type,

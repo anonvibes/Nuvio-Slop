@@ -204,12 +204,7 @@ impl ResumePromptRepository {
             meta.next_released_episode_after(entry.season_number, entry.episode_number, &CurrentDateProvider::today_iso_date())
         };
         let next_episode = next_episode?;
-        let item = entry.to_up_next_continue_watching_item(&next_episode);
-        Some(if settings.enabled {
-            ContinueWatchingItem { shuffle_playback: true, is_release_alert: false, is_new_season_release: false, ..item }
-        } else {
-            item
-        })
+        Some(entry.to_up_next_continue_watching_item(&next_episode))
     }
 }
 
@@ -240,41 +235,10 @@ pub struct CachedNextUpItem {
 }
 fn yes() -> bool { true }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CachedInProgressItem {
-    pub content_id: String,
-    pub content_type: String,
-    pub name: String,
-    #[serde(default)] pub poster: Option<String>,
-    #[serde(default)] pub backdrop: Option<String>,
-    #[serde(default)] pub logo: Option<String>,
-    pub video_id: String,
-    #[serde(default)] pub season: Option<i32>,
-    #[serde(default)] pub episode: Option<i32>,
-    #[serde(default)] pub episode_title: Option<String>,
-    #[serde(default)] pub episode_thumbnail: Option<String>,
-    #[serde(default)] pub pause_description: Option<String>,
-    pub position: i64,
-    pub duration: i64,
-    pub last_watched: i64,
-    #[serde(default)] pub progress_percent: Option<f32>,
-    #[serde(default)] pub progress_key: Option<String>,
-}
-impl CachedInProgressItem {
-    pub fn resolved_progress_key(&self) -> String {
-        self.progress_key
-            .clone()
-            .filter(|k| !k.trim().is_empty())
-            .unwrap_or_else(|| super::watch_progress_repository::build_watch_progress_key(&self.content_id, "", self.season, self.episode))
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CachedEnrichmentPayload {
     #[serde(default)] next_up: Vec<CachedNextUpItem>,
-    #[serde(default)] in_progress: Vec<CachedInProgressItem>,
 }
 
 const ENRICHMENT_STORAGE_KEY: &str = "cw_enrichment_cache";
@@ -288,12 +252,11 @@ struct EnrichmentState {
 /// Kotlin `object ContinueWatchingEnrichmentCache`.
 pub struct ContinueWatchingEnrichmentCache {
     core: Arc<Core>,
-    pub generation: StateFlow<i32>,
     state: parking_lot::Mutex<EnrichmentState>,
 }
 impl ContinueWatchingEnrichmentCache {
     pub fn new(core: Arc<Core>) -> Self {
-        Self { core, generation: StateFlow::new(0), state: parking_lot::Mutex::new(EnrichmentState::default()) }
+        Self { core, state: parking_lot::Mutex::new(EnrichmentState::default()) }
     }
     // ContinueWatchingEnrichmentStorage.desktop.kt: the key is scoped again by the ACTIVE profile.
     fn storage_key(&self, key: &str) -> String { self.core.profile_scoped_key(&format!("continue_watching_enrichment_{key}")) }
@@ -301,11 +264,6 @@ impl ContinueWatchingEnrichmentCache {
     fn load_raw(&self, key: &str) -> Option<String> { self.store().get_string(&self.storage_key(key)) }
     fn remove_raw(&self, key: &str) { self.store().remove(&self.storage_key(key)); }
 
-    pub fn warm(&self, profile_id: i32) {
-        for source in ALL_SOURCES.iter() {
-            self.load_payload(profile_id, source);
-        }
-    }
     pub fn get_next_up_snapshot(&self, profile_id: i32, source: &WatchProgressSource) -> Vec<CachedNextUpItem> {
         self.load_payload(profile_id, source).map(|p| p.next_up).unwrap_or_default()
     }
@@ -320,7 +278,6 @@ impl ContinueWatchingEnrichmentCache {
         for s in &sources {
             st.cached_payloads.remove(&(profile_id, *s));
         }
-        self.advance_generation();
     }
     pub fn clear_all(&self, profile_id: i32) {
         let mut st = self.state.lock();
@@ -329,19 +286,16 @@ impl ContinueWatchingEnrichmentCache {
             st.cached_payloads.remove(&(profile_id, *s));
         }
         self.remove_legacy_payload_once(&mut st, profile_id);
-        self.advance_generation();
     }
     pub fn clear_local_state(&self) {
         let mut st = self.state.lock();
         st.cached_payloads.clear();
         st.migrated_legacy_profile_ids.clear();
-        self.advance_generation();
     }
     pub fn on_profile_changed(&self) {
         let mut st = self.state.lock();
         st.cached_payloads.clear();
         st.migrated_legacy_profile_ids.clear();
-        self.advance_generation();
     }
     fn load_payload(&self, profile_id: i32, source: &WatchProgressSource) -> Option<CachedEnrichmentPayload> {
         let mut st = self.state.lock();
@@ -373,7 +327,6 @@ impl ContinueWatchingEnrichmentCache {
         }
         self.remove_raw(&Self::legacy_storage_key(profile_id));
     }
-    fn advance_generation(&self) { self.generation.modify(|g| *g += 1); }
     pub fn continue_watching_enrichment_storage_key(profile_id: i32, source: &WatchProgressSource) -> String {
         profile_key(&format!("{}_{}", ENRICHMENT_STORAGE_KEY, source.name().to_lowercase()), profile_id)
     }

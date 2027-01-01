@@ -127,9 +127,9 @@ fn code_is(error: &ServerException, code: &str) -> bool {
     error.silo_code.as_deref() == Some(code)
 }
 
-fn random_id() -> String {
+pub(crate) fn random_hex(len: usize) -> String {
     let mut rng = rand::thread_rng();
-    (0..32).map(|_| std::char::from_digit(rng.gen_range(0..16), 16).unwrap_or('0')).collect()
+    (0..len).map(|_| std::char::from_digit(rng.gen_range(0..16), 16).unwrap_or('0')).collect()
 }
 
 fn bearer(access: &str) -> Headers {
@@ -379,7 +379,7 @@ impl SiloProvider {
             access_expires_at_ms: tokens.access_expires_at_ms,
             profile_id: profile.id.clone(),
             profile_token: profile_token.filter(|_| profile.has_pin).map(str::to_string),
-            sign_in_id: random_id(),
+            sign_in_id: random_hex(32),
             synced_at_ms: tokens.issued_at_ms,
         });
         log::add_secret(&tokens.refresh);
@@ -669,7 +669,7 @@ impl SiloProvider {
         let mut attempted = Vec::new();
         while needs_seekable_route(&current.1) && attempted.len() < MAX_REPLANS {
             attempted.push(current.1.plan_attempt_key.clone());
-            let body = silo_replan_body(start, &current.1, &attempted, &random_id());
+            let body = silo_replan_body(start, &current.1, &attempted, &random_hex(32));
             let path = format!("{PLAYBACK_PATH}/{}/replan", path_segment(&current.0));
             let next = self
                 .send_playback(session, Method::POST, &path, &body)
@@ -772,14 +772,6 @@ fn to_tokens(reply: TokenPairWire, issued_at: i64) -> ServerResult<SiloTokens> {
     })
 }
 
-const CAPABILITIES: [ServerCapability; 5] = [
-    ServerCapability::Search,
-    ServerCapability::ExternalIdLookup,
-    ServerCapability::UserStateRead,
-    ServerCapability::UserStateWrite,
-    ServerCapability::Transcoding,
-];
-
 #[async_trait]
 impl ServerProvider for SiloProvider {
     fn id(&self) -> &str {
@@ -787,12 +779,6 @@ impl ServerProvider for SiloProvider {
     }
     fn display_name(&self) -> &str {
         "Silo"
-    }
-    fn capabilities(&self) -> &[ServerCapability] {
-        &CAPABILITIES
-    }
-    fn minimum_version(&self) -> &str {
-        ""
     }
 
     async fn libraries(&self, session: &ServerSession) -> ServerResult<Vec<ServerLibrary>> {
@@ -1037,7 +1023,7 @@ impl ServerProvider for SiloProvider {
             })
             .or_else(|| state.versions.first().map(|v| v.file_id.clone()))
             .ok_or_else(|| ServerException::new(ServerFailure::NotFound, None))?;
-        let attempt_id = random_id();
+        let attempt_id = random_hex(32);
         let support = if request.capabilities.direct_play_all {
             SiloDirectSupport::ANY
         } else {
@@ -1187,7 +1173,7 @@ impl ServerProvider for SiloProvider {
         let result = match event.kind {
             ServerPlaybackEventType::Start => Ok(()),
             ServerPlaybackEventType::Stop => {
-                let body = silo_stop_body(&state.installation_id, &random_id(), state.next_sequence(), position);
+                let body = silo_stop_body(&state.installation_id, &random_hex(32), state.next_sequence(), position);
                 let result = self.stop_with_retries(session, &path, &body).await;
                 if !result.as_ref().is_err_and(|e| e.failure == ServerFailure::AuthRequired) {
                     self.state.lock().plays.remove(&session_id);

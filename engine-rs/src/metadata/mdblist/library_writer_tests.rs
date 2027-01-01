@@ -7,6 +7,7 @@ use serde_json::Value;
 use super::auth::is_cancelled;
 use super::http::{MdbListApiException, MdbListHttpMethod};
 use super::library::*;
+use super::library_tests::switch_on_request;
 use super::sync_tests::SyncHarness;
 use super::values::*;
 use crate::library::LibraryItem;
@@ -61,10 +62,10 @@ async fn apply(s: &SyncHarness, input: &LibraryItem, changes: BTreeMap<String, b
 fn writer(s: &SyncHarness) -> MdbListLibraryWriter {
     MdbListLibraryWriter { core: s.h.app.core.clone() }
 }
-fn library(s: &SyncHarness) -> MdbListLibrarySnapshot {
+pub(crate) fn library(s: &SyncHarness) -> MdbListLibrarySnapshot {
     s.repository().current_snapshot().unwrap().library.clone().expect("a library")
 }
-fn count(library: &MdbListLibrarySnapshot, key: &str) -> usize {
+pub(crate) fn count(library: &MdbListLibrarySnapshot, key: &str) -> usize {
     library.items_by_list.get(key).expect("a list").len()
 }
 fn list_ids(library: &MdbListLibrarySnapshot) -> Vec<i64> {
@@ -270,21 +271,7 @@ async fn concurrent_duplicate_additions_send_one_write_and_keep_one_cached_item(
 #[tokio::test]
 async fn switching_profiles_after_server_acceptance_cannot_write_the_new_profile_cache() {
     let s = seeded();
-    let app = s.h.app.clone();
-    let expires = s.h.now() + 120_000;
-    s.h.engine.on_request(move |_| {
-        let tracker = &app.metadata.mdb_list_tracker;
-        tracker.active_profile.set(2);
-        tracker.store.select_profile(2);
-        let tokens = super::auth::MdbListTokens {
-            access_token: "access-one".into(),
-            refresh_token: "refresh-one".into(),
-            expires_at_epoch_ms: expires,
-        };
-        tracker.store.authorize(tokens, tracker.store.scope());
-        let user = super::auth::MdbListUser { id: Some(84), ..Default::default() };
-        tracker.store.save_user(user, tracker.store.scope());
-    });
+    switch_on_request(&s);
     s.h.reply(201, r#"{"id":8}"#);
     let error = writer(&s).create_list("List", None, LibraryListPrivacy::Private).await.err().unwrap();
     assert!(is_cancelled(&error));

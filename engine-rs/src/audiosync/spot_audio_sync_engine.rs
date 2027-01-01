@@ -488,7 +488,8 @@ impl SpotAudioSyncEngine {
             return;
         }
         if let Some(handed_over) = handed_over {
-            self.adopt_handover(&started, handed_over);
+            let message = format!("adopted mapping of switched-to subtitle {}", handed_over.model);
+            self.adopt_handover(&started, handed_over.model, message);
             return;
         }
         self.report_if_nothing_to_hear();
@@ -532,17 +533,11 @@ impl SpotAudioSyncEngine {
         if missing
             && self.enabled()
             && !self.released()
-            && self.model_downloaded()
+            && self.model_ready()
             && !self.audio_is_foreign()
         {
             self.ensure_recognizer();
         }
-    }
-
-    /// Kotlin reads `SubtitleSyncStatus.speechModel.value.downloaded`, which the model publishes
-    /// from the same readiness check the recognizers answer.
-    fn model_downloaded(&self) -> bool {
-        self.model_ready()
     }
 
     pub fn release(&self) {
@@ -955,17 +950,11 @@ impl SpotAudioSyncEngine {
         }
         if winner.chosen {
             self.stop_pool();
-            current.tracker.lock().adopt(winner.model.clone());
-            {
-                let mut fields = self.fields.lock();
-                fields.model = Some(Arc::new(winner.model.clone()));
-                fields.estimated = false;
-            }
-            self.log(&format!("LOCK of the chosen subtitle through the recognised reference: {}", winner.model));
-            self.status(AudioSyncStatus::Synced {
-                offset_ms: offset_ms(&winner.model, self.playback_position_ms.load(Ordering::SeqCst)),
-                rate_corrected: rate_corrected(&winner.model),
-            });
+            self.adopt_handover(
+                current,
+                Arc::new(winner.model.clone()),
+                format!("LOCK of the chosen subtitle through the recognised reference: {}", winner.model),
+            );
             return;
         }
         self.log(&format!(
@@ -979,15 +968,14 @@ impl SpotAudioSyncEngine {
         (self.deps.request_switch)(&winner.key);
     }
 
-    fn adopt_handover(&self, current: &Arc<Session>, handed_over: Handover) {
-        let model = handed_over.model;
+    fn adopt_handover(&self, current: &Arc<Session>, model: Arc<SubtitleSyncModel>, message: String) {
         current.tracker.lock().adopt((*model).clone());
         {
             let mut fields = self.fields.lock();
             fields.model = Some(model.clone());
             fields.estimated = false;
         }
-        self.log(&format!("adopted mapping of switched-to subtitle {model}"));
+        self.log(&message);
         self.status(AudioSyncStatus::Synced {
             offset_ms: offset_ms(&model, self.playback_position_ms.load(Ordering::SeqCst)),
             rate_corrected: rate_corrected(&model),

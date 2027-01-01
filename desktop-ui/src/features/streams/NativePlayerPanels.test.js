@@ -1,9 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 const controls = readFileSync('../player/ui/controls.js', 'utf8');
-const originalScrollIntoView = Element.prototype.scrollIntoView;
 
-afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); Element.prototype.scrollIntoView = originalScrollIntoView; });
+afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
 
 it('marks only the active source with the native Playing badge and selection highlight', () => {
   const source = controls.slice(controls.indexOf('const buildSourceRow ='), controls.indexOf('const renderSourceVirtualRows ='));
@@ -73,9 +72,6 @@ function panels() {
   vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
   nodes.flushFrames = () => { while (frames.length) frames.shift()(); };
   nodes.scrollIntoView = vi.fn();
-  const originalScrollIntoView = Element.prototype.scrollIntoView;
-  Element.prototype.scrollIntoView = nodes.scrollIntoView;
-  nodes.restoreScrollIntoView = () => { Element.prototype.scrollIntoView = originalScrollIntoView; };
   return { nodes, render: create(nodes) };
 }
 
@@ -91,32 +87,28 @@ it('preserves manual episode scrolling when playback progress updates rebuild th
   const { nodes, render } = panels();
   const seasons = [{ season: 5, label: 'Season 5', isSelected: true }];
   const items = [{ title: 'Playing', season: 5, isSelected: true, progress: 0.2 }];
-  try {
-    render.episodes(items, { seasons, opened: true }); nodes.flushFrames();
-    expect(nodes.scrollIntoView).toHaveBeenCalledTimes(2);
-    nodes.scrollIntoView.mockClear();
-    nodes.episodeList.scrollTop = 900;
-    render.episodes([{ ...items[0], progress: 0.3 }], { seasons }); nodes.flushFrames();
-    expect(nodes.episodeList.scrollTop).toBe(900);
-    expect(nodes.scrollIntoView).not.toHaveBeenCalled();
-    render.episodes(items, { seasons, opened: true }); nodes.flushFrames();
-    expect(nodes.scrollIntoView).toHaveBeenCalledTimes(2);
-  } finally { nodes.restoreScrollIntoView(); }
+  render.episodes(items, { seasons, opened: true }); nodes.flushFrames();
+  expect(nodes.scrollIntoView).toHaveBeenCalledTimes(2);
+  nodes.scrollIntoView.mockClear();
+  nodes.episodeList.scrollTop = 900;
+  render.episodes([{ ...items[0], progress: 0.3 }], { seasons }); nodes.flushFrames();
+  expect(nodes.episodeList.scrollTop).toBe(900);
+  expect(nodes.scrollIntoView).not.toHaveBeenCalled();
+  render.episodes(items, { seasons, opened: true }); nodes.flushFrames();
+  expect(nodes.scrollIntoView).toHaveBeenCalledTimes(2);
 });
 
 it('waits for async episodes before aligning once and keeps the season chosen by the user', () => {
   const { nodes, render } = panels();
   const seasons = [{ season: 5, label: 'Season 5', isSelected: true }, { season: 6, label: 'Season 6' }];
   const items = [{ title: 'Playing', season: 5, isSelected: true }, { title: 'Next season', season: 6 }];
-  try {
-    render.episodes([], { seasons, opened: true }); nodes.flushFrames();
-    expect(nodes.scrollIntoView).not.toHaveBeenCalled();
-    render.episodes(items, { seasons }); nodes.flushFrames();
-    expect(nodes.scrollIntoView).toHaveBeenCalledTimes(2);
-    nodes.seasonFilterList.lastChild.click(); nodes.flushFrames();
-    expect(nodes.episodeList.textContent).toBe('Next season');
-    expect(nodes.seasonFilterList.querySelector('.selected').textContent).toBe('Season 6');
-  } finally { nodes.restoreScrollIntoView(); }
+  render.episodes([], { seasons, opened: true }); nodes.flushFrames();
+  expect(nodes.scrollIntoView).not.toHaveBeenCalled();
+  render.episodes(items, { seasons }); nodes.flushFrames();
+  expect(nodes.scrollIntoView).toHaveBeenCalledTimes(2);
+  nodes.seasonFilterList.lastChild.click(); nodes.flushFrames();
+  expect(nodes.episodeList.textContent).toBe('Next season');
+  expect(nodes.seasonFilterList.querySelector('.selected').textContent).toBe('Season 6');
 });
 
 it('does not reopen or recenter the episode panel during repeated native startup pushes', () => {

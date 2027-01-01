@@ -3,6 +3,7 @@
 use serde_json::{Map, Value};
 
 use super::BridgeError;
+use crate::content::content;
 
 /// The "params" object of a call. `params.0` is the raw map.
 #[derive(Debug, Clone, Default)]
@@ -15,12 +16,7 @@ impl Params {
 
     /// Kotlin `params[key]?.jsonPrimitive?.contentOrNull`: strings as they are, numbers and booleans as text.
     pub fn opt_str(&self, key: &str) -> Option<String> {
-        match self.get(key)? {
-            Value::String(s) => Some(s.clone()),
-            Value::Number(n) => Some(n.to_string()),
-            Value::Bool(b) => Some(b.to_string()),
-            _ => None,
-        }
+        self.get(key).and_then(content)
     }
 
     /// Kotlin `requireParam(params, key)` then read: fails with "<key> is required" when missing or blank.

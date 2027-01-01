@@ -6,11 +6,8 @@ use serde_json::{json, Value};
 use super::*;
 use crate::app::App;
 use crate::servers::server_messages::readable_transcode_reason;
+use crate::servers::test_support::param;
 use crate::testing::{test_app, FakeServer, Recorded};
-
-fn param(request: &Recorded, name: &str) -> Option<String> {
-    url::form_urlencoded::parse(request.query.as_bytes()).find(|(k, _)| k == name).map(|(_, v)| v.into_owned())
-}
 
 fn text(request: &Recorded) -> String {
     String::from_utf8_lossy(&request.body).into_owned()

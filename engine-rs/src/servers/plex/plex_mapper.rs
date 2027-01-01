@@ -7,6 +7,7 @@ use crate::home::MetaPreview;
 use crate::servers::http_util::{new_details, new_person, new_preview, new_video};
 use crate::servers::server_models::*;
 use crate::servers::server_provider::{ServerIndexEntry, ServerResult};
+use crate::servers::silo::silo_mapper::{imdb_id, leading_digits};
 use crate::tracking::TrackingExternalIds;
 
 use super::plex_artwork::PlexArtworkLink;
@@ -255,17 +256,6 @@ fn channel_label(channels: i32) -> String {
         8 => "7.1".into(),
         _ => format!("{channels}ch"),
     }
-}
-
-fn leading_digits(text: &str) -> Option<String> {
-    let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
-    (!digits.is_empty()).then_some(digits)
-}
-
-fn imdb_id(value: &str) -> Option<String> {
-    let lower = value.to_lowercase();
-    let rest = lower.strip_prefix("tt")?;
-    (!rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())).then_some(lower)
 }
 
 /// imdb://, tmdb:// and tvdb:// from the Guid list; older agents only have the guid field.

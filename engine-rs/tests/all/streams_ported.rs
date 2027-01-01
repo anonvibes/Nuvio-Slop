@@ -63,13 +63,6 @@ fn libmpv_gets_the_pairs_as_an_ffmpeg_dictionary_in_mpv_length_quoting() {
 }
 
 #[test]
-fn a_single_pair_is_also_given_as_the_one_key_options() {
-    let options = clear_key_lavf_options(&format!("{KID}:{KEY}"));
-    assert!(options.ends_with(&format!(",cenc_decryption_key={KEY},decryption_key={KEY}")));
-    assert!(!clear_key_lavf_options(&format!("{KID}:{KEY},{KEY}:{KID}")).contains("decryption_key="));
-}
-
-#[test]
 fn a_saved_link_turns_back_into_a_playable_source() {
     let saved = CachedStreamLink {
         url: "https://example.com/a.mkv".to_string(),
@@ -241,7 +234,7 @@ fn evaluate(
     debrid: bool,
     prefer_titles: bool,
 ) -> StreamAutoPlayEvaluation {
-    StreamAutoPlaySelector::evaluate_auto_play_stream(
+    StreamAutoPlaySelector::evaluate_auto_play_stream_capped(
         streams,
         mode,
         pattern,
@@ -258,6 +251,7 @@ fn evaluate(
         prefer_titles,
         None,
         None,
+        nuvio_engine::library::StreamResolutionTier::FHD_1080,
     )
 }
 
@@ -425,11 +419,9 @@ fn a_youtube_only_stream_is_selectable_but_not_yet_playable_directly() {
     let stream = youtube(json!({}));
     assert!(stream.is_selectable_for_playback(false));
     assert!(stream.is_selectable_for_playback(true));
-    assert!(stream.has_playable_source());
     assert_eq!(stream.playable_direct_url(), None);
     assert!(!stream.should_open_externally());
     assert!(!stream.is_torrent_stream());
     let nothing = youtube(json!({"ytId": null}));
     assert!(!nothing.is_selectable_for_playback(false));
-    assert!(!nothing.has_playable_source());
 }

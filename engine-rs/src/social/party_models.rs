@@ -367,20 +367,6 @@ pub struct PartyChatHistory {
 mod tests {
     use super::*;
 
-    fn stream() -> PartyStream {
-        serde_json::from_value(serde_json::json!({
-            "media_key": "movie|tt1||",
-            "url": "https://cdn.example.com/movie.mkv",
-            "headers": {"Referer": "https://example.com"},
-            "name": "TB HD",
-            "addon_name": "Torrentio",
-            "addon_id": "addon:torrentio",
-            "filename": "movie.mkv",
-            "video_size": 1_500_000_000_i64,
-        }))
-        .unwrap()
-    }
-
     #[test]
     fn only_remote_web_links_can_be_shared() {
         assert!(is_shareable_stream_url("https://cdn.example.com/movie.mkv"));
@@ -395,18 +381,6 @@ mod tests {
         ] {
             assert!(!is_shareable_stream_url(url), "{url}");
         }
-    }
-
-    #[test]
-    fn a_shared_stream_keeps_card_details_and_survives_the_wire() {
-        let shared = stream();
-        let item = shared.to_stream_item();
-        assert_eq!(item.url.as_deref(), Some("https://cdn.example.com/movie.mkv"));
-        assert_eq!(item.addon_name, "Torrentio");
-        assert_eq!(item.behavior_hints.video_size, Some(1_500_000_000));
-        assert_eq!(item.behavior_hints.filename.as_deref(), Some("movie.mkv"));
-        let wire = serde_json::to_string(&shared).unwrap();
-        assert_eq!(serde_json::from_str::<PartyStream>(&wire).unwrap(), shared);
     }
 }
 

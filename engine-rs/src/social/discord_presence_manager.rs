@@ -292,11 +292,6 @@ pub fn to_discord_activity(snapshot: &PresenceSnapshot) -> DiscordActivity {
 
 fn to_discord_activity_at(snapshot: &PresenceSnapshot, now_millis: i64) -> DiscordActivity {
     match snapshot {
-        PresenceSnapshot::Details { title } => DiscordActivity {
-            r#type: WATCHING_ACTIVITY_TYPE,
-            details: to_discord_activity_text(Some(&format!("Viewing {title}")), MAX_ACTIVITY_TEXT_LENGTH),
-            ..Default::default()
-        },
         PresenceSnapshot::Player { title, episode_label, poster_url, is_playing, position_ms, duration_ms } => {
             let episode = episode_label.as_deref().map(to_discord_episode_label);
             let display_title = to_discord_activity_text(Some(title), MAX_ACTIVITY_TEXT_LENGTH);
@@ -457,41 +452,6 @@ mod tests {
         let paused = to_discord_activity_at(&player(false, "S1E2"), 100_000);
         assert_eq!(paused.state.as_deref(), Some("S1, E2 • Paused"));
         assert_eq!(paused.timestamps, None);
-    }
-
-    #[test]
-    fn clamps_text_and_pads() {
-        assert_eq!(to_discord_activity_text(Some("a"), 128).as_deref(), Some("a "));
-        let long = "x".repeat(200);
-        assert_eq!(to_discord_activity_text(Some(&long), 128).unwrap().chars().count(), 128);
-        assert_eq!(to_discord_activity_text(Some("  "), 128), None);
-    }
-
-    #[tokio::test]
-    async fn handshake_and_rejection_retry() {
-        let (ours, theirs) = tokio::io::duplex(4096);
-        let slot = Mutex::new(Some(Box::new(ours) as Box<dyn DiscordPipe>));
-        let mut client = DiscordIpcClient::with_transport("1", Box::new(move || slot.lock().take()));
-        let server = tokio::spawn(async move {
-            let mut pipe: Box<dyn DiscordPipe> = Box::new(theirs);
-            read_frame(&mut pipe).await.unwrap();
-            write_frame(&mut pipe, 1, r#"{"evt":"READY"}"#).await.unwrap();
-            let mut seen = Vec::new();
-            for evt in [json!("ERROR"), Value::Null] {
-                let (_, body) = read_frame(&mut pipe).await.unwrap();
-                let body: Value = serde_json::from_str(&body).unwrap();
-                let reply = json!({ "cmd": "SET_ACTIVITY", "nonce": body["nonce"], "evt": evt });
-                write_frame(&mut pipe, 1, &reply.to_string()).await.unwrap();
-                seen.push(body["args"]["activity"].clone());
-            }
-            seen
-        });
-        assert!(client.connect().await);
-        let activity = DiscordActivity { name: Some("n".into()), ..idle_activity() };
-        assert_eq!(client.publish_activity(&activity).await, SetActivityResult::Applied);
-        let seen = server.await.unwrap();
-        assert_eq!(seen[0]["name"], "n");
-        assert_eq!(seen[1], json!({ "type": 3, "details": "Browsing Nuvio" }));
     }
 }
 

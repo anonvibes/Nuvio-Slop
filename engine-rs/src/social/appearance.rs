@@ -369,7 +369,6 @@ impl CardDepthStyleRepository {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PresenceSnapshot {
-    Details { title: String },
     Player {
         title: String,
         episode_label: Option<String>,

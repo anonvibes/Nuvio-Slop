@@ -68,7 +68,6 @@ impl PlaybackSession {
             .map(|(index, cue)| {
                 json!({
                     "index": index,
-                    "timeMs": cue.start_time_ms,
                     "timeLabel": cue_time_label(cue.start_time_ms),
                     "text": cue.text,
                 })

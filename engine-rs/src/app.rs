@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use crate::bridge::Bridge;
 use crate::core::Core;
 use crate::{
     account, audiosync, content, debrid, home, library, metadata, native, player_runtime, player_settings, runtime,
@@ -65,11 +64,6 @@ impl App {
         });
         attach.attach_app(Arc::downgrade(&app));
         app
-    }
-
-    /// The bridge all areas publish to (same object as `core.bridge`).
-    pub fn bridge(&self) -> &Bridge {
-        &self.core.bridge
     }
 
     /// Lets every area register its bridge methods, snapshots and observers. Call once.

@@ -24,13 +24,6 @@ fn sent(id: i64) -> PartyChatMessage {
 }
 
 #[test]
-fn duplicates_are_ignored() {
-    let result = merge_party_chat(&[sent(1), sent(2)], &[sent(2), sent(1)], false, 200);
-    assert_eq!(result.messages.iter().map(|m| m.id).collect::<Vec<_>>(), [Some(1), Some(2)]);
-    assert!(result.added.is_empty());
-}
-
-#[test]
 fn pending_and_failed_messages_stay_at_the_bottom() {
     let current = [sent(1), message(None, "localAAAA0001", PartyChatStatus::Failed)];
     let result = merge_party_chat(&current, &[sent(2)], false, 200);

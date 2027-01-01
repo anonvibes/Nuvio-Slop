@@ -358,7 +358,7 @@ async fn load_skip_intervals(session: Weak<PlaybackSession>, generation: u64, se
     drop(me);
     let repo = &app.player_runtime.skip_intro_repository;
     let intervals = if movie {
-        repo.get_movie_skip_intervals(Some(parent_meta_id.as_str()), Some(active.video_id.as_str()), true).await
+        repo.get_movie_skip_intervals(Some(parent_meta_id.as_str()), Some(active.video_id.as_str())).await
     } else {
         let lookup = resolve_skip_interval_lookup(Some(active.video_id.as_str()), active.season, active.episode);
         let Some(lookup) = lookup else { return };
@@ -376,13 +376,12 @@ async fn load_skip_intervals(session: Weak<PlaybackSession>, generation: u64, se
         let resolve = async {
             match lookup {
                 SkipIntervalLookup::Imdb { imdb_id, season, episode } => {
-                    repo.get_skip_intervals(Some(imdb_id.as_str()), season, episode, true).await
+                    repo.get_skip_intervals(Some(imdb_id.as_str()), season, episode).await
                 }
                 SkipIntervalLookup::Mal { mal_id, episode } => {
                     repo.get_skip_intervals_for_mal(
                         &mal_id,
                         episode,
-                        true,
                         imdb_from_content.as_deref(),
                         active.season,
                         Some(active.episode.unwrap_or(episode)),
@@ -393,7 +392,6 @@ async fn load_skip_intervals(session: Weak<PlaybackSession>, generation: u64, se
                     repo.get_skip_intervals_for_kitsu(
                         &kitsu_id,
                         episode,
-                        true,
                         imdb_from_content.as_deref(),
                         active.season,
                         Some(active.episode.unwrap_or(episode)),

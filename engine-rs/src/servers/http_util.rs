@@ -107,12 +107,19 @@ pub(crate) async fn send(
     if let Some(body) = body {
         request = request.body(body);
     }
-    let mut response = request.send().await.map_err(|_| unreachable())?;
+    let response = request.send().await.map_err(|_| unreachable())?;
+    let status = response.status().as_u16();
+    let location = response.headers().get("location").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let body = read_bounded(response).await?;
+    Ok(ApiResponse { status, body, location })
+}
+
+/// The body as text; one over the size limit, or cut off, is UNREACHABLE.
+pub(crate) async fn read_bounded(mut response: reqwest::Response) -> ServerResult<String> {
+    let unreachable = || ServerException::new(ServerFailure::Unreachable, None);
     if response.content_length().is_some_and(|length| length > MAX_BYTES as u64) {
         return Err(unreachable());
     }
-    let status = response.status().as_u16();
-    let location = response.headers().get("location").and_then(|v| v.to_str().ok()).map(str::to_string);
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| unreachable())? {
         if bytes.len() + chunk.len() > MAX_BYTES {
@@ -120,7 +127,7 @@ pub(crate) async fn send(
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(ApiResponse { status, body: String::from_utf8_lossy(&bytes).into_owned(), location })
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// A body that doesn't have the expected shape is a plain failure.

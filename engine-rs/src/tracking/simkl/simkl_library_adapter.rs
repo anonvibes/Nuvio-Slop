@@ -161,13 +161,13 @@ impl SimklLibraryRepository {
         });
         let port = SimklMutationPort::new(self.core.clone());
         let result = if let Some(d) = &desired {
-            TrackingListWriter::move_to_list(&port, profile_id, &[media], d.tracking_status).await?
+            port.move_to_list(profile_id, &[media], d.tracking_status).await?
         } else if current_status.is_some() {
             anyhow::ensure!(
                 !confirmation_needed || destructive_removal_confirmed,
                 "Removing this item from Simkl would also clear watched history or a rating"
             );
-            TrackingListWriter::remove_from_list(&port, profile_id, &[media]).await?
+            TrackingHistoryWriter::remove_from_history(&port, profile_id, &[media]).await?
         } else {
             return Ok(None);
         };

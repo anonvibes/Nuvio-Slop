@@ -104,10 +104,7 @@ pub fn parse_iso_calendar_date(value: Option<&str>) -> Option<String> {
     if !ISO_DATE.is_match(date) {
         return None;
     }
-    let year: i64 = date[0..4].parse().ok()?;
-    let month: i64 = date[5..7].parse().ok().filter(|m| (1..=12).contains(m))?;
-    let day: i64 = date[8..10].parse().ok()?;
-    (1..=days_in_month(year, month)).contains(&day).then(|| date.to_string())
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").ok().map(|_| date.to_string())
 }
 
 /// The instant of an ISO timestamp with `Z` or an offset.
@@ -142,9 +139,7 @@ impl Components {
         let hour = number(4).filter(|v| (0..=23).contains(v))?;
         let minute = number(5).filter(|v| (0..=59).contains(v))?;
         let second = number(6).filter(|v| (0..=59).contains(v))?;
-        if !(1..=days_in_month(year, month)).contains(&day) {
-            return None;
-        }
+        NaiveDate::from_ymd_opt(year as i32, month as u32, day as u32)?;
         let millisecond = captures.get(7).and_then(|m| format!("{:0<3}", m.as_str())[..3].parse().ok()).unwrap_or(0);
         Some(Self { year, month, day, hour, minute, second, millisecond })
     }
@@ -186,15 +181,6 @@ pub fn iso_epoch_day(date: &str) -> i64 {
 
 fn epoch_day(year: i64, month: i64, day: i64) -> i64 {
     iso_epoch_day(&format!("{year:04}-{month:02}-{day:02}"))
-}
-
-fn days_in_month(year: i64, month: i64) -> i64 {
-    match month {
-        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
 }
 
 #[cfg(test)]

@@ -203,8 +203,6 @@ function TextSetting({ title, value, placeholder, onSave }: { title: string; val
 }
 export function MetadataSettingsPage() {
   const { snapshot: s, loading, error, refresh, run } = useSettingsDomain<MetadataSnapshot>('metadataSettings');
-  const [draggedSection, setDraggedSection] = useState<string | null>(null);
-  const [dropSection, setDropSection] = useState<string | null>(null);
   const [sectionBusy, setSectionBusy] = useState(false);
   const reorder = usePointerSettingsReorder([...(s?.items ?? [])].sort((a, b) => a.order - b.order), async (fromSection, toSection) => {
     setSectionBusy(true);
@@ -229,7 +227,6 @@ export function MetadataSettingsPage() {
   };
   const moveSection = (fromSection: string, toSection?: string) => {
     if (fromSection && toSection && fromSection !== toSection) void saveSection('metadataSettings.move', { fromSection, toSection });
-    setDraggedSection(null); setDropSection(null);
   };
   return <SubPage title="Details page" back="/settings">{error && <InlineError message={error} onRetry={() => { void refresh(); }} />}
     <SettingCard icon={Film} title="Appearance">
@@ -273,13 +270,7 @@ export function MetadataSettingsPage() {
     </SettingCard>
     <h2 className="settings-group-title home-catalog-section-title detail-sections-title">Sections<button className="metadata-reset-button" type="button" disabled={sectionBusy} onClick={() => void saveSection('metadataSettings.reset')}>Reset</button></h2>
     <section className="settings-reorder-list detail-sections-list" aria-label="Sections">
-      {items.map((item, index) => <ReorderableSettingsRow key={item.key} rowKey={item.key} title={item.title} description={item.description} status={<>{item.enabled ? 'Visible' : 'Hidden'}{s.tabLayout && item.tabGroup !== null && <> • <span className="settings-row-group">Tab Group {item.tabGroup}</span></>}</>} enabled={item.enabled} busy={sectionBusy || reorder.saving} pointer={reorder.pointer(item)} align="center" onToggle={enabled => void saveSection('metadataSettings.setSectionEnabled', { section: item.key, enabled })} drag={{
-        dragging: draggedSection === item.key, dropTarget: dropSection === item.key,
-        onDragStart: () => setDraggedSection(item.key), onDragEnd: () => { setDraggedSection(null); setDropSection(null); },
-        onDragOver: () => { if (draggedSection && draggedSection !== item.key) setDropSection(item.key); },
-        onDrop: () => { if (draggedSection) moveSection(draggedSection, item.key); },
-        onKeyboardMove: direction => moveSection(item.key, items[index + direction]?.key),
-      }}>
+      {items.map((item, index) => <ReorderableSettingsRow key={item.key} rowKey={item.key} title={item.title} description={item.description} status={<>{item.enabled ? 'Visible' : 'Hidden'}{s.tabLayout && item.tabGroup !== null && <> • <span className="settings-row-group">Tab Group {item.tabGroup}</span></>}</>} enabled={item.enabled} busy={sectionBusy || reorder.saving} pointer={reorder.pointer(item)} align="center" onToggle={enabled => void saveSection('metadataSettings.setSectionEnabled', { section: item.key, enabled })} onKeyboardMove={direction => moveSection(item.key, items[index + direction]?.key)}>
         {s.tabLayout && item.canBeTabbed && item.enabled && <div className="metadata-tab-groups"><button type="button" disabled={sectionBusy} className={`metadata-chip ${item.tabGroup === null ? 'selected' : ''}`} aria-pressed={item.tabGroup === null} onClick={() => void saveSection('metadataSettings.setTabGroup', { section: item.key, groupId: null })}>None</button>{[1, 2, 3].map(group => {
           const selected = item.tabGroup === group; const full = (groupCounts[group] ?? 0) >= 3 && !selected;
           return <button type="button" key={group} className={`metadata-chip ${selected ? 'selected' : ''}`} disabled={sectionBusy || full} aria-pressed={selected} onClick={() => void saveSection('metadataSettings.setTabGroup', { section: item.key, groupId: group })}>Group {group}</button>;

@@ -38,6 +38,40 @@ pub struct PluginProviderGroup {
     pub scrapers: Vec<PluginScraper>,
 }
 
+/// The installed add-ons that answer a stream request, in their installed order.
+pub(crate) fn stream_addon_targets(
+    installed: &[crate::content::ManagedAddon],
+    type_: &str,
+    video_id: &str,
+) -> Vec<InstalledStreamAddonTarget> {
+    installed.iter().filter_map(|addon| {
+        let manifest = addon.manifest.as_ref()?;
+        if !manifest.supports_resource("stream", type_, video_id) { return None; }
+        let title = addon.display_title();
+        Some(InstalledStreamAddonTarget {
+            addon_name: if title.trim().is_empty() { manifest.name.clone() } else { title },
+            addon_id: stream_addon_instance_id(addon, &manifest.id),
+            manifest: manifest.clone(),
+            manifest_url: addon.manifest_url.clone(),
+        })
+    }).collect()
+}
+
+/// One loading group per source: add-ons, then plugins, then servers.
+pub(crate) fn stream_loading_groups(
+    stream_addons: &[InstalledStreamAddonTarget],
+    provider_groups: &[PluginProviderGroup],
+    server_sources: &[crate::servers::ServerStreamSource],
+) -> Vec<AddonStreamGroup> {
+    let loading = |name: &str, id: &str| AddonStreamGroup {
+        addon_name: name.to_string(), addon_id: id.to_string(), streams: Vec::new(), is_loading: true, error: None,
+    };
+    let mut groups: Vec<AddonStreamGroup> = stream_addons.iter().map(|a| loading(&a.addon_name, &a.addon_id)).collect();
+    groups.extend(provider_groups.iter().map(|g| loading(&g.addon_name, &g.addon_id)));
+    groups.extend(server_sources.iter().map(|s| s.loading_group()));
+    groups
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StreamSearchTargets {
     pub type_: String,
@@ -873,17 +907,7 @@ impl StreamsRepository {
             return;
         }
 
-        let stream_addons: Vec<InstalledStreamAddonTarget> = installed.iter().filter_map(|addon| {
-            let manifest = addon.manifest.as_ref()?;
-            if !supports_stream(manifest, type_, video_id) { return None; }
-            let title = addon.display_title();
-            Some(InstalledStreamAddonTarget {
-                addon_name: if title.trim().is_empty() { manifest.name.clone() } else { title },
-                addon_id: stream_addon_instance_id(addon, &manifest.id),
-                manifest: manifest.clone(),
-                manifest_url: addon.manifest_url.clone(),
-            })
-        }).collect();
+        let stream_addons = stream_addon_targets(&installed, type_, video_id);
         line("StreamsRepo", &format!("Found {} addons for stream type={type_} id={video_id}", stream_addons.len()));
         if stream_addons.is_empty() && provider_groups.is_empty() && server_sources.is_empty() {
             self.ui_state.set(empty(StreamsEmptyStateReason::NoCompatibleAddons));
@@ -891,12 +915,7 @@ impl StreamsRepository {
         }
 
         let installed_order: Vec<String> = stream_addons.iter().map(|a| a.addon_name.clone()).collect();
-        let loading = |name: &str, id: &str| AddonStreamGroup {
-            addon_name: name.to_string(), addon_id: id.to_string(), streams: Vec::new(), is_loading: true, error: None,
-        };
-        let mut groups: Vec<AddonStreamGroup> = stream_addons.iter().map(|a| loading(&a.addon_name, &a.addon_id)).collect();
-        groups.extend(provider_groups.iter().map(|g| loading(&g.addon_name, &g.addon_id)));
-        groups.extend(server_sources.iter().map(|s| s.loading_group()));
+        let groups = stream_loading_groups(&stream_addons, &provider_groups, &server_sources);
         let initial = StreamAutoPlaySelector::order_addon_streams(&groups, &installed_order, &preferred);
 
         // A saved link plays at once; the search still runs so the list is there if it fails.

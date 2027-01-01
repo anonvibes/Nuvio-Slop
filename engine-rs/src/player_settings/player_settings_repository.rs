@@ -18,8 +18,7 @@ use super::player_settings_storage::PlayerSettingsStorage;
 use super::player_track_selection::has_preferred_subtitle_language;
 use super::subtitle_appearance::{decode_ass_subtitle_style, decode_subtitle_appearance, encode_ass_style};
 use super::subtitle_audio_models::{
-    subtitle_color_from_storage, NightMode, SubtitleStyleState, AUDIO_AMPLIFICATION_MAX_DB, AUDIO_AMPLIFICATION_MIN_DB,
-    CENTER_MIX_LEVEL_MAX_DB, CENTER_MIX_LEVEL_MIN_DB, SUBTITLE_FONT_SIZE_RANGE_SP, SUBTITLE_OUTLINE_WIDTH_RANGE,
+    subtitle_color_from_storage, NightMode, SubtitleStyleState, SUBTITLE_FONT_SIZE_RANGE_SP, SUBTITLE_OUTLINE_WIDTH_RANGE,
 };
 
 pub const DEFAULT_SOURCE_FALLBACK_MAX_SOURCES: i32 = 3;
@@ -43,7 +42,6 @@ pub fn snap_to_allowed_timeout(value: i32) -> i32 {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerSettingsUiState {
     // Kotlin androidPlaybackEngine is Android-only and not ported.
-    pub use_legacy_player_layout: bool,
     pub show_loading_overlay: bool,
     pub show_player_loading_status: bool,
     pub pause_overlay_enabled: bool,
@@ -52,7 +50,6 @@ pub struct PlayerSettingsUiState {
     pub resize_mode: PlayerResizeMode,
     pub hold_to_speed_enabled: bool,
     pub hold_to_speed_value: f32,
-    pub touch_gestures_enabled: bool,
     pub external_player_enabled: bool,
     pub external_player_forward_subtitles: bool,
     pub external_player_id: Option<String>,
@@ -65,17 +62,12 @@ pub struct PlayerSettingsUiState {
     pub ass_subtitle_style: SubtitleStyleState,
     pub stream_reuse_last_link_enabled: bool,
     pub stream_reuse_last_link_cache_hours: i32,
-    pub auto_switch_playback_engine_on_error: bool,
     pub stream_auto_play_fallback_on_failure: bool,
     pub stream_auto_play_fallback_max_sources: i32,
     pub stream_auto_play_fallback_startup_timeout_seconds: i32,
     pub android_exo_chapters_enabled: bool,
     pub chapter_title_enabled: bool,
     pub remember_audio_delay_per_device: bool,
-    pub persist_audio_amplification: bool,
-    pub audio_amplification_db: i32,
-    pub downmix_enabled: bool,
-    pub center_mix_level_db: i32,
     pub night_mode: NightMode,
     pub decoder_priority: i32,
     pub stream_auto_play_mode: StreamAutoPlayMode,
@@ -101,15 +93,12 @@ pub struct PlayerSettingsUiState {
     pub still_watching_enabled: bool,
     pub still_watching_episode_threshold: i32,
     pub use_libass: bool,
-    pub nvidia_rtx_super_resolution_enabled: bool,
-    pub nvidia_rtx_hdr_enabled: bool,
 }
 
 impl Default for PlayerSettingsUiState {
     /// Kotlin defaults on desktop (isDesktop = true).
     fn default() -> Self {
         Self {
-            use_legacy_player_layout: false,
             show_loading_overlay: true,
             show_player_loading_status: true,
             pause_overlay_enabled: true,
@@ -118,7 +107,6 @@ impl Default for PlayerSettingsUiState {
             resize_mode: PlayerResizeMode::Fit,
             hold_to_speed_enabled: true,
             hold_to_speed_value: 2.0,
-            touch_gestures_enabled: true,
             external_player_enabled: false,
             external_player_forward_subtitles: false,
             external_player_id: None, // ExternalPlayerPlatform.defaultPlayerId() is null on desktop
@@ -131,17 +119,12 @@ impl Default for PlayerSettingsUiState {
             ass_subtitle_style: SubtitleStyleState::default(),
             stream_reuse_last_link_enabled: false,
             stream_reuse_last_link_cache_hours: 24,
-            auto_switch_playback_engine_on_error: true,
             stream_auto_play_fallback_on_failure: false,
             stream_auto_play_fallback_max_sources: DEFAULT_SOURCE_FALLBACK_MAX_SOURCES,
             stream_auto_play_fallback_startup_timeout_seconds: DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS,
             android_exo_chapters_enabled: true,
             chapter_title_enabled: true,
             remember_audio_delay_per_device: true,
-            persist_audio_amplification: false,
-            audio_amplification_db: 0,
-            downmix_enabled: false,
-            center_mix_level_db: 0,
             night_mode: NightMode::Off,
             decoder_priority: 1,
             stream_auto_play_mode: StreamAutoPlayMode::MANUAL,
@@ -167,8 +150,6 @@ impl Default for PlayerSettingsUiState {
             still_watching_enabled: false,
             still_watching_episode_threshold: DEFAULT_STILL_WATCHING_EPISODE_THRESHOLD,
             use_libass: false,
-            nvidia_rtx_super_resolution_enabled: false,
-            nvidia_rtx_hdr_enabled: false,
         }
     }
 }
@@ -272,7 +253,6 @@ impl PlayerSettingsRepository {
         };
         let v = &mut inner.values;
 
-        v.use_legacy_player_layout = flag("use_legacy_player_layout", false);
         v.show_loading_overlay = flag("show_loading_overlay", true);
         v.show_player_loading_status = flag("show_player_loading_status", true);
         v.pause_overlay_enabled = flag("pause_overlay_enabled", true);
@@ -286,7 +266,6 @@ impl PlayerSettingsRepository {
         };
         v.hold_to_speed_enabled = flag("hold_to_speed_enabled", true);
         v.hold_to_speed_value = store.load_float("hold_to_speed_value").unwrap_or(2.0);
-        v.touch_gestures_enabled = flag("touch_gestures_enabled", true);
         v.external_player_enabled = flag("desktop_external_player_enabled", false);
         v.external_player_forward_subtitles = flag("external_player_forward_subtitles", false);
         v.external_player_id = text("desktop_external_player_id").or_else(ExternalPlayerPlatform::default_player_id);
@@ -326,7 +305,6 @@ impl PlayerSettingsRepository {
         v.ass_subtitle_style = decode_ass_subtitle_style(text("subtitle_ass_style").as_deref());
         v.stream_reuse_last_link_enabled = flag("stream_reuse_last_link_enabled", false);
         v.stream_reuse_last_link_cache_hours = int("stream_reuse_last_link_cache_hours", 24);
-        v.auto_switch_playback_engine_on_error = flag("auto_switch_playback_engine_on_error", true);
         v.stream_auto_play_fallback_on_failure = flag("stream_auto_play_fallback_on_failure", false);
         v.stream_auto_play_fallback_max_sources = store
             .load_int("stream_auto_play_fallback_max_sources")
@@ -341,11 +319,6 @@ impl PlayerSettingsRepository {
         v.android_exo_chapters_enabled = flag("android_exo_chapters_enabled", true);
         v.chapter_title_enabled = flag("chapter_title_enabled", true);
         v.remember_audio_delay_per_device = flag("remember_audio_delay_per_device", true);
-        v.persist_audio_amplification = flag("persist_audio_amplification", false);
-        v.audio_amplification_db =
-            int("audio_amplification_db", 0).clamp(AUDIO_AMPLIFICATION_MIN_DB, AUDIO_AMPLIFICATION_MAX_DB);
-        v.downmix_enabled = flag("downmix_enabled", false);
-        v.center_mix_level_db = int("center_mix_level_db", 0).clamp(CENTER_MIX_LEVEL_MIN_DB, CENTER_MIX_LEVEL_MAX_DB);
         v.night_mode = NightMode::from_setting_value(text("night_mode").as_deref());
         v.decoder_priority = int("decoder_priority", 1);
         v.stream_auto_play_mode = match text("stream_auto_play_mode").as_deref() {
@@ -399,8 +372,6 @@ impl PlayerSettingsRepository {
             int("still_watching_episode_threshold", DEFAULT_STILL_WATCHING_EPISODE_THRESHOLD)
                 .clamp(MIN_STILL_WATCHING_EPISODE_THRESHOLD, MAX_STILL_WATCHING_EPISODE_THRESHOLD);
         v.use_libass = flag("use_libass", false);
-        v.nvidia_rtx_super_resolution_enabled = flag("nvidia_rtx_super_resolution_enabled", false);
-        v.nvidia_rtx_hdr_enabled = flag("nvidia_rtx_hdr_enabled", false);
         self.publish(inner);
     }
 

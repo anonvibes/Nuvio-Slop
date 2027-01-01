@@ -10,7 +10,6 @@ use crate::app::App;
 use crate::bridge::{Bridge, BridgeError, BridgeResult, MethodOptions, Params};
 use crate::content::{enabled_addons, is_waiting_for_first_enabled_manifest};
 use crate::home::{CustomPosterScreen, CustomPosterUrlResolver};
-use crate::watch::{ContinueWatchingClickAction, ContinueWatchingSectionStyle, ContinueWatchingSortMode};
 
 use super::appearance::{format_hex_color, AnimatedArtworkMode, CustomThemeColors, NuvioCardDepthSurface};
 
@@ -33,17 +32,8 @@ fn invalid(message: impl Into<String>) -> BridgeError {
     BridgeError::new("INVALID_ARGUMENT", message.into())
 }
 
-fn optional_str(params: &Params, key: &str) -> Option<String> {
-    match params.0.get(key)? {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
-}
-
 fn optional_bool(params: &Params, key: &str) -> Option<bool> {
-    let text = optional_str(params, key)?;
+    let text = params.opt_str(key)?;
     if text.eq_ignore_ascii_case("true") {
         Some(true)
     } else if text.eq_ignore_ascii_case("false") {
@@ -54,11 +44,11 @@ fn optional_bool(params: &Params, key: &str) -> Option<bool> {
 }
 
 fn optional_int(params: &Params, key: &str) -> Option<i32> {
-    optional_str(params, key)?.parse().ok()
+    params.opt_str(key)?.parse().ok()
 }
 
 fn str_param(params: &Params, key: &str) -> Result<String, BridgeError> {
-    optional_str(params, key).ok_or_else(|| invalid(format!("{key} is required")))
+    params.opt_str(key).ok_or_else(|| invalid(format!("{key} is required")))
 }
 
 fn bool_param(params: &Params, key: &str) -> Result<bool, BridgeError> {
@@ -244,7 +234,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: &Params) -> BridgeResult
             home_preferences_snapshot(app)
         }
         "homePreferences.move" => {
-            let target = optional_str(params, "targetKey").ok_or_else(|| invalid("targetKey is required"))?;
+            let target = params.opt_str("targetKey").ok_or_else(|| invalid("targetKey is required"))?;
             let key = str_param(params, "key")?;
             let items = home.ui_state.with(|s| s.items.clone());
             let from = items.iter().position(|i| i.key == key);
@@ -261,13 +251,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: &Params) -> BridgeResult
             continue_watching_snapshot(app)
         }
         "continueWatching.setStyle" => {
-            let value = str_param(params, "style")?;
-            use ContinueWatchingSectionStyle::*;
-            let style = [Card, Wide, Poster]
-                .into_iter()
-                .find(|s| format!("{s:?}").eq_ignore_ascii_case(&value))
-                .ok_or_else(|| invalid(format!("Unknown ContinueWatchingSectionStyle: {value}")))?;
-            watching.set_style(style);
+            watching.set_style(enum_value("ContinueWatchingSectionStyle", &str_param(params, "style")?)?);
             continue_watching_snapshot(app)
         }
         "continueWatching.setUpNextFromFurthestEpisode" => {
@@ -291,23 +275,11 @@ async fn dispatch(app: &Arc<App>, method: &str, params: &Params) -> BridgeResult
             continue_watching_snapshot(app)
         }
         "continueWatching.setClickAction" => {
-            let value = str_param(params, "clickAction")?;
-            use ContinueWatchingClickAction::*;
-            let action = [STREAM, DETAILS, DETAILS_FOR_UPCOMING]
-                .into_iter()
-                .find(|s| format!("{s:?}").eq_ignore_ascii_case(&value))
-                .ok_or_else(|| invalid(format!("Unknown ContinueWatchingClickAction: {value}")))?;
-            watching.set_click_action(action);
+            watching.set_click_action(enum_value("ContinueWatchingClickAction", &str_param(params, "clickAction")?)?);
             continue_watching_snapshot(app)
         }
         "continueWatching.setSortMode" => {
-            let value = str_param(params, "sortMode")?;
-            use ContinueWatchingSortMode::*;
-            let mode = [DEFAULT, STREAMING_STYLE, SPLIT_UPCOMING]
-                .into_iter()
-                .find(|s| format!("{s:?}").eq_ignore_ascii_case(&value))
-                .ok_or_else(|| invalid(format!("Unknown ContinueWatchingSortMode: {value}")))?;
-            watching.set_sort_mode(mode);
+            watching.set_sort_mode(enum_value("ContinueWatchingSortMode", &str_param(params, "sortMode")?)?);
             continue_watching_snapshot(app)
         }
         _ => return Err(BridgeError::failed("Unknown method")),
@@ -462,7 +434,7 @@ fn poster_style(app: &Arc<App>, params: &Params) -> BridgeResult {
     let repository = &app.social.poster_card_style_repository;
     repository.ensure_loaded();
     if params.0.contains_key("animatedArtworkMode") {
-        let value = optional_str(params, "animatedArtworkMode").unwrap_or_default();
+        let value = params.opt_str("animatedArtworkMode").unwrap_or_default();
         use AnimatedArtworkMode::*;
         let mode = [Always, OnHover, Off]
             .into_iter()
@@ -521,7 +493,7 @@ fn card_depth(app: &Arc<App>, params: &Params) -> BridgeResult {
     if let Some(v) = optional_int(params, "edgeCoverage") {
         repository.set_edge_coverage(v);
     }
-    match (optional_str(params, "surface"), optional_bool(params, "surfaceEnabled")) {
+    match (params.opt_str("surface"), optional_bool(params, "surfaceEnabled")) {
         (Some(surface), Some(enabled)) => {
             use NuvioCardDepthSurface::*;
             let surface = [Posters, ContinueWatching, EpisodeCards, Cast, Trailers]

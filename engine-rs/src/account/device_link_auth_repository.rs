@@ -331,20 +331,6 @@ mod tests {
     use super::*;
     use crate::testing::{FakeServer, Recorded};
 
-    #[test]
-    fn registration_params_carry_every_value_unchanged() {
-        let params = device_registration_params(
-            "nuvio-desktop-installation",
-            "1.2.3",
-            ("Nuvio Desktop", "Nayif MacBook Pro".to_string(), "macOS 15.5".to_string()),
-        );
-        assert_eq!(params["p_installation_id"], "nuvio-desktop-installation");
-        assert_eq!(params["p_client_name"], "Nuvio Desktop");
-        assert_eq!(params["p_client_version"], "1.2.3");
-        assert_eq!(params["p_platform"], "macOS 15.5");
-        assert_eq!(params["p_device_name"], "Nayif MacBook Pro");
-    }
-
     #[tokio::test]
     async fn builds_official_client_registration_payload() {
         let server = FakeServer::start(|_: &Recorded| (200, Value::Null)).await;
@@ -371,7 +357,7 @@ mod tests {
         if cfg!(windows) {
             assert!(platform.starts_with("Windows ") && platform.ends_with(".0"), "{platform}");
         }
-        assert!(params["p_device_name"].as_str().is_some_and(|name| !name.trim().is_empty()));
+        assert_eq!(params["p_device_name"], current_device_metadata().1);
     }
 }
 

@@ -103,7 +103,6 @@ fn parse_json(text: &str) -> Result<Value, LookupError> {
 pub struct SimklIdResolver {
     #[allow(dead_code)]
     core: Arc<Core>,
-    pub base_url: String,
     ids_cache: Mutex<HashMap<String, Option<ResolvedIds>>>,
     episode_cache: Mutex<HashMap<i64, Vec<EpisodeMapping>>>,
     anime_season_cache: Mutex<HashMap<String, Vec<AnimeSeasonEntry>>>,
@@ -113,7 +112,6 @@ impl SimklIdResolver {
     pub fn new(core: Arc<Core>) -> Self {
         Self {
             core,
-            base_url: SIMKL_API_BASE_URL.to_string(),
             ids_cache: Mutex::new(HashMap::new()),
             episode_cache: Mutex::new(HashMap::new()),
             anime_season_cache: Mutex::new(HashMap::new()),
@@ -171,7 +169,7 @@ impl SimklIdResolver {
 
     async fn resolve_ids_inner(&self, source: &str, id: &str, content_type_hint: Option<&str>) -> Result<Option<ResolvedIds>, LookupError> {
         let search_text = self
-            .http_get_text(&format!("{}/search/id?{source}={id}&{}", self.base_url, self.common_params()))
+            .http_get_text(&format!("{}/search/id?{source}={id}&{}", SIMKL_API_BASE_URL, self.common_params()))
             .await?;
         let search = parse_json(&search_text)?;
         let results = as_array(&search)?;
@@ -221,7 +219,7 @@ impl SimklIdResolver {
         };
 
         let details_text = self
-            .http_get_text(&format!("{}/{media_type}/{simkl_id}?extended=full&{}", self.base_url, self.common_params()))
+            .http_get_text(&format!("{}/{media_type}/{simkl_id}?extended=full&{}", SIMKL_API_BASE_URL, self.common_params()))
             .await?;
         let details = parse_json(&details_text)?;
         Ok(Some(resolved_ids(as_object(&details)?, simkl_id, media_type)?))
@@ -248,7 +246,7 @@ impl SimklIdResolver {
 
     async fn get_episode_mapping_inner(&self, simkl_id: i64, r#type: &str) -> Result<Vec<EpisodeMapping>, LookupError> {
         let text = self
-            .http_get_text(&format!("{}/{}/episodes/{simkl_id}?{}", self.base_url, r#type, self.common_params()))
+            .http_get_text(&format!("{}/{}/episodes/{simkl_id}?{}", SIMKL_API_BASE_URL, r#type, self.common_params()))
             .await?;
         let parsed = parse_json(&text)?;
         let episodes = as_array(&parsed)?;
@@ -329,7 +327,7 @@ impl SimklIdResolver {
             let text = self
                 .http_get_text(&format!(
                     "{}/{}/{parent_simkl_id}?extended=full_anime_seasons&{}",
-                    self.base_url,
+                    SIMKL_API_BASE_URL,
                     r#type,
                     self.common_params()
                 ))
@@ -368,7 +366,7 @@ impl SimklIdResolver {
         }
         let result: Result<ResolvedIds, LookupError> = async {
             let text = self
-                .http_get_text(&format!("{}/{}/{simkl_id}?extended=full&{}", self.base_url, r#type, self.common_params()))
+                .http_get_text(&format!("{}/{}/{simkl_id}?extended=full&{}", SIMKL_API_BASE_URL, r#type, self.common_params()))
                 .await?;
             let parsed = parse_json(&text)?;
             resolved_ids(as_object(&parsed)?, simkl_id, r#type)

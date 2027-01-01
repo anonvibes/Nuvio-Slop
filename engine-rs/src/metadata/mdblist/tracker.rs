@@ -16,7 +16,7 @@ use crate::core::{Core, StateFlow};
 use crate::library::LibraryItem;
 use crate::tracking::{
     build_tracking_media_reference, ChangeSignal, TrackingAuthProvider, TrackingCapability, TrackingHistoryItem,
-    TrackingHistoryWriter, TrackingLibraryProvider, TrackingLibrarySnapshot, TrackingLibrarySorter, TrackingListManager,
+    TrackingLibraryProvider, TrackingLibrarySnapshot, TrackingLibrarySorter, TrackingListManager,
     TrackingMediaReference, TrackingMembershipResolution, TrackingMutationResult, TrackingProfileStore,
     TrackingProgressProvider, TrackingProgressSnapshot, TrackingProviderDescriptor, TrackingProviderId,
     TrackingRatingProvider, TrackingRefreshIntent, TrackingScrobbleAction, TrackingScrobbleEvent, TrackingScrobbler,
@@ -228,6 +228,7 @@ impl TrackingAuthProvider for AuthAdapter {
 
 // ---- MdbListTrackingWrites.kt ----
 
+// MDBList reads episode numbers in TMDB's numbering, which can differ from the addon's.
 async fn numbered(core: &Core, media: TrackingMediaReference) -> TrackingMediaReference {
     let app = core.app();
     let tracker = &app.metadata.mdb_list_tracker;
@@ -236,33 +237,6 @@ async fn numbered(core: &Core, media: TrackingMediaReference) -> TrackingMediaRe
 }
 
 struct WritesAdapter { core: Arc<Core> }
-
-#[async_trait]
-impl TrackingHistoryWriter for WritesAdapter {
-    fn provider_id(&self) -> TrackingProviderId { TrackingProviderId::Mdblist }
-    // MDBList reads episode numbers in TMDB's numbering, which can differ from the addon's.
-    async fn add_to_history(&self, profile_id: i32, items: &[TrackingHistoryItem]) -> anyhow::Result<TrackingMutationResult> {
-        let app = self.core.app();
-        let scope = app.metadata.mdb_list_tracker.sync.scope_for(profile_id)?;
-        let mut mapped = Vec::with_capacity(items.len());
-        for item in items {
-            mapped.push(TrackingHistoryItem {
-                media: numbered(&self.core, item.media.clone()).await,
-                watched_at_epoch_ms: item.watched_at_epoch_ms,
-            });
-        }
-        app.metadata.mdb_list_tracker.writes.history_add(scope, mapped).await
-    }
-    async fn remove_from_history(&self, profile_id: i32, items: &[TrackingMediaReference]) -> anyhow::Result<TrackingMutationResult> {
-        let app = self.core.app();
-        let scope = app.metadata.mdb_list_tracker.sync.scope_for(profile_id)?;
-        let mut mapped = Vec::with_capacity(items.len());
-        for item in items {
-            mapped.push(numbered(&self.core, item.clone()).await);
-        }
-        app.metadata.mdb_list_tracker.writes.history_remove(scope, mapped).await
-    }
-}
 
 #[async_trait]
 impl TrackingScrobbler for WritesAdapter {
@@ -365,7 +339,6 @@ impl TrackingProgressProvider for ProgressAdapter {
     fn provider_id(&self) -> TrackingProviderId { TrackingProviderId::Mdblist }
     fn changes(&self) -> ChangeSignal { self.core.app().metadata.mdb_list_tracker.combined_changes() }
     fn owns_completed_history_projection(&self) -> bool { true }
-    fn provides_complete_metadata(&self) -> bool { false }
     fn show_id_siblings(&self) -> HashMap<String, HashSet<String>> {
         self.core.app().metadata.mdb_list_tracker.sync.current_projection().show_id_siblings.clone()
     }

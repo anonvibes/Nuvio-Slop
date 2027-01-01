@@ -135,10 +135,10 @@ pub trait SimklClock: Send + Sync {
         simkl_now_epoch_ms()
     }
     async fn sleep(&self, ms: i64) {
-        sleep_ms(ms).await;
+        tokio::time::sleep(std::time::Duration::from_millis(ms.max(0) as u64)).await;
     }
     fn jitter_ms(&self) -> i64 {
-        jitter()
+        rand::thread_rng().gen_range(0..=RETRY_JITTER_BOUND_MS)
     }
 }
 
@@ -256,14 +256,6 @@ impl SimklApiClient {
         }
         Err(transport_failure())
     }
-}
-
-async fn sleep_ms(ms: i64) {
-    tokio::time::sleep(std::time::Duration::from_millis(ms.max(0) as u64)).await;
-}
-
-fn jitter() -> i64 {
-    rand::thread_rng().gen_range(0..=RETRY_JITTER_BOUND_MS)
 }
 
 fn log_sync_read_response(request: &SimklApiRequest, response: &SimklRawResponse, attempt: usize) {

@@ -726,13 +726,7 @@ impl MediaBrowserProvider {
         endpoint: Endpoint,
         query: Query,
     ) -> ServerResult<T> {
-        // Endpoint parameters come first; a later parameter of the same name replaces it.
-        let mut all: Query = endpoint
-            .query
-            .into_iter()
-            .filter(|(k, _)| !query.iter().any(|(q, _)| q == k))
-            .map(|(k, v)| (k, Some(v)))
-            .collect();
+        let mut all: Query = endpoint.query.into_iter().map(|(k, v)| (k, Some(v))).collect();
         all.extend(query);
         let response = self
             .execute(Method::GET, &self.api_root(session), &endpoint.path, Some(&session.token), &all, None, false)
@@ -825,6 +819,13 @@ impl MediaBrowserProvider {
             }
         }
         true
+    }
+
+    fn minimum_version(&self) -> &str {
+        match self.flavor {
+            MediaBrowserFlavor::Jellyfin => "10.9",
+            MediaBrowserFlavor::Emby => "4.7",
+        }
     }
 
     fn is_supported(&self, info: &PublicInfo) -> bool {
@@ -1016,14 +1017,6 @@ impl MediaBrowserProvider {
     }
 }
 
-const CAPABILITIES: [ServerCapability; 5] = [
-    ServerCapability::Search,
-    ServerCapability::ExternalIdLookup,
-    ServerCapability::UserStateRead,
-    ServerCapability::UserStateWrite,
-    ServerCapability::Transcoding,
-];
-
 #[async_trait]
 impl ServerProvider for MediaBrowserProvider {
     fn id(&self) -> &str {
@@ -1033,15 +1026,6 @@ impl ServerProvider for MediaBrowserProvider {
         match self.flavor {
             MediaBrowserFlavor::Jellyfin => "Jellyfin",
             MediaBrowserFlavor::Emby => "Emby",
-        }
-    }
-    fn capabilities(&self) -> &[ServerCapability] {
-        &CAPABILITIES
-    }
-    fn minimum_version(&self) -> &str {
-        match self.flavor {
-            MediaBrowserFlavor::Jellyfin => "10.9",
-            MediaBrowserFlavor::Emby => "4.7",
         }
     }
 

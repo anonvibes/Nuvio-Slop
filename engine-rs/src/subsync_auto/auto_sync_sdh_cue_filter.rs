@@ -15,76 +15,29 @@ impl AutoSyncSdhCueFilter {
         if total < MIN_DIALOGUE_CUES + MIN_SDH_CUES_TO_FILTER {
             return cues.to_vec();
         }
-        let mut sdh_count = 0usize;
-        let mut is_sdh = vec![false; total];
-        for i in 0..total {
-            if Self::is_pure_sdh_cue_text(&cues[i].text) {
-                is_sdh[i] = true;
-                sdh_count += 1;
-            }
-        }
-        let remaining = total - sdh_count;
+        let dialogue: Vec<SubtitleSyncCue> = cues.iter().filter(|c| !Self::is_pure_sdh_cue_text(&c.text)).cloned().collect();
+        let sdh_count = total - dialogue.len();
+        let remaining = dialogue.len();
         if sdh_count < MIN_SDH_CUES_TO_FILTER
             || remaining < MIN_DIALOGUE_CUES
             || (sdh_count as f64) / (total as f64) < MIN_SDH_RATIO_TO_FILTER
         {
             return cues.to_vec();
         }
-        cues.iter().zip(is_sdh.iter()).filter(|(_, s)| !**s).map(|(c, _)| c.clone()).collect()
+        dialogue
     }
 
     /// True only when every non-blank line of `text` is purely a sound/music description.
     pub fn is_pure_sdh_cue_text(text: &str) -> bool {
-        let text: Vec<char> = text.chars().collect();
-        let len = text.len();
-        if len == 0 {
-            return false;
-        }
-        let mut line_start = 0usize;
-        let mut non_blank_lines = 0;
-        while line_start <= len {
-            let line_end = text[line_start..].iter().position(|&c| c == '\n').map(|p| p + line_start).unwrap_or(len);
-            let s = trim_start_index(&text, line_start, line_end);
-            let e = trim_end_index(&text, s, line_end);
-            if s < e {
-                non_blank_lines += 1;
-                if !is_pure_sdh_line(&text, s, e) {
-                    return false;
-                }
-            }
-            if line_end >= len {
-                break;
-            }
-            line_start = line_end + 1;
-        }
-        non_blank_lines > 0
+        let mut lines = text.split('\n').map(str::trim).filter(|line| !line.is_empty()).peekable();
+        lines.peek().is_some() && lines.all(is_pure_sdh_line)
     }
 }
 
-/// Kotlin `AutoSyncSubtitleCueParser.trimStartIndex` (on chars).
-fn trim_start_index(text: &[char], start: usize, end: usize) -> usize {
-    let mut i = start;
-    while i < end && text[i].is_whitespace() {
-        i += 1;
-    }
-    i
-}
-
-/// Kotlin `AutoSyncSubtitleCueParser.trimEndIndex` (on chars).
-fn trim_end_index(text: &[char], start: usize, end: usize) -> usize {
-    let mut i = end;
-    while i > start && text[i - 1].is_whitespace() {
-        i -= 1;
-    }
-    i
-}
-
-fn is_pure_sdh_line(text: &[char], raw_start: usize, raw_end: usize) -> bool {
-    let mut s = raw_start;
-    let e = raw_end;
-    if s < e && (text[s] == '-' || text[s] == '\u{2013}' || text[s] == '\u{2014}') {
-        s = trim_start_index(text, s + 1, e);
-    }
+fn is_pure_sdh_line(line: &str) -> bool {
+    let line = line.strip_prefix(['-', '\u{2013}', '\u{2014}']).map_or(line, str::trim_start);
+    let text: Vec<char> = line.chars().collect();
+    let (s, e) = (0, text.len());
     if s >= e {
         return false;
     }

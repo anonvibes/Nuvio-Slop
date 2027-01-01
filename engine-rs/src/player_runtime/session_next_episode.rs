@@ -38,36 +38,31 @@ pub enum NextEpisodeStreamSelectionDecision<T> {
 
 /// PlayerNextEpisodeStreamSelection.kt `NextEpisodeStreamSelectionCoordinator`. The caller flattens the
 /// streams of all groups and says whether any group is still loading.
-pub struct NextEpisodeStreamSelectionCoordinator<T, A, P>
+pub struct NextEpisodeStreamSelectionCoordinator<A, P>
 where
-    A: Fn(&[T]) -> Option<T>,
-    P: Fn(&[T]) -> Option<T>,
+    A: Fn(&[StreamItem]) -> Option<StreamItem>,
+    P: Fn(&[StreamItem]) -> Option<StreamItem>,
 {
     select_after_delay: A,
     select_preferred: P,
     selection_delay_elapsed: bool,
-    _marker: std::marker::PhantomData<T>,
 }
 
-impl<T, A, P> NextEpisodeStreamSelectionCoordinator<T, A, P>
+impl<A, P> NextEpisodeStreamSelectionCoordinator<A, P>
 where
-    A: Fn(&[T]) -> Option<T>,
-    P: Fn(&[T]) -> Option<T>,
+    A: Fn(&[StreamItem]) -> Option<StreamItem>,
+    P: Fn(&[StreamItem]) -> Option<StreamItem>,
 {
     pub fn new(select_after_delay: A, select_preferred: P) -> Self {
-        Self { select_after_delay, select_preferred, selection_delay_elapsed: false, _marker: std::marker::PhantomData }
+        Self { select_after_delay, select_preferred, selection_delay_elapsed: false }
     }
 
-    pub fn on_streams_changed(&mut self, streams: &[T], is_loading: bool) -> NextEpisodeStreamSelectionDecision<T> {
-        self.decide(streams, is_loading)
-    }
-
-    pub fn on_selection_delay_elapsed(&mut self, streams: &[T], is_loading: bool) -> NextEpisodeStreamSelectionDecision<T> {
+    pub fn on_selection_delay_elapsed(&mut self, streams: &[StreamItem], is_loading: bool) -> NextEpisodeStreamSelectionDecision<StreamItem> {
         self.selection_delay_elapsed = true;
         self.decide(streams, is_loading)
     }
 
-    fn decide(&self, streams: &[T], is_loading: bool) -> NextEpisodeStreamSelectionDecision<T> {
+    pub fn decide(&self, streams: &[StreamItem], is_loading: bool) -> NextEpisodeStreamSelectionDecision<StreamItem> {
         let selected = if self.selection_delay_elapsed || !is_loading {
             (self.select_after_delay)(streams)
         } else {
@@ -815,7 +810,7 @@ async fn pick_next_episode_stream(
         while decision == Decision::Waiting {
             let state = states.borrow_and_update().clone();
             let (streams, loading) = flatten(&state);
-            decision = coordinator.on_streams_changed(&streams, loading);
+            decision = coordinator.decide(&streams, loading);
             if decision != Decision::Waiting {
                 break;
             }
@@ -838,7 +833,7 @@ async fn pick_next_episode_stream(
         }
         let state = states.borrow_and_update().clone();
         let (streams, loading) = flatten(&state);
-        decision = coordinator.on_streams_changed(&streams, loading);
+        decision = coordinator.decide(&streams, loading);
     }
     match decision {
         Decision::Selected(stream) => Some(stream),
@@ -882,10 +877,10 @@ mod tests {
         let matching = stream("Current", "current", "current");
         let mut coordinator = NextEpisodeStreamSelectionCoordinator::new(current_group, current_group);
         let partial = [unrelated.clone()];
-        assert_eq!(coordinator.on_streams_changed(&partial, true), NextEpisodeStreamSelectionDecision::Waiting);
+        assert_eq!(coordinator.decide(&partial, true), NextEpisodeStreamSelectionDecision::Waiting);
         assert_eq!(coordinator.on_selection_delay_elapsed(&partial, true), NextEpisodeStreamSelectionDecision::Waiting);
         assert_eq!(
-            coordinator.on_streams_changed(&[unrelated, matching.clone()], false),
+            coordinator.decide(&[unrelated, matching.clone()], false),
             NextEpisodeStreamSelectionDecision::Selected(matching)
         );
     }
@@ -902,9 +897,9 @@ mod tests {
 
     #[test]
     fn a_finished_search_without_a_match_asks_the_user() {
-        let mut coordinator = NextEpisodeStreamSelectionCoordinator::new(current_group, current_group);
+        let coordinator = NextEpisodeStreamSelectionCoordinator::new(current_group, current_group);
         assert_eq!(
-            coordinator.on_streams_changed(&[stream("Fast", "fast", "other")], false),
+            coordinator.decide(&[stream("Fast", "fast", "other")], false),
             NextEpisodeStreamSelectionDecision::ManualSelection
         );
     }

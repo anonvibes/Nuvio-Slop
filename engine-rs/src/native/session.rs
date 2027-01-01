@@ -47,9 +47,6 @@ pub struct AttachRequest {
     pub decoder_priority: i32,
     pub nvidia_rtx_super_resolution_enabled: bool,
     pub nvidia_rtx_hdr_enabled: bool,
-    /// A second decoder may open this source for seek-bar thumbnails (controlsState.seekPreview.localDecoder).
-    /// Whether they are wanted at all is `SeekPreview::thumbnails`.
-    pub local_seek_thumbnails: bool,
 }
 
 /// controlsState.seekPreview: what the player runtime wants of the seek bar, and can change while playing.
@@ -64,8 +61,7 @@ pub struct SeekPreview {
 /// What the local decoder may open, if anything. Sources with demuxer options (ClearKey) get no thumbnails:
 /// the second decoder is not given them.
 fn local_seek_preview_allowed(request: &AttachRequest) -> bool {
-    request.local_seek_thumbnails
-        && request.lavf_options.trim().is_empty()
+    request.lavf_options.trim().is_empty()
         && thumbnails::seek_preview_source_allowed(&request.source_url)
 }
 
@@ -96,7 +92,7 @@ mod seek_preview_tests {
     use super::*;
 
     fn request(url: &str) -> AttachRequest {
-        AttachRequest { source_url: url.to_string(), local_seek_thumbnails: true, ..Default::default() }
+        AttachRequest { source_url: url.to_string(), ..Default::default() }
     }
 
     #[test]
@@ -208,6 +204,26 @@ struct Source {
     initial_position_ms: i64,
 }
 
+impl Source {
+    fn new(request: AttachRequest) -> Self {
+        let requested_headers = user_agent::with_default_user_agent(&request.headers);
+        let fallback_from_host_cache = user_agent::uses_fallback_for_host(&request.source_url, &requested_headers);
+        let sent = if fallback_from_host_cache {
+            user_agent::with_fallback_user_agent(&requested_headers)
+        } else {
+            requested_headers.clone()
+        };
+        Source {
+            header_lines: user_agent::to_header_lines(&sent),
+            requested_headers,
+            fallback_from_host_cache,
+            user_agent_retried: false,
+            initial_position_ms: request.initial_position_ms.max(0),
+            request,
+        }
+    }
+}
+
 enum Work {
     Raw { generation: u64, event: RawPlayerEvent },
     Emit(PlayerEvent),
@@ -267,21 +283,7 @@ impl PlayerSession {
         sink: PlayerEventSink,
         on_volume_saved: Box<dyn Fn(f32) + Send + Sync>,
     ) -> Result<Self, NativeError> {
-        let requested_headers = user_agent::with_default_user_agent(&request.headers);
-        let fallback_from_host_cache = user_agent::uses_fallback_for_host(&request.source_url, &requested_headers);
-        let sent = if fallback_from_host_cache {
-            user_agent::with_fallback_user_agent(&requested_headers)
-        } else {
-            requested_headers.clone()
-        };
-        let source = Source {
-            header_lines: user_agent::to_header_lines(&sent),
-            requested_headers,
-            fallback_from_host_cache,
-            user_agent_retried: false,
-            initial_position_ms: request.initial_position_ms.max(0),
-            request,
-        };
+        let source = Source::new(request);
         let (sender, receiver) = mpsc::channel::<Work>();
         let level = coerce_volume(remembered_volume);
         let inner = Arc::new(Inner {
@@ -478,23 +480,14 @@ impl PlayerSession {
         if self.is_released() {
             return;
         }
-        let requested_headers = user_agent::with_default_user_agent(&request.headers);
-        let fallback_from_host_cache = user_agent::uses_fallback_for_host(&request.source_url, &requested_headers);
-        let sent = if fallback_from_host_cache {
-            user_agent::with_fallback_user_agent(&requested_headers)
-        } else {
-            requested_headers.clone()
-        };
-        let next = Source {
-            header_lines: user_agent::to_header_lines(&sent),
-            requested_headers,
-            fallback_from_host_cache,
-            user_agent_retried: false,
-            initial_position_ms: request.initial_position_ms.max(0),
-            request,
-        };
+        let next = Source::new(request);
         // A new request says itself whether it starts playing.
         *self.inner.play_intent.lock() = None;
+        self.spawn_create(next);
+    }
+
+    /// Disposes the old player and creates the next one on its own thread.
+    fn spawn_create(&self, next: Source) {
         let session = self.clone();
         let _ = std::thread::Builder::new().name("nuvio-player-create".into()).spawn(move || {
             let old = session.inner.player.lock().take();
@@ -534,18 +527,7 @@ impl PlayerSession {
             ..source
         };
         (self.inner.sink)(PlayerEvent::RetryingWithOtherUserAgent);
-        let session = self.clone();
-        let _ = std::thread::Builder::new().name("nuvio-player-create".into()).spawn(move || {
-            let old = session.inner.player.lock().take();
-            if let Some(old) = old {
-                old.dispose();
-            }
-            if let Err(error) = session.create_player(next) {
-                if !session.is_released() {
-                    (session.inner.sink)(PlayerEvent::Error(error.to_string()));
-                }
-            }
-        });
+        self.spawn_create(next);
         true
     }
 

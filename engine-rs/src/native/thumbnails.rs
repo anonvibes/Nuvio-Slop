@@ -92,17 +92,8 @@ impl SeekPreviewThumbnailer {
         on_unavailable: Box<dyn Fn() + Send + Sync>,
         max_initial_failures: u32,
     ) -> Self {
-        Self::with_timing(open_source, on_thumbnail, on_unavailable, Duration::from_secs(20), 15_000, max_initial_failures)
-    }
-
-    pub fn with_timing(
-        open_source: OpenSource,
-        on_thumbnail: Box<dyn Fn(Thumbnail) + Send + Sync>,
-        on_unavailable: Box<dyn Fn() + Send + Sync>,
-        idle_release: Duration,
-        frame_timeout_ms: i64,
-        max_initial_failures: u32,
-    ) -> Self {
+        let idle_release = Duration::from_secs(20);
+        let frame_timeout_ms: i64 = 15_000;
         let shared = Arc::new(Shared {
             wanted: AtomicI64::new(NONE),
             disposed: AtomicBool::new(false),

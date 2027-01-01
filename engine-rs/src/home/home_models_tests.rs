@@ -318,7 +318,7 @@ fn parse_catalog_response_ignores_non_text_values() {
 
 #[test]
 fn unreleased_items_are_filtered_out() {
-    let now = parse_release_epoch_ms("2026-05-06T12:00:00Z").unwrap();
+    let now = parse_episode_release_epoch_ms(Some("2026-05-06T12:00:00Z")).unwrap();
     let preview = |id: &str, released: &str| -> MetaPreview {
         serde_json::from_value(json!({
             "id": id, "type": "movie", "name": id, "rawReleaseDate": released, "releaseInfo": "2026",

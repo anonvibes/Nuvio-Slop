@@ -353,19 +353,7 @@ fn to_mapping_entries(videos: &[MetaVideo]) -> Vec<EpisodeMappingEntry> {
     out
 }
 
-async fn fetch_addon_episodes(core: &Core, content_id: &str, content_type: &str) -> Vec<EpisodeMappingEntry> {
-    let normalized = content_type.to_lowercase();
-    let mut types: Vec<&str> = Vec::new();
-    if !normalized.trim().is_empty() {
-        types.push(&normalized);
-    }
-    if normalized == "series" || normalized == "tv" {
-        for extra in ["series", "tv"] {
-            if !types.contains(&extra) {
-                types.push(extra);
-            }
-        }
-    }
+async fn fetch_addon_episodes(core: &Core, content_id: &str) -> Vec<EpisodeMappingEntry> {
     let mut ids = vec![content_id.to_string()];
     for prefix in ["tmdb:", "trakt:"] {
         if let Some(rest) = content_id.strip_prefix(prefix) {
@@ -373,7 +361,7 @@ async fn fetch_addon_episodes(core: &Core, content_id: &str, content_type: &str)
         }
     }
     let app = core.app();
-    for r#type in types {
+    for r#type in ["series", "tv"] {
         for id in &ids {
             let fetch = app.content.meta_details_repository.fetch(r#type, id, true);
             let Ok(Some(meta)) = tokio::time::timeout(std::time::Duration::from_millis(3500), fetch).await else { continue };
@@ -532,10 +520,10 @@ impl MdbListEpisodeMappingService {
     }
 
     /// Kotlin `AddonEpisodeList.get`: cached, one request per show at a time, empty answers asked again.
-    async fn addon_episodes(&self, content_id: &str, content_type: &str) -> Vec<EpisodeMappingEntry> {
-        let key = format!("{}|{}", content_type.trim().to_lowercase(), content_id.trim());
+    async fn addon_episodes(&self, content_id: &str) -> Vec<EpisodeMappingEntry> {
+        let key = content_id.trim().to_string();
         let cell = self.state.lock().addon_cache.entry(key.clone()).or_default().clone();
-        let episodes = cell.get_or_init(|| fetch_addon_episodes(&self.core, content_id, content_type)).await.clone();
+        let episodes = cell.get_or_init(|| fetch_addon_episodes(&self.core, content_id)).await.clone();
         if episodes.is_empty() {
             let mut state = self.state.lock();
             if state.addon_cache.get(&key).is_some_and(|held| Arc::ptr_eq(held, &cell)) {
@@ -546,7 +534,7 @@ impl MdbListEpisodeMappingService {
     }
 
     async fn load(&self, content_id: &str, tmdb_show_id: Option<i64>) -> Option<MdbListEpisodeMapping> {
-        let addon = self.addon_episodes(content_id, "series").await;
+        let addon = self.addon_episodes(content_id).await;
         if addon.is_empty() {
             return None;
         }
@@ -657,42 +645,12 @@ impl<T: Clone> MdbListRemapCache<T> {
 #[cfg(test)]
 mod projection_tests {
     use super::*;
+    use crate::metadata::mdblist::sync_tests::{episode, movie, playback};
     use crate::metadata::mdblist::writes::mutation_target;
     use crate::tracking::tracking_media::TrackingExternalIds;
 
     const AT: &str = "2026-09-06T00:00:00Z";
 
-    fn movie() -> MdbListWatchedRecord {
-        let ids = MdbListIds { imdb: Some("tt1".into()), tmdb: Some(1), ..Default::default() };
-        MdbListWatchedRecord {
-            r#type: MdbListItemType::Movie,
-            media: MdbListMedia { title: Some("Movie 1".into()), ..MdbListMedia::of(ids) },
-            watched_at: AT.into(),
-            season: None,
-            episode: None,
-            episode_title: None,
-            episode_tmdb_id: None,
-            episode_tvdb_id: None,
-        }
-    }
-    fn episode(season: i32, number: i32) -> MdbListWatchedRecord {
-        MdbListWatchedRecord { r#type: MdbListItemType::Episode, season: Some(season), episode: Some(number), ..movie() }
-    }
-    fn playback(progress: f32, updated_at: &str) -> MdbListPlayback {
-        MdbListPlayback {
-            id: Some(7),
-            r#type: MdbListItemType::Movie,
-            media: movie().media,
-            progress,
-            updated_at: updated_at.into(),
-            season: None,
-            episode: None,
-            episode_title: None,
-            episode_tmdb_id: None,
-            episode_tvdb_id: None,
-            runtime_minutes: None,
-        }
-    }
     fn snapshot(watched: Vec<MdbListWatchedRecord>, playback: Vec<MdbListPlayback>) -> MdbListSyncSnapshot {
         MdbListSyncSnapshot { watched, playback, ..MdbListSyncSnapshot::new(42) }
     }

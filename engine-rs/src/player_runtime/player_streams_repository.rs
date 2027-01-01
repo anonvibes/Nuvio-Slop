@@ -11,9 +11,10 @@ use crate::content::enabled_addons;
 use crate::core::build::AppFeaturePolicy;
 use crate::core::{Core, StateFlow};
 use crate::servers::ServerStreams;
+use crate::streams::streams_repository::{stream_addon_targets, stream_loading_groups};
 use crate::streams::{
-    embedded_stream_group, prepare_direct_debrid_streams, present_stream_group, stream_addon_instance_id, supports_stream,
-    to_plugin_provider_groups, with_group_updated, without_pending_groups, AddonStreamGroup, InstalledStreamAddonTarget,
+    embedded_stream_group, prepare_direct_debrid_streams, present_stream_group,
+    to_plugin_provider_groups, with_group_updated, without_pending_groups, AddonStreamGroup,
     PluginResultMerger, PluginsUiState, StreamAutoPlaySelector, StreamLoadCompletion, StreamSearchTargets, StreamsEmptyStateReason,
     StreamsUiState,
 };
@@ -240,22 +241,7 @@ impl PlayerStreamsRepository {
             return;
         }
 
-        let stream_addons: Vec<InstalledStreamAddonTarget> = installed_addons
-            .iter()
-            .filter_map(|addon| {
-                let manifest = addon.manifest.as_ref()?;
-                if !supports_stream(manifest, r#type, video_id) {
-                    return None;
-                }
-                let display = addon.display_title();
-                Some(InstalledStreamAddonTarget {
-                    addon_name: if display.trim().is_empty() { manifest.name.clone() } else { display },
-                    addon_id: stream_addon_instance_id(addon, &manifest.id),
-                    manifest: manifest.clone(),
-                    manifest_url: addon.manifest_url.clone(),
-                })
-            })
-            .collect();
+        let stream_addons = stream_addon_targets(&installed_addons, r#type, video_id);
 
         if stream_addons.is_empty() && plugin_provider_groups.is_empty() && server_sources.is_empty() {
             state_flow.set(StreamsUiState {
@@ -268,24 +254,7 @@ impl PlayerStreamsRepository {
 
         // The same targets as the stream screen, so both share one search.
         let installed_addon_order: Vec<String> = stream_addons.iter().map(|it| it.addon_name.clone()).collect();
-        let mut loading_groups: Vec<AddonStreamGroup> = stream_addons
-            .iter()
-            .map(|addon| AddonStreamGroup {
-                addon_name: addon.addon_name.clone(),
-                addon_id: addon.addon_id.clone(),
-                streams: Vec::new(),
-                is_loading: true,
-                error: None,
-            })
-            .collect();
-        loading_groups.extend(plugin_provider_groups.iter().map(|g| AddonStreamGroup {
-            addon_name: g.addon_name.clone(),
-            addon_id: g.addon_id.clone(),
-            streams: Vec::new(),
-            is_loading: true,
-            error: None,
-        }));
-        loading_groups.extend(server_sources.iter().map(|s| s.loading_group()));
+        let loading_groups = stream_loading_groups(&stream_addons, &plugin_provider_groups, &server_sources);
         let initial_groups = StreamAutoPlaySelector::order_addon_streams(&loading_groups, &installed_addon_order, &preferred_group_ids);
         let is_initially_loading = initial_groups.iter().any(|it| it.is_loading);
         state_flow.set(StreamsUiState {

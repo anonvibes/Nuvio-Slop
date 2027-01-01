@@ -20,12 +20,6 @@ pub struct Match {
     pub alignment: AutoSyncDelayOnlyAlignment,
 }
 
-impl Match {
-    pub fn score(&self) -> f64 { self.alignment.score }
-    pub fn margin(&self) -> f64 { self.alignment.margin }
-    pub fn segments_passed(&self) -> i32 { self.alignment.segments_passed }
-}
-
 #[derive(Clone, Debug)]
 pub struct Evidence {
     pub search: DelayOnlySearchEvidence,
@@ -105,11 +99,11 @@ impl AutoSyncDelayPreflight {
                 let better = match &best {
                     None => true,
                     Some(cb) => {
-                        candidate.score() > cb.score()
-                            || (candidate.score() == cb.score() && candidate.margin() > cb.margin())
-                            || (candidate.score() == cb.score()
-                                && candidate.margin() == cb.margin()
-                                && candidate.segments_passed() > cb.segments_passed())
+                        candidate.alignment.score > cb.alignment.score
+                            || (candidate.alignment.score == cb.alignment.score && candidate.alignment.margin > cb.alignment.margin)
+                            || (candidate.alignment.score == cb.alignment.score
+                                && candidate.alignment.margin == cb.alignment.margin
+                                && candidate.alignment.segments_passed > cb.alignment.segments_passed)
                     }
                 };
                 if better {

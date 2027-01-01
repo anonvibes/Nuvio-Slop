@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::core::Core;
 use crate::home::MetaPreview;
@@ -140,11 +140,9 @@ pub(crate) fn build_tmdb_url_with_base(base: &str, endpoint: &str, api_key: &str
     format!("{base}/{}?{}", endpoint.strip_prefix('/').unwrap_or(endpoint), joined.join("&"))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TmdbEntityKind {
-    #[serde(rename = "company")]
     Company,
-    #[serde(rename = "network")]
     Network,
 }
 
@@ -155,11 +153,9 @@ impl TmdbEntityKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TmdbEntityMediaType {
-    #[serde(rename = "movie")]
     Movie,
-    #[serde(rename = "tv")]
     Tv,
 }
 
@@ -167,13 +163,10 @@ impl TmdbEntityMediaType {
     pub fn value(&self) -> &'static str { match self { Self::Movie => "movie", Self::Tv => "tv" } }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TmdbEntityRailType {
-    #[serde(rename = "popular")]
     Popular,
-    #[serde(rename = "top_rated")]
     TopRated,
-    #[serde(rename = "recent")]
     Recent,
 }
 

@@ -72,7 +72,6 @@ pub struct CREATESTRUCTW {
     pub dwExStyle: u32,
 }
 
-pub const WM_CREATE: u32 = 0x0001;
 pub const WM_DESTROY: u32 = 0x0002;
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_SETFOCUS: u32 = 0x0007;
@@ -91,7 +90,6 @@ pub const VK_F11: usize = 0x7A;
 pub const CS_DBLCLKS: u32 = 0x0008;
 pub const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
-pub const WS_VISIBLE: u32 = 0x1000_0000;
 pub const CW_USEDEFAULT: i32 = 0x8000_0000_u32 as i32;
 pub const GWLP_USERDATA: i32 = -21;
 pub const SW_SHOW: i32 = 5;
@@ -126,13 +124,10 @@ extern "system" {
     pub fn PostQuitMessage(code: i32);
     pub fn SetWindowLongPtrW(hwnd: HWND, index: i32, value: isize) -> isize;
     pub fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
-    pub fn SetWindowTextW(hwnd: HWND, text: *const u16) -> BOOL;
     pub fn IsWindow(hwnd: HWND) -> BOOL;
     pub fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
     pub fn FillRect(hdc: isize, rect: *const RECT, brush: isize) -> i32;
     pub fn LoadCursorW(instance: HINSTANCE, name: *const u16) -> isize;
-    pub fn SetForegroundWindow(hwnd: HWND) -> BOOL;
-    pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
 }
 
 #[link(name = "gdi32")]

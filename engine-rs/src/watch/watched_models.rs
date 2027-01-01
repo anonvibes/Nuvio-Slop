@@ -70,11 +70,7 @@ pub fn normalize_watched_marked_at_epoch_ms(value: i64) -> i64 {
 }
 
 pub fn watched_item_key(r#type: &str, id: &str, season: Option<i32>, episode: Option<i32>) -> String {
-    super::watching_domain::watched_key(
-        &super::watching_domain::WatchingContentRef { r#type: r#type.to_string(), id: id.to_string() },
-        season,
-        episode,
-    )
+    format!("{}:{}:{}:{}", r#type.trim(), id.trim(), season.unwrap_or(-1), episode.unwrap_or(-1))
 }
 
 /// Kotlin `setOf(...)` order (insertion ordered).

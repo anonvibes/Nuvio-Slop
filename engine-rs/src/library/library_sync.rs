@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 use crate::core::Core;
 use crate::home::{to_poster_shape, PosterShape};
 
-use super::library_models::{blank_library_item, LibraryDeltaEvent, LibraryItem, LibrarySyncAdapter, LibrarySyncKey, LIBRARY_MUTATION_BATCH_SIZE};
+use super::library_models::{blank_library_item, LibraryDeltaEvent, LibraryItem, LibrarySyncKey, LIBRARY_MUTATION_BATCH_SIZE};
 
 pub async fn collect_offset_pages<T, F, Fut>(page_size: i32, mut fetch_page: F) -> anyhow::Result<Vec<T>>
 where
@@ -64,23 +64,16 @@ struct LibrarySyncItem {
     content_type: String,
     #[serde(default)]
     name: String,
-    #[serde(default)]
     poster: Option<String>,
     #[serde(default = "default_shape")]
     poster_shape: String,
-    #[serde(default)]
     background: Option<String>,
-    #[serde(default)]
     logo: Option<String>,
-    #[serde(default)]
     description: Option<String>,
-    #[serde(default)]
     release_info: Option<String>,
-    #[serde(default)]
     imdb_rating: Option<f32>,
     #[serde(default)]
     genres: Vec<String>,
-    #[serde(default)]
     addon_base_url: Option<String>,
     #[serde(default)]
     added_at: i64,
@@ -101,21 +94,11 @@ fn to_library_item(s: LibrarySyncItem) -> LibraryItem {
         logo: s.logo,
         description: s.description,
         release_info: s.release_info,
-        imdb_rating: s.imdb_rating.map(kotlin_float),
+        imdb_rating: s.imdb_rating.map(crate::core::storage::kotlin_float_to_string),
         genres: s.genres,
         poster_shape: to_poster_shape(Some(s.poster_shape.trim())),
         addon_base_url: s.addon_base_url,
         ..blank_library_item(&s.content_id, &s.content_type, &s.name, s.added_at)
-    }
-}
-
-/// Kotlin `Float.toString()` for the range ratings live in: always with a decimal point.
-fn kotlin_float(value: f32) -> String {
-    let text = value.to_string();
-    if text.contains('.') || !value.is_finite() {
-        text
-    } else {
-        format!("{text}.0")
     }
 }
 
@@ -162,9 +145,8 @@ impl SupabaseLibrarySyncAdapter {
     }
 }
 
-#[async_trait::async_trait]
-impl LibrarySyncAdapter for SupabaseLibrarySyncAdapter {
-    async fn pull_snapshot(&self, profile_id: i32, page_size: i32) -> anyhow::Result<Vec<LibraryItem>> {
+impl SupabaseLibrarySyncAdapter {
+    pub async fn pull_snapshot(&self, profile_id: i32, page_size: i32) -> anyhow::Result<Vec<LibraryItem>> {
         let core = &self.core;
         collect_offset_pages(page_size, |limit, offset| async move {
             let params = json!({ "p_profile_id": profile_id, "p_limit": limit, "p_offset": offset });
@@ -175,12 +157,12 @@ impl LibrarySyncAdapter for SupabaseLibrarySyncAdapter {
         .await
     }
 
-    async fn get_delta_cursor(&self, profile_id: i32) -> anyhow::Result<i64> {
+    pub async fn get_delta_cursor(&self, profile_id: i32) -> anyhow::Result<i64> {
         let value = self.core.supabase.rpc("sync_get_library_delta_cursor", json!({ "p_profile_id": profile_id })).await?;
         Ok(serde_json::from_value(value)?)
     }
 
-    async fn pull_delta(&self, profile_id: i32, since_event_id: i64, limit: i32) -> anyhow::Result<Vec<LibraryDeltaEvent>> {
+    pub async fn pull_delta(&self, profile_id: i32, since_event_id: i64, limit: i32) -> anyhow::Result<Vec<LibraryDeltaEvent>> {
         let params = json!({ "p_profile_id": profile_id, "p_since_event_id": since_event_id, "p_limit": limit });
         let value = self.core.supabase.rpc("sync_pull_library_delta", params).await?;
         let page: Vec<LibraryDeltaSyncItem> = serde_json::from_value(value)?;
@@ -190,12 +172,12 @@ impl LibrarySyncAdapter for SupabaseLibrarySyncAdapter {
             .collect())
     }
 
-    async fn push_items(&self, profile_id: i32, items: &[LibraryItem]) -> anyhow::Result<()> {
+    pub async fn push_items(&self, profile_id: i32, items: &[LibraryItem]) -> anyhow::Result<()> {
         let items: Vec<LibrarySyncItem> = items.iter().map(to_sync_item).collect();
         self.mutate("sync_push_library_items", "p_items", profile_id, &items).await
     }
 
-    async fn delete_items(&self, profile_id: i32, keys: &[LibrarySyncKey]) -> anyhow::Result<()> {
+    pub async fn delete_items(&self, profile_id: i32, keys: &[LibrarySyncKey]) -> anyhow::Result<()> {
         self.mutate("sync_delete_library_items", "p_keys", profile_id, keys).await
     }
 }

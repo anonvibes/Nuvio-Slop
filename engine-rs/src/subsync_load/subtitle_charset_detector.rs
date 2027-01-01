@@ -5,43 +5,25 @@ use std::ops::RangeInclusive;
 
 use once_cell::sync::Lazy;
 
-use super::{auto_sync_decode_bytes, auto_sync_is_charset_supported};
+use super::auto_sync_decode_bytes;
 
 const UTF_8: &str = "UTF-8";
-const ISO_8859_1: &str = "ISO-8859-1";
 
-fn safe_charset(name: &'static str, fallback: &'static str) -> &'static str {
-    if auto_sync_is_charset_supported(name) {
-        name
-    } else {
-        fallback
-    }
-}
-
-macro_rules! charset {
-    ($id:ident, $name:expr) => {
-        static $id: Lazy<&'static str> = Lazy::new(|| safe_charset($name, UTF_8));
-    };
-    ($id:ident, $name:expr, $fallback:expr) => {
-        static $id: Lazy<&'static str> = Lazy::new(|| safe_charset($name, $fallback));
-    };
-}
-
-charset!(CHARSET_WIN1254, "windows-1254");
-charset!(CHARSET_WIN1255, "windows-1255");
-charset!(CHARSET_WIN1256, "windows-1256");
-charset!(CHARSET_WIN1251, "windows-1251");
-charset!(CHARSET_WIN1250, "windows-1250");
-charset!(CHARSET_WIN1253, "windows-1253");
-charset!(CHARSET_WIN1252, "windows-1252", ISO_8859_1);
-charset!(CHARSET_WIN874, "windows-874", safe_charset("TIS-620", ISO_8859_1));
-charset!(CHARSET_WIN1258, "windows-1258");
-charset!(CHARSET_WIN1257, "windows-1257");
-charset!(CHARSET_KOI8_R, "KOI8-R");
-charset!(CHARSET_GB18030, "GB18030");
-charset!(CHARSET_BIG5, "Big5");
-charset!(CHARSET_SHIFT_JIS, "Shift_JIS");
-charset!(CHARSET_EUC_KR, "EUC-KR");
+const CHARSET_WIN1254: &str = "windows-1254";
+const CHARSET_WIN1255: &str = "windows-1255";
+const CHARSET_WIN1256: &str = "windows-1256";
+const CHARSET_WIN1251: &str = "windows-1251";
+const CHARSET_WIN1250: &str = "windows-1250";
+const CHARSET_WIN1253: &str = "windows-1253";
+const CHARSET_WIN1252: &str = "windows-1252";
+const CHARSET_WIN874: &str = "windows-874";
+const CHARSET_WIN1258: &str = "windows-1258";
+const CHARSET_WIN1257: &str = "windows-1257";
+const CHARSET_KOI8_R: &str = "KOI8-R";
+const CHARSET_GB18030: &str = "GB18030";
+const CHARSET_BIG5: &str = "Big5";
+const CHARSET_SHIFT_JIS: &str = "Shift_JIS";
+const CHARSET_EUC_KR: &str = "EUC-KR";
 
 /// Lenient decode: malformed input becomes U+FFFD.
 fn decode_with(bytes: &[u8], charset: &str) -> String {
@@ -58,7 +40,7 @@ static WIN1252_ENCODING: Lazy<HashMap<char, u8>> = Lazy::new(|| {
     let all: Vec<u8> = (0..=255u8).collect();
     let mut map = HashMap::new();
     for index in 0..256 {
-        if let Some(decoded) = auto_sync_decode_bytes(&all, index, 1, &CHARSET_WIN1252, true) {
+        if let Some(decoded) = auto_sync_decode_bytes(&all, index, 1, CHARSET_WIN1252, true) {
             let mut chars = decoded.chars();
             if let (Some(c), None) = (chars.next(), chars.next()) {
                 if c != '\u{FFFD}' {
@@ -153,7 +135,7 @@ impl SubtitleCharsetDetector {
                     None => return text.to_string(),
                 }
             }
-            let candidate = decode_with(&encoded, &CHARSET_WIN1255);
+            let candidate = decode_with(&encoded, CHARSET_WIN1255);
             if candidate.chars().filter(|c| ('\u{590}'..='\u{5FF}').contains(c)).count() >= 10 {
                 return candidate;
             }
@@ -172,21 +154,21 @@ fn resolve_charset_from_language_hint(data: &[u8], language_hint: Option<&str>) 
     let is = |codes: &[&str], prefixes: &[&str]| codes.contains(&lang) || prefixes.iter().any(|p| lang.starts_with(p));
 
     Some(if is(&["heb", "he", "iw"], &["hebrew"]) {
-        *CHARSET_WIN1255
+        CHARSET_WIN1255
     } else if is(&["ara", "ar"], &["arabic"]) {
-        *CHARSET_WIN1256
+        CHARSET_WIN1256
     } else if is(&["ell", "el", "gre"], &["greek"]) {
-        *CHARSET_WIN1253
+        CHARSET_WIN1253
     } else if is(&["tur", "tr"], &["turkish"]) {
-        *CHARSET_WIN1254
+        CHARSET_WIN1254
     } else if is(
         &["rus", "ru", "ukr", "uk", "bel", "be", "bul", "bg", "mkd", "mk", "srp", "sr"],
         &["russian", "ukrainian", "bulgarian", "serbian", "cyrillic"],
     ) {
         if has_koi8_vowels(data) {
-            *CHARSET_KOI8_R
+            CHARSET_KOI8_R
         } else {
-            *CHARSET_WIN1251
+            CHARSET_WIN1251
         }
     } else if is(
         &[
@@ -198,38 +180,38 @@ fn resolve_charset_from_language_hint(data: &[u8], language_hint: Option<&str>) 
             "norwegian", "finnish", "catalan", "galician", "basque",
         ],
     ) {
-        *CHARSET_WIN1252
+        CHARSET_WIN1252
     } else if is(&["est", "et"], &["estonian"]) {
         // Windows-1257 and 1252 agree on Estonian's vowels; only 1257 puts š and ž at F0 and FE.
         if data.iter().any(|&b| matches!(b, 0xF0 | 0xFE | 0xD0 | 0xDE)) {
-            *CHARSET_WIN1257
+            CHARSET_WIN1257
         } else {
-            *CHARSET_WIN1252
+            CHARSET_WIN1252
         }
     } else if is(&["tha", "th"], &["thai"]) {
-        *CHARSET_WIN874
+        CHARSET_WIN874
     } else if is(&["vie", "vi"], &["vietnamese"]) {
-        *CHARSET_WIN1258
+        CHARSET_WIN1258
     } else if is(
         &["pol", "pl", "ces", "cs", "cze", "hun", "hu", "slv", "sl", "hrv", "hr", "ron", "ro", "rum", "slk", "sk"],
         &["polish", "czech", "hungarian", "romanian", "croatian", "slovak", "slovenian"],
     ) {
-        *CHARSET_WIN1250
+        CHARSET_WIN1250
     } else if is(&["zho", "zh", "chi"], &["chinese"]) {
         let has = |needles: &[&str]| needles.iter().any(|n| normalized.contains(n));
         if has(&["tw", "hk", "traditional", "hant"]) {
-            *CHARSET_BIG5
+            CHARSET_BIG5
         } else if has(&["cn", "sg", "simplified", "hans"]) {
-            *CHARSET_GB18030
-        } else if is_cjk_clean(data, &CHARSET_BIG5) {
-            *CHARSET_BIG5
+            CHARSET_GB18030
+        } else if is_cjk_clean(data, CHARSET_BIG5) {
+            CHARSET_BIG5
         } else {
-            *CHARSET_GB18030
+            CHARSET_GB18030
         }
     } else if is(&["jpn", "ja"], &["japanese"]) {
-        *CHARSET_SHIFT_JIS
+        CHARSET_SHIFT_JIS
     } else if is(&["kor", "ko"], &["korean"]) {
-        *CHARSET_EUC_KR
+        CHARSET_EUC_KR
     } else {
         return None;
     })
@@ -323,21 +305,21 @@ fn detect_universal_charset(data: &[u8]) -> &'static str {
         i += 1;
     }
     if hiragana >= 2 {
-        return *CHARSET_SHIFT_JIS;
+        return CHARSET_SHIFT_JIS;
     }
 
     // Korean EUC-KR syllables check (Hangul block match)
-    let hangul_score = count_block_matches(sample, &CHARSET_EUC_KR, HANGUL_SYLLABLES);
-    let gb_hanzi_score = count_block_matches(sample, &CHARSET_GB18030, CJK_UNIFIED_IDEOGRAPHS);
+    let hangul_score = count_block_matches(sample, CHARSET_EUC_KR, HANGUL_SYLLABLES);
+    let gb_hanzi_score = count_block_matches(sample, CHARSET_GB18030, CJK_UNIFIED_IDEOGRAPHS);
     if hangul_score >= 4 && hangul_score >= gb_hanzi_score && max_consecutive >= 4 {
-        return *CHARSET_EUC_KR;
+        return CHARSET_EUC_KR;
     }
 
     // Thai single-byte consonants check (0xA1..0xBF). Mostly ASCII letters in short accent runs
     // means Latin text; long runs keep styled Thai files on the Thai path.
     let thai = sample.iter().filter(|b| (0xA1..=0xBF).contains(*b)).count();
     if thai * 4 >= non_ascii && thai >= 4 && (ascii_letters < non_ascii || max_consecutive >= 6) {
-        return *CHARSET_WIN874;
+        return CHARSET_WIN874;
     }
 
     if gb_hanzi_score >= 4 && max_consecutive >= 6 {
@@ -350,10 +332,10 @@ fn detect_universal_charset(data: &[u8]) -> &'static str {
             }
             i += 1;
         }
-        if big5_trails >= 2 && is_cjk_clean(sample, &CHARSET_BIG5) {
-            return *CHARSET_BIG5;
+        if big5_trails >= 2 && is_cjk_clean(sample, CHARSET_BIG5) {
+            return CHARSET_BIG5;
         }
-        return *CHARSET_GB18030;
+        return CHARSET_GB18030;
     }
 
     let mut turkish = 0;
@@ -375,15 +357,15 @@ fn detect_universal_charset(data: &[u8]) -> &'static str {
     // Predominantly Latin text: Western, Turkish, Central European, Vietnamese only.
     if ascii_letters >= non_ascii || max_consecutive <= 2 {
         if turkish >= 2 && turkish > central {
-            return *CHARSET_WIN1254;
+            return CHARSET_WIN1254;
         }
         if central >= 2 && central >= vietnamese {
-            return *CHARSET_WIN1250;
+            return CHARSET_WIN1250;
         }
         if vietnamese >= 2 {
-            return *CHARSET_WIN1258;
+            return CHARSET_WIN1258;
         }
-        return *CHARSET_WIN1252;
+        return CHARSET_WIN1252;
     }
 
     // Statistical evaluation for non-Latin single-byte alphabets
@@ -415,30 +397,30 @@ fn detect_universal_charset(data: &[u8]) -> &'static str {
     }
 
     if hebrew == non_ascii && hebrew >= 4 && c0_to_df == 0 {
-        return *CHARSET_WIN1255;
+        return CHARSET_WIN1255;
     }
     if arabic_al > 0 {
-        return *CHARSET_WIN1256;
+        return CHARSET_WIN1256;
     }
     if koi8 > russian && koi8 >= 3 {
-        return *CHARSET_KOI8_R;
+        return CHARSET_KOI8_R;
     }
     if russian > greek && russian >= 4 {
-        return *CHARSET_WIN1251;
+        return CHARSET_WIN1251;
     }
     if greek > russian && greek >= 4 {
-        return *CHARSET_WIN1253;
+        return CHARSET_WIN1253;
     }
     if turkish > central && turkish > 0 {
-        return *CHARSET_WIN1254;
+        return CHARSET_WIN1254;
     }
     if central > 0 && central >= vietnamese {
-        return *CHARSET_WIN1250;
+        return CHARSET_WIN1250;
     }
     if vietnamese >= 2 {
-        return *CHARSET_WIN1258;
+        return CHARSET_WIN1258;
     }
-    *CHARSET_WIN1252
+    CHARSET_WIN1252
 }
 
 fn is_cjk_clean(data: &[u8], charset: &str) -> bool {

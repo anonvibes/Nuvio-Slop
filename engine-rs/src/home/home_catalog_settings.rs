@@ -14,7 +14,6 @@ use crate::core::storage::profile_key;
 use crate::core::{Core, StateFlow};
 use crate::home::home_models::all_home_catalog_definitions;
 use crate::home::{Collection, HomeCatalogDefinition};
-use crate::servers::ServerCatalog;
 
 pub const HOME_CATALOG_SETTINGS_STORE: &str = "nuvio_home_catalog_settings";
 
@@ -58,9 +57,6 @@ impl Default for HomeCatalogSettingsUiState {
 fn default_true() -> bool {
     true
 }
-fn default_profile_id() -> i32 {
-    1
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SyncCatalogItem {
@@ -102,8 +98,6 @@ impl Default for SyncHomeCatalogPayload {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SupabaseHomeCatalogSettingsBlob {
-    #[serde(rename = "profile_id", default = "default_profile_id")]
-    pub profile_id: i32,
     #[serde(rename = "settings_json", default)]
     pub settings_json: serde_json::Map<String, serde_json::Value>,
 }
@@ -374,21 +368,6 @@ impl State {
         };
         self.preferences.put(StoredPreference { hero_source_enabled: true, hero_auto_picked: true, ..first });
     }
-    fn default_preference_for_missing_key(&self, key: &str, ui: &HomeCatalogSettingsUiState) -> Option<StoredPreference> {
-        let is_collection = self.collection_definitions.iter().any(|c| c.key == key);
-        let is_catalog = self.definitions.iter().any(|d| d.key == key);
-        if !is_collection && !is_catalog {
-            return None;
-        }
-        Some(StoredPreference {
-            key: key.to_string(),
-            custom_title: String::new(),
-            enabled: true,
-            hero_source_enabled: is_catalog && self.selected_hero_source_count(Some(key)) < HERO_SOURCE_SELECTION_LIMIT,
-            order: ui.items.iter().find(|i| i.key == key).map_or_else(|| self.preferences.max_order() + 1, |i| i.order),
-            hero_auto_picked: false,
-        })
-    }
 }
 
 /// Kotlin `object HomeCatalogSettingsRepository`.
@@ -519,10 +498,7 @@ impl HomeCatalogSettingsRepository {
 
     fn update_preference(&self, key: &str, transform: impl FnOnce(&State, StoredPreference) -> StoredPreference) {
         self.change_flag(|state| {
-            let current = state.preferences.get(key).cloned().or_else(|| {
-                self.ui_state.with(|ui| state.default_preference_for_missing_key(key, ui))
-            });
-            let Some(current) = current else { return false };
+            let Some(current) = state.preferences.get(key).cloned() else { return false };
             let updated = transform(state, current.clone());
             if updated == current {
                 return false;
@@ -710,56 +686,6 @@ impl HomeCatalogSettingsRepository {
         }
         self.storage.save_payload(&payload);
         state.last_persisted_payload = Some(payload);
-    }
-
-    pub fn export_to_sync_payload(&self) -> SyncHomeCatalogPayload {
-        let state = self.locked();
-        let mut preferences: Vec<&StoredPreference> =
-            state.preferences.0.iter().filter(|p| !ServerCatalog::is_server_key(&p.key)).collect();
-        preferences.sort_by_key(|p| p.order);
-        let items = preferences
-            .into_iter()
-            .map(|p| {
-                let catalog = state.definitions.iter().find(|d| d.key == p.key);
-                let collection = state.collection_definitions.iter().find(|c| c.key == p.key);
-                let base = SyncCatalogItem {
-                    addon_id: String::new(),
-                    r#type: String::new(),
-                    catalog_id: String::new(),
-                    enabled: p.enabled,
-                    order: p.order,
-                    custom_title: p.custom_title.clone(),
-                    is_collection: false,
-                    collection_id: String::new(),
-                    key: p.key.clone(),
-                };
-                if collection.is_some() || p.key.starts_with("collection_") {
-                    let collection_id = collection.map(|c| c.collection_id.clone()).unwrap_or_else(|| {
-                        p.key.strip_prefix("collection_").unwrap_or(&p.key).to_string()
-                    });
-                    return SyncCatalogItem { is_collection: true, collection_id, ..base };
-                }
-                let parts: Vec<&str> = p.key.splitn(3, ':').collect();
-                let part = |i: usize| parts.get(i).copied().unwrap_or_default().to_string();
-                SyncCatalogItem {
-                    addon_id: catalog.map_or_else(
-                        || part(0),
-                        |d| {
-                            let suffix = format!(":{}:{}", d.r#type, d.catalog_id);
-                            d.key.strip_suffix(&suffix).unwrap_or(&d.key).to_string()
-                        },
-                    ),
-                    r#type: catalog.map_or_else(|| part(1), |d| d.r#type.clone()),
-                    catalog_id: catalog.map_or_else(|| part(2), |d| d.catalog_id.clone()),
-                    ..base
-                }
-            })
-            .collect();
-        SyncHomeCatalogPayload {
-            show_catalog_type: !state.catalog_type_hidden,
-            hide_unreleased_content: state.hide_unreleased_content,
-            items,
-        }
     }
 
     pub fn apply_from_remote(&self, payload: SyncHomeCatalogPayload) {
@@ -965,7 +891,7 @@ impl HomeCatalogSettingsSyncService {
             return Ok(());
         }
         let repository = &app.home.home_catalog_settings_repository;
-        let local = repository.export_to_sync_payload();
+        let local = repository.snapshot();
         let result = self
             .core
             .supabase

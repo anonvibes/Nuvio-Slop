@@ -15,6 +15,7 @@ use reqwest::dns::{Name, Resolve, Resolving};
 use serde_json::{json, Map, Value};
 
 use crate::core::Core;
+use crate::debrid::debrid_api_clients::java_string_hash;
 
 const EXTRACTOR_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -289,10 +290,6 @@ pub fn slim_master_lavf_options(source_url: &str) -> Option<String> {
     Some(format!("protocol_whitelist=%{}%{protocols}", protocols.len()))
 }
 
-fn java_string_hash(value: &str) -> i32 {
-    value.encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32))
-}
-
 /// What mpv opens for a YouTube stream given as a single URL: a slim copy of the HLS master in the cache
 /// folder, as a `file:` URI. Falls back to `manifest_url` when the copy cannot be made.
 fn single_url_manifest(core: &Core, manifest_url: &str, master_text: &str) -> String {
@@ -395,11 +392,6 @@ struct ManifestCandidate {
     height: i32,
     bandwidth: i64,
     master_text: String,
-}
-
-/// Kotlin `selectSingleUrlManifest`: the master playlist, never the variant picked for separate playback.
-fn select_single_url_manifest(best_manifest: Option<&ManifestCandidate>) -> Option<&ManifestCandidate> {
-    best_manifest.filter(|m| !m.manifest_url.trim().is_empty())
 }
 
 struct RequestResponse {
@@ -804,7 +796,7 @@ impl InAppYouTubeExtractor {
             return Ok(self.build_playback_source(None, best_progressive, videos.first().copied(), audio).await);
         }
         if single_url {
-            if let Some(manifest) = select_single_url_manifest(best_manifest.as_ref()) {
+            if let Some(manifest) = best_manifest.as_ref() {
                 let playable = single_url_manifest(&self.core, &manifest.manifest_url, &manifest.master_text);
                 return Ok(Some(TrailerPlaybackSource { video_url: playable, audio_url: None }));
             }
@@ -1145,23 +1137,6 @@ mod tests {
 mod single_url_tests {
     use super::*;
     use crate::testing::{test_app, FakeServer, Recorded};
-
-    fn manifest(url: &str) -> ManifestCandidate {
-        ManifestCandidate { manifest_url: url.to_string(), height: 1080, bandwidth: 4_000_000, master_text: String::new() }
-    }
-
-    #[test]
-    fn single_url_mode_uses_the_master_playlist() {
-        let master = manifest("https://manifest.invalid/api/manifest/hls_variant/index.m3u8");
-        let picked = select_single_url_manifest(Some(&master)).expect("manifest");
-        assert_eq!(picked.manifest_url, master.manifest_url);
-    }
-
-    #[test]
-    fn single_url_mode_has_no_manifest_when_there_is_none_or_it_is_blank() {
-        assert!(select_single_url_manifest(None).is_none());
-        assert!(select_single_url_manifest(Some(&manifest("  "))).is_none());
-    }
 
     #[tokio::test]
     async fn blank_input_resolves_to_nothing_without_a_network_call() {

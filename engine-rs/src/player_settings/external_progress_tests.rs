@@ -242,7 +242,8 @@ async fn episode_seek_uses_the_connected_providers_policy() {
     fixture.await_push(45_000).await;
     let result = tracker.finish(sender).await.expect("result");
     record_external_playback_progress(&fixture.app, &result, Some(&fixture.session)).await;
-    let item = fixture.app.watch.watch_progress_repository.resume_entry_for_series(&series.parent_meta_id).expect("item");
+    let entries = fixture.app.watch.watch_progress_repository.continue_watching();
+    let item = entries.into_iter().find(|e| e.parent_meta_id == series.parent_meta_id).expect("item");
     assert_eq!(item.video_id, series.video_id);
     assert_eq!(item.last_position_ms, 45_000);
     assert_eq!(fixture.actions(), ["start", "stop"]);

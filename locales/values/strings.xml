@@ -170,8 +170,6 @@
     <string name="settings_homescreen_pinned_to_top">Pinned to top</string>
     <string name="settings_homescreen_reorder">Reorder</string>
     <string name="settings_homescreen_visible">Visible</string>
-    <!-- Custom Poster URL -->
-    <!-- Custom Poster URL - Screen Toggles -->
     <string name="settings_stream_badge_import_failed">Badge import failed.</string>
     <string name="settings_stream_badge_enter_url">Enter a badge JSON URL.</string>
     <string name="settings_stream_badge_url_scheme_invalid">Badge URL must start with http:// or https://.</string>
@@ -544,41 +542,21 @@
     <string name="player_ios_preset_custom_label">Custom</string>
     <string name="player_ios_preset_custom_desc">Use your advanced values below.</string>
     <string name="player_ios_hardware_decoder_off">Off</string>
-    <!-- Playback settings Windows NVIDIA RTX Video -->
-    <!-- Playback settings iOS video output -->
-    <!-- Playback settings iOS audio output -->
-    <!-- Debrid Result Management section -->
-    <!-- Debrid misc -->
-    <!-- Debrid sort profiles -->
-    <!-- Debrid selection labels -->
-    <!-- Debrid result count labels -->
-    <!-- Debrid size range labels -->
-    <!-- Debrid rule rows: resolutions -->
-    <!-- Debrid rule rows: qualities -->
-    <!-- Debrid rule rows: visual tags -->
-    <!-- Debrid rule rows: audio tags -->
-    <!-- Debrid rule rows: channels -->
-    <!-- Debrid rule rows: encodes -->
-    <!-- Debrid rule rows: languages -->
-    <!-- Debrid rule rows: release groups -->
     <!-- Submit intro/recap/outro dialog -->
     <string name="submit_intro_title">Submit Timestamps</string>
     <string name="submit_intro_segment_intro">Intro</string>
     <string name="submit_intro_segment_recap">Recap</string>
     <string name="submit_intro_segment_outro">Outro</string>
-    <!-- iOS advanced playback -->
     <!-- Collection editor -->
     <string name="collections_editor_tmdb_discover">TMDB Discover</string>
     <!-- Collection editor error messages -->
     <string name="collections_editor_tmdb_invalid_id_error">Enter a valid TMDB ID or URL.</string>
     <string name="collections_editor_tmdb_load_error">Could not load TMDB source</string>
-    <!-- Collection editor TMDB country chips -->
     <!-- Collection editor media type suffixes (appended to source titles) -->
     <string name="collections_editor_media_movies_suffix">Movies</string>
     <string name="collections_editor_media_series_suffix">Series</string>
     <!-- Cloud library -->
     <string name="cloud_library_playback_disabled">Cloud library is disabled.</string>
-    <!-- IntroDB settings -->
     <string name="addons_manifest_missing_field">Manifest missing \"%1$s\"</string>
     <string name="collections_editor_tmdb_collection_title_format">TMDB Collection %1$s</string>
     <string name="collections_editor_tmdb_director_title_format">TMDB Director %1$s</string>
@@ -635,7 +613,6 @@
         <item quantity="one">Airs in %1$d Day</item>
         <item quantity="other">Airs in %1$d Days</item>
     </plurals>
-    <!-- Pass 4 — platform stubs and dynamic title fallbacks -->
     <string name="p2p_consent_title">P2P Streaming</string>
     <string name="p2p_consent_body">This stream uses peer-to-peer (P2P) technology. By enabling P2P, you acknowledge and agree that:\n\n• Your IP address will be visible to other peers in the network\n• You are solely responsible for the content you access\n• You confirm you have the legal right to stream this content in your jurisdiction\n• Nuvio does not host, distribute, or control any P2P content\n• Nuvio bears no liability for any legal consequences arising from your use of P2P streaming\n\nYou use this feature entirely at your own risk. P2P can be disabled anytime in Settings.</string>
     <string name="p2p_consent_enable">Enable P2P</string>
@@ -650,7 +627,6 @@
     <string name="player_torrent_loading_status">%1$s downloaded · %2$s · %3$s</string>
     <string name="player_error_failed_start_torrent">Failed to start torrent: %1$s</string>
     <string name="player_error_torrent">Torrent error: %1$s</string>
-    <!-- Person & TMDB entity detail (pass7) -->
     <string name="player_external_loading_subtitles">Loading subtitles from addons…</string>
     <string name="player_external_downloading_subtitles">Downloading subtitles...</string>
     <!-- Download filter (data saver) -->

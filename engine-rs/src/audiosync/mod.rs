@@ -52,7 +52,7 @@ pub use audio_sync_tracker::{AudioSyncTracker, SubtitleSyncModel, SubtitleSyncSe
 pub use desktop_asr_model::DesktopAsrModel;
 pub use desktop_audio_sync_fallback::{create_desktop_audio_sync_fallback, SubtitleHeadersFn};
 pub use mpv_spot_audio_sync_fallback::{MpvSpotAudioSyncFallback, MpvSpotAudioSyncHost, SyncModelTimeMapping};
-pub use subtitle_sync_status::{SpeechModelActions, SpeechModelState, SubtitleSyncStatus};
+pub use subtitle_sync_status::{SpeechModelState, SubtitleSyncStatus};
 
 pub struct Service {
     core: Arc<Core>,

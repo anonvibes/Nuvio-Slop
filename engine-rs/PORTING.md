@@ -2,11 +2,7 @@
 
 The Kotlin code was removed on 2027-01-01. Paths to Kotlin files below refer to the git tag `kotlin-final`.
 
-One cargo package: library `nuvio_engine` + binary `nuvio-backend`. The foundation (`src/core`, `src/bridge`,
-`src/app.rs`, `src/testing.rs`, `src/lib.rs`, `src/main.rs`, `Cargo.toml`, `build.rs`) is finished. You port ONE
-area and edit ONLY files inside `src/<your_area>/` (plus tests in `tests/all/<your_area>_*.rs`).
-Do not edit the foundation, another area's folder, or `Cargo.toml` (every likely dependency is already there;
-if one is truly missing, say so in your report instead of adding it).
+One cargo package: library `nuvio_engine` + binary `nuvio-backend`.
 
 Areas: account, home, content, metadata, tracking, watch, library, streams, debrid, servers, social,
 player_settings, player_runtime, native, subsync_auto, subsync_load, audiosync, runtime.
@@ -219,21 +215,21 @@ Redirects are NOT followed, 30 s request / 15 s connect timeout, as in `ApiHttpC
 - Unit tests go in `#[cfg(test)] mod tests` in the file; cross-file tests in `tests/all/<area>_*.rs` (add a `mod` line to `tests/all/main.rs`).
 - Prefer in-file unit tests; a new file directly in `tests/` is another slow link.
 - Check with `cargo check` (warnings in your area fixed) and `cargo test <area>::`; builds are slow, compile once per batch of edits.
-- It is one crate: another area that is mid-edit can break your build. Look only at errors under `src/<your_area>/`,
-  wait and retry for the others, and never fix another folder.
 
 ## 8. Real-account gate
 
 By default the engine uses a throwaway data folder, an in-memory session and no server; it refuses the
-official server address and the user's data folder. Only `NUVIO_ENGINE_REAL=1` turns on the real data folder,
-the saved sign-in (Windows registry) and the official server. Other switches: `NUVIO_ENGINE_DATA_DIR`,
+official server address (unless the test-account switch below is on) and the user's data folder. Only
+`NUVIO_ENGINE_REAL=1` turns on the real data folder, the saved sign-in (Windows registry) and the official
+server. `NUVIO_ENGINE_TEST_ACCOUNT=1` also reaches the official server, with a throwaway account kept in its
+own data folder (`core/test_account.rs`). Other switches: `NUVIO_ENGINE_DATA_DIR`,
 `NUVIO_ENGINE_CACHE_DIR`, `NUVIO_ENGINE_SUPABASE_URL`, `NUVIO_ENGINE_SUPABASE_ANON_KEY`.
 Area code never checks these itself and never opens the registry or the real folders directly: go through `core`.
 
 ## 9. After the interface stage (shared types and fixed signatures)
 
 The crate checks clean with every interface in place. Signatures are now shared: change one only together
-with all its callers, and say so in your report.
+with all its callers.
 
 - **Player controller.** Kotlin `PlayerEngineController` is the trait `crate::native::PlayerEngineController`
   (`native/engine.rs`, async-trait, `Send + Sync`, Kotlin default bodies kept). The desktop controller and
@@ -262,10 +258,6 @@ with all its callers, and say so in your report.
   runtime); `tmdb.*`, `mdblist.*` and `debrid.*` settings methods in tracking (IntegrationsBridge), so debrid and
   metadata must not register them; `playbackSettings.*` in player_settings (not audiosync); `metadataSettings.*`
   in metadata. Before registering, search the crate for the method name.
-- **Placeholders still empty** (fill from the Kotlin before relying on them): `SimklSyncSnapshot`,
-  `StoredWatchedPayload` / `StoredWatchedItemGroup` / `StoredWatchedAliasGroup`, `MdbListSyncSnapshot` fields,
-  `AudioSyncTracker`, `MpvSpotAudioSyncFallback`. Each area's own stage-1 report lists its other guesses
-  (e.g. `PlayerLiveStats` tail fields, account's `NavBarStyle` variants, `create_profile` parameters).
 
 ## Sharing the folder with the Kotlin app
 

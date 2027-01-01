@@ -1,9 +1,7 @@
 //! Port of `features/player/skip/PlayerNextEpisodeRules.kt` (stateless).
 
-use once_cell::sync::Lazy;
-use regex::Regex;
-
 use crate::content::MetaVideo;
+use crate::core::time::episode_release::parse_episode_release_epoch_ms;
 use crate::watch::{is_short_placeholder_duration, CurrentDateProvider};
 
 use super::internal_skip_action::{internal_skip_action, POST_CREDITS_GAP_MS};
@@ -97,7 +95,7 @@ pub fn has_episode_aired(raw: Option<&str>) -> bool {
     };
     // A timestamp is an exact moment, as everywhere else; only a plain date is compared by calendar day.
     if value.contains('T') {
-        if let Some(release) = parse_episode_release_epoch_ms(value) {
+        if let Some(release) = parse_episode_release_epoch_ms(Some(value)) {
             return release <= crate::core::time::now_millis();
         }
     }
@@ -168,161 +166,5 @@ fn user_threshold_position_ms(
             let clamped_minutes = threshold_minutes_before_end.clamp(0.0, 3.5);
             duration_ms - (clamped_minutes * 60_000f32) as i64
         }
-    }
-}
-
-// --- Private copy of core/time/EpisodeReleaseDateParser.kt `parseEpisodeReleaseEpochMs` (no Rust home yet). ---
-
-static ISO_DATE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\d{4}-\d{2}-\d{2}$").expect("regex"));
-static EMBEDDED_ISO_DATE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(^|[^\d])(\d{4}-\d{2}-\d{2})($|[^\d])").expect("regex"));
-static ZONED_ISO_DATE_TIME: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:?\d{2})$").expect("regex")
-});
-static LOCAL_ISO_DATE_TIME: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?$").expect("regex"));
-
-const MS_SECOND: i64 = 1_000;
-const MS_MINUTE: i64 = 60 * MS_SECOND;
-const MS_HOUR: i64 = 60 * MS_MINUTE;
-const MS_DAY: i64 = 24 * MS_HOUR;
-
-pub(crate) fn parse_episode_release_epoch_ms(raw: &str) -> Option<i64> {
-    let value = raw.trim();
-    if value.is_empty() {
-        return None;
-    }
-    parse_zoned(value)
-        .or_else(|| parse_local(value))
-        .or_else(|| parse_iso_calendar_date(value).map(|d| iso_epoch_day_of(&d) * MS_DAY))
-        .or_else(|| {
-            EMBEDDED_ISO_DATE
-                .captures(value)
-                .and_then(|c| c.get(2))
-                .and_then(|m| parse_iso_calendar_date(m.as_str()))
-                .map(|d| iso_epoch_day_of(&d) * MS_DAY)
-        })
-}
-
-fn parse_iso_calendar_date(value: &str) -> Option<String> {
-    let date = value.trim();
-    if !ISO_DATE.is_match(date) {
-        return None;
-    }
-    let year: i32 = date[0..4].parse().ok()?;
-    let month: i32 = date[5..7].parse().ok().filter(|m| (1..=12).contains(m))?;
-    let day: i32 = date[8..10].parse().ok()?;
-    if !(1..=days_in_month(year, month)).contains(&day) {
-        return None;
-    }
-    Some(date.to_string())
-}
-
-struct Components {
-    year: i32,
-    month: i32,
-    day: i32,
-    hour: i32,
-    minute: i32,
-    second: i32,
-    millisecond: i32,
-}
-
-fn components(c: &regex::Captures) -> Option<Components> {
-    let g = |i: usize| c.get(i).map(|m| m.as_str()).unwrap_or("");
-    let year: i32 = g(1).parse().ok()?;
-    let month: i32 = g(2).parse().ok().filter(|m| (1..=12).contains(m))?;
-    let day: i32 = g(3).parse().ok()?;
-    let hour: i32 = g(4).parse().ok().filter(|h| (0..=23).contains(h))?;
-    let minute: i32 = g(5).parse().ok().filter(|m| (0..=59).contains(m))?;
-    let second: i32 = g(6).parse().ok().filter(|s| (0..=59).contains(s))?;
-    if !(1..=days_in_month(year, month)).contains(&day) {
-        return None;
-    }
-    let frac = g(7);
-    let millisecond = if frac.is_empty() {
-        0
-    } else {
-        let mut padded = frac.to_string();
-        while padded.len() < 3 {
-            padded.push('0');
-        }
-        padded[..3].parse().unwrap_or(0)
-    };
-    Some(Components { year, month, day, hour, minute, second, millisecond })
-}
-
-fn parse_zoned(value: &str) -> Option<i64> {
-    let c = ZONED_ISO_DATE_TIME.captures(value.trim())?;
-    let comp = components(&c)?;
-    let offset = parse_offset_ms(c.get(8)?.as_str())?;
-    let utc = iso_epoch_day(comp.year, comp.month, comp.day) * MS_DAY
-        + comp.hour as i64 * MS_HOUR
-        + comp.minute as i64 * MS_MINUTE
-        + comp.second as i64 * MS_SECOND
-        + comp.millisecond as i64;
-    Some(utc - offset)
-}
-
-fn parse_local(value: &str) -> Option<i64> {
-    use chrono::{Local, NaiveDate, TimeZone};
-    let c = LOCAL_ISO_DATE_TIME.captures(value)?;
-    let comp = components(&c)?;
-    let naive = NaiveDate::from_ymd_opt(comp.year, comp.month as u32, comp.day as u32)?.and_hms_milli_opt(
-        comp.hour as u32,
-        comp.minute as u32,
-        comp.second as u32,
-        comp.millisecond as u32,
-    )?;
-    // java.time LocalDateTime.atZone picks the earlier offset in an overlap and shifts forward in a gap.
-    match Local.from_local_datetime(&naive) {
-        chrono::LocalResult::Single(t) => Some(t.timestamp_millis()),
-        chrono::LocalResult::Ambiguous(a, _) => Some(a.timestamp_millis()),
-        chrono::LocalResult::None => Local
-            .from_local_datetime(&(naive + chrono::Duration::hours(1)))
-            .earliest()
-            .map(|t| t.timestamp_millis()),
-    }
-}
-
-fn parse_offset_ms(value: &str) -> Option<i64> {
-    if value == "Z" {
-        return Some(0);
-    }
-    let sign = if value.starts_with('-') { -1 } else { 1 };
-    let digits: String = value[1..].chars().filter(|c| *c != ':').collect();
-    let hours: i64 = digits.get(0..2)?.parse().ok().filter(|h| (0..=23).contains(h))?;
-    let minutes: i64 = digits.get(2..)?.parse().ok().filter(|m| (0..=59).contains(m))?;
-    Some(sign * (hours * MS_HOUR + minutes * MS_MINUTE))
-}
-
-fn iso_epoch_day_of(date: &str) -> i64 {
-    iso_epoch_day(
-        date[0..4].parse().unwrap_or(1970),
-        date[5..7].parse().unwrap_or(1),
-        date[8..10].parse().unwrap_or(1),
-    )
-}
-
-fn iso_epoch_day(year: i32, month: i32, day: i32) -> i64 {
-    let adjusted_year = year as i64 - if month <= 2 { 1 } else { 0 };
-    let era = if adjusted_year >= 0 { adjusted_year / 400 } else { (adjusted_year - 399) / 400 };
-    let year_of_era = adjusted_year - era * 400;
-    let adjusted_month = month as i64 + if month > 2 { -3 } else { 9 };
-    let day_of_year = (153 * adjusted_month + 2) / 5 + day as i64 - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-fn days_in_month(year: i32, month: i32) -> i32 {
-    match month {
-        2 => {
-            if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
-                29
-            } else {
-                28
-            }
-        }
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
     }
 }

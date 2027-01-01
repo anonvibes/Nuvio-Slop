@@ -843,7 +843,7 @@ impl WatchedRepository {
             return;
         }
         self.ensure_loaded();
-        let should_mark = self.reconcile_fully_watched_series_state(meta, today_iso_date, None, is_episode_completed);
+        let should_mark = self.reconcile_fully_watched_series_state(meta, today_iso_date, is_episode_completed);
         let series_item = to_series_watched_item(meta, 0);
         let has_marker = self.is_watched(&meta.id, &meta.type_, None, None);
         if should_mark {
@@ -855,26 +855,13 @@ impl WatchedRepository {
         }
     }
 
-    /// `is_episode_watched` None = Kotlin default (WatchingState.isEpisodeWatched on current keys).
-    pub fn reconcile_fully_watched_series_state(&self, meta: &MetaDetails, today_iso_date: &str, is_episode_watched: Option<&(dyn Fn(&MetaVideo) -> bool + Send + Sync)>, is_episode_completed: &(dyn Fn(&MetaVideo) -> bool + Send + Sync)) -> bool {
-        if !is_series_like_watching_content_type(Some(&meta.type_), false) {
-            return false;
-        }
-        self.ensure_loaded();
+    fn reconcile_fully_watched_series_state(&self, meta: &MetaDetails, today_iso_date: &str, is_episode_completed: &(dyn Fn(&MetaVideo) -> bool + Send + Sync)) -> bool {
         let app = self.core.app();
+        let keys = self.ui_state.with(|s| s.watched_keys.clone());
         let should_mark = has_watched_all_main_season_episodes(meta, today_iso_date, &|episode: &MetaVideo| {
-            let watched = match is_episode_watched {
-                Some(check) => check(episode),
-                None => {
-                    let keys = self.ui_state.with(|s| s.watched_keys.clone());
-                    WatchingState::is_episode_watched_in(&app, &keys, &meta.type_, &meta.id, episode)
-                }
-            };
-            watched || is_episode_completed(episode)
+            WatchingState::is_episode_watched_in(&app, &keys, &meta.type_, &meta.id, episode) || is_episode_completed(episode)
         });
-        let mut states = HashMap::new();
-        states.insert(watched_item_key(&meta.type_, &meta.id, None, None), should_mark);
-        self.update_fully_watched_series_states(states);
+        self.update_fully_watched_series(&meta.id, &meta.type_, should_mark);
         should_mark
     }
 
@@ -882,26 +869,16 @@ impl WatchedRepository {
         if !is_series_like_watching_content_type(Some(r#type), false) {
             return;
         }
-        let mut states = HashMap::new();
-        states.insert(watched_item_key(r#type, id, None, None), is_fully_watched);
-        self.update_fully_watched_series_states(states);
-    }
-
-    pub fn update_fully_watched_series_states(&self, states: HashMap<String, bool>) {
-        if states.is_empty() {
-            return;
-        }
         self.ensure_loaded();
+        let key = watched_item_key(r#type, id, None, None);
         let mut s = self.state();
         let source = s.active_source;
         let current = s.fully_watched_for(source);
         let mut updated = current.clone();
-        for (key, fully) in states {
-            if fully {
-                updated.insert(key);
-            } else {
-                updated.remove(&key);
-            }
+        if is_fully_watched {
+            updated.insert(key);
+        } else {
+            updated.remove(&key);
         }
         if updated == current {
             return;
@@ -1290,11 +1267,6 @@ mod merge_tests {
         assert_eq!(watched_item_key("movie", "tt1", None, None), "movie:tt1:-1:-1");
         assert_eq!(watched_item_key(" series ", " abc ", None, None), "series:abc:-1:-1");
         assert_eq!(watched_item_key("series", "show", Some(2), Some(5)), "series:show:2:5");
-    }
-
-    #[test]
-    fn oversized_stored_payload_limit_is_four_mebibytes() {
-        assert_eq!(MAX_RESTORABLE_WATCHED_PAYLOAD_CHARS, 4 * 1024 * 1024);
     }
 
     #[test]

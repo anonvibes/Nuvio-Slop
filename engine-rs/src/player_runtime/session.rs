@@ -682,8 +682,6 @@ impl PlaybackSession {
             // This fork has no NVIDIA settings. A value synced from another app must not switch them on.
             nvidia_rtx_super_resolution_enabled: false,
             nvidia_rtx_hdr_enabled: false,
-            // Kotlin keeps the second decoder away from torrents only, and there are none here.
-            local_seek_thumbnails: true,
         }
     }
 
@@ -1435,7 +1433,6 @@ mod startup_tests {
     #[tokio::test]
     async fn seek_previews_follow_the_setting_and_seekr_needs_a_key() {
         let (app, session) = session(None);
-        assert!(session.attach_request(&app).local_seek_thumbnails);
         let preview = session.seek_preview_config(&app);
         assert!(preview.thumbnails && preview.seekr.is_none());
         app.core.storage.store("nuvio_player_settings").put_string("seekr_api_key", Some("key"));

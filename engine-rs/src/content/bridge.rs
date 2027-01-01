@@ -1,7 +1,6 @@
 //! desktop-bridge DetailsExtrasBridge.kt, CalendarBridge.kt and the pick logic of RandomPickBridge.kt.
 
 use std::collections::HashSet;
-use std::future::Future;
 use std::sync::Arc;
 
 use rand::seq::SliceRandom;
@@ -11,7 +10,7 @@ use crate::account::KidsBridge;
 use crate::app::App;
 use crate::bridge::{Bridge, BridgeError, BridgeResult, MethodOptions, Params};
 use crate::core::Core;
-use crate::home::{CustomPosterScreen, MetaPreview, PosterShape};
+use crate::home::{CustomPosterScreen, MetaPreview};
 use crate::metadata::{normalize_tmdb_language, TmdbEntityKind, TmdbEntityMediaType, TmdbEntityRailType};
 use crate::watch::watching_domain::{play_label, resume_label};
 use crate::watch::CurrentDateProvider;
@@ -55,11 +54,6 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
         register_method(app, bridge, method, MethodOptions::CONCURRENT);
     }
 
-    let snapshot_app = app.clone();
-    bridge.register_snapshot("calendar", move || {
-        let app = snapshot_app.clone();
-        async move { KidsBridge::sanitize_topic(&app, "calendar", calendar_snapshot(&app)) }
-    });
     follow_watched(&app);
     // Quiet until the Calendar screen has been opened once: nothing bumps `changes` before that.
     let app = app.clone();
@@ -171,18 +165,11 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Params) -> Reply {
         "details.watched.toggle" => {
             app.watch.watched_repository.ensure_loaded();
             let preview = MetaPreview {
-                id: params.str("id")?,
-                r#type: params.str("type")?,
-                name: params.str("name")?,
                 poster: params.opt_str("poster"),
                 banner: params.opt_str("background"),
                 logo: params.opt_str("logo"),
-                poster_shape: PosterShape::default(),
                 description: params.opt_str("description"),
                 release_info: params.opt_str("releaseInfo"),
-                raw_release_date: None,
-                popularity: None,
-                vote_count: None,
                 imdb_rating: params.opt_str("rating"),
                 genres: params
                     .0
@@ -190,14 +177,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Params) -> Reply {
                     .and_then(Value::as_array)
                     .map(|a| a.iter().filter_map(super::json::content).collect())
                     .unwrap_or_default(),
-                raw_poster_url: None,
-                landscape_poster: None,
-                raw_landscape_poster_url: None,
-                runtime: None,
-                status: None,
-                age_rating: None,
-                language: None,
-                external_ratings: Vec::new(),
+                ..crate::library::blank_meta_preview(&params.str("id")?, &params.str("type")?, &params.str("name")?)
             };
             app.watch.watching_actions.toggle_poster_watched(&preview).await;
             Ok(snapshot_for(app, &params))
@@ -832,23 +812,27 @@ pub fn pickable_catalogs(addons: &[ManagedAddon], type_: Option<&str>) -> Vec<Pi
         .collect()
 }
 
-/// One random title: random catalogs are read until one has a title that was not shown yet (at most
-/// `attempts`, Kotlin default 5). A catalog that fails to load is skipped.
-pub async fn pick_random_title<F, Fut>(
-    catalogs: &[PickableCatalog],
-    shown: &HashSet<String>,
-    attempts: usize,
-    mut load: F,
-) -> Option<MetaPreview>
-where
-    F: FnMut(PickableCatalog) -> Fut,
-    Fut: Future<Output = anyhow::Result<Vec<MetaPreview>>>,
-{
+/// One random title: up to 5 random catalogs are read until one has a title that was not shown yet.
+/// A catalog that fails to load is skipped.
+pub async fn pick_random_title(core: &Arc<Core>, catalogs: &[PickableCatalog], shown: &HashSet<String>) -> Option<MetaPreview> {
     let mut order = catalogs.to_vec();
     order.shuffle(&mut rand::thread_rng());
-    for catalog in order.into_iter().take(attempts) {
-        let Ok(items) = load(catalog).await else { continue };
-        let fresh: Vec<&MetaPreview> = items
+    for catalog in order.into_iter().take(5) {
+        let page = crate::home::catalog::fetch_catalog_page(
+            core,
+            &catalog.manifest_url,
+            &catalog.type_,
+            &catalog.catalog_id,
+            None,
+            None,
+            None,
+            None,
+            false,
+        )
+        .await;
+        let Ok(page) = page else { continue };
+        let fresh: Vec<&MetaPreview> = page
+            .items
             .iter()
             .filter(|i| {
                 PICKABLE_TYPES.contains(&i.r#type.as_str()) && !shown.contains(&format!("{}:{}", i.r#type, i.id))
@@ -859,21 +843,4 @@ where
         }
     }
     None
-}
-
-/// Kotlin default loader of `pickRandomTitle`.
-pub async fn load_pickable_catalog(core: Arc<Core>, catalog: PickableCatalog) -> anyhow::Result<Vec<MetaPreview>> {
-    let page = crate::home::catalog::fetch_catalog_page(
-        &core,
-        &catalog.manifest_url,
-        &catalog.type_,
-        &catalog.catalog_id,
-        None,
-        None,
-        None,
-        None,
-        false,
-    )
-    .await?;
-    Ok(page.items)
 }

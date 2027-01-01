@@ -11,7 +11,7 @@ function Harness({ pinned = false }: { pinned?: boolean }) {
     await commit(key, targetKey);
     setItems(current => { const next = [...current]; const from = next.findIndex(item => item.key === key); const to = next.findIndex(item => item.key === targetKey); next.splice(to, 0, next.splice(from, 1)[0]); return next; });
   });
-  return <section className="settings-reorder-list">{reorder.items.map(item => <ReorderableSettingsRow key={item.key} rowKey={item.key} title={item.key} description="Description" status="Visible" enabled pinned={item.isPinnedToTop} onToggle={() => {}} pointer={reorder.pointer(item)} drag={{ dragging: false, dropTarget: false, onDragStart() {}, onDragEnd() {}, onDragOver() {}, onDrop() {}, onKeyboardMove() {} }} />)}</section>;
+  return <section className="settings-reorder-list">{reorder.items.map(item => <ReorderableSettingsRow key={item.key} rowKey={item.key} title={item.key} description="Description" status="Visible" enabled pinned={item.isPinnedToTop} onToggle={() => {}} pointer={reorder.pointer(item)} onKeyboardMove={() => {}} />)}</section>;
 }
 beforeEach(() => {
   commit.mockReset().mockResolvedValue(undefined);

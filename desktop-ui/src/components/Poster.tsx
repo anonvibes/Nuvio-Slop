@@ -26,24 +26,16 @@ const MAX_REMEMBERED_POSTERS = 512;
 function normalizePosterUrl(url: string) {
   try { return new URL(url, document.baseURI).href; } catch { return url; }
 }
-function rememberPoster(url: string) {
-  const normalized = normalizePosterUrl(url);
-  loadedPosterUrls.delete(normalized);
-  loadedPosterUrls.set(normalized, true);
-  if (loadedPosterUrls.size > MAX_REMEMBERED_POSTERS) {
-    const oldest = loadedPosterUrls.keys().next().value;
-    if (oldest) loadedPosterUrls.delete(oldest);
+function rememberRecent<V>(map: Map<string, V>, key: string, value: V) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > MAX_REMEMBERED_POSTERS) {
+    const oldest = map.keys().next().value;
+    if (oldest) map.delete(oldest);
   }
 }
+function rememberPoster(url: string) { rememberRecent(loadedPosterUrls, normalizePosterUrl(url), true); }
 function forgetPoster(url: string) { loadedPosterUrls.delete(normalizePosterUrl(url)); }
-function rememberResolvedPoster(key: string, url: string) {
-  resolvedPosterUrls.delete(key);
-  resolvedPosterUrls.set(key, url);
-  if (resolvedPosterUrls.size > MAX_REMEMBERED_POSTERS) {
-    const oldest = resolvedPosterUrls.keys().next().value;
-    if (oldest) resolvedPosterUrls.delete(oldest);
-  }
-}
 
 // Memoized: shelves and grids re-render as progressive mounting fills in, but
 // already-mounted cards skip re-render since their props are referentially
@@ -99,7 +91,7 @@ export const Poster = memo(function Poster({ item, compact = false, onClick, sho
     let active = true;
     setPoster(initialPoster);
     setPosterLoadedUrl(initialPoster && loadedPosterUrls.has(normalizePosterUrl(initialPoster)) ? normalizePosterUrl(initialPoster) : null);
-    if (shouldResolve) void call<{url:string|null}>('posters.resolve', {id:item.id,type:item.type,screen,shape:landscape?'landscape':'poster'}).then(result => { if(active && result.url){rememberResolvedPoster(posterResolveKey,result.url);const resolved=normalizePosterUrl(result.url);setPoster(result.url);setPosterLoadedUrl(loadedPosterUrls.has(resolved)?resolved:null);} }).catch(() => {});
+    if (shouldResolve) void call<{url:string|null}>('posters.resolve', {id:item.id,type:item.type,screen,shape:landscape?'landscape':'poster'}).then(result => { if(active && result.url){rememberRecent(resolvedPosterUrls, posterResolveKey,result.url);const resolved=normalizePosterUrl(result.url);setPoster(result.url);setPosterLoadedUrl(loadedPosterUrls.has(resolved)?resolved:null);} }).catch(() => {});
     return () => { active = false; };
   }, [item.id,item.type,item.poster,item.rawPoster,shouldResolve,posterResolveKey,screen,landscape]);
   useEffect(() => () => clearTimeout(timer.current), []);

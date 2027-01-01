@@ -41,7 +41,7 @@ for (const entry of entries) {
   // BCP-47 folders (values-b+zh+Hant) become the code AppLanguage saves (zh-Hant).
   const suffix = entry.name.slice('values'.length).replace(/^-/, '')
     .replace(/^b\+(.+)$/, (_, tags) => tags.split('+').join('-'))
-    .replace(/-r([A-Z]{2})$/, (_, region) => `-${region.toLowerCase()}`);
+    .replace(/-r([A-Z]{2})$/, (_, region) => `-${region}`);
   const code = suffix === '' ? 'en' : suffix;
   const names = (await readdir(path.join(resDir, entry.name))).filter((name) => name.endsWith('.xml')).sort();
   // Some translations (values-ta) are split into several files and have no strings.xml.
@@ -49,11 +49,6 @@ for (const entry of entries) {
     const xml = await readFile(path.join(resDir, entry.name, name), 'utf8');
     parseStrings(xml, (locales[code] ??= { strings: {}, plurals: {} }));
   }
-}
-// pt-rBR quirk: upstream uses values-pt-rBR; normalize to pt-BR like AppLanguage.
-if (locales['pt-br'] && !locales['pt-BR']) {
-  locales['pt-BR'] = locales['pt-br'];
-  delete locales['pt-br'];
 }
 if (!locales.en || Object.keys(locales.en.strings).length === 0) {
   throw new Error('English strings.xml produced no entries; refusing to write an empty catalog.');

@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::content::MetaDetails;
 use crate::core::Core;
-use crate::home::{MetaPreview, PosterShape};
+use crate::home::MetaPreview;
 
 use super::simkl_anime_id_preference::SimklAnimeIdPreference;
 use super::simkl_api_client::{SimklApiRequest, SimklHttpMethod, SimklRetryPolicy};
@@ -149,28 +149,14 @@ fn to_meta_preview(item: &RelatedItemDto, preference: SimklAnimeIdPreference) ->
     let fanart = wide_image_url("fanart", item.fanart.as_deref());
     let poster_crop = wide_image_url("posters", item.poster.as_deref());
     Some(MetaPreview {
-        id: content_id,
-        r#type: resolve_content_type(item.r#type.as_deref(), item.anime_type.as_deref()).to_string(),
-        name: title.to_string(),
         poster: simkl_poster_url(item.poster.as_deref()),
         banner: fanart.or(poster_crop),
-        logo: None,
-        poster_shape: PosterShape::Poster,
-        description: None,
         release_info: Some(year.to_string()),
-        raw_release_date: None,
-        popularity: None,
-        vote_count: None,
-        imdb_rating: None,
-        genres: Vec::new(),
-        raw_poster_url: None,
-        landscape_poster: None,
-        raw_landscape_poster_url: None,
-        runtime: None,
-        status: None,
-        age_rating: None,
-        language: None,
-        external_ratings: Vec::new(),
+        ..crate::library::blank_meta_preview(
+            &content_id,
+            resolve_content_type(item.r#type.as_deref(), item.anime_type.as_deref()),
+            title,
+        )
     })
 }
 

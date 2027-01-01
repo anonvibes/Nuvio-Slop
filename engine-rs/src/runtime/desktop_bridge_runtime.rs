@@ -370,11 +370,6 @@ fn run_sync_action(app: &Arc<App>, action: SyncAction) {
     }
 }
 
-fn safe_message(error: &anyhow::Error) -> String {
-    let message: String = error.to_string().chars().take(500).collect();
-    if message.trim().is_empty() { "Operation failed".to_string() } else { message }
-}
-
 fn profile_json(profile: &NuvioProfile) -> Value {
     json!({
         "id": profile.profile_index, "name": profile.name, "avatarUrl": profile.avatar_url,
@@ -834,14 +829,7 @@ where
     Fut: Future<Output = BridgeResult> + Send + 'static,
 {
     let app = app.clone();
-    let handler = Arc::new(handler);
-    bridge.register(method, options, move |params: Params, ctx: CallContext| {
-        let app = app.clone();
-        let handler = handler.clone();
-        async move {
-            handler(app.clone(), params, ctx).await
-        }
-    });
+    bridge.register(method, options, move |params: Params, ctx: CallContext| handler(app.clone(), params, ctx));
 }
 
 // ---- registration -------------------------------------------------------------------------------
@@ -1647,7 +1635,7 @@ async fn on_auth_state(app: &Arc<App>, state: AuthState) {
     if let Err(error) = result {
         let mut session = runtime.session.lock();
         session.profiles_ready = true;
-        session.error = Some(safe_message(&error));
+        session.error = Some(crate::bridge::safe_message(&error.to_string()));
     }
 }
 
@@ -1774,7 +1762,6 @@ fn streams_json(app: &App, request_id: Option<&str>) -> Value {
             &app.social.data_saver_desktop_access.stream_list_rules(),
             crate::library::DownloadRuntimeResolver::runtime_seconds(meta.as_ref(), video_id.as_deref()),
         )
-        .groups
     } else {
         state.groups.clone()
     };
@@ -1862,10 +1849,7 @@ async fn random_pick(app: Arc<App>, params: Params, _ctx: CallContext) -> Bridge
     let exclude: std::collections::HashSet<String> =
         params.opt_array("exclude").map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
     let core = app.core.clone();
-    let item = crate::content::pick_random_title(&catalogs, &exclude, 5, |catalog| {
-        crate::content::load_pickable_catalog(core.clone(), catalog)
-    })
-    .await;
+    let item = crate::content::pick_random_title(&core, &catalogs, &exclude).await;
     Ok(json!({ "item": item.as_ref().map(media_preview_json) }))
 }
 

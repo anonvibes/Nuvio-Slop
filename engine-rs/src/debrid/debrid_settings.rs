@@ -12,7 +12,6 @@ impl DebridStreamFormatterDefaults {
     pub const LEGACY_DESCRIPTION_TEMPLATE: &'static str = "{stream.title::exists[\"{stream.title::title} \"||\"\"]}{stream.year::exists[\"({stream.year})\"||\"\"]}\n{stream.quality::exists[\"{stream.quality} \"||\"\"]}{stream.visualTags::exists[\"{stream.visualTags::join(' | ')} \"||\"\"]}{stream.encode::exists[\"{stream.encode} \"||\"\"]}\n{stream.audioTags::exists[\"{stream.audioTags::join(' | ')}\"||\"\"]}{stream.audioTags::exists::and::stream.audioChannels::exists[\" | \"||\"\"]}{stream.audioChannels::exists[\"{stream.audioChannels::join(' | ')}\"||\"\"]}\n{stream.size::>0[\"{stream.size::bytes} \"||\"\"]}{stream.releaseGroup::exists[\"{stream.releaseGroup} \"||\"\"]}{stream.indexer::exists[\"{stream.indexer}\"||\"\"]}\n{service.cached::istrue[\"Ready\"||\"Not Ready\"]}{service.shortName::exists[\" ({service.shortName})\"||\"\"]}{stream.filename::exists[\"\n{stream.filename}\"||\"\"]}";
 }
 
-pub const DEBRID_PREPARE_INSTANT_PLAYBACK_DEFAULT_LIMIT: i32 = 2;
 pub const DEBRID_PREPARE_INSTANT_PLAYBACK_MAX_LIMIT: i32 = 5;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -368,21 +367,6 @@ impl DebridStreamEncode {
             Self::XVID => "XviD",
             Self::DIVX => "DivX",
             Self::UNKNOWN => "Unknown",
-        }
-    }
-}
-impl DebridStreamSortKey {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::RESOLUTION => "Resolution",
-            Self::QUALITY => "Quality",
-            Self::VISUAL_TAG => "Visual tag",
-            Self::AUDIO_TAG => "Audio",
-            Self::AUDIO_CHANNEL => "Audio channel",
-            Self::ENCODE => "Encode",
-            Self::SIZE => "Size",
-            Self::LANGUAGE => "Language",
-            Self::RELEASE_GROUP => "Release group",
         }
     }
 }

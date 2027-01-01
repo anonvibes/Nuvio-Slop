@@ -812,7 +812,7 @@ fn is_all_digits(text: &str, start: usize, end: usize) -> bool {
     start < end && text[start..end].chars().all(|c| c.is_ascii_digit() || (!c.is_ascii() && c.is_numeric()))
 }
 
-fn starts_with_ignore_case(line: &str, prefix: &str) -> bool {
+pub(super) fn starts_with_ignore_case(line: &str, prefix: &str) -> bool {
     line.len() >= prefix.len() && line.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
 }
 

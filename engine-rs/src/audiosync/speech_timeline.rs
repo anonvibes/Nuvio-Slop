@@ -18,13 +18,6 @@ pub fn frame_for_time_us(time_us: i64) -> i32 {
     time_us.div_euclid(FRAME_DURATION_US) as i32
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Diagnostics {
-    pub analysed_seconds: f64,
-    pub speech_seconds: f64,
-    pub last_media_ms: Option<i64>,
-}
-
 /// A stretch of the speech timeline: probabilities from `from_frame` on, NaN where unknown.
 #[derive(Clone, Debug)]
 pub struct SpeechSegment {
@@ -51,7 +44,6 @@ struct Inner {
     known_frames: i32,
     /// One past the highest frame ever recorded, so scans stop there rather than at capacity.
     known_end: i32,
-    probability_sum: f64,
 }
 
 impl Inner {
@@ -72,14 +64,6 @@ pub struct SpeechTimeline {
     version: AtomicI64,
 }
 
-fn probability_of(value: u8) -> f64 {
-    if value == 0 {
-        return 0.0;
-    }
-    let root = (value - 1) as f64 / 254.0;
-    root * root
-}
-
 fn decoded(value: u8) -> f32 {
     let root = (value - 1) as f32 / 254.0;
     root * root
@@ -98,18 +82,8 @@ impl SpeechTimeline {
                 values: vec![0; INITIAL_CAPACITY],
                 known_frames: 0,
                 known_end: 0,
-                probability_sum: 0.0,
             }),
             version: AtomicI64::new(0),
-        }
-    }
-
-    pub fn diagnostics(&self) -> Diagnostics {
-        let inner = self.inner.lock();
-        Diagnostics {
-            analysed_seconds: inner.known_frames as f64 * FRAME_DURATION_MS / 1_000.0,
-            speech_seconds: inner.probability_sum * FRAME_DURATION_MS / 1_000.0,
-            last_media_ms: (inner.known_frames != 0).then(|| (inner.known_end as f64 * FRAME_DURATION_MS) as i64),
         }
     }
 
@@ -135,20 +109,10 @@ impl SpeechTimeline {
         if previous == 0 {
             inner.known_frames += 1;
         }
-        inner.probability_sum += probability_of(quantized) - probability_of(previous);
         inner.values[frame as usize] = quantized;
         if frame >= inner.known_end {
             inner.known_end = frame + 1;
         }
-        self.version.fetch_add(1, Ordering::AcqRel);
-    }
-
-    pub fn clear(&self) {
-        let mut inner = self.inner.lock();
-        inner.values.fill(0);
-        inner.known_frames = 0;
-        inner.known_end = 0;
-        inner.probability_sum = 0.0;
         self.version.fetch_add(1, Ordering::AcqRel);
     }
 

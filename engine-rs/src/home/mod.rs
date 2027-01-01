@@ -48,7 +48,6 @@ pub use home_models::{
 };
 pub use home_repository::{HomeHeroMetaRepository, HomeRepository};
 pub use poster::{
-    continue_watching_with_custom_poster_url, reapply_custom_poster_url,
     reapply_custom_poster_urls, with_custom_poster_url, with_custom_poster_urls, ContentIds, CustomPosterScreen,
     CustomPosterUrlRepository, CustomPosterUrlResolver, CustomPosterUrlStorage,
 };

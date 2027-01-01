@@ -72,19 +72,11 @@ pub enum AutoSyncHttpClientKind {
     Subtitle,
 }
 
-/// Streaming response body. `read` returns the number of bytes read, or -1 at the end.
-#[async_trait::async_trait]
-pub trait AutoSyncHttpBody: Send {
-    async fn read(&mut self, buffer: &mut [u8], offset: usize, length: usize) -> anyhow::Result<i32>;
-}
-
 pub struct AutoSyncHttpResponse {
     pub status: i32,
-    pub status_text: String,
-    pub final_url: String,
     /// Header names in lower case; repeated headers joined with ",".
     pub headers: HashMap<String, String>,
-    pub body: Box<dyn AutoSyncHttpBody>,
+    pub body: ReqwestBody,
 }
 
 impl AutoSyncHttpResponse {
@@ -126,14 +118,14 @@ static SUBTITLE_CLIENT: Lazy<Option<reqwest::Client>> = Lazy::new(|| {
         .ok()
 });
 
-struct ReqwestBody {
+pub struct ReqwestBody {
     response: reqwest::Response,
     pending: bytes::Bytes,
 }
 
-#[async_trait::async_trait]
-impl AutoSyncHttpBody for ReqwestBody {
-    async fn read(&mut self, buffer: &mut [u8], offset: usize, length: usize) -> anyhow::Result<i32> {
+impl ReqwestBody {
+    /// Returns the number of bytes read, or -1 at the end.
+    pub async fn read(&mut self, buffer: &mut [u8], offset: usize, length: usize) -> anyhow::Result<i32> {
         if length == 0 {
             return Ok(0);
         }
@@ -199,21 +191,14 @@ where
     let status = response.status();
     let wrapped = AutoSyncHttpResponse {
         status: i32::from(status.as_u16()),
-        status_text: status.canonical_reason().unwrap_or("").to_string(),
-        final_url: response.url().to_string(),
         headers: response_headers,
-        body: Box::new(ReqwestBody { response, pending: bytes::Bytes::new() }),
+        body: ReqwestBody { response, pending: bytes::Bytes::new() },
     };
     block(wrapped).await
 }
 
 fn encoding_for(charset_name: &str) -> Option<&'static encoding_rs::Encoding> {
     encoding_rs::Encoding::for_label(charset_name.as_bytes())
-}
-
-/// True when this platform can decode text in the charset with IANA name `charset_name`.
-pub fn auto_sync_is_charset_supported(charset_name: &str) -> bool {
-    charset_name.eq_ignore_ascii_case("ISO-8859-1") || encoding_for(charset_name).is_some()
 }
 
 /// Java's EUC-KR (KS X 1001) and Big5 accept fewer byte pairs than the web versions.

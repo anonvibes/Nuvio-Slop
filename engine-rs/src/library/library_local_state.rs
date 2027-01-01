@@ -91,7 +91,6 @@ pub struct LibraryProfileToken {
 pub struct LibraryLocalSnapshot {
     pub token: LibraryProfileToken,
     pub revision: i64,
-    pub content_revision: i64,
     pub has_loaded: bool,
     pub is_loading: bool,
     pub items: Vec<LibraryItem>,
@@ -131,7 +130,6 @@ struct Inner {
     current_profile_id: i32,
     profile_generation: i64,
     revision: i64,
-    content_revision: i64,
     is_loading: bool,
     items_by_id: OrderedMap<LibraryItem>,
     delta_cursor_event_id: i64,
@@ -149,7 +147,6 @@ impl Inner {
         LibraryLocalSnapshot {
             token: self.token(),
             revision: self.revision,
-            content_revision: self.content_revision,
             has_loaded: self.has_loaded,
             is_loading: self.is_loading,
             items: self.items_by_id.values(),
@@ -170,7 +167,6 @@ impl Inner {
         self.current_profile_id = profile_id;
         self.profile_generation += 1;
         self.revision += 1;
-        self.content_revision += 1;
         self.has_loaded = false;
         self.is_loading = loading;
         self.items_by_id = OrderedMap::default();
@@ -182,7 +178,6 @@ impl Inner {
     }
     fn bump(&mut self) {
         self.revision += 1;
-        self.content_revision += 1;
     }
 }
 
@@ -199,7 +194,6 @@ impl Default for LibraryLocalState {
                 current_profile_id: 1,
                 profile_generation: 0,
                 revision: 0,
-                content_revision: 0,
                 is_loading: false,
                 items_by_id: OrderedMap::default(),
                 delta_cursor_event_id: 0,
@@ -298,9 +292,6 @@ impl LibraryLocalState {
             return None;
         }
         let r = reconcile_library_snapshot(server_items, &s.items_by_id, &s.pending_upserts, &s.pending_deletes);
-        if s.items_by_id != r.items_by_key {
-            s.content_revision += 1;
-        }
         s.items_by_id = r.items_by_key;
         s.pending_upserts = r.pending_upserts;
         s.pending_deletes = r.pending_deletes;
@@ -319,7 +310,6 @@ impl LibraryLocalState {
         let r = reconcile_library_delta(events, &s.items_by_id, &s.pending_upserts, &s.pending_deletes, s.delta_cursor_event_id);
         if r.changed {
             s.items_by_id = r.items_by_key;
-            s.content_revision += 1;
         }
         s.delta_cursor_event_id = r.cursor_event_id;
         s.delta_initialized = true;

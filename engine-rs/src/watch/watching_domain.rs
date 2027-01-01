@@ -61,16 +61,6 @@ const UPCOMING_NEXT_SEASON_WINDOW_DAYS: i32 = 7;
 /// Streams shorter than this are treated as error/placeholder clips.
 const MIN_REAL_CONTENT_DURATION_MS: i64 = 121_000;
 
-pub fn watched_key(content: &WatchingContentRef, season_number: Option<i32>, episode_number: Option<i32>) -> String {
-    format!(
-        "{}:{}:{}:{}",
-        content.r#type.trim(),
-        content.id.trim(),
-        season_number.unwrap_or(-1),
-        episode_number.unwrap_or(-1)
-    )
-}
-
 pub fn should_store_progress(position_ms: i64, duration_ms: i64) -> bool {
     !is_short_placeholder_duration(duration_ms) && position_ms >= PROGRESS_STORE_THRESHOLD_MS
 }
@@ -156,20 +146,6 @@ pub fn has_watched_all_main_season_episodes(episodes: &[WatchingReleasedEpisode]
     !main.is_empty() && main.iter().all(is_episode_watched)
 }
 
-/// Kotlin `maxWithOrNull`: the first maximum wins on ties.
-fn max_with<T, F: Fn(&T, &T) -> std::cmp::Ordering>(items: impl IntoIterator<Item = T>, cmp: F) -> Option<T> {
-    let mut best: Option<T> = None;
-    for item in items {
-        best = match best {
-            None => Some(item),
-            Some(b) => {
-                if cmp(&item, &b) == std::cmp::Ordering::Greater { Some(item) } else { Some(b) }
-            }
-        };
-    }
-    best
-}
-
 pub fn latest_completed_series_episode(content: &WatchingContentRef, progress_records: &[WatchingProgressRecord], watched_records: &[WatchingWatchedRecord], prefer_furthest_episode: bool) -> Option<WatchingCompletedEpisode> {
     let mut markers = Vec::new();
     for r in progress_records.iter().filter(|r| &r.content == content && r.is_completed) {
@@ -182,7 +158,8 @@ pub fn latest_completed_series_episode(content: &WatchingContentRef, progress_re
             markers.push(WatchingCompletedEpisode { season_number: s, episode_number: e, marked_at_epoch_ms: r.marked_at_epoch_ms });
         }
     }
-    max_with(markers, |a, b| {
+    // rev(): max_by keeps the last maximum; Kotlin `maxWithOrNull` keeps the first.
+    markers.into_iter().rev().max_by(|a, b| {
         if prefer_furthest_episode {
             (normalize_season_number(Some(a.season_number)), a.episode_number, a.marked_at_epoch_ms)
                 .cmp(&(normalize_season_number(Some(b.season_number)), b.episode_number, b.marked_at_epoch_ms))
@@ -224,7 +201,7 @@ fn matches_watching_content(this: &WatchingContentRef, content: &WatchingContent
 }
 
 pub fn resume_progress_for_series(content: &WatchingContentRef, progress_records: &[WatchingProgressRecord]) -> Option<WatchingProgressRecord> {
-    max_with(progress_records.iter().filter(|r| matches_watching_content(&r.content, content)), |a, b| recency_cmp(a, b))
+    progress_records.iter().filter(|r| matches_watching_content(&r.content, content)).rev().max_by(|a, b| recency_cmp(a, b))
         .filter(|r| !r.is_completed)
         .cloned()
 }
@@ -255,13 +232,15 @@ pub fn continue_watching_progress_entries(progress_records: &[WatchingProgressRe
 
 fn select_series_resume_for_continue_watching(entries: &[WatchingProgressRecord], prefer_furthest_episode: bool) -> Option<WatchingProgressRecord> {
     if !prefer_furthest_episode {
-        return max_with(entries.iter(), |a, b| recency_cmp(a, b)).cloned();
+        return entries.iter().rev().max_by(|a, b| recency_cmp(a, b)).cloned();
     }
-    let Some(best) = max_with(
-        entries.iter().filter(|r| !r.is_completed && r.season_number.is_some() && r.episode_number.is_some()),
-        |a, b| recency_cmp(a, b),
-    ) else {
-        return max_with(entries.iter(), |a, b| recency_cmp(a, b)).cloned();
+    let Some(best) = entries
+        .iter()
+        .filter(|r| !r.is_completed && r.season_number.is_some() && r.episode_number.is_some())
+        .rev()
+        .max_by(|a, b| recency_cmp(a, b))
+    else {
+        return entries.iter().rev().max_by(|a, b| recency_cmp(a, b)).cloned();
     };
     let resume_season = normalize_season_number(best.season_number);
     let resume_ep = best.episode_number.unwrap_or(0);
@@ -275,7 +254,7 @@ fn select_series_resume_for_continue_watching(entries: &[WatchingProgressRecord]
         let at_or_after = cs > resume_season || (cs == resume_season && ce >= resume_ep);
         at_or_after && c.last_updated_epoch_ms > resume_time
     });
-    if stale { max_with(entries.iter(), |a, b| recency_cmp(a, b)).cloned() } else { Some(best.clone()) }
+    if stale { entries.iter().rev().max_by(|a, b| recency_cmp(a, b)).cloned() } else { Some(best.clone()) }
 }
 
 pub fn should_prefer_resume(resume_record: Option<&WatchingProgressRecord>, latest_completed_episode: Option<&WatchingCompletedEpisode>, prefer_furthest_episode: bool) -> bool {

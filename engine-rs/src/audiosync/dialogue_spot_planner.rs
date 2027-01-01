@@ -1,6 +1,5 @@
 //! Port of DialogueSpotPlanner.kt: chooses where to sample a film's audio ahead of playback.
 
-use super::audio_sync_platform::binary_search_compat;
 use super::subtitle_speech_track::SubtitleSpeechTrack;
 
 /// Slack around a spot for subtitles that are off by this much.
@@ -81,8 +80,7 @@ pub fn plan(
 }
 
 fn first_index(track: &SubtitleSpeechTrack, from_ms: i64) -> usize {
-    let found = binary_search_compat(&track.starts_ms, from_ms);
-    let mut index = (if found < 0 { -found - 1 } else { found }) as usize;
+    let mut index = track.starts_ms.partition_point(|&start| start < from_ms);
     while index > 0 && track.ends_ms[index - 1] > from_ms {
         index -= 1;
     }

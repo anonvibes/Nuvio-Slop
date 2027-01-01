@@ -675,8 +675,6 @@ const LANGUAGES: [(&str, &str); 31] = [
     ("zh-Hant", "Chinese (Traditional)"),
 ];
 
-const RELEASES_URL: &str = "https://github.com/anonvibes/Nuvio-Slop/releases";
-
 fn membership_json(state: &MembershipOverviewState) -> Value {
     let mut membership = Map::new();
     membership.insert("loading".into(), json!(state.is_loading));
@@ -718,15 +716,10 @@ fn about_snapshot_json(app: &App) -> Value {
         "community": {
             "supportersEnabled": AppFeaturePolicy::SUPPORTERS_CONTRIBUTORS_PAGE_ENABLED,
             "donationActionsEnabled": AppFeaturePolicy::DONATION_ACTIONS_ENABLED,
-            "donationProgressEnabled": AppFeaturePolicy::DONATION_PROGRESS_ENABLED,
             "donateUrl": donate.strip_suffix('/').unwrap_or(donate),
             "membershipUrl": "https://www.patreon.com/settings/memberships",
             "donationsConfigured": !CommunityConfig::donations_base_url().is_empty(),
             "contributorsConfigured": !CommunityConfig::contributions_url().is_empty(),
-        },
-        "updater": {
-            "currentVersion": AppVersionPolicy::display_version_name(),
-            "releaseUrl": RELEASES_URL,
         },
     })
 }

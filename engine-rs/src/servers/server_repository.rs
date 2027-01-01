@@ -7,11 +7,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use rand::Rng;
 
 use crate::core::{log, Core, StateFlow};
 
 use super::server_models::*;
+use super::silo::random_hex;
 use super::server_provider::{ServerProvider, ServerResult};
 use super::server_sync::{server_key, to_connection, to_synced, ServerSyncSnapshot, ServerSyncState, SyncedServer};
 
@@ -653,12 +653,7 @@ fn credential_key(reference: &str) -> String {
 }
 
 fn new_id(prefix: &str) -> String {
-    let mut rng = rand::thread_rng();
-    let mut id = prefix.to_string();
-    for _ in 0..15 {
-        id.push(std::char::from_digit(rng.gen_range(0..16), 16).unwrap_or('0'));
-    }
-    id
+    format!("{prefix}{}", random_hex(15))
 }
 
 /// Port of ServerProfileDeviceIdTest.

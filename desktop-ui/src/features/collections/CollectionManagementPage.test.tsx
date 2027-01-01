@@ -73,17 +73,6 @@ describe('Kotlin collection management parity', () => {
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete Collection' })).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(bridge.call).toHaveBeenCalledWith('collections.remove', { id: 'a' }));
   });
-  it('persists pointer drag reordering from the handle', async () => {
-    bridge.items = [{ id: 'a', title: 'Movies', folders: [], pinToTop: false }, { id: 'b', title: 'Shows', folders: [], pinToTop: false }];
-    const view = render(page());
-    const rows = view.container.querySelectorAll('article');
-    rows.forEach((row, index) => vi.spyOn(row, 'getBoundingClientRect').mockReturnValue({ top: index * 120, height: 110 } as DOMRect));
-    const handle = screen.getByRole('button', { name: 'Reorder Movies' });
-    Object.assign(handle, { setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn() });
-    const pointer = (type: string, y: number) => { const event = new Event(type, { bubbles: true }); Object.assign(event, { button: 0, pointerId: 1, clientY: y }); fireEvent(handle, event); };
-    pointer('pointerdown', 30); pointer('pointermove', 200); pointer('pointerup', 200);
-    await waitFor(() => expect(bridge.call).toHaveBeenCalledWith('collections.move', { from: 0, to: 1 }));
-  });
   it('drops on the hovered place and ignores a small wiggle of the handle', async () => {
     bridge.items = ['Movies', 'Shows', 'Anime'].map((title) => ({ id: title, title, folders: [], pinToTop: false }));
     const view = render(page());

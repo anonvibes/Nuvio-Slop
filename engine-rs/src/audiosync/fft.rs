@@ -84,12 +84,4 @@ impl Fft {
         }
         fft
     }
-
-    pub fn size_for(minimum: usize) -> usize {
-        let mut n = 2;
-        while n < minimum {
-            n <<= 1;
-        }
-        n
-    }
 }

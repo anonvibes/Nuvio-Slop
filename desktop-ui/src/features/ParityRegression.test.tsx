@@ -5,6 +5,7 @@ import { CollectionEditorPage } from './collections/CollectionsPages';
 import { useDisintegratingRemoval } from '../components/disintegration';
 import { saveListPosition, useListScrollRestore } from '../navigation/scrollStore';
 import { EntityPage } from './details/EntityPage';
+import { VisibleObserver } from '../testVisibleObserver';
 
 const bridge = vi.hoisted(() => ({ editor: null as unknown, call: vi.fn(async (..._: unknown[]): Promise<unknown> => ({})) }));
 vi.mock('../bridge', () => ({
@@ -40,14 +41,6 @@ it('Back restores a saved top-of-list position instead of inheriting details scr
   renderHook(() => useListScrollRestore('review-zero', 'POP', true));
   expect(scroller.scrollTop).toBe(0);
 });
-
-/** Reports every observed element as visible at once, so an entity rail's end loads its next page. */
-class VisibleObserver {
-  constructor(private readonly callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
-  observe() { this.callback([{ isIntersecting: true }]); }
-  unobserve() {}
-  disconnect() {}
-}
 
 it('does not merge an old company page into a newly opened company', async () => {
   const previousObserver = globalThis.IntersectionObserver;

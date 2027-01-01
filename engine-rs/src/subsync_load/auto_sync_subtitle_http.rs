@@ -4,12 +4,16 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{auto_sync_http_get, AutoSyncHttpBody, AutoSyncHttpClientKind, SubtitleCharsetDetector};
-use crate::content::RawHttpResponse;
+use super::{auto_sync_http_get, AutoSyncHttpClientKind, ReqwestBody, SubtitleCharsetDetector};
 use crate::core::Core;
 
 const READ_BUFFER_BYTES: usize = 32 * 1024;
 const TRUNCATION_SUFFIX: &str = "\n...[truncated]";
+
+pub struct AutoSyncSubtitleResponse {
+    pub status: u16,
+    pub body: String,
+}
 
 pub struct AutoSyncSubtitleHttp {
     core: Arc<Core>,
@@ -26,7 +30,7 @@ impl AutoSyncSubtitleHttp {
         headers: &HashMap<String, String>,
         max_response_body_bytes: usize,
         language_hint: Option<&str>,
-    ) -> anyhow::Result<RawHttpResponse> {
+    ) -> anyhow::Result<AutoSyncSubtitleResponse> {
         // Let the client negotiate compression instead of forwarding a caller's Accept-Encoding.
         let request_headers: HashMap<String, String> = headers
             .iter()
@@ -41,27 +45,20 @@ impl AutoSyncSubtitleHttp {
             AutoSyncHttpClientKind::Subtitle,
             None,
             |mut response| async move {
-                let (bytes, truncated) = read_body_limited(response.body.as_mut(), max_response_body_bytes).await?;
+                let (bytes, truncated) = read_body_limited(&mut response.body, max_response_body_bytes).await?;
                 // Detect the charset from the bytes: add-on files often use legacy encodings.
                 let mut body = SubtitleCharsetDetector::decode(&bytes, 0, bytes.len(), language_hint);
                 if truncated {
                     body.push_str(TRUNCATION_SUFFIX);
                 }
-                Ok(RawHttpResponse {
-                    status: response.status as u16,
-                    status_text: response.status_text,
-                    url: response.final_url,
-                    body_bytes: body.clone().into_bytes(),
-                    body,
-                    headers: response.headers.into_iter().collect(),
-                })
+                Ok(AutoSyncSubtitleResponse { status: response.status as u16, body })
             },
         )
         .await
     }
 }
 
-async fn read_body_limited(body: &mut dyn AutoSyncHttpBody, limit: usize) -> anyhow::Result<(Vec<u8>, bool)> {
+async fn read_body_limited(body: &mut ReqwestBody, limit: usize) -> anyhow::Result<(Vec<u8>, bool)> {
     let mut bytes = Vec::new();
     let mut truncated = false;
     let mut buffer = vec![0u8; READ_BUFFER_BYTES];

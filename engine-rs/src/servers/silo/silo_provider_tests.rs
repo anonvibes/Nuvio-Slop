@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::app::App;
+use crate::servers::test_support::{event, ok, param, reference};
 use crate::servers::silo::silo_mapper::{content_id_external_ids, episode_content_id};
 use crate::testing::{test_app, FakeServer, Recorded};
 use crate::tracking::TrackingExternalIds;
@@ -86,10 +87,6 @@ async fn silent() -> Silo {
     silo(|request| panic!("No request expected: {}", request.path)).await
 }
 
-fn ok(body: Value) -> (u16, Value) {
-    (200, body)
-}
-
 fn problem(status: u16, code: &str) -> (u16, Value) {
     (status, json!({ "type": format!("https://silo.example/problems/{code}"), "title": "x" }))
 }
@@ -109,14 +106,6 @@ fn credential() -> SiloCredential {
 
 fn saved(token: &str) -> SiloCredential {
     credential_or_none(token).expect("credential")
-}
-
-fn param(request: &Recorded, name: &str) -> Option<String> {
-    url::form_urlencoded::parse(request.query.as_bytes()).find(|(k, _)| k == name).map(|(_, v)| v.into_owned())
-}
-
-fn reference(item_id: &str) -> ServerItemRef {
-    ServerItemRef { connection_id: "c1".into(), item_id: item_id.into() }
 }
 
 fn movies() -> ServerLibrary {
@@ -164,10 +153,6 @@ fn playback_request() -> ServerPlaybackRequest {
         audio_stream_index: None,
         subtitle_stream_index: None,
     }
-}
-
-fn event(kind: ServerPlaybackEventType, position_ms: i64, is_paused: bool) -> ServerPlaybackEvent {
-    ServerPlaybackEvent { kind, position_ms, is_paused }
 }
 
 #[tokio::test]

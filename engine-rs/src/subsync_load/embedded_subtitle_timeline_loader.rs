@@ -11,6 +11,7 @@ use futures::FutureExt;
 use parking_lot::Mutex;
 use tokio::sync::watch;
 
+use super::auto_sync_subtitle_cue_parser::starts_with_ignore_case;
 use super::{
     auto_sync_http_get, auto_sync_nano_time, auto_sync_put_if_absent, AutoSyncHttpClientKind, AutoSyncHttpResponse,
     AutoSyncLruCache, AutoSyncTrackFlags, Mp4SubtitleCodec, Mp4SubtitleSampleTable, Mp4SubtitleSampleTables,
@@ -95,7 +96,6 @@ const ID_CUE_DURATION: i64 = 0xB2;
 pub struct IndexedEmbeddedTimeline {
     pub tracks: Vec<ReferenceTrack>,
     pub source: String,
-    pub skip_live_fallback_wait: bool,
     pub no_subtitle_tracks: bool,
 }
 
@@ -186,6 +186,7 @@ impl EbmlElement {
     }
 }
 
+#[derive(Default)]
 struct MatroskaSubtitleTrack {
     number: i32,
     name: Option<String>,
@@ -274,10 +275,6 @@ impl EmbeddedSubtitleTimelineLoader {
     pub fn is_matroska_ass_codec(codec_id: Option<&str>) -> bool {
         codec_id.is_some_and(|id| MATROSKA_ASS_CODEC_IDS.iter().any(|known| id.eq_ignore_ascii_case(known)))
     }
-}
-
-fn starts_with_ignore_case(value: &str, prefix: &str) -> bool {
-    value.as_bytes().get(..prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix.as_bytes()))
 }
 
 impl Shared {
@@ -435,7 +432,6 @@ impl Shared {
             return Ok(Some(IndexedEmbeddedTimeline {
                 tracks: Vec::new(),
                 source: "matroska-no-subtitle-tracks".to_string(),
-                skip_live_fallback_wait: true,
                 no_subtitle_tracks: true,
             }));
         }
@@ -458,7 +454,6 @@ impl Shared {
             return Ok(Some(IndexedEmbeddedTimeline {
                 tracks: Vec::new(),
                 source: "matroska-cues-no-subtitle-entries".to_string(),
-                skip_live_fallback_wait: true,
                 no_subtitle_tracks: false,
             }));
         }
@@ -511,7 +506,6 @@ impl Shared {
         Ok(Some(IndexedEmbeddedTimeline {
             tracks: reference_tracks,
             source: "matroska-cues".to_string(),
-            skip_live_fallback_wait: false,
             no_subtitle_tracks: false,
         }))
     }
@@ -560,7 +554,6 @@ impl Shared {
             return Ok(Some(IndexedEmbeddedTimeline {
                 tracks: Vec::new(),
                 source: "mp4-no-text-tracks".to_string(),
-                skip_live_fallback_wait: true,
                 no_subtitle_tracks: true,
             }));
         }
@@ -571,7 +564,6 @@ impl Shared {
         Ok(Some(IndexedEmbeddedTimeline {
             tracks,
             source: "mp4-sample-table".to_string(),
-            skip_live_fallback_wait: false,
             no_subtitle_tracks: false,
         }))
     }
@@ -1048,18 +1040,7 @@ fn parse_subtitle_tracks(bytes: &[u8]) -> Vec<MatroskaSubtitleTrack> {
             return;
         }
         let Some(entry_end) = entry.end_within(end) else { return };
-        let mut track = MatroskaSubtitleTrack {
-            number: 0,
-            name: None,
-            language: None,
-            language_ietf: None,
-            codec_id: None,
-            forced: false,
-            hearing_impaired: false,
-            visual_impaired: false,
-            text_descriptions: false,
-            commentary: false,
-        };
+        let mut track = MatroskaSubtitleTrack::default();
         let mut number = None;
         let mut kind = None;
 
@@ -1105,28 +1086,28 @@ fn parse_subtitle_cue_timelines(
     // CueTrackPositions met before CueTime (rare in Matroska).
     let mut deferred: Vec<(i32, i64)> = Vec::new();
 
-    for_each_ebml_child(cues, start, end, 1_000_000, |id, point_start, point_end| {
-        if id != ID_CUE_POINT {
+    for_each_child(cues, start, end, |point| {
+        if point.id != ID_CUE_POINT {
             return;
         }
+        let Some(point_end) = point.end_within(end) else { return };
         let mut cue_time = None;
         deferred.clear();
 
-        for_each_ebml_child(cues, point_start, point_end, usize::MAX, |id, data_start, data_end| {
-            if id == ID_CUE_TIME {
-                let ticks = read_unsigned_inline(cues, data_start, data_end - data_start);
-                if let Some(ms) = ticks_to_ms(ticks, timestamp_scale_ns) {
+        for_each_child(cues, point.data_start, point_end, |entry| {
+            if entry.id == ID_CUE_TIME {
+                if let Some(ms) = read_unsigned(cues, entry).and_then(|ticks| ticks_to_ms(ticks, timestamp_scale_ns)) {
                     cue_time = Some(ms);
                 }
-            } else if id == ID_CUE_TRACK_POSITIONS {
+            } else if entry.id == ID_CUE_TRACK_POSITIONS {
+                let Some(entry_end) = entry.end_within(point_end) else { return };
                 let mut track_number = -1i32;
                 let mut duration_ticks = -1i64;
-                for_each_ebml_child(cues, data_start, data_end, usize::MAX, |id, from, to| {
-                    let value = read_unsigned_inline(cues, from, to - from);
-                    if value >= 0 {
-                        if id == ID_CUE_TRACK {
+                for_each_child(cues, entry.data_start, entry_end, |child| {
+                    if let Some(value) = read_unsigned(cues, child).filter(|&v| v >= 0) {
+                        if child.id == ID_CUE_TRACK {
                             track_number = value as i32;
-                        } else if id == ID_CUE_DURATION {
+                        } else if child.id == ID_CUE_DURATION {
                             duration_ticks = value;
                         }
                     }
@@ -1369,29 +1350,6 @@ fn build_default_indexed_timeline(entries: &[(i64, i64)]) -> IndexedSubtitleTime
     IndexedSubtitleTimeline { cues, estimated_end_starts_ms: estimated }
 }
 
-/// Allocation-free EBML scan: `on_element(id, data_start, data_end)`.
-fn for_each_ebml_child(
-    bytes: &[u8],
-    start: usize,
-    end: usize,
-    max_count: usize,
-    mut on_element: impl FnMut(i64, usize, usize),
-) {
-    let mut position = start;
-    let mut count = 0;
-    while position < end && count < max_count {
-        count += 1;
-        let Some(element) = read_element(bytes, position, end) else { break };
-        let Some(size) = element.size.filter(|&s| s <= i64::from(i32::MAX)) else { break };
-        let element_end = element.data_start as i64 + size;
-        if element_end > end as i64 || element_end as usize <= position {
-            break;
-        }
-        position = element_end as usize;
-        on_element(element.id, element.data_start, position);
-    }
-}
-
 fn vint_length(first_byte: u8) -> usize {
     if first_byte == 0 {
         0
@@ -1435,18 +1393,6 @@ fn read_element(bytes: &[u8], offset: usize, limit: usize) -> Option<EbmlElement
         data_start,
         header_size: data_start - offset,
     })
-}
-
-
-/// -1 when the value cannot be read.
-fn read_unsigned_inline(bytes: &[u8], offset: usize, size: usize) -> i64 {
-    if size == 0 {
-        return if offset <= bytes.len() { 0 } else { -1 };
-    }
-    if size > 8 || offset + size > bytes.len() {
-        return -1;
-    }
-    read_raw_id(bytes, offset, size)
 }
 
 fn ticks_to_ms(ticks: i64, timestamp_scale_ns: i64) -> Option<i64> {
@@ -1555,4 +1501,4 @@ fn read_utf8(bytes: &[u8], element: EbmlElement) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

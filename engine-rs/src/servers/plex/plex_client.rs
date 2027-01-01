@@ -5,7 +5,7 @@ use std::sync::Arc;
 use reqwest::Method;
 
 use crate::core::{config, Core};
-use crate::servers::http_util::build_url;
+use crate::servers::http_util::{build_url, read_bounded};
 use crate::servers::mediabrowser::server_failure_for;
 use crate::servers::server_models::{ServerException, ServerFailure};
 use crate::servers::server_provider::ServerResult;
@@ -13,7 +13,6 @@ use crate::servers::server_provider::ServerResult;
 pub(crate) const PRODUCT: &str = "Nuvio";
 pub(crate) const TOKEN_HEADER: &str = "X-Plex-Token";
 const MAX_HEADER: usize = 64;
-const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) struct PlexResponse {
     pub status: u16,
@@ -81,22 +80,11 @@ impl PlexClient {
         if options.first_byte_only {
             request = request.header("Range", "bytes=0-0");
         }
-        let mut response = request.send().await.map_err(|_| unreachable())?;
+        let response = request.send().await.map_err(|_| unreachable())?;
         let status = response.status().as_u16();
-        let mut bytes = Vec::new();
-        if !options.first_byte_only {
-            if response.content_length().is_some_and(|length| length > MAX_BYTES as u64) {
-                return Err(unreachable());
-            }
-            while let Some(chunk) = response.chunk().await.map_err(|_| unreachable())? {
-                if bytes.len() + chunk.len() > MAX_BYTES {
-                    return Err(unreachable());
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-        }
+        let body = if options.first_byte_only { String::new() } else { read_bounded(response).await? };
         if (200..300).contains(&status) || options.accepted.contains(&status) {
-            return Ok(PlexResponse { status, body: String::from_utf8_lossy(&bytes).into_owned() });
+            return Ok(PlexResponse { status, body });
         }
         Err(ServerException::new(server_failure_for(status), Some(format!("HTTP {status}"))))
     }

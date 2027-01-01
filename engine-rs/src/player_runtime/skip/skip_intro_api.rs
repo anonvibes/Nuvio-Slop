@@ -15,10 +15,7 @@ pub const ANIMESKIP_BASE: &str = "https://api.anime-skip.com/";
 pub struct SkipIntroApi {
     #[allow(dead_code)]
     core: Arc<Core>,
-    /// Base URLs are fields so tests can point them at a FakeServer.
     pub intro_db_url: String,
-    pub aniskip_base: String,
-    pub anime_skip_url: String,
 }
 
 /// Kotlin `httpGetText(url)`: GET with `Accept: application/json`, non-2xx is an error.
@@ -30,7 +27,7 @@ impl SkipIntroApi {
     pub fn new(core: Arc<Core>) -> Self {
         // intro_db_url: Kotlin IntroDbConfig.URL (local.properties INTRODB_API_URL, compiled in by build.rs).
         let intro_db_url = option_env!("NUVIO_CFG_INTRODB_API_URL").unwrap_or("").to_string();
-        Self { core, intro_db_url, aniskip_base: ANISKIP_BASE.to_string(), anime_skip_url: ANIMESKIP_BASE.to_string() }
+        Self { core, intro_db_url }
     }
 
     fn intro_db_base(&self) -> String {
@@ -102,7 +99,7 @@ impl SkipIntroApi {
 
     pub async fn get_ani_skip_times(&self, mal_id: &str, episode: i32) -> Option<AniSkipResponse> {
         let types = "types=op&types=ed&types=recap&types=mixed-op&types=mixed-ed";
-        let url = format!("{}skip-times/{mal_id}/{episode}?{types}&episodeLength=0", self.aniskip_base);
+        let url = format!("{}skip-times/{mal_id}/{episode}?{types}&episodeLength=0", ANISKIP_BASE);
         match http_get_text(&self.core, &url).await {
             Ok(text) => serde_json::from_str::<AniSkipResponse>(&text).ok(),
             // AniSkip answers 404 when it has no times for the episode.
@@ -117,7 +114,7 @@ impl SkipIntroApi {
         let body = json!({ "query": graphql_query });
         // post_json already sets Content-Type: application/json.
         let headers = [("Accept", "application/json"), ("X-Client-ID", client_id)];
-        let url = format!("{}graphql", self.anime_skip_url);
+        let url = format!("{}graphql", ANIMESKIP_BASE);
         let response = self.core.http.post_json(&url, &headers, &body).await.ok()?;
         if !response.is_success() {
             return None;

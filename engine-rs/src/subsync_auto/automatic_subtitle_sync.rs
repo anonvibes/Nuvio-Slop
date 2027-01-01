@@ -19,6 +19,7 @@ use parking_lot::Mutex;
 use tokio::sync::Semaphore;
 use tokio::task::{AbortHandle, JoinSet};
 
+use crate::subsync_load::auto_sync_subtitle_http::AutoSyncSubtitleResponse;
 use crate::core::Core;
 use crate::player_settings::{SubtitleLanguageMatching, SubtitleSyncCue};
 use crate::subsync_load::{AutoSyncLruCache, AutoSyncSubtitleCueParser, AutoSyncTrackFlags, IndexedEmbeddedTimeline};
@@ -93,8 +94,7 @@ pub enum AutoSyncAnalysisOutcome {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutoSyncResolvedTimeline {
     pub subtitle_url: String,
-    pub subtitle_headers: HashMap<String, String>,
-    pub subtitle_body: Option<String>,
+    pub subtitle_body: String,
     pub timeline: AutoSyncTimelineRetimeResult,
 }
 
@@ -196,12 +196,7 @@ pub(crate) fn reference_span_ms(cues: &[SubtitleSyncCue]) -> i64 {
     }
 }
 
-struct SubtitleResponse {
-    status: u16,
-    body: String,
-}
-
-fn validated_subtitle_body(response: SubtitleResponse) -> anyhow::Result<String> {
+fn validated_subtitle_body(response: AutoSyncSubtitleResponse) -> anyhow::Result<String> {
     if !(200..=299).contains(&response.status) {
         anyhow::bail!("subtitle HTTP {}", response.status);
     }
@@ -219,7 +214,7 @@ async fn request_subtitle(
     url: &str,
     headers: &HashMap<String, String>,
     language_hint: Option<&str>,
-) -> anyhow::Result<SubtitleResponse> {
+) -> anyhow::Result<AutoSyncSubtitleResponse> {
     // Kotlin `mapOf("Accept" to "*/*") + headers`: the caller's headers win.
     let mut request_headers: HashMap<String, String> = HashMap::new();
     request_headers.insert("Accept".into(), "*/*".into());
@@ -233,7 +228,7 @@ async fn request_subtitle(
     )
     .await
     .map_err(|_| anyhow::anyhow!("subtitle request timed out after {}ms", SUBTITLE_DOWNLOAD_TIMEOUT_MS))??;
-    Ok(SubtitleResponse { status: response.status, body: response.body })
+    Ok(response)
 }
 
 async fn download_body(
@@ -1120,9 +1115,6 @@ fn evaluate_pair(
     let timeline = AutoSyncTimelineRetimer::retime(
         &track.cues,
         target,
-        1.0,
-        0.0,
-        true,
         relax_delay_margin,
         &track.estimated_end_starts_ms,
         prepared_reference.as_deref(),
@@ -1726,26 +1718,11 @@ impl AutomaticSubtitleSync {
                 .unwrap_or(winning_match)
         };
         let url = winning_member.candidate.url.clone();
-        let headers = if url == selected_subtitle_url {
-            selected_subtitle_headers.clone()
-        } else {
-            candidates.iter().find(|c| c.url == url).map(|c| c.headers.clone()).unwrap_or_default()
-        };
         Some(AutoSyncResolvedTimeline {
             subtitle_url: url,
-            subtitle_headers: headers,
-            subtitle_body: Some(winning_member.loaded.raw_body.clone()),
+            subtitle_body: winning_member.loaded.raw_body.clone(),
             timeline: member_match.timeline,
         })
-    }
-
-    /// Kotlin `synchronized(referenceActivityLock)` around the cache.
-    pub fn prepared_reference_activity(
-        &self,
-        track: &ReferenceTrack,
-        cache: &mut HashMap<String, Option<Arc<PreparedActivity>>>,
-    ) -> Option<Arc<PreparedActivity>> {
-        prepared_reference_activity_impl(track, cache)
     }
 
     pub async fn download_subtitle_body(

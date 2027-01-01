@@ -298,14 +298,11 @@ fn projection_merges_aliases_across_lists_preserving_order_and_movie_show_identi
         entry.list_ranks.iter().map(|(k, v)| (k.as_str(), *v)).collect::<BTreeSet<_>>(),
         BTreeSet::from([(WATCHLIST_KEY, 0), (LIST_KEY, 0)])
     );
-    let both: BTreeSet<String> = [WATCHLIST_KEY, LIST_KEY].iter().map(|s| s.to_string()).collect();
     for alias in ["tt1", "imdb:tt1", "tmdb:1", "tvdb:3", "trakt:4", "mdblist:a1"] {
-        assert_eq!(projection.membership(alias, "movie"), both, "{alias}");
         assert_eq!(projection.find(alias, Some("movie")), Some(entry.clone()), "{alias}");
         assert_eq!(projection.find(alias, Some("episode")), None, "{alias}");
     }
-    assert_eq!(projection.membership("tmdb:1", "anime"), BTreeSet::from([WATCHLIST_KEY.to_string()]));
-    assert!(projection.membership("tt1", "series").is_empty());
+    assert_eq!(projection.find("tt1", Some("series")), None);
     assert_eq!(projection.find("tmdb:1", Some("anime")).map(|e| e.name), Some("Show".to_string()));
 }
 

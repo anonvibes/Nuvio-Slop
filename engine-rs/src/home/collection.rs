@@ -374,21 +374,14 @@ pub struct AvailableCatalog {
     pub default_genre: Option<String>,
 }
 
-fn default_profile_id() -> i32 {
-    1
-}
 fn empty_array() -> serde_json::Value {
     serde_json::Value::Array(Vec::new())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SupabaseCollectionBlob {
-    #[serde(rename = "profile_id", default = "default_profile_id")]
-    pub profile_id: i32,
     #[serde(rename = "collections_json", default = "empty_array")]
     pub collections_json: serde_json::Value,
-    #[serde(rename = "updated_at", default)]
-    pub updated_at: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1185,7 +1178,6 @@ pub struct CollectionEditorUiState {
     pub show_folder_editor: bool,
     pub show_catalog_picker: bool,
     pub show_tmdb_source_picker: bool,
-    pub genre_picker_source_index: Option<i32>,
     pub tmdb_builder_mode: TmdbBuilderMode,
     pub tmdb_input: String,
     pub tmdb_title_input: String,
@@ -1216,7 +1208,6 @@ impl Default for CollectionEditorUiState {
             show_folder_editor: false,
             show_catalog_picker: false,
             show_tmdb_source_picker: false,
-            genre_picker_source_index: None,
             tmdb_builder_mode: TmdbBuilderMode::Presets,
             tmdb_input: String::new(),
             tmdb_title_input: String::new(),
@@ -1451,10 +1442,7 @@ impl CollectionEditorRepository {
         let mut sources = folder.resolved_sources();
         let Some(index) = usize::try_from(index).ok().filter(|i| *i < sources.len()) else { return };
         sources.remove(index);
-        self.edit(|s| {
-            s.editing_folder = Some(with_sources(&folder, sources));
-            s.genre_picker_source_index = None;
-        });
+        self.edit(|s| s.editing_folder = Some(with_sources(&folder, sources)));
     }
     pub fn update_catalog_source_genre(&self, index: i32, genre: Option<&str>) {
         let Some(folder) = self.editing() else { return };
@@ -1484,7 +1472,6 @@ impl CollectionEditorRepository {
         self.edit(|s| {
             s.show_catalog_picker = true;
             s.show_tmdb_source_picker = false;
-            s.genre_picker_source_index = None;
         });
     }
     pub fn hide_catalog_picker(&self) {
@@ -1494,7 +1481,6 @@ impl CollectionEditorRepository {
         self.edit(|s| {
             s.show_tmdb_source_picker = true;
             s.show_catalog_picker = false;
-            s.genre_picker_source_index = None;
             s.tmdb_search_error = None;
         });
     }
@@ -1519,7 +1505,6 @@ impl CollectionEditorRepository {
             s.show_folder_editor = false;
             s.show_catalog_picker = false;
             s.show_tmdb_source_picker = false;
-            s.genre_picker_source_index = None;
         });
     }
     pub fn set_tmdb_builder_mode(&self, mode: TmdbBuilderMode) {
@@ -2269,29 +2254,16 @@ impl TmdbListItem {
         let tv = media_type == TmdbCollectionMediaType::Tv;
         let date = if tv { &self.first_air_date } else { &self.release_date };
         Some(MetaPreview {
-            id: format!("tmdb:{}", self.id),
-            r#type: if tv { "series" } else { "movie" }.into(),
-            name: title,
             poster: build_image_url(self.poster_path.as_deref(), "w500")
                 .or_else(|| build_image_url(self.backdrop_path.as_deref(), "w780")),
             banner: build_image_url(self.backdrop_path.as_deref(), "w1280"),
-            logo: None,
-            poster_shape: PosterShape::Poster,
             description: self.overview.clone().filter(|v| !v.trim().is_empty()),
             release_info: date.as_ref().map(|d| d.chars().take(4).collect()),
             raw_release_date: date.clone(),
             popularity: self.popularity,
             vote_count: self.vote_count,
             imdb_rating: self.vote_average.map(|v| format!("{:?}", (v * 10.0).round() / 10.0)),
-            genres: Vec::new(),
-            raw_poster_url: None,
-            landscape_poster: None,
-            raw_landscape_poster_url: None,
-            runtime: None,
-            status: None,
-            age_rating: None,
-            language: None,
-            external_ratings: Vec::new(),
+            ..crate::library::blank_meta_preview(&format!("tmdb:{}", self.id), if tv { "series" } else { "movie" }, &title)
         })
     }
 }
@@ -2395,16 +2367,7 @@ impl TmdbCollectionSourceResolver {
 
     async fn fetch<T: serde::de::DeserializeOwned>(&self, endpoint: &str, query: &[(String, String)]) -> Option<T> {
         let key = self.core.app().metadata.tmdb_settings_repository.effective_api_key();
-        let mut params = vec![("api_key".to_string(), key)];
-        params.extend(query.iter().filter(|(_, v)| !v.trim().is_empty()).cloned());
-        const UNRESERVED: &percent_encoding::AsciiSet =
-            &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
-        let query = params
-            .iter()
-            .map(|(k, v)| format!("{k}={}", percent_encoding::utf8_percent_encode(v, UNRESERVED)))
-            .collect::<Vec<_>>()
-            .join("&");
-        let url = format!("{}/{endpoint}?{query}", self.base_url);
+        let url = crate::metadata::tmdb_service::build_tmdb_url_with_base(&self.base_url, endpoint, &key, query);
         let parsed = match self.core.http.get_text(&url, &[]).await {
             Ok(text) => serde_json::from_str::<T>(&text).ok(),
             Err(_) => None,

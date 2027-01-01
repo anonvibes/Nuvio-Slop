@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 
 use crate::account::KidsBridge;
 use crate::app::App;
-use crate::bridge::{BridgeError, Params};
+use crate::bridge::{invalid, required_bool, required_str, BridgeError, Params};
 use crate::content::{MetaDetails, MetaVideo};
 use crate::core::Core;
 use crate::home::{CustomPosterScreen, CustomPosterUrlResolver};
@@ -38,18 +38,6 @@ struct Speeds {
 pub struct DownloadsBridge {
     core: Arc<Core>,
     speeds: Mutex<Speeds>,
-}
-
-fn invalid(message: impl Into<String>) -> BridgeError {
-    BridgeError::new("INVALID_ARGUMENT", message)
-}
-
-fn required_str(params: &Params, key: &str) -> Result<String, BridgeError> {
-    params.opt_str(key).ok_or_else(|| invalid(format!("{key} is required")))
-}
-
-fn required_bool(params: &Params, key: &str) -> Result<bool, BridgeError> {
-    params.opt_bool(key).ok_or_else(|| invalid(format!("{key} must be a boolean")))
 }
 
 fn required_i64(params: &Params, key: &str) -> Result<i64, BridgeError> {

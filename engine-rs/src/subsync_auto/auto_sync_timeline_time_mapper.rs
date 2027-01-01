@@ -46,16 +46,7 @@ impl AutoSyncTimelineTimeMapper {
     fn map_time(&self, original_ms: i64, originals: &[i64], retimed: &[i64]) -> i64 {
         let n = originals.len();
         if n > 0 {
-            let mut low = 0usize;
-            let mut high = n;
-            while low < high {
-                let mid = (low + high) / 2;
-                if originals[mid] < original_ms {
-                    low = mid + 1;
-                } else {
-                    high = mid;
-                }
-            }
+            let low = originals.partition_point(|&v| v < original_ms);
             let first = low.saturating_sub(2);
             let last = (low + 2).min(n - 1);
             let mut best_idx: Option<usize> = None;

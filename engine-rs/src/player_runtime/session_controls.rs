@@ -69,10 +69,8 @@ pub fn theme_controls(
         ("themeFocusColor", solid(palette.focus_ring)),
         ("themeSelectedSurfaceColor", css_color(accent, 0.24)),
         ("themeSelectedSurfaceHoverColor", css_color(accent, 0.34)),
-        ("themeSelectedRingColor", css_color(accent, 0.35)),
         ("themeTimelineFillColor", solid(accent)),
         ("themeTimelineTrackColor", css_color(0xFFFFFF, 0.30)),
-        ("themeBufferingColor", solid(accent)),
         ("themeBufferingTrackColor", css_color(accent, 0.35)),
         ("themeControlForegroundColor", solid(0xFFFFFF)),
         ("themeSurfaceElevatedColor", solid(palette.background_elevated)),
@@ -112,7 +110,6 @@ pub struct PlayerControlPartyMember {
 #[serde(rename_all = "camelCase")]
 pub struct PlayerControlChatMessage {
     pub key: String,
-    pub member_id: String,
     pub name: String,
     pub initial: String,
     pub image_url: String,
@@ -125,27 +122,6 @@ pub struct PlayerControlChatMessage {
     pub starts_group: bool,
     pub ends_group: bool,
     pub show_time: bool,
-}
-
-impl Default for PlayerControlChatMessage {
-    fn default() -> Self {
-        Self {
-            key: String::new(),
-            member_id: String::new(),
-            name: String::new(),
-            initial: String::new(),
-            image_url: String::new(),
-            color: String::new(),
-            body: String::new(),
-            time: String::new(),
-            mine: false,
-            sent: true,
-            failed: false,
-            starts_group: false,
-            ends_group: false,
-            show_time: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -164,7 +140,6 @@ pub struct PlayerControlPartyState {
     pub synced: bool,
     pub panel_token: i64,
     pub busy: bool,
-    pub can_start: bool,
     pub start_note: String,
     pub profile: PlayerControlPartyMember,
     pub code: String,
@@ -298,10 +273,8 @@ pub fn controls_defaults() -> Map<String, Value> {
     m.insert("themeFocusColor".into(), json!("#9ecaff"));
     m.insert("themeSelectedSurfaceColor".into(), json!("#26384f"));
     m.insert("themeSelectedSurfaceHoverColor".into(), json!("#2d4565"));
-    m.insert("themeSelectedRingColor".into(), json!("rgba(47, 111, 237, .35)"));
     m.insert("themeTimelineFillColor".into(), json!("#ffffff"));
     m.insert("themeTimelineTrackColor".into(), json!("rgba(255, 255, 255, .3)"));
-    m.insert("themeBufferingColor".into(), json!("#ffffff"));
     m.insert("themeBufferingTrackColor".into(), json!("rgba(255, 255, 255, .35)"));
     m.insert("themeControlForegroundColor".into(), json!("#ffffff"));
     m.insert("themeSurfaceElevatedColor".into(), json!("#16171d"));

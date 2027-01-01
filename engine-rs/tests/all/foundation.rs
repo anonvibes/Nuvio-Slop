@@ -173,14 +173,6 @@ async fn server_client_signs_in_and_queries_a_fake_server() {
     assert!(matches!(offline.supabase.from("profiles").select("*").execute().await, Err(SupabaseError::NotConfigured)));
 }
 
-#[test]
-fn javascript_runtime_runs() {
-    let runtime = rquickjs::Runtime::new().unwrap();
-    let context = rquickjs::Context::full(&runtime).unwrap();
-    let value: i32 = context.with(|ctx| ctx.eval("[1, 2, 3].map((n) => n * 2).reduce((a, b) => a + b)").unwrap());
-    assert_eq!(value, 12);
-}
-
 #[tokio::test]
 async fn areas_reach_each_other_through_core_app() {
     let app = test_app(None);

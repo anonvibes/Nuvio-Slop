@@ -293,19 +293,6 @@ fn resolve_typed_id_for_tvdb_adds_series_prefix() {
 }
 
 #[test]
-fn resolve_universal_aioratings_url_works_for_both_imdb_and_tmdb() {
-    let pattern = "https://api.aioratings.com/KEY/{id_type}/poster-default/{typed_id}.jpg?fallback=true";
-    assert_eq!(
-        resolve(pattern, &extract("tt0137523"), "movie").as_deref(),
-        Some("https://api.aioratings.com/KEY/imdb/poster-default/tt0137523.jpg?fallback=true")
-    );
-    assert_eq!(
-        resolve(pattern, &extract("tmdb:1396"), "series").as_deref(),
-        Some("https://api.aioratings.com/KEY/tmdb/poster-default/series-1396.jpg?fallback=true")
-    );
-}
-
-#[test]
 fn resolve_with_shape_placeholder_for_landscape() {
     let url = CustomPosterUrlResolver::resolve(
         "https://example.com/poster?id={id}&id_type={id_type}&type={type}&shape={shape}",
@@ -317,12 +304,6 @@ fn resolve_with_shape_placeholder_for_landscape() {
         url.as_deref(),
         Some("https://example.com/poster?id=tmdb:1396&id_type=tmdb&type=series&shape=landscape")
     );
-}
-
-#[test]
-fn resolve_shape_defaults_to_poster() {
-    let url = resolve("https://example.com/poster?id={id}&shape={shape}", &extract("tt0137523"), "movie");
-    assert_eq!(url.as_deref(), Some("https://example.com/poster?id=tt0137523&shape=poster"));
 }
 
 #[test]
@@ -435,13 +416,6 @@ fn reapply_custom_poster_url_restores_original_then_applies_new_pattern() {
     let result = reapply_custom_poster_url(&card, OVERLAY_UNIVERSAL);
     assert_eq!(result.poster.as_deref(), Some("https://example.com/imdb/poster-default/tt0137523.jpg"));
     assert_eq!(result.raw_poster_url.as_deref(), Some(ORIGINAL));
-}
-
-#[test]
-fn reapply_custom_poster_url_blank_pattern_restores_original() {
-    let mut card = item("tt0137523", "movie", "https://custom-service.com/custom.jpg");
-    card.raw_poster_url = Some(ORIGINAL.into());
-    assert_eq!(reapply_custom_poster_url(&card, "").poster.as_deref(), Some(ORIGINAL));
 }
 
 #[test]

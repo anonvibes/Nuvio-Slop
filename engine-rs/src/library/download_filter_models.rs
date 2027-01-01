@@ -37,14 +37,6 @@ impl StreamResolutionTier {
             StreamResolutionTier::UNKNOWN => 0,
         }
     }
-    /// Kotlin `entries`, in declaration order.
-    pub const ENTRIES: [StreamResolutionTier; 5] = [
-        StreamResolutionTier::SD,
-        StreamResolutionTier::HD_720,
-        StreamResolutionTier::FHD_1080,
-        StreamResolutionTier::UHD_4K,
-        StreamResolutionTier::UNKNOWN,
-    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -168,7 +160,6 @@ impl DownloadFilterConfig {
                 .unwrap_or_else(|| (self.max_bitrate_kbps as f64 * Self::resolution_bitrate_factor(tier)) as i32),
         }
     }
-    /// Kotlin default `runtimeSeconds = null`.
     pub fn allows(&self, stream: &StreamItem, runtime_seconds: Option<i64>) -> bool {
         let resolution = stream_quality_classifier::resolution_of(stream);
         if resolution != StreamResolutionTier::UNKNOWN && resolution.rank() > self.max_resolution.rank() {
@@ -225,7 +216,6 @@ impl DownloadFilterConfig {
     }
 }
 
-/// Kotlin `object DownloadRuntimeResolver`.
 pub mod download_runtime_resolver {
     use super::*;
     pub fn runtime_seconds(meta: Option<&MetaDetails>, video_id: Option<&str>) -> Option<i64> {
@@ -239,7 +229,6 @@ pub mod download_runtime_resolver {
 }
 pub use download_runtime_resolver as DownloadRuntimeResolver;
 
-/// Kotlin `object StreamQualityClassifier`.
 pub mod stream_quality_classifier {
     use super::*;
 
@@ -391,33 +380,17 @@ pub mod stream_quality_classifier {
 }
 pub use stream_quality_classifier as StreamQualityClassifier;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct DownloadFilterResult {
-    pub groups: Vec<AddonStreamGroup>,
-    pub hidden_count: i32,
-}
-
-/// Kotlin `object DownloadStreamFilter`.
 pub mod download_stream_filter {
     use super::*;
-    /// Kotlin default `runtimeSeconds = null`.
-    pub fn apply(groups: &[AddonStreamGroup], config: &DownloadFilterConfig, runtime_seconds: Option<i64>) -> DownloadFilterResult {
-        let mut hidden = 0;
-        let groups = groups
+    pub fn apply(groups: &[AddonStreamGroup], config: &DownloadFilterConfig, runtime_seconds: Option<i64>) -> Vec<AddonStreamGroup> {
+        groups
             .iter()
             .map(|group| {
                 let mut kept = group.clone();
-                kept.streams.retain(|stream| {
-                    let keep = config.allows(stream, runtime_seconds);
-                    if !keep {
-                        hidden += 1;
-                    }
-                    keep
-                });
+                kept.streams.retain(|stream| config.allows(stream, runtime_seconds));
                 kept
             })
-            .collect();
-        DownloadFilterResult { groups, hidden_count: hidden }
+            .collect()
     }
 }
 pub use download_stream_filter as DownloadStreamFilter;
@@ -436,7 +409,6 @@ pub struct QualityDownloadOption {
     pub over_budget: bool,
 }
 
-/// Kotlin `object DownloadQualityPicker`.
 pub mod download_quality_picker {
     use super::*;
     use super::stream_quality_classifier as classify;
@@ -455,7 +427,6 @@ pub mod download_quality_picker {
         score: f64,
     }
 
-    /// Kotlin default `isDownloadable = { true }`.
     pub fn pick(
         streams: &[StreamItem],
         config: &DownloadFilterConfig,
@@ -755,14 +726,13 @@ mod bitrate_and_picker_tests {
     }
 
     #[test]
-    fn filtering_counts_hidden_streams() {
+    fn filtering_hides_streams() {
         let group: AddonStreamGroup = serde_json::from_value(json!({"addonName": "Test", "addonId": "test", "streams": [
             stream("Movie.1080p.WEB-DL.x264", 3 * GB), stream("Movie.1080p.WEB-DL.x264.Bloated", 7_900_000_000),
         ]}))
         .expect("group");
         let result = download_stream_filter::apply(&[group], &config(), Some(MINUTES_90));
-        assert_eq!(result.groups[0].streams.len(), 1);
-        assert_eq!(result.hidden_count, 1);
+        assert_eq!(result[0].streams.len(), 1);
     }
 
     #[test]

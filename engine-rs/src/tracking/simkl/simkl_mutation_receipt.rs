@@ -8,6 +8,7 @@ use super::simkl_api_client::SimklApiResponse;
 use super::simkl_scrobble_reconciliation::matches_target;
 use super::simkl_scrobble_result::to_simkl_media;
 use super::simkl_sync_models::{SimklListStatus, SimklMedia, SimklMediaType};
+pub use super::simkl_sync_models::id_value as string_value;
 
 pub struct SimklMutationReceipt {
     pub result: TrackingMutationResult,
@@ -43,17 +44,6 @@ pub fn payload(body: &str) -> Object {
         Ok(Value::Object(map)) => map,
         _ => Map::new(),
     }
-}
-
-pub fn string_value(object: &Object, key: &str) -> Option<String> {
-    let text = match object.get(key)? {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => b.to_string(),
-        _ => return None,
-    };
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_string())
 }
 
 pub fn int_value(object: &Object, key: &str) -> Option<i32> {
@@ -198,33 +188,25 @@ fn to_mutation_resolutions(added: &Object) -> Vec<TrackingMutationResolution> {
         .unwrap_or(&[])
         .iter()
         .filter_map(|e| e.get("response").and_then(Value::as_object))
-        .filter_map(|r| to_mutation_resolution(r, "status", None))
+        .filter_map(|r| to_mutation_resolution(r, "status"))
         .collect();
     if !history.is_empty() {
         return history;
     }
     added
-        .iter()
-        .flat_map(|(bucket, value)| {
+        .values()
+        .flat_map(|value| {
             array(value)
                 .iter()
                 .filter_map(Value::as_object)
-                .filter_map(move |e| to_mutation_resolution(e, "to", to_tracking_kind(bucket)))
+                .filter_map(|e| to_mutation_resolution(e, "to"))
         })
         .collect()
 }
 
-fn to_mutation_resolution(object: &Object, status_key: &str, fallback: Option<TrackingMediaKind>) -> Option<TrackingMutationResolution> {
-    let status = TrackingListStatus::from_wire_value(string_value(object, status_key).as_deref());
-    let media_kind = string_value(object, "simkl_type")
-        .and_then(|t| to_tracking_kind(&t))
-        .or_else(|| string_value(object, "type").and_then(|t| to_tracking_kind(&t)))
-        .or(fallback);
-    let provider_subtype = string_value(object, "anime_type");
-    if status.is_none() && media_kind.is_none() && provider_subtype.is_none() {
-        return None;
-    }
-    Some(TrackingMutationResolution { list_status: status, media_kind, provider_subtype })
+fn to_mutation_resolution(object: &Object, status_key: &str) -> Option<TrackingMutationResolution> {
+    let status = TrackingListStatus::from_wire_value(string_value(object, status_key).as_deref())?;
+    Some(TrackingMutationResolution { list_status: Some(status) })
 }
 
 fn to_list_status(value: &str) -> Option<SimklListStatus> {
@@ -237,15 +219,6 @@ fn to_media_type(value: &str) -> Option<SimklMediaType> {
         "movie" | "movies" => Some(SimklMediaType::Movies),
         "anime" => Some(SimklMediaType::Anime),
         "tv" | "show" | "shows" => Some(SimklMediaType::Shows),
-        _ => None,
-    }
-}
-
-fn to_tracking_kind(value: &str) -> Option<TrackingMediaKind> {
-    match value.to_lowercase().as_str() {
-        "movie" | "movies" => Some(TrackingMediaKind::Movie),
-        "anime" => Some(TrackingMediaKind::Anime),
-        "tv" | "show" | "shows" => Some(TrackingMediaKind::Show),
         _ => None,
     }
 }

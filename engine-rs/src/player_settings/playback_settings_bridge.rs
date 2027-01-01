@@ -574,9 +574,7 @@ async fn choose_external_player(app: &Arc<App>) -> BridgeResult {
 
 fn speech_model(app: &Arc<App>, action: &str) -> BridgeResult {
     app.audiosync.ensure_audio_sync_initialized();
-    let actions = app.audiosync.subtitle_sync_status.model_actions().ok_or_else(|| {
-        error("CAPABILITY_UNAVAILABLE", "The speech model is unavailable on this computer")
-    })?;
+    let actions = &app.audiosync.desktop_asr_model;
     match action {
         "download" => actions.download(),
         "cancel" => actions.cancel(),
@@ -643,12 +641,6 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
         register_method(app, bridge, method, MethodOptions::SERIAL);
     }
     register_method(app, bridge, CHOOSE_EXTERNAL_PLAYER, MethodOptions::CONCURRENT);
-    let snapshot_app = app.clone();
-    bridge.register_snapshot(TOPIC, move || {
-        let app = snapshot_app.clone();
-        async move { Some(snapshot(&app)) }
-    });
-
     observe!(app, bridge, app.player_settings.player_settings_repository.ui_state);
     let auto_sync = &app.subsync_load.auto_sync_preferences_repository;
     observe!(app, bridge, auto_sync.preferred_subtitle_auto_sync_on_start);

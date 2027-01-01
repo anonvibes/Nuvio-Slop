@@ -110,28 +110,6 @@ fn decode(bytes: &[u8], content_type: Option<&str>) -> String {
     encoding.decode(bytes).0.into_owned()
 }
 
-async fn execute_text_request(
-    core: &Core,
-    method: &str,
-    url: &str,
-    headers: &BTreeMap<String, String>,
-    body: &str,
-) -> anyhow::Result<String> {
-    let response = build_request(client(core, true), method, url, headers, body, None)?.send().await?;
-    let status = response.status();
-    let content_type = response.headers().get("content-type").and_then(|v| v.to_str().ok()).map(str::to_string);
-    let bytes = response.bytes().await?;
-    let payload = decode(&bytes, content_type.as_deref());
-    if !status.is_success() {
-        let status = status.as_u16();
-        return Err(HttpStatusException { status, message: format!("Request failed with HTTP {status}") }.into());
-    }
-    if payload.trim().is_empty() {
-        anyhow::bail!("Empty response body");
-    }
-    Ok(payload)
-}
-
 fn with_defaults(defaults: &[(&str, &str)], headers: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, String> = defaults.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     out.extend(headers.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -144,7 +122,20 @@ pub async fn http_get_text(core: &Core, url: &str) -> anyhow::Result<String> {
 }
 
 pub async fn http_get_text_with_headers(core: &Core, url: &str, headers: &BTreeMap<String, String>) -> anyhow::Result<String> {
-    execute_text_request(core, "GET", url, &with_defaults(&[("Accept", "application/json")], headers), "").await
+    let headers = with_defaults(&[("Accept", "application/json")], headers);
+    let response = build_request(client(core, true), "GET", url, &headers, "", None)?.send().await?;
+    let status = response.status();
+    let content_type = response.headers().get("content-type").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let bytes = response.bytes().await?;
+    let payload = decode(&bytes, content_type.as_deref());
+    if !status.is_success() {
+        let status = status.as_u16();
+        return Err(HttpStatusException { status, message: format!("Request failed with HTTP {status}") }.into());
+    }
+    if payload.trim().is_empty() {
+        anyhow::bail!("Empty response body");
+    }
+    Ok(payload)
 }
 
 /// Cancellable by dropping the future (Kotlin's `cancellable` flag): writes that must finish

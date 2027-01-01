@@ -5,7 +5,7 @@ use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
 use super::stream_helpers::StreamTitlePreference;
-use super::stream_models::{AddonStreamGroup, StreamDebridCacheState, StreamItem, P2P_ENABLED};
+use super::stream_models::{AddonStreamGroup, StreamDebridCacheState, StreamItem};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum StreamAutoPlayMode { #[default] MANUAL, FIRST_STREAM, REGEX_MATCH }
@@ -122,10 +122,6 @@ fn matches_resolver(value: Option<&str>, active: Option<&str>) -> bool {
 fn is_auto_playable(stream: &StreamItem, debrid_enabled: bool, active: Option<&str>) -> bool {
     stream.playable_direct_url().is_some()
         || stream.server_target.is_some()
-        || (P2P_ENABLED
-            && stream.needs_local_debrid_resolve()
-            && stream.p2p_info_hash().is_some()
-            && !is_pending_debrid(stream, debrid_enabled, active))
         || (debrid_enabled && stream.is_addon_debrid_candidate() && is_ready_debrid(stream, active))
 }
 
@@ -198,44 +194,16 @@ impl StreamAutoPlaySelector {
         content_title: Option<&str>,
     ) -> Option<StreamItem> {
         // Kotlin's remaining arguments keep their defaults: no title preference, no runtime.
-        // Data Saver's defaults are read from the app by `evaluate_auto_play_stream`'s caller;
+        // Data Saver's defaults are read from the app by `evaluate_auto_play_stream_capped`'s caller;
         // this shorthand has no app, so it applies none.
-        Self::evaluate_auto_play_stream(
-            streams, mode, regex_pattern, source, installed_addon_names, selected_addons, selected_plugins,
-            preferred_binge_group, prefer_binge_group_in_selection, binge_group_only, debrid_enabled,
-            active_resolver_provider_id, content_title, false, None, None,
-        ).stream
-    }
-
-    /// `data_saver_targets` carries Data Saver's maximum resolution with it: see
-    /// `evaluate_auto_play_stream_capped`; this form uses Kotlin's default cap (1080p).
-    #[allow(clippy::too_many_arguments)]
-    pub fn evaluate_auto_play_stream(
-        streams: &[StreamItem],
-        mode: StreamAutoPlayMode,
-        regex_pattern: &str,
-        source: StreamAutoPlaySource,
-        installed_addon_names: &BTreeSet<String>,
-        selected_addons: &BTreeSet<String>,
-        selected_plugins: &BTreeSet<String>,
-        preferred_binge_group: Option<&str>,
-        prefer_binge_group_in_selection: bool,
-        binge_group_only: bool,
-        debrid_enabled: bool,
-        active_resolver_provider_id: Option<&str>,
-        content_title: Option<&str>,
-        prefer_matching_release_titles: bool,
-        data_saver_targets: Option<&crate::social::DataSaverPlaybackConfig>,
-        runtime_seconds: Option<i64>,
-    ) -> StreamAutoPlayEvaluation {
         Self::evaluate_auto_play_stream_capped(
             streams, mode, regex_pattern, source, installed_addon_names, selected_addons, selected_plugins,
             preferred_binge_group, prefer_binge_group_in_selection, binge_group_only, debrid_enabled,
-            active_resolver_provider_id, content_title, prefer_matching_release_titles, data_saver_targets,
-            runtime_seconds, crate::library::StreamResolutionTier::FHD_1080,
-        )
+            active_resolver_provider_id, content_title, false, None, None, crate::library::StreamResolutionTier::FHD_1080,
+        ).stream
     }
 
+    /// `data_saver_targets` carries Data Saver's maximum resolution with it: `data_saver_max_resolution`.
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_auto_play_stream_capped(
         streams: &[StreamItem],
@@ -413,9 +381,9 @@ mod selector_tests {
         )
     }
     fn evaluate(streams: &[StreamItem], mode: StreamAutoPlayMode, pattern: &str, installed: &[&str]) -> StreamAutoPlayEvaluation {
-        StreamAutoPlaySelector::evaluate_auto_play_stream(
+        StreamAutoPlaySelector::evaluate_auto_play_stream_capped(
             streams, mode, pattern, ALL_SOURCES, &names(installed), &BTreeSet::new(), &BTreeSet::new(),
-            None, false, false, true, Some("premiumize"), None, false, None, None,
+            None, false, false, true, Some("premiumize"), None, false, None, None, crate::library::StreamResolutionTier::FHD_1080,
         )
     }
 

@@ -10,20 +10,6 @@ pub struct SkipInterval {
     pub provider: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct NextEpisodeInfo {
-    pub video_id: String,
-    pub season: i32,
-    pub episode: i32,
-    pub title: String,
-    pub thumbnail: Option<String>,
-    pub overview: Option<String>,
-    pub released: Option<String>,
-    pub has_aired: bool,
-    pub is_watched: bool,
-    pub unaired_message: Option<String>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NextEpisodeThresholdMode {
     #[serde(rename = "PERCENTAGE")]
@@ -86,19 +72,13 @@ pub fn movie_interval_or_null(segment: Option<&IntroDbSegment>, r#type: &str) ->
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SubmitIntroRequest {
-    #[serde(rename = "imdb_id")]
     pub imdb_id: String,
     pub season: i32,
     pub episode: i32,
-    #[serde(rename = "start_sec")]
     pub start_sec: f64,
-    #[serde(rename = "end_sec")]
     pub end_sec: f64,
-    #[serde(rename = "start_ms")]
     pub start_ms: i64,
-    #[serde(rename = "end_ms")]
     pub end_ms: i64,
-    #[serde(rename = "segment_type")]
     pub segment_type: String,
 }
 

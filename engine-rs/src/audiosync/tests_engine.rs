@@ -1,7 +1,6 @@
 //! Port of SpotAudioSyncEngineTest.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -349,13 +348,7 @@ async fn switches_to_the_matching_same_language_candidate_and_adopts_it() {
     assert_eq!(Some(winner_url), events.switched.lock().as_deref(), "{}", events.logs());
 
     engine.start_session(winner_url, winner);
-    let synced = AtomicBool::new(false);
-    let adopted = || {
-        if events.saw(|s| matches!(s, AudioSyncStatus::Synced { .. })) {
-            synced.store(true, Ordering::SeqCst);
-        }
-        synced.load(Ordering::SeqCst) && engine.is_model_confirmed()
-    };
+    let adopted = || events.saw(|s| matches!(s, AudioSyncStatus::Synced { .. })) && engine.is_model_confirmed();
     assert!(drive(&engine, Duration::from_secs(600), LONG_FILM_MS, adopted).await, "{}", events.logs());
     let model = engine.current_model().expect("a model");
     let delay = model.delay_us_at(600_000_000) as f64 / 1_000.0;

@@ -8,9 +8,6 @@ impl AppFeaturePolicy {
     pub const PLUGINS_ENABLED: bool = true;
     pub const SUPPORTERS_CONTRIBUTORS_PAGE_ENABLED: bool = true;
     pub const DONATION_ACTIONS_ENABLED: bool = true;
-    pub const DONATION_PROGRESS_ENABLED: bool = false;
-    /// Kotlin has it on; torrent playback was removed from this engine on purpose.
-    pub const P2P_ENABLED: bool = false;
     pub const CUSTOM_SERVER_CONNECTIONS_ENABLED: bool = true;
 }
 

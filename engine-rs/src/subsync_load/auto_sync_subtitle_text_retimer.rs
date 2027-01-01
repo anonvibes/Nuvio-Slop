@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use super::auto_sync_subtitle_cue_parser::is_kotlin_whitespace;
+use super::auto_sync_subtitle_cue_parser::{is_kotlin_whitespace, starts_with_ignore_case};
 use super::AutoSyncSubtitleCueParser as Parser;
 use crate::subsync_auto::{AutoSyncTimelineRetimeResult, AutoSyncTimelineTimeMapper, SubtitleTimeMapping};
 
@@ -172,9 +172,6 @@ fn retime_ass(text: &str, mapper: &dyn SubtitleTimeMapping) -> Option<String> {
         let mut handled = false;
         if start < end {
             let line = &text[start..end];
-            let starts = |prefix: &str| {
-                line.len() >= prefix.len() && line.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
-            };
             if line.starts_with('[') && line.ends_with(']') {
                 in_events = line.eq_ignore_ascii_case("[Events]");
                 // Bulk-copy multi-MB [Fonts] / [Graphics] sections verbatim.
@@ -188,7 +185,7 @@ fn retime_ass(text: &str, mapper: &dyn SubtitleTimeMapping) -> Option<String> {
                     pos = next;
                     continue;
                 }
-            } else if in_events && starts("Format:") {
+            } else if in_events && starts_with_ignore_case(line, "Format:") {
                 let fields: Vec<&str> = line[7..].split(',').map(|f| f.trim_matches(is_kotlin_whitespace)).collect();
                 field_count = fields.len();
                 let index = |name: &str, fallback| {
@@ -196,7 +193,7 @@ fn retime_ass(text: &str, mapper: &dyn SubtitleTimeMapping) -> Option<String> {
                 };
                 start_index = index("Start", ASS_DEFAULT_START_INDEX);
                 end_index = index("End", ASS_DEFAULT_END_INDEX);
-            } else if in_events && starts("Dialogue:") {
+            } else if in_events && starts_with_ignore_case(line, "Dialogue:") {
                 let parts = Parser::split_ass_comma_ranges(text, start + 9, line_end, field_count, false);
                 if start_index != end_index && parts.len() > start_index.max(end_index) {
                     let (s_raw_start, s_raw_end) = parts[start_index];
@@ -416,7 +413,6 @@ mod tests {
             target_coverage: 1.0,
             reference_coverage: 1.0,
             skipped_target_cues: 0,
-            skipped_reference_cues: 0,
             longest_target_skip_run: 0,
             average_group_cost: 0.0,
             one_to_one_groups: 1,
@@ -429,11 +425,8 @@ mod tests {
             alignment_source: "provided".to_string(),
             alignment_scale: 1.001,
             alignment_intercept_ms: -400.0,
-            activity_score: 0.0,
             activity_margin: 0.0,
-            coverage_segments_passed: 0,
             simple_group_ratio: 0.0,
-            localized_mismatch_ignored: false,
             median_group_residual_ms: 0.0,
             reject_reason: None,
         };
@@ -457,15 +450,5 @@ mod tests {
         let retimed = retime(ass, 1_500).unwrap();
         assert!(retimed.contains("fontname: embedded.ttf"));
         assert_eq!(starts(&retimed), [6_500, 11_500]);
-    }
-
-    #[test]
-    fn legacy_matroska_ass_codec_ids_are_ass() {
-        use crate::subsync_load::EmbeddedSubtitleTimelineLoader as Loader;
-        for id in ["S_TEXT/ASS", "S_TEXT/SSA", "S_ASS", "S_SSA", "s_ass"] {
-            assert!(Loader::is_matroska_ass_codec(Some(id)), "{id}");
-        }
-        assert!(!Loader::is_matroska_ass_codec(Some("S_TEXT/UTF8")));
-        assert!(!Loader::is_matroska_ass_codec(None));
     }
 }

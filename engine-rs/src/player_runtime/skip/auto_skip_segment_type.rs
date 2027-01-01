@@ -45,33 +45,14 @@ impl AutoSkipSegmentType {
     }
 }
 
-/// Kotlin `Double.toString()`: always one fraction digit, scientific (`1.0E7`) outside [1e-3, 1e7).
-pub(crate) fn kotlin_double_string(value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".to_string();
-    }
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity".to_string() } else { "-Infinity".to_string() };
-    }
-    let abs = value.abs();
-    if value == 0.0 || (1e-3..1e7).contains(&abs) {
-        // `{:?}` gives the shortest round-trip form with a ".0" for whole numbers.
-        return format!("{:?}", value);
-    }
-    let sci = format!("{:e}", value);
-    let (mantissa, exponent) = sci.split_once('e').unwrap_or((sci.as_str(), "0"));
-    let mantissa = if mantissa.contains('.') { mantissa.to_string() } else { format!("{mantissa}.0") };
-    format!("{mantissa}E{exponent}")
-}
-
 /// Kotlin `SkipInterval.autoSkipKey()`.
 pub fn auto_skip_key(interval: &SkipInterval) -> String {
     format!(
-        "{}:{}:{}:{}",
+        "{}:{}:{:?}:{:?}",
         interval.provider,
         interval.r#type,
-        kotlin_double_string(interval.start_time),
-        kotlin_double_string(interval.end_time)
+        interval.start_time,
+        interval.end_time
     )
 }
 

@@ -8,6 +8,7 @@ use regex::Regex;
 use serde_json::{Map, Value};
 
 use super::stream_models::*;
+use crate::content::string_list;
 
 /// Kotlin `JsonPrimitive.contentOrNull`: the text of any primitive, None for null/objects/arrays.
 pub(crate) fn primitive_content(value: &Value) -> Option<String> {
@@ -34,12 +35,6 @@ fn long(obj: &Map<String, Value>, key: &str) -> Option<i64> { string(obj, key)?.
 fn int_list(obj: &Map<String, Value>, key: &str) -> Vec<i32> {
     obj.get(key).and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|v| primitive_content(v)?.parse().ok()).collect())
-        .unwrap_or_default()
-}
-/// Kotlin core `JsonObject.stringList`: non-blank primitive entries.
-fn string_list(obj: &Map<String, Value>, key: &str) -> Vec<String> {
-    obj.get(key).and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(primitive_content).filter(|s| !s.trim().is_empty()).collect())
         .unwrap_or_default()
 }
 
@@ -258,11 +253,6 @@ pub fn has_likely_expiring_playback_credentials(url: &str) -> bool {
             || CREDENTIAL_QUERY_KEYS.contains(&compact.as_str())
             || CREDENTIAL_KEY_FRAGMENTS.iter().any(|f| raw.contains(f) || compact.contains(f))
     })
-}
-
-/// Kotlin `AddonManifest.supportsStream(type, videoId)`.
-pub fn supports_stream(manifest: &crate::content::AddonManifest, type_: &str, video_id: &str) -> bool {
-    manifest.supports_resource("stream", type_, video_id)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

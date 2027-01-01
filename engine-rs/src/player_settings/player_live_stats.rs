@@ -174,11 +174,6 @@ impl StreamInfoLiveKey {
         ]
     };
 
-    /// Kotlin enum `name`.
-    pub fn name(&self) -> String {
-        format!("{self:?}")
-    }
-
     pub fn section(&self) -> StreamInfoLiveSection {
         use StreamInfoLiveKey::*;
         match self {

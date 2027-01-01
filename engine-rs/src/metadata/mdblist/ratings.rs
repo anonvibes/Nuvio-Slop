@@ -1,8 +1,9 @@
 //! MdbListMetadataService, MdbListRatingsClient, MdbListRatingsDecoder, MdbListRatingsRepository.
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use parking_lot::Mutex;
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::watch;
@@ -316,15 +317,8 @@ pub struct MdbListMetadataService {
 
 /// Kotlin `Regex("tt\\d+").find(value)`.
 fn extract_imdb_id(value: Option<&str>) -> Option<String> {
-    let value = value.filter(|v| !v.trim().is_empty())?;
-    let bytes = value.as_bytes();
-    (0..bytes.len().saturating_sub(2)).find_map(|start| {
-        if !bytes[start..].starts_with(b"tt") {
-            return None;
-        }
-        let digits = bytes[start + 2..].iter().take_while(|b| b.is_ascii_digit()).count();
-        (digits > 0).then(|| value[start..start + 2 + digits].to_string())
-    })
+    static IMDB_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new("tt[0-9]+").expect("regex"));
+    IMDB_ID.find(value?).map(|m| m.as_str().to_string())
 }
 
 impl MdbListMetadataService {

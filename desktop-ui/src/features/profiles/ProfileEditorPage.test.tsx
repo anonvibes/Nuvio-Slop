@@ -69,14 +69,12 @@ it('requires a source profile and copies all selected add-ons by default', async
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Family' }));
   expect(await screen.findByRole('checkbox', { name: /One/ })).toBeChecked();
   expect(screen.getByRole('checkbox', { name: /Two/ })).toBeChecked();
-  expect(screen.queryByRole('checkbox', { name: 'Sync all add-ons' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Create Profile' }));
   await waitFor(() => expect(store.run).toHaveBeenCalledWith('profiles.create', expect.objectContaining({ addonSyncProfileId: null, addonCopyProfileId: 2, addonCopyUrls: ['https://one/manifest.json', 'https://two/manifest.json'], usesPrimaryAddons: false, primaryAddonsAllowlist: null })));
 });
 it('preserves an existing live link during cosmetic edits without enabling import', async () => {
   editor('/profiles/2/edit');
   expect(screen.getByRole('checkbox', { name: 'Import add-ons from another profile' })).not.toBeChecked();
-  expect(screen.queryByRole('checkbox', { name: 'Sync all add-ons' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await waitFor(() => expect(store.run).toHaveBeenCalled());
   const params = (store.run.mock.calls as unknown as [string, Record<string, unknown>][])[0][1];
@@ -133,7 +131,6 @@ it('does not present the old one-time copy flag as a live link', () => {
   store.snapshot.items[1] = { id: 2, name: 'Family', usesPrimaryAddons: true };
   editor('/profiles/2/edit');
   expect(screen.getByRole('checkbox', { name: 'Import add-ons from another profile' })).not.toBeChecked();
-  expect(screen.queryByText('Use primary profile add-ons')).not.toBeInTheDocument();
 });
 
 it('copies checked add-ons once without creating a live link', async () => {
@@ -195,11 +192,8 @@ it('requires a TMDB key but no parent PIN before creating a kids profile', async
   expect(screen.getByLabelText('Maximum Age Rating')).toHaveValue('G');
   expect(screen.getByLabelText('TMDB API key')).toHaveAttribute('type', 'password');
   expect(screen.getByText(/This key is used through KidsScreen for TMDB metadata enrichment/)).toHaveTextContent('enrichment on');
-  expect(screen.queryByText('KidsScreen connection')).not.toBeInTheDocument();
-  expect(screen.queryByLabelText('Server address')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Create Profile' }));
   expect(store.run).not.toHaveBeenCalled();
-  expect(screen.queryByLabelText('Parent PIN')).not.toBeInTheDocument();
   expect(store.setError).toHaveBeenCalledWith(expect.stringContaining('TMDB API key'));
 });
 it('configures KidsScreen after profile creation and passes a masked-key field value only in the request', async () => {
@@ -218,7 +212,6 @@ it('forces an independent copy when enabling kids mode during creation', async (
   fireEvent.click(screen.getByRole('button', { name: /Sync with profile/ }));
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Main' }));
   fireEvent.click(screen.getByRole('checkbox', { name: 'Kids account' }));
-  expect(screen.queryByRole('checkbox', { name: 'Sync all add-ons' })).not.toBeInTheDocument();
   expect(await screen.findByRole('checkbox', { name: /One/ })).toBeChecked();
   expect(screen.getByText('Copy playback providers once. KidsScreen supplies all browsing catalogs and search.')).toBeInTheDocument();
 });
@@ -226,7 +219,6 @@ it('uses import-only editing for existing kids profiles', () => {
   store.snapshot.items[1].kidsEnabled = true;
   editor('/profiles/2/edit');
   expect(screen.getByRole('checkbox', { name: 'Import add-ons from another profile' })).not.toBeChecked();
-  expect(screen.queryByRole('checkbox', { name: 'Sync all add-ons' })).not.toBeInTheDocument();
   expect(screen.getByRole('checkbox', { name: 'Kids account' })).toBeChecked();
 });
 

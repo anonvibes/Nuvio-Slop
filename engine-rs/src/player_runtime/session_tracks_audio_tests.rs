@@ -21,12 +21,13 @@ use crate::subsync_auto::{AutoSyncMpvCoordinator, AutoSyncMpvPlatform};
 const ID: &str = "tt-original-audio-test";
 
 #[derive(Default)]
-struct Recorder {
+pub(super) struct Recorder {
     audio: Mutex<Vec<AudioTrack>>,
-    subtitles: Mutex<Vec<SubtitleTrack>>,
+    pub(super) subtitles: Mutex<Vec<SubtitleTrack>>,
     preferences: Mutex<Vec<Vec<String>>>,
     audio_selections: Mutex<Vec<i32>>,
-    subtitle_selections: Mutex<Vec<i32>>,
+    pub(super) subtitle_selections: Mutex<Vec<i32>>,
+    pub(super) urls: Mutex<Vec<String>>,
 }
 
 impl Recorder {
@@ -64,7 +65,9 @@ impl PlayerEngineController for Recorder {
             track.is_selected = track.index == index;
         }
     }
-    fn set_subtitle_uri(&self, _url: &str) {}
+    fn set_subtitle_uri(&self, url: &str) {
+        self.urls.lock().push(url.to_string());
+    }
     fn clear_external_subtitle(&self) {}
     fn clear_external_subtitle_and_select(&self, track_index: i32) {
         self.select_subtitle_track(track_index);
@@ -94,6 +97,21 @@ fn audio_tracks() -> Vec<AudioTrack> {
         audio(0, "Dub", Some(&device_language()), true),
         audio(1, "Original", Some(&original_language()), false),
     ]
+}
+
+pub(super) fn attach(app: &App, session: &PlaybackSession, player: Arc<Recorder>, file_url: &str) {
+    let platform: Arc<dyn AutoSyncMpvPlatform> = app.subsync_auto.desktop_auto_sync_mpv_platform.clone();
+    let coordinator = AutoSyncMpvCoordinator::new(
+        file_url.to_string(),
+        HashMap::new(),
+        Arc::new(|_: &str| HashMap::new()),
+        Arc::new(|| None),
+        platform,
+        None,
+    );
+    let raw: Arc<dyn PlayerEngineController> = player;
+    let controller = coordinator.wrap_auto_sync(raw, Arc::new(|_: &str, _: &str| {}));
+    *session.engine.lock() = Some(SourceEngine { controller, coordinator });
 }
 
 struct Runtime {
@@ -144,18 +162,7 @@ impl Runtime {
     }
 
     fn attach(&self, player: Arc<Recorder>) {
-        let platform: Arc<dyn AutoSyncMpvPlatform> = self.app.subsync_auto.desktop_auto_sync_mpv_platform.clone();
-        let coordinator = AutoSyncMpvCoordinator::new(
-            "file:///video.mkv".to_string(),
-            HashMap::new(),
-            Arc::new(|_: &str| HashMap::new()),
-            Arc::new(|| None),
-            platform,
-            None,
-        );
-        let raw: Arc<dyn PlayerEngineController> = player;
-        let controller = coordinator.wrap_auto_sync(raw, Arc::new(|_: &str, _: &str| {}));
-        *self.session.engine.lock() = Some(SourceEngine { controller, coordinator });
+        attach(&self.app, &self.session, player, "file:///video.mkv");
     }
 
     fn with_tracks<T>(&self, change: impl FnOnce(&mut TrackState) -> T) -> T {

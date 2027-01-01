@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
-use rand::Rng;
 use reqwest::Method;
 
 use crate::core::time::now_millis;
@@ -14,6 +13,7 @@ use crate::core::Core;
 use crate::servers::http_util::{build_url, parse, path_segment};
 use crate::servers::server_models::*;
 use crate::servers::server_provider::*;
+use crate::servers::silo::random_hex;
 use crate::streams::StreamSubtitle;
 
 use super::plex_account_client::PlexAccountClient;
@@ -102,11 +102,6 @@ fn mapper(session: &ServerSession) -> PlexMapper<'_> {
     PlexMapper { address: &session.connection.address, connection_id: &session.connection.id }
 }
 
-fn new_play_session() -> String {
-    let mut rng = rand::thread_rng();
-    (0..32).map(|_| std::char::from_digit(rng.gen_range(0..16), 16).unwrap_or('0')).collect()
-}
-
 fn container(body: &str) -> Option<MediaContainerWire> {
     parse::<ContainerReply>(body).ok().map(|r| r.container.unwrap_or_default())
 }
@@ -172,24 +167,19 @@ impl PlexProvider {
         self.account.reach(server, |address| async move { self.machine_id(&address).await }).await
     }
 
-    /// Kotlin `signIn(server, user)`: the connection for `user` on a reached `server`. A server without an address
-    /// yields an empty one (`sign_in_checked` is the throwing form).
-    pub fn sign_in_with(&self, server: &PlexServer, user: &PlexAccount) -> ServerSignIn {
-        ServerSignIn {
-            address: server.address.clone().unwrap_or_default(),
+    /// Kotlin `signIn(server, user)`: the connection for `user` on a reached `server`.
+    pub(crate) fn sign_in_checked(&self, server: &PlexServer, user: &PlexAccount) -> ServerResult<ServerSignIn> {
+        let Some(address) = server.address.clone() else {
+            return Err(ServerException::new(ServerFailure::Unreachable, None));
+        };
+        Ok(ServerSignIn {
+            address,
             server_name: server.name.clone(),
             server_id: server.machine_id.clone(),
             user_id: user.id.clone(),
             user_name: user.name.clone(),
             token: server.access_token.clone(),
-        }
-    }
-
-    pub(crate) fn sign_in_checked(&self, server: &PlexServer, user: &PlexAccount) -> ServerResult<ServerSignIn> {
-        if server.address.is_none() {
-            return Err(ServerException::new(ServerFailure::Unreachable, None));
-        }
-        Ok(self.sign_in_with(server, user))
+        })
     }
 
     /// `server` as the Plex Home `user` sees it, with that user's own token; keeps the address found for `owner`.
@@ -338,14 +328,6 @@ impl PlexProvider {
     }
 }
 
-const CAPABILITIES: [ServerCapability; 5] = [
-    ServerCapability::Search,
-    ServerCapability::ExternalIdLookup,
-    ServerCapability::UserStateRead,
-    ServerCapability::UserStateWrite,
-    ServerCapability::Transcoding,
-];
-
 #[async_trait]
 impl ServerProvider for PlexProvider {
     fn id(&self) -> &str {
@@ -353,12 +335,6 @@ impl ServerProvider for PlexProvider {
     }
     fn display_name(&self) -> &str {
         "Plex"
-    }
-    fn capabilities(&self) -> &[ServerCapability] {
-        &CAPABILITIES
-    }
-    fn minimum_version(&self) -> &str {
-        ""
     }
 
     async fn libraries(&self, session: &ServerSession) -> ServerResult<Vec<ServerLibrary>> {
@@ -568,7 +544,7 @@ impl ServerProvider for PlexProvider {
         if request.audio_stream_index.is_some() || request.subtitle_stream_index.is_some() {
             self.choose_streams(session, part.id, request.audio_stream_index, request.subtitle_stream_index).await?;
         }
-        let play_session = new_play_session();
+        let play_session = random_hex(32);
         let mut headers: std::collections::BTreeMap<String, String> =
             self.client.headers().into_iter().map(|(k, v)| (k.to_string(), v)).collect();
         headers.insert(TOKEN_HEADER.into(), session.token.clone());

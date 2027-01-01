@@ -41,7 +41,6 @@ struct Status {
     error: Option<String>,
 }
 
-/// Kotlin `class NativePlayback : BridgePlaybackAdapter`.
 pub struct NativePlayback {
     lock: tokio::sync::Mutex<()>,
     /// Kotlin `startingJob`: the running start, so stop/shutdown can cancel it.
@@ -80,7 +79,6 @@ impl NativePlayback {
         }
     }
 
-    /// Kotlin `snapshot()`.
     pub fn snapshot(&self) -> Value {
         let status = self.status.lock().clone();
         let session = self.session.lock().clone();
@@ -276,7 +274,6 @@ impl NativePlayback {
         let embedded_in_tauri = cfg!(windows) && native_host_window.is_some();
         crate::core::log::line("DesktopDiagnostics", &format!("bridge_playback_start embedded={embedded_in_tauri}"));
 
-        // resolve
         let playable = resolve_playable(app, &selected_stream, season, episode_number).await?;
         if selected_stream.needs_server_preparation() {
             guard.server_url = playable.playable_direct_url();
@@ -302,7 +299,6 @@ impl NativePlayback {
             crate::native::stream_startup_warmup::start(app.core.clone(), &direct, !headers.is_empty(), resume_fraction);
         }
 
-        // attach
         let direct_url = playable.playable_direct_url();
         let url = direct_url
             .clone()
@@ -547,7 +543,6 @@ impl NativePlayback {
         Ok(())
     }
 
-    /// Kotlin `stop()`.
     pub async fn stop(self: &Arc<Self>, app: &Arc<App>) -> anyhow::Result<()> {
         if let Some((_, running)) = self.starting.lock().take() {
             running.abort();
@@ -556,7 +551,6 @@ impl NativePlayback {
         self.stop_locked(app).await
     }
 
-    /// Kotlin `shutdown()`.
     pub async fn shutdown(self: &Arc<Self>, app: &Arc<App>) -> anyhow::Result<()> {
         if let Some((_, running)) = self.starting.lock().take() {
             running.abort();
@@ -568,7 +562,6 @@ impl NativePlayback {
         self.stop_locked(app).await
     }
 
-    /// Kotlin `stopLocked()`.
     async fn stop_locked(self: &Arc<Self>, app: &Arc<App>) -> anyhow::Result<()> {
         let Some(current) = self.session.lock().clone() else { return Ok(()) };
         self.set_status(Some("stopping"), Some("stopping"));
@@ -733,7 +726,6 @@ async fn forwarded_subtitles(
     Some(cached.unwrap_or(subtitles))
 }
 
-/// Kotlin `resolvePlayable()`.
 async fn resolve_playable(app: &Arc<App>, selected: &StreamItem, season: Option<i32>, episode: Option<i32>) -> anyhow::Result<StreamItem> {
     use crate::debrid::DirectDebridPlayableResult as R;
     if selected.needs_server_preparation() {
@@ -769,7 +761,6 @@ pub(super) fn youtube_stream_resolver(app: &Arc<App>) -> crate::streams::YouTube
     )
 }
 
-/// Kotlin `cacheForReuseIfEnabled`.
 fn cache_for_reuse_if_enabled(app: &Arc<App>, stream: &StreamItem, meta: &MetaDetails, video_id: &str, season: Option<i32>, episode: Option<i32>) {
     let repository = &app.player_settings.player_settings_repository;
     repository.ensure_loaded();

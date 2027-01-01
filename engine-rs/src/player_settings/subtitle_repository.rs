@@ -16,6 +16,7 @@ use crate::content::{build_addon_resource_url, enabled_addons, encode_addon_path
 use crate::core::{Core, StateFlow};
 use crate::servers::ServerItemRef;
 use crate::streams::{StreamBehaviorHints, StreamSubtitle};
+use crate::tracking::simkl::simkl_sync_models::id_value as string_value;
 
 use super::external_player_platform::SubtitleInput;
 use super::player_language_preferences::{
@@ -72,13 +73,6 @@ impl SubtitleRequestExtras {
         };
         extras.to_path_segment().is_some().then_some(extras)
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct SubtitleLoadingProgress {
-    pub total: i32,
-    pub completed: i32,
-    pub addon_name: Option<String>,
 }
 
 fn canonical_subtitle_type(type_: &str) -> String {
@@ -162,17 +156,6 @@ pub async fn load_addon_subtitles(
         results[index] = subtitles;
     }
     results.into_iter().flatten().collect()
-}
-
-fn string_value(object: &serde_json::Map<String, Value>, name: &str) -> Option<String> {
-    let text = match object.get(name)? {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => b.to_string(),
-        _ => return None,
-    };
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_string())
 }
 
 fn parse_addon_subtitles(response: &str, request: &SubtitleAddonRequest) -> anyhow::Result<Vec<AddonSubtitle>> {
@@ -320,7 +303,6 @@ pub struct SubtitleRepository {
     core: Arc<Core>,
     pub addon_subtitles: StateFlow<Vec<AddonSubtitle>>,
     pub is_loading: StateFlow<bool>,
-    pub loading_progress: StateFlow<Option<SubtitleLoadingProgress>>,
     active: Arc<Mutex<ActiveFetch>>,
 }
 
@@ -330,7 +312,6 @@ struct FetchTarget {
     generation: u64,
     addon_subtitles: StateFlow<Vec<AddonSubtitle>>,
     is_loading: StateFlow<bool>,
-    loading_progress: StateFlow<Option<SubtitleLoadingProgress>>,
 }
 
 impl FetchTarget {
@@ -347,19 +328,12 @@ impl FetchTarget {
             self.publish(|t| t.is_loading.set(false));
             return;
         }
-        self.publish(|t| {
-            t.loading_progress.set(Some(SubtitleLoadingProgress {
-                total: requests.len() as i32,
-                completed: 0,
-                addon_name: None,
-            }))
-        });
         let mut order: HashMap<String, usize> = HashMap::new();
         for request in &requests {
             let next = order.len();
             order.entry(request.addon_name.clone()).or_insert(next);
         }
-        let ordered = load_addon_subtitles(core, &requests, |request, subtitles| {
+        let ordered = load_addon_subtitles(core, &requests, |_request, subtitles| {
             self.publish(|t| {
                 t.addon_subtitles.update(|current| {
                     let mut all: Vec<AddonSubtitle> = current.iter().chain(subtitles).cloned().collect();
@@ -367,13 +341,6 @@ impl FetchTarget {
                         s.addon_name.as_ref().and_then(|n| order.get(n)).copied().unwrap_or(usize::MAX)
                     });
                     all
-                });
-                t.loading_progress.update(|progress| {
-                    progress.clone().map(|p| SubtitleLoadingProgress {
-                        completed: p.completed + 1,
-                        addon_name: Some(request.addon_name.clone()),
-                        ..p
-                    })
                 });
             });
         })
@@ -391,7 +358,6 @@ impl SubtitleRepository {
             core,
             addon_subtitles: StateFlow::new(Vec::new()),
             is_loading: StateFlow::new(false),
-            loading_progress: StateFlow::new(None),
             active: Arc::new(Mutex::new(ActiveFetch::default())),
         }
     }
@@ -435,7 +401,6 @@ impl SubtitleRepository {
         if let Some(job) = active.job.take() {
             job.abort();
         }
-        self.loading_progress.set(None);
         self.addon_subtitles.set(Vec::new());
         self.is_loading.set(false);
     }
@@ -450,7 +415,6 @@ impl SubtitleRepository {
         if let Some(job) = active.job.take() {
             job.abort();
         }
-        self.loading_progress.set(None);
         // Set before returning, so a caller waiting for the fetch never sees it as already over.
         self.is_loading.set(true);
         self.addon_subtitles.set(Vec::new());
@@ -459,7 +423,6 @@ impl SubtitleRepository {
             generation: active.generation,
             addon_subtitles: self.addon_subtitles.clone(),
             is_loading: self.is_loading.clone(),
-            loading_progress: self.loading_progress.clone(),
         };
         active.job = Some(tokio::spawn(load(self.core.clone(), target)));
     }

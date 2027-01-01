@@ -1,4 +1,4 @@
-//! The PartyStreamTest.kt details that the tests in party_models.rs leave out.
+//! The PartyStreamTest.kt details apart from link sharing, which party_models.rs tests.
 
 use serde_json::json;
 

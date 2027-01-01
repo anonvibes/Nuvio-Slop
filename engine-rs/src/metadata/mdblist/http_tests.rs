@@ -145,8 +145,3 @@ fn retry_after_supports_http_dates_and_rejects_invalid_or_overflowing_values() {
     assert_eq!(None, retry_after_epoch_ms(&i64::MAX.to_string(), 0));
     assert_eq!(None, retry_after_epoch_ms("invalid", 0));
 }
-
-#[allow(dead_code)]
-fn engine_is_object_safe(engine: Arc<super::test_support::TestEngine>) -> Arc<dyn MdbListHttpEngine> {
-    engine
-}

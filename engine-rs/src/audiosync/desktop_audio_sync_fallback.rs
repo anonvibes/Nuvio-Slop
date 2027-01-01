@@ -50,7 +50,7 @@ impl MpvSpotAudioSyncHost for Host {
             .filter(|l| !l.trim().is_empty())
     }
 
-    fn replace_subtitle(&self, _replaced_url: &str, path: &str) {
+    fn replace_subtitle(&self, path: &str) {
         let request = self.controller.begin_subtitle_request();
         self.controller.apply_external_subtitle(request, path);
     }

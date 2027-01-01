@@ -734,24 +734,6 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
         bridge.register(method, MethodOptions::SERIAL, move |params, _context| dispatch(app.clone(), method, params));
     }
 
-    for topic in ["integrations", "tmdb", "mdblist", "debrid", "simkl", "trackingSettings"] {
-        let app = app.clone();
-        bridge.register_snapshot(topic, move || {
-            let app = app.clone();
-            async move {
-                app.metadata.mdb_list_tracker.ensure_loaded();
-                Some(match topic {
-                    "tmdb" => tmdb_snapshot(&app),
-                    "mdblist" => mdb_snapshot(&app),
-                    "debrid" => debrid_snapshot(&app),
-                    "simkl" => simkl_snapshot(&app),
-                    "trackingSettings" => tracking_snapshot(&app),
-                    _ => snapshot(&app),
-                })
-            }
-        });
-    }
-
     observe(&app.metadata.tmdb_settings_repository.ui_state, app, bridge);
     observe(&app.metadata.mdb_list_settings_repository.ui_state, app, bridge);
     observe(&app.metadata.mdb_list_tracker.auth.state, app, bridge);

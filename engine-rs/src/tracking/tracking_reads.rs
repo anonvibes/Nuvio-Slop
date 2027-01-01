@@ -106,7 +106,6 @@ pub trait TrackingProgressProvider: Send + Sync {
     fn provider_id(&self) -> TrackingProviderId;
     fn changes(&self) -> ChangeSignal;
     fn show_id_siblings(&self) -> HashMap<String, HashSet<String>> { HashMap::new() }
-    fn provides_complete_metadata(&self) -> bool;
     fn owns_completed_history_projection(&self) -> bool { false }
     async fn prepare_next_up_progress_entries(&self, entries: Vec<WatchProgressEntry>, _content_id: &str) -> Vec<WatchProgressEntry> { entries }
     fn ensure_loaded(&self);

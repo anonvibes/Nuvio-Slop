@@ -16,14 +16,6 @@ pub fn set_root_dir(root: &Path) {
     *DIRECTORY.lock() = Some(root.join("logs"));
 }
 
-pub fn log_directory() -> Option<PathBuf> {
-    DIRECTORY.lock().clone()
-}
-
-pub fn log_file() -> Option<PathBuf> {
-    log_directory().map(|d| d.join("nuvio-player.log"))
-}
-
 fn sanitize(value: &str, max_length: usize) -> String {
     value.chars().map(|c| if c == '\r' || c == '\n' { ' ' } else { c }).take(max_length).collect()
 }

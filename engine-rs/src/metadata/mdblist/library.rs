@@ -502,7 +502,6 @@ impl Drop for InvalidateIfDropped {
 pub struct MdbListLibraryProjection {
     pub entries: Vec<LibraryItem>,
     identities: HashMap<(MdbListItemType, String), usize>,
-    memberships: HashMap<(MdbListItemType, String), BTreeSet<String>>,
 }
 impl MdbListLibraryProjection {
     pub fn new(snapshot: &MdbListLibrarySnapshot) -> Self {
@@ -511,7 +510,6 @@ impl MdbListLibraryProjection {
         let mut entries: Vec<LibraryItem> = Vec::new();
         let mut positions: HashMap<String, usize> = HashMap::new();
         let mut identities = HashMap::new();
-        let mut memberships = HashMap::new();
         for (list_key, items) in snapshot.items_by_list.iter() {
             for (position, item) in items.iter().enumerate() {
                 let media = index.resolve(item.r#type, &item.media.ids);
@@ -543,7 +541,7 @@ impl MdbListLibraryProjection {
                     genres,
                     poster_shape: Default::default(),
                     addon_base_url: None,
-                    list_keys: list_keys.clone(),
+                    list_keys,
                     list_ranks: ranks,
                     imdb_id: media.ids.imdb.clone(),
                     tmdb_id: small(media.ids.tmdb),
@@ -568,12 +566,11 @@ impl MdbListLibraryProjection {
                     }
                 };
                 for alias in media.ids.aliases() {
-                    memberships.insert((item.r#type, alias.clone()), list_keys.clone());
                     identities.insert((item.r#type, alias), at);
                 }
             }
         }
-        Self { entries, identities, memberships }
+        Self { entries, identities }
     }
     pub fn find(&self, id: &str, r#type: Option<&str>) -> Option<LibraryItem> {
         let types: Vec<MdbListItemType> = match r#type {
@@ -581,9 +578,6 @@ impl MdbListLibraryProjection {
             Some(t) => library_type(t).into_iter().collect(),
         };
         types.into_iter().find_map(|t| self.identities.get(&(t, id.to_string())).map(|i| self.entries[*i].clone()))
-    }
-    pub fn membership(&self, id: &str, r#type: &str) -> BTreeSet<String> {
-        library_type(r#type).and_then(|t| self.memberships.get(&(t, id.to_string())).cloned()).unwrap_or_default()
     }
 }
 

@@ -17,10 +17,7 @@ use super::subtitle_audio_aligner::{self, CANDIDATE_SCALES, DETECTOR_BIAS_MS};
 use super::subtitle_candidate_pool::{language_key, SubtitleCandidatePool, Winner};
 use super::subtitle_speech_track::{Cue, SubtitleSpeechTrack};
 use super::test_random::KotlinRandom;
-
-fn frames_of(ms: i64) -> i32 {
-    (ms as f64 / FRAME_DURATION_MS) as i32
-}
+use super::tests_asr::{frame_of as frames_of, hear, script_with as script, track_of, vocabulary};
 
 /// Dialogue-like cues: 0.8-4.5 s lines separated by 0.2-9 s gaps, from `from_ms` up to `to_ms`.
 fn lines_between(random: &mut KotlinRandom, mut t: i64, to_ms: i64) -> Vec<Cue> {
@@ -42,10 +39,6 @@ fn film_cues(seed: i32, duration_ms: i64) -> Vec<Cue> {
 
 fn moved(cues: &[Cue], delta: i64) -> Vec<Cue> {
     cues.iter().map(|(a, b, t)| (a + delta, b + delta, t.clone())).collect()
-}
-
-fn track_of(cues: &[Cue]) -> Arc<SubtitleSpeechTrack> {
-    Arc::new(SubtitleSpeechTrack::from_cues(cues))
 }
 
 /// Noisy detector output for speech that happens where `cues` land under `mapping`.
@@ -193,27 +186,8 @@ fn timeline_counts_unique_audio_and_replaces_overlapping_speech_evidence() {
     timeline.record(101, 0.0);
     timeline.record(100, 0.0);
     timeline.record(101, 1.0);
-    let diagnostics = timeline.diagnostics();
-    assert!((diagnostics.analysed_seconds - 0.064).abs() < 1e-9);
-    assert!((diagnostics.speech_seconds - 0.032).abs() < 1e-9);
-    assert_eq!(Some(3_264), diagnostics.last_media_ms);
-    timeline.clear();
-    assert_eq!(0.0, timeline.diagnostics().analysed_seconds);
-    assert_eq!(0.0, timeline.diagnostics().speech_seconds);
-    assert_eq!(None, timeline.diagnostics().last_media_ms);
-}
-
-#[test]
-fn speech_summary_matches_quantized_timeline_with_repeated_writes() {
-    let timeline = SpeechTimeline::new();
-    for frame in 0..500 {
-        timeline.record(frame, (frame % 100) as f32 / 100.0);
-    }
-    for frame in 0..500 {
-        timeline.record(frame, (frame % 17) as f32 / 17.0);
-    }
-    let expected = timeline.snapshot(0, 500).iter().map(|p| *p as f64).sum::<f64>() * 0.032;
-    assert!((timeline.diagnostics().speech_seconds - expected).abs() < 1e-6);
+    assert_eq!(2, timeline.known_frame_count());
+    assert_eq!(vec![0.0, 1.0], timeline.snapshot(100, 102));
 }
 
 fn regular_track(start_ms: i64) -> Arc<SubtitleSpeechTrack> {
@@ -284,7 +258,7 @@ fn short_playback_buffers_build_evidence_when_capture_has_none() {
             analyzer.accept(&samples, rate, time_us);
         }
         assert_eq!(1, analyzer.starts, "{frames}-frame buffers at {rate} Hz");
-        assert!(timeline.diagnostics().analysed_seconds > 5.7, "short PCM never got past warm-up at {rate} Hz");
+        assert!(timeline.known_frame_count() > 178, "short PCM never got past warm-up at {rate} Hz");
     }
 }
 
@@ -316,8 +290,7 @@ fn sampled_pcm_still_builds_speech_activity_with_recognition_disabled() {
     assert_eq!(2, analyzer.starts);
     assert_eq!(192, timeline.known_frame_count());
     assert_eq!(2, timeline.segments(0, i32::MAX, DEFAULT_JOIN_GAP_FRAMES, i32::MAX).len());
-    assert!((timeline.diagnostics().analysed_seconds - 6.144).abs() < 1e-9);
-    assert!(timeline.diagnostics().speech_seconds > 0.0);
+    assert!(everything(&timeline).iter().any(|p| *p > 0.0));
     assert_eq!(0, engine.heard_word_count());
     assert_eq!(0, recognised.load(Ordering::SeqCst));
     engine.release();
@@ -645,43 +618,6 @@ fn never_picks_an_unrelated_file() {
     }
 }
 
-fn vocabulary() -> Vec<String> {
-    let syllables = ["ka", "lo", "mir", "den", "sa", "tor", "vel", "ni", "ra", "bex"];
-    (0..600).map(|i| format!("{}{}{}", syllables[i % 10], syllables[(i / 10) % 10], syllables[(i / 100) % 10])).collect()
-}
-
-fn script(random: &mut KotlinRandom, lines: usize) -> Vec<Cue> {
-    let words = vocabulary();
-    let mut t = 20_000;
-    (0..lines)
-        .map(|_| {
-            let count = 3 + random.index(5);
-            let text: Vec<&str> = (0..count).map(|_| words[random.index(words.len())].as_str()).collect();
-            let length = 1_200 + random.long(2_500);
-            let cue = (t, t + length, text.join(" "));
-            t += length + 500 + random.long(3_000);
-            cue
-        })
-        .collect()
-}
-
-fn hear(cues: &[Cue], shift_sec: f64, random: &mut KotlinRandom) -> Vec<HeardWord> {
-    let mut out = Vec::new();
-    for (line, (start, end, text)) in cues.iter().enumerate() {
-        let words: Vec<&str> = text.split(' ').collect();
-        for (k, word) in words.iter().enumerate() {
-            if random.float() < 0.3 {
-                continue;
-            }
-            let t = (start + (end - start) * k as i64 / words.len() as i64) as f64 / 1_000.0
-                + shift_sec
-                + random.double(-0.15, 0.15);
-            out.push(HeardWord::new(t, *word, line as i32));
-        }
-    }
-    out
-}
-
 fn with_text(cues: &[Cue], delta: i64, text: &str) -> Vec<Cue> {
     cues.iter().map(|(a, b, _)| (a + delta, b + delta, text.to_string())).collect()
 }
@@ -695,7 +631,7 @@ fn sampled(words: Vec<HeardWord>) -> Vec<HeardWord> {
 fn recognised_words_settle_a_translated_file_at_once() {
     let mut random = KotlinRandom::new(800);
     let english = script(&mut random, 90);
-    let words = sampled(hear(&english, 5.0, &mut random));
+    let words = sampled(hear(&english, 5.0, &mut random, english.len()));
     let chosen = with_text(&script(&mut KotlinRandom::new(801), 90), 0, "linie");
     let pool = pool_for(&chosen, None);
     pool.add_reference("english", &english);
@@ -715,7 +651,7 @@ fn recognised_words_settle_a_translated_file_at_once() {
 fn chosen_file_that_fits_the_recognised_reference_is_synced_directly() {
     let mut random = KotlinRandom::new(820);
     let english = script(&mut random, 90);
-    let words = sampled(hear(&english, 5.0, &mut random));
+    let words = sampled(hear(&english, 5.0, &mut random, english.len()));
     let chosen = with_text(&english, -4_200, "linie tradusa");
     let pool = pool_for(&chosen, None);
     pool.add_reference("english", &english);
@@ -745,7 +681,7 @@ fn chosen_file_is_never_stretched_by_a_tenth_of_a_percent() {
             cue
         })
         .collect();
-    let words: Vec<HeardWord> = hear(&english, 5.0, &mut random)
+    let words: Vec<HeardWord> = hear(&english, 5.0, &mut random, english.len())
         .into_iter()
         .filter(|w| w.segment < 20 || (270..=300).contains(&w.segment) || w.segment >= 540)
         .collect();

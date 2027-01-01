@@ -977,7 +977,7 @@ where
         }
         let mut series = meta.clone();
         series.type_ = "series".to_string();
-        if series.grouped_episodes_for_display().is_empty() {
+        if !series.videos.iter().any(|v| v.season.is_some() || v.episode.is_some()) {
             preferred.get_or_insert(meta);
             continue;
         }
@@ -1076,9 +1076,6 @@ mod manifest_resolution_tests {
         for videos in [json!([]), json!([{"id": "extra", "title": "Extra"}])] {
             let first = meta(with(preferred(), json!({ "videos": videos })));
             let result = resolve("series", vec![None, Some(first), Some(source())]).await.expect("meta");
-            let grouped = result.grouped_episodes_for_display();
-            assert_eq!(grouped.keys().copied().collect::<Vec<_>>(), [1]);
-            assert_eq!(grouped[&1], source().videos);
             let mut expected = meta(preferred());
             expected.videos = source().videos;
             expected.season_posters = source().season_posters;

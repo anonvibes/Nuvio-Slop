@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { HomePage } from './HomePage';
 import { HomeVisibility } from './homeVisibility';
 import { memo } from 'react';
+import { images, ProbeImage } from '../../testImages';
 
 const bridge = vi.hoisted(() => ({
   state: { session: { activeProfile: 1 }, home: { shelves: [] as any[], hero: [] as any[], loading: false } },
@@ -192,34 +193,29 @@ describe('Continue Watching snapshot loading', () => {
 
     it('starts each automatic interval after its background loads and decodes', async () => {
       vi.useFakeTimers();
-      const images: Array<{ onload?: () => void; src: string; resolveDecode: () => void }> = [];
-      vi.stubGlobal('Image', class {
-        onload?: () => void;
-        src = '';
-        resolveDecode!: () => void;
-        decode = () => new Promise<void>(resolve => { this.resolveDecode = resolve; });
-        constructor() { images.push(this); }
-      });
+      images.length = 0;
+      vi.stubGlobal('Image', ProbeImage);
+      const probes = images as ProbeImage[];
       bridge.state.session.activeProfile = 9201;
       bridge.state.home.hero = heroes.map(hero => ({ ...hero, background: `https://example.invalid/${hero.id}.jpg` }));
       render(<MemoryRouter><HomePage /></MemoryRouter>);
       const currentTitle = () => screen.getByRole('region', { name: 'Featured titles' });
       await act(async () => vi.advanceTimersByTime(20_000));
       expect(currentTitle()).toHaveTextContent('First feature');
-      const firstImage = images.find(image => image.onload && image.src.endsWith('/one.jpg'))!;
+      const firstImage = probes.find(image => image.onload && image.src.endsWith('/one.jpg'))!;
       act(() => firstImage.onload!());
       await act(async () => vi.advanceTimersByTime(10_000));
       expect(currentTitle()).toHaveTextContent('First feature');
-      await act(async () => firstImage.resolveDecode());
+      await act(async () => firstImage.resolve());
       await act(async () => vi.advanceTimersByTime(7_999));
       expect(currentTitle()).toHaveTextContent('First feature');
       await act(async () => vi.advanceTimersByTime(1));
       expect(currentTitle()).toHaveTextContent('Second feature');
       await act(async () => vi.advanceTimersByTime(20_000));
       expect(currentTitle()).toHaveTextContent('Second feature');
-      const secondImage = images.find(image => image.onload && image.src.endsWith('/two.jpg'))!;
+      const secondImage = probes.find(image => image.onload && image.src.endsWith('/two.jpg'))!;
       act(() => secondImage.onload!());
-      await act(async () => secondImage.resolveDecode());
+      await act(async () => secondImage.resolve());
       await act(async () => vi.advanceTimersByTime(8_000));
       expect(currentTitle()).toHaveTextContent('First feature');
     });

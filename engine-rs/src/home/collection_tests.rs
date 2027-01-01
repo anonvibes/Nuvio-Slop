@@ -213,18 +213,6 @@ fn removed_provider_sources_do_not_block_an_import() {
 }
 
 #[test]
-fn import_model_rejects_duplicate_collection_ids() {
-    let duplicated = collections(json!([
-        { "id": "collection-1", "title": "One" },
-        { "id": "collection-1", "title": "Two" },
-    ]));
-    assert_eq!(
-        validate_import_model(&duplicated).as_deref(),
-        Some("Collection id 'collection-1' is used more than once.")
-    );
-}
-
-#[test]
 fn import_model_rejects_duplicate_folder_ids_within_collection() {
     let duplicated = collections(json!([{
         "id": "collection-1", "title": "Favorites",

@@ -8,7 +8,6 @@ use crate::core::storage::profile_key;
 use crate::core::{Core, StateFlow};
 use crate::home::{MetaPreview, PosterShape};
 use crate::servers::ServerItemRef;
-use crate::watch::ContinueWatchingItem;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CustomPosterScreen {
@@ -462,34 +461,6 @@ pub fn reapply_custom_poster_urls(items: &[MetaPreview], pattern: &str) -> Vec<M
 
 pub fn with_custom_poster_urls(items: &[MetaPreview], pattern: &str) -> Vec<MetaPreview> {
     items.iter().map(|i| with_custom_poster_url(i, pattern)).collect()
-}
-
-pub fn continue_watching_with_custom_poster_url(item: &ContinueWatchingItem, pattern: &str) -> ContinueWatchingItem {
-    if pattern.trim().is_empty() {
-        return item.clone();
-    }
-    let ids = CustomPosterUrlResolver::extract_ids(&item.parent_meta_id, None);
-    let content_type = content_type_for(&item.parent_meta_type);
-    let poster = CustomPosterUrlResolver::resolve(pattern, &ids, content_type, "poster");
-    let landscape = if pattern.contains("{shape}") {
-        CustomPosterUrlResolver::resolve(pattern, &ids, content_type, "landscape")
-    } else {
-        None
-    };
-    if poster.is_none() && landscape.is_none() {
-        return item.clone();
-    }
-    let mut out = item.clone();
-    if item.image_url == item.poster && poster.is_some() {
-        out.image_url = poster.clone();
-    }
-    out.raw_poster_url = item.raw_poster_url.clone().or_else(|| item.poster.clone());
-    if landscape.is_some() {
-        out.raw_background_url = item.raw_background_url.clone().or_else(|| item.background.clone());
-    }
-    out.poster = poster.or_else(|| item.poster.clone());
-    out.background = landscape.or_else(|| item.background.clone());
-    out
 }
 
 #[cfg(test)]

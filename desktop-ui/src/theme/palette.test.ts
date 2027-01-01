@@ -52,11 +52,6 @@ describe('theme palette mapping', () => {
     expect(vars['--app-focus-ring']).toBe('#FFFFFF');
   });
 
-  it('maps the Graphite focus ring', () => {
-    const vars = themeCssVars(graphite) as Record<string, string>;
-    expect(vars['--app-focus-ring']).toBe('#F3F5F7');
-  });
-
   it('uses the derived custom entry instead of raw custom slots', () => {
     const customEntry: ThemeEntry = {
       ...graphite,

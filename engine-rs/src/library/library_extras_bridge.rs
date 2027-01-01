@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use crate::app::App;
 use crate::bridge::{BridgeError, Params};
 use crate::core::{Core, StateFlow};
-use crate::tracking::{TrackingLibrarySorter, TrackingProviderId};
+use crate::tracking::{library_source_mode_provider_id, TrackingLibrarySorter};
 
 use super::cloud_library_models::{CloudLibraryFile, CloudLibraryItem, CloudLibraryPlaybackTargetLookupResult};
 use super::library_display_settings::{
@@ -207,11 +207,7 @@ fn order_query(app: &App) -> OrderQuery {
 }
 
 fn order_receivers(app: &App, (source, types, sort): &OrderQuery) -> Vec<OrderReceiver> {
-    let provider = match source {
-        LibrarySourceMode::Local => return Vec::new(),
-        LibrarySourceMode::Simkl => TrackingProviderId::Simkl,
-        LibrarySourceMode::Mdblist => TrackingProviderId::Mdblist,
-    };
+    let Some(provider) = library_source_mode_provider_id(*source) else { return Vec::new() };
     let Some(sorter) = app.tracking.tracking_provider_registry.library_provider(provider).and_then(|p| p.list_sorter()) else {
         return Vec::new();
     };
@@ -252,11 +248,7 @@ fn ranks_from(receivers: &mut [OrderReceiver]) -> ProviderOrders {
 
 /// The sorter's failure flag, for queries that use a provider order.
 fn order_failure(app: &App, (source, types, sort): &OrderQuery) -> Option<StateFlow<bool>> {
-    let provider = match source {
-        LibrarySourceMode::Local => return None,
-        LibrarySourceMode::Simkl => TrackingProviderId::Simkl,
-        LibrarySourceMode::Mdblist => TrackingProviderId::Mdblist,
-    };
+    let provider = library_source_mode_provider_id(*source)?;
     let ordered = matches!(
         sort,
         LibrarySortOption::ADDED_DESC | LibrarySortOption::ADDED_ASC | LibrarySortOption::RELEASED_DESC | LibrarySortOption::RELEASED_ASC

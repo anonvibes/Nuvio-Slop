@@ -225,17 +225,6 @@ pub fn java_prefs_decode(text: &str) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// Java writes values (`toWindowsValueString`) in the same single pass as names: a character
-/// outside 0x20..0x7f becomes a literal `/uXXXX`.
-pub fn java_prefs_encode_value(text: &str) -> String {
-    java_prefs_encode(text)
-}
-
-/// The reverse (`toJavaValueString`).
-pub fn java_prefs_decode_value(raw: &str) -> String {
-    java_prefs_decode(raw)
-}
-
 /// The Java Preferences store supabase-kt writes on Windows (registry, current user).
 /// Real mode only; `Core` never builds it otherwise and tests must not.
 #[cfg(windows)]
@@ -267,19 +256,19 @@ impl SessionStore for RegistrySessionStore {
             Err(_) => {
                 // `SettingsSessionManager.checkForOldSession`: move the old "session" value to the new key.
                 let old: String = node.get_value(java_prefs_encode("session")).ok()?;
-                self.save(&java_prefs_decode_value(&old));
+                self.save(&java_prefs_decode(&old));
                 if let Ok(writable) = root.open_subkey_with_flags(self.path(), winreg::enums::KEY_SET_VALUE) {
                     let _ = writable.delete_value(java_prefs_encode("session"));
                 }
                 old
             }
         };
-        Some(java_prefs_decode_value(&raw)).filter(|t| !t.trim().is_empty())
+        Some(java_prefs_decode(&raw)).filter(|t| !t.trim().is_empty())
     }
     fn save(&self, session_json: &str) {
         let root = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
         if let Ok((node, _)) = root.create_subkey(self.path()) {
-            let _ = node.set_value(java_prefs_encode(&self.key), &java_prefs_encode_value(session_json));
+            let _ = node.set_value(java_prefs_encode(&self.key), &java_prefs_encode(session_json));
         }
     }
     fn clear(&self) {
@@ -975,9 +964,7 @@ mod tests {
         assert!(encoded.contains("a/B\\c//d"));
         assert!(encoded.contains("/u00e9"));
         assert_eq!(java_prefs_decode(&encoded), text);
-        let value = java_prefs_encode_value(text);
-        assert!(value.contains("/u00e9") && !value.contains("\\u00e9") && value.is_ascii());
-        assert_eq!(java_prefs_decode_value(&value), text);
+        assert!(!encoded.contains("\\u00e9") && encoded.is_ascii());
     }
 
     #[test]

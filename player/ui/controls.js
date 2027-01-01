@@ -473,12 +473,7 @@ const syncFullscreenButtons = () => {
   if (openingFullscreenButton) setAttr(openingFullscreenButton, "aria-label", label);
 };
 
-const togglePlayerFullscreen = () => {
-  send("toggleFullscreen", 0);
-};
-
 const hidePlayerToast = () => {
-  if (!playerToast) return;
   if (isSpeedBoosting) {
     showPlayerToast(`${normalizedSpeedBoost()}x`, { icon: "icon-speed", persistent: true });
     return;
@@ -529,7 +524,6 @@ const volumeToastLabel = () => Number.isFinite(state.volumeLevel)
   : "";
 
 const syncVolumeControl = () => {
-  if (!volumeControl || !volumeSlider || !volumeIcon) return;
   const volumeLevel = state.volumeLevel;
   const hasLevel = typeof volumeLevel === "number" && Number.isFinite(volumeLevel);
   const clampedLevel = hasLevel ? clampVolumeLevel(volumeLevel) : 1;
@@ -673,10 +667,7 @@ const runParentalGuideAnimation = async (warnings, key, runId) => {
   if (runId !== parentalGuideRunId) return;
   root.classList.remove("parental-line-visible");
 
-  await animationDelay(300);
-  if (runId !== parentalGuideRunId) return;
-
-  await animationDelay(200);
+  await animationDelay(500);
   if (runId !== parentalGuideRunId) return;
   root.classList.remove("parental-visible");
   await animationDelay(300);
@@ -792,7 +783,6 @@ const formatEndClock = (positionMs, durationMs) => {
 };
 
 const renderTimeLabel = (positionMs, durationMs) => {
-  if (!timeLabel) return;
   durationMs = durationMs - (durationMs % 1000);
   if (timeLabelMode === "remaining") {
     let remainingTimeMs = durationMs - positionMs + (positionMs % 1000 == 0 ? 0 : 1000);
@@ -1141,7 +1131,6 @@ const buildChoiceRow = (className, label, type, value) => {
 };
 
 const renderSleepOptionList = () => {
-  if (!sleepOptionList) return;
   const signature = JSON.stringify([
     sleepTimerChoices(),
     state.sleepTimerPanelTitle || state.sleepTimerLabel || "",
@@ -2780,18 +2769,8 @@ const isChromeInteractionTarget = target =>
 // already distinguish this: a pointer-focused element matches :focus but not :focus-visible,
 // while Tab-driven keyboard focus matches both. Only treat the latter as "interacting", so a
 // mouse click doesn't wedge the auto-hide timer for every button, not just this one.
-const supportsFocusVisible = (() => {
-  try {
-    document.documentElement.matches(":focus-visible");
-    return true;
-  } catch (error) {
-    return false;
-  }
-})();
-
 const isChromeFocusVisibleTarget = target => {
   if (!isChromeInteractionTarget(target)) return false;
-  if (!supportsFocusVisible) return true;
   return Boolean(target.matches && target.matches(":focus-visible"));
 };
 
@@ -2879,13 +2858,12 @@ const syncChromeAutoHideTimer = showOpening => {
 
   window.clearTimeout(chromeAutoHideTimer);
   chromeAutoHideKey = key;
-  const delayMs = chromeAutoHideDelayMs;
   chromeAutoHideTimer = window.setTimeout(() => {
     chromeAutoHideTimer = 0;
     if (currentChromeAutoHideKey(isOpeningOverlayActive()) !== key) return;
     chromeAutoHideKey = "";
     hideChromeFromAutoTimer();
-  }, delayMs);
+  }, chromeAutoHideDelayMs);
 };
 
 const noteChromeActivity = (force = false) => {
@@ -3367,7 +3345,7 @@ document.querySelectorAll("[data-command]").forEach(button => {
       return;
     }
     if (command === "toggleFullscreen") {
-      togglePlayerFullscreen();
+      send("toggleFullscreen");
       return;
     }
     showCommandToast(command);
@@ -4235,7 +4213,7 @@ root.addEventListener("dblclick", event => {
     send("pictureInPicture", 0);
     return;
   }
-  togglePlayerFullscreen();
+  send("toggleFullscreen");
 });
 
 root.addEventListener("wheel", event => {
@@ -4316,7 +4294,7 @@ document.addEventListener("keydown", event => {
     if (!fullscreenExitPending) {
       fullscreenExitPending = true;
       focusShortcutRoot();
-      togglePlayerFullscreen();
+      send("toggleFullscreen");
     }
     return;
   }
@@ -4337,7 +4315,7 @@ document.addEventListener("keydown", event => {
     clearSpaceHoldTimerAndStopSpeedBoost();
     event.preventDefault();
     focusShortcutRoot();
-    togglePlayerFullscreen();
+    send("toggleFullscreen");
     return;
   }
   if (event.metaKey || event.ctrlKey || event.altKey || event.key === "Alt" || event.key === "Control" || event.key === "Meta") {

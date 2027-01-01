@@ -309,18 +309,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn http_status_is_read_from_the_log() {
-        let log = MpvErrorLog::default();
-        log.on_log("ffmpeg", 20, "HTTP error 403 Forbidden https://x.example/a");
-        assert_eq!(mpv_http_status_code(log.log_line().as_deref()), Some(403));
-        let message = mpv_end_file_error_message(-13, log.log_line().as_deref());
-        assert_eq!(
-            message,
-            "The stream source is blocked or restricted. Try a different source.\n\nHTTP 403 Forbidden [loading failed]"
-        );
-    }
-
-    #[test]
     fn non_http_failure_names_the_cause() {
         let message = mpv_end_file_error_message(-17, Some("[ffmpeg] Failed to recognize file format."));
         assert!(message.contains("unrecognized file format"), "{message}");

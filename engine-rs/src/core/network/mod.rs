@@ -7,11 +7,6 @@ pub mod server_discovery;
 pub mod status;
 pub mod supabase_endpoint;
 
-/// Kotlin `OfficialServerMode.OFFICIAL_NUVIO_SERVER`: this build signs in to the official Nuvio service,
-/// so the fork-only writes (shared TMDB settings bucket, copying settings or home layout to another
-/// profile, managed subtitles add-on, default add-on for an empty profile) stay switched off.
-pub const OFFICIAL_NUVIO_SERVER: bool = true;
-
 /// Kotlin `API_RESPONSE_MAX_BYTES`.
 pub const API_RESPONSE_MAX_BYTES: usize = 16 * 1024 * 1024;
 

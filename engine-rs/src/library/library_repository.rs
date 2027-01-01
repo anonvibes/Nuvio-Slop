@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use parking_lot::{Mutex, RwLock};
+use parking_lot::Mutex;
 
 use crate::account::AuthState;
 use crate::app::App;
@@ -22,7 +22,6 @@ use super::library_local_state::*;
 use super::library_models::*;
 use super::library_sync::{consume_cursor_pages, SupabaseLibrarySyncAdapter};
 
-/// Kotlin `LOCAL_LIBRARY_LIST_KEY`.
 pub const LOCAL_LIBRARY_LIST_KEY: &str = "local";
 const PUSH_DEBOUNCE_MS: u64 = 500;
 const STORE: &str = "nuvio_library";
@@ -38,13 +37,13 @@ pub struct LibraryRepository {
     nuvio_sync_mutex: tokio::sync::Mutex<()>,
     last_persisted_revision_by_profile: Mutex<HashMap<i32, i64>>,
     next_job_id: AtomicU64,
-    pub sync_adapter: RwLock<Arc<dyn LibrarySyncAdapter>>,
+    pub sync_adapter: SupabaseLibrarySyncAdapter,
 }
 
 impl LibraryRepository {
     pub fn new(core: Arc<Core>) -> Self {
         Self {
-            sync_adapter: RwLock::new(Arc::new(SupabaseLibrarySyncAdapter::new(core.clone()))),
+            sync_adapter: SupabaseLibrarySyncAdapter::new(core.clone()),
             core,
             ui_state: StateFlow::new(LibraryUiState::default()),
             local_state: LibraryLocalState::default(),
@@ -61,10 +60,6 @@ impl LibraryRepository {
 
     fn active_profile_id(&self) -> i32 {
         self.app().account.profile_repository.active_profile_id()
-    }
-
-    fn adapter(&self) -> Arc<dyn LibrarySyncAdapter> {
-        self.sync_adapter.read().clone()
     }
 
     /// The observers of the Kotlin `init` block. Call once, inside the tokio runtime.
@@ -180,7 +175,6 @@ impl LibraryRepository {
         self.ui_state.set(LibraryUiState::default());
     }
 
-    /// Kotlin `runAccountStorageWipe`.
     pub fn run_account_storage_wipe(&self, wipe_storage: impl FnOnce()) {
         let _load = self.load_lock.lock();
         let transition = self.local_state.reset();
@@ -221,7 +215,6 @@ impl LibraryRepository {
         self.local_state.complete_profile_load(token, self.active_profile_id(), stored).is_some()
     }
 
-    /// Kotlin default `refreshIntent = TrackingRefreshIntent.AUTOMATIC`.
     pub async fn pull_from_server(&self, profile_id: i32, refresh_intent: TrackingRefreshIntent) {
         let Some(operation_token) = self.active_operation_token(profile_id) else {
             log::line("LibraryRepository", &format!("Skipping library pull for inactive profile {profile_id}"));
@@ -255,7 +248,7 @@ impl LibraryRepository {
     }
 
     async fn pull_locked(&self, pull_snapshot: &LibraryLocalSnapshot, token: LibraryProfileToken, profile_id: i32) -> anyhow::Result<()> {
-        let adapter = self.adapter();
+        let adapter = &self.sync_adapter;
         if !pull_snapshot.delta_initialized {
             let cursor_before_snapshot = adapter.get_delta_cursor(profile_id).await?;
             let server_items = adapter.pull_snapshot(profile_id, LIBRARY_SNAPSHOT_PAGE_SIZE).await?;
@@ -309,7 +302,6 @@ impl LibraryRepository {
         self.local_state.is_current(token) && self.active_profile_id() == token.profile_id
     }
 
-    /// Kotlin default `confirmedRemovalProviders = emptySet()`.
     pub async fn toggle_saved(
         &self,
         item: LibraryItem,
@@ -580,7 +572,7 @@ impl LibraryRepository {
             .filter(|k| !ServerItemRef::is_server_id(Some(&k.content_id)))
             .cloned()
             .collect();
-        let adapter = self.adapter();
+        let adapter = &self.sync_adapter;
         let result = async {
             adapter.push_items(profile_id, &upserts).await?;
             adapter.delete_items(profile_id, &deletes).await
@@ -690,7 +682,6 @@ pub fn library_membership_with_local(in_local: bool, provider_membership: BTreeM
     all
 }
 
-/// Kotlin `String.toLibraryDisplayTitle()`.
 pub fn to_library_display_title(value: &str) -> String {
     let title = value
         .trim()
@@ -710,7 +701,6 @@ pub fn to_library_display_title(value: &str) -> String {
     }
 }
 
-/// Kotlin `localLibraryListTab()`.
 pub fn local_library_list_tab() -> TrackingLibraryTab {
     TrackingLibraryTab {
         key: LOCAL_LIBRARY_LIST_KEY.to_string(),
@@ -725,7 +715,6 @@ pub fn local_library_list_tab() -> TrackingLibraryTab {
     }
 }
 
-/// Kotlin `libraryTabsWithLocal(providerTabs)`.
 pub fn library_tabs_with_local(provider_tabs: Vec<TrackingLibraryTab>) -> Vec<TrackingLibraryTab> {
     let mut tabs = vec![local_library_list_tab()];
     tabs.extend(provider_tabs);

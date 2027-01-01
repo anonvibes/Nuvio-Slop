@@ -15,6 +15,7 @@ use crate::app::App;
 use crate::content::{enabled_addons, ManagedAddon, MetaDetails, MetaExternalRating};
 use crate::core::time::now_millis;
 use crate::core::{Core, StateFlow};
+use crate::debrid::debrid_api_clients::java_string_hash;
 use crate::home::home_catalog_settings::HomeCatalogSettingsSnapshot;
 use crate::home::home_models::all_home_catalog_definitions;
 use crate::home::{
@@ -348,7 +349,7 @@ impl HomeRepository {
         let catalog_hero = if keep {
             current_hero
         } else if snapshot.hero_enabled {
-            let mut random = KotlinRandom::new(string_hash(request_key.unwrap_or("")).wrapping_abs().wrapping_add(1));
+            let mut random = KotlinRandom::new(java_string_hash(request_key.unwrap_or("")).wrapping_abs().wrapping_add(1));
             if request_key.is_none() {
                 random = KotlinRandom::new(1);
             }
@@ -430,7 +431,7 @@ impl HomeRepository {
                 sources.iter().map(|source| collection_hero_items(&app, source, &addons, force_refresh)),
             )
             .await;
-            let mut random = KotlinRandom::new(string_hash(&next_key).wrapping_abs().wrapping_add(7));
+            let mut random = KotlinRandom::new(java_string_hash(&next_key).wrapping_abs().wrapping_add(7));
             let mut seen = HashSet::new();
             let mut items: Vec<MetaPreview> =
                 round_robin(&results).into_iter().filter(|i| seen.insert(i.stable_key())).collect();
@@ -746,11 +747,6 @@ fn prioritize_definitions(mut definitions: Vec<HomeCatalogDefinition>, snapshot:
     });
     priority.extend(remainder);
     priority
-}
-
-/// Java/Kotlin `String.hashCode()`.
-fn string_hash(text: &str) -> i32 {
-    text.encode_utf16().fold(0i32, |h, unit| h.wrapping_mul(31).wrapping_add(unit as i32))
 }
 
 /// Kotlin's seeded `Random` (XorWow), so the hero picks match.

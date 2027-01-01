@@ -42,13 +42,12 @@ pub struct ParentalGuideLabels {
 /// Kotlin `object ParentalGuideRepository` (`app.player_runtime.parental_guide_repository`).
 pub struct ParentalGuideRepository {
     core: Arc<Core>,
-    pub base_url: String,
     cache: Mutex<HashMap<String, Option<ParentalGuideResult>>>,
 }
 
 impl ParentalGuideRepository {
     pub fn new(core: Arc<Core>) -> Self {
-        Self { core, base_url: PARENTAL_GUIDE_BASE_URL.to_string(), cache: Mutex::new(HashMap::new()) }
+        Self { core, cache: Mutex::new(HashMap::new()) }
     }
 
     pub async fn get_parental_guide(&self, imdb_id: &str) -> Option<ParentalGuideResult> {
@@ -62,7 +61,7 @@ impl ParentalGuideRepository {
         }
 
         // Kotlin httpRequestRaw(GET, followRedirects = true).
-        let url = format!("{}/titles/{normalized_imdb_id}/parentsGuide", self.base_url);
+        let url = format!("{}/titles/{normalized_imdb_id}/parentsGuide", PARENTAL_GUIDE_BASE_URL);
         let request = self.core.http.raw_following().get(&url).header("Accept", "application/json");
         let result: Result<Option<ParentalGuideResult>, String> = match self.core.http.send(request).await {
             Err(error) => Err(error.to_string()),

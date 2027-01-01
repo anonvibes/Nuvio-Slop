@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  clearProfilePositions,
   mainScroller,
   readListPosition,
   restoreMainScroll,
@@ -22,15 +21,6 @@ describe('scroll restoration store', () => {
     expect(readListPosition(home)).toBe(400);
   });
 
-  it('clears only the switched profile', () => {
-    saveListPosition(scrollKey(7, '/library', ''), 100);
-    saveListPosition(scrollKey(8, '/library', ''), 200);
-    clearProfilePositions(7);
-    expect(readListPosition(scrollKey(7, '/library', ''))).toBeUndefined();
-    expect(readListPosition(scrollKey(8, '/library', ''))).toBe(200);
-    clearProfilePositions(8);
-  });
-
   it('resets forward lists but never Back/Forward or self-managed routes', () => {
     expect(shouldResetMainScroll('/library', 'PUSH')).toBe(true);
     expect(shouldResetMainScroll('/library', 'REPLACE')).toBe(true);
@@ -48,7 +38,7 @@ describe('scroll restoration store', () => {
       const scroller = mainScroller()!;
       expect(scroller).not.toBeNull();
       const finish = restoreMainScroll(800, { deadlineMs: 5000 });
-      actAdvance();
+      vi.advanceTimersByTime(16);
       expect(scroller.scrollTop).toBe(800);
       finish();
     } finally {
@@ -56,9 +46,4 @@ describe('scroll restoration store', () => {
       document.body.innerHTML = '';
     }
   });
-
-  function actAdvance() {
-    // rAF under fake timers: run pending frames via a real timeout flush.
-    vi.advanceTimersByTime(16);
-  }
 });

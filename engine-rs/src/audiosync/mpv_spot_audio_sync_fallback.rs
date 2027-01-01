@@ -18,6 +18,7 @@ use super::spot_audio_sync_engine::{
 use super::subtitle_speech_track::Cue;
 use super::AudioSamplingMode;
 use crate::app::App;
+use crate::debrid::debrid_api_clients::java_string_hash;
 use crate::subsync_auto::auto_sync_mpv_coordinator::{retimed_subtitle_extension, LIBMPV_AUTOSYNC_FILE_PREFIX};
 use crate::subsync_auto::{AppliedListener, AutoSyncMpvAudioFallback, AutoSyncSubtitleCandidate, SubtitleTimeMapping};
 use crate::subsync_load::{AutoSyncState, AutoSyncSubtitleTextRetimer, Status};
@@ -28,7 +29,7 @@ pub trait MpvSpotAudioSyncHost: Send + Sync {
     fn duration_ms(&self) -> i64;
     fn is_playing(&self) -> bool;
     fn selected_audio_language(&self) -> Option<String>;
-    fn replace_subtitle(&self, replaced_url: &str, path: &str);
+    fn replace_subtitle(&self, path: &str);
     fn set_subtitle_delay_ms(&self, _delay_ms: i32) {}
     async fn write_subtitle_file(&self, file_name: &str, stale_prefix: &str, content: &str) -> Option<String>;
 }
@@ -64,16 +65,14 @@ const UNMATCHED_REPORT_MS: i64 = 5 * 60_000;
 struct Target {
     url: String,
     body: String,
-    replaced_source: Mutex<String>,
     shown_path: Mutex<Option<String>>,
 }
 
 impl Target {
-    fn new(url: &str, body: String, replaced_source: String) -> Arc<Self> {
+    fn new(url: &str, body: String) -> Arc<Self> {
         Arc::new(Self {
             url: url.to_string(),
             body,
-            replaced_source: Mutex::new(replaced_source),
             shown_path: Mutex::new(None),
         })
     }
@@ -139,12 +138,6 @@ fn same_model(a: &Option<Arc<SubtitleSyncModel>>, b: &Option<Arc<SubtitleSyncMod
         (None, None) => true,
         _ => false,
     }
-}
-
-/// Java's `String.hashCode`, printed as an unsigned hex number.
-fn hash_hex(text: &str) -> String {
-    let hash = text.encode_utf16().fold(0u32, |h, unit| h.wrapping_mul(31).wrapping_add(u32::from(unit)));
-    format!("{hash:x}")
 }
 
 fn downloader(app: &Arc<App>) -> Downloader {
@@ -315,7 +308,7 @@ impl MpvSpotAudioSyncFallback {
         };
         {
             let mut state = self.state.lock();
-            state.target = Some(Target::new(&url, body, url.clone()));
+            state.target = Some(Target::new(&url, body));
             state.applied_model = None;
             state.unmatched_played_ms = 0;
             state.unmatched_reported = false;
@@ -473,20 +466,19 @@ impl MpvSpotAudioSyncFallback {
     }
 
     fn show(&self, current: &Arc<Target>, path: String) {
-        let replaced = current.replaced_source.lock().clone();
-        self.host.replace_subtitle(&replaced, &path);
-        *current.replaced_source.lock() = path.clone();
+        self.host.replace_subtitle(&path);
         *current.shown_path.lock() = Some(path);
     }
 
     async fn show_original(&self, current: &Arc<Target>) {
-        let Some(shown) = current.shown() else { return };
+        if current.shown().is_none() {
+            return;
+        }
         let Some(path) = self.write_copy(&current.url, &current.body, true).await else { return };
         if !self.is_active(&current.url) {
             return;
         }
-        self.host.replace_subtitle(&shown, &path);
-        *current.replaced_source.lock() = path.clone();
+        self.host.replace_subtitle(&path);
         *current.shown_path.lock() = Some(path);
     }
 
@@ -510,8 +502,7 @@ impl MpvSpotAudioSyncFallback {
                 let mut state = me.state.lock();
                 state.status_run = Some(run);
                 state.active_url = Some(url.clone());
-                let replaced = current.shown().unwrap_or_else(|| current.url.clone());
-                state.target = Some(Target::new(&url, body, replaced));
+                state.target = Some(Target::new(&url, body));
                 state.applied_model = None;
                 state.unmatched_played_ms = 0;
                 state.unmatched_reported = false;
@@ -527,9 +518,9 @@ impl MpvSpotAudioSyncFallback {
     }
 
     async fn write_copy(&self, url: &str, text: &str, original: bool) -> Option<String> {
-        let prefix = format!("{LIBMPV_AUTOSYNC_FILE_PREFIX}audio_{}_", hash_hex(url));
+        let prefix = format!("{LIBMPV_AUTOSYNC_FILE_PREFIX}audio_{:x}_", java_string_hash(url));
         let extension = retimed_subtitle_extension(text);
-        let name = if original { "orig".to_string() } else { hash_hex(text) };
+        let name = if original { "orig".to_string() } else { format!("{:x}", java_string_hash(text)) };
         self.host.write_subtitle_file(&format!("{prefix}{name}.{extension}"), &prefix, text).await
     }
 

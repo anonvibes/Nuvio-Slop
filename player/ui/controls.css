@@ -1408,7 +1408,6 @@ button:disabled {
   width: 100%;
   height: 100%;
   object-fit: contain;
-  transform-origin: center;
   animation: opening-logo-pulse 2000ms linear infinite alternate !important;
 }
 
@@ -1990,14 +1989,7 @@ button:disabled {
     transform: translateZ(0) scale(1.04);
   }
 
-  .action.playback-action {
-    background: var(--theme-accent);
-    color: var(--theme-on-accent);
-  }
-
   .action.playback-action:hover {
-    background: var(--theme-accent-strong);
-    color: var(--theme-on-accent);
     transform: translateZ(0) scale(1.04);
   }
 
@@ -2496,12 +2488,6 @@ button:disabled {
   font-size: 22px;
 }
 
-/*
- * Font picker: mirrors the Compose dialog (core/ui/Dialog.kt DialogSurface, DialogOption,
- * DialogButtons and features/player/SubtitleFontPicker.kt) token for token. 460px max width,
- * 28px radius, 20px padding, 12px gaps, gradient edge, 12px-radius option rows tinted 6% /
- * accent 15%, and two equal 48px secondary buttons.
- */
 .font-picker-panel {
   width: min(460px, 100%);
   max-height: 80vh;
@@ -2889,9 +2875,7 @@ button:disabled {
 
 .track-row.stream-row,
 .track-row.episode-row {
-  align-items: stretch;
   justify-content: flex-start;
-  min-height: 72px;
 }
 
 .track-row.source-row {
@@ -3007,7 +2991,6 @@ button:disabled {
   line-height: 24px;
 }
 
-/* Fork change: subtitle format (PGS, ASS…) beside the language. */
 .subtitle-option-title-row {
   min-width: 0;
   display: flex;
@@ -3118,8 +3101,6 @@ button:disabled {
   overflow-wrap: anywhere;
   text-overflow: clip;
   white-space: normal;
-  -webkit-line-clamp: unset;
-  -webkit-box-orient: initial;
 }
 
 .source-row .stream-subtitle {
@@ -3128,8 +3109,6 @@ button:disabled {
   overflow-wrap: anywhere;
   text-overflow: clip;
   white-space: pre-line;
-  -webkit-line-clamp: unset;
-  -webkit-box-orient: initial;
   line-height: 1.45;
 }
 
@@ -3323,7 +3302,6 @@ button:disabled {
 
 .episode-overview {
   display: -webkit-box !important;
-  overflow: hidden !important;
   color: var(--theme-text-secondary);
   -webkit-box-orient: vertical !important;
   -webkit-line-clamp: 2 !important;

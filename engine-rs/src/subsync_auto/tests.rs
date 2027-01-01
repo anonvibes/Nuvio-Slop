@@ -4,13 +4,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 use super::*;
 use crate::app::App;
 use crate::audiosync::test_random::KotlinRandom;
 use crate::player_settings::SubtitleSyncCue;
+use crate::subsync_load::embedded_subtitle_timeline_loader::tests::{elem, id_bytes, serve, uint, Behaviour};
 use crate::subsync_load::{
     AutoSyncSubtitleCueParser, AutoSyncSubtitleTextRetimer, AutoSyncTrackFlags, IndexedEmbeddedTimeline,
 };
@@ -73,7 +72,7 @@ fn retime_with(
     prepared: Option<&PreparedActivity>,
 ) -> Option<AutoSyncTimelineRetimeResult> {
     AutoSyncTimelineRetimer::retime(
-        reference, target, 1.0, 0.0, true, allow_ambiguous, estimated, prepared, None, None, None, true, None, None,
+        reference, target, allow_ambiguous, estimated, prepared, None, None, None, true, None, None,
     )
     .unwrap()
 }
@@ -126,26 +125,6 @@ impl Default for MkvOptions {
     fn default() -> Self {
         Self { seek_head: true, cluster_bytes: 0, positions_first: false, sort_points: true }
     }
-}
-
-fn id_bytes(id: u64) -> Vec<u8> {
-    let all = id.to_be_bytes();
-    all[all.iter().position(|&b| b != 0).unwrap_or(7)..].to_vec()
-}
-
-fn vint_size(size: usize) -> Vec<u8> {
-    let length = (1..=8).find(|len| (size as u64) < (1u64 << (7 * len)) - 1).unwrap();
-    let mut out = (size as u64).to_be_bytes()[8 - length..].to_vec();
-    out[0] |= 1 << (8 - length);
-    out
-}
-
-fn elem(id: u64, payload: &[u8]) -> Vec<u8> {
-    [id_bytes(id), vint_size(payload.len()), payload.to_vec()].concat()
-}
-
-fn uint(id: u64, value: u64) -> Vec<u8> {
-    elem(id, &id_bytes(value))
 }
 
 fn mkv(tracks: &[Track], options: MkvOptions) -> Vec<u8> {
@@ -214,55 +193,6 @@ fn mkv(tracks: &[Track], options: MkvOptions) -> Vec<u8> {
     [ebml, elem(0x18538067, &body)].concat()
 }
 
-/// Serves the files with range support; returns the base URL and the number of requests seen.
-async fn serve(files: Vec<(&'static str, Vec<u8>)>) -> (String, Arc<Mutex<usize>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let files: Arc<HashMap<&'static str, Vec<u8>>> = Arc::new(files.into_iter().collect());
-    let count = Arc::new(Mutex::new(0usize));
-    let seen = count.clone();
-    tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            let files = files.clone();
-            let seen = seen.clone();
-            tokio::spawn(async move {
-                let mut request = Vec::new();
-                let mut buffer = [0u8; 1024];
-                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                    match socket.read(&mut buffer).await {
-                        Ok(0) | Err(_) => return,
-                        Ok(n) => request.extend_from_slice(&buffer[..n]),
-                    }
-                }
-                *seen.lock() += 1;
-                let text = String::from_utf8_lossy(&request).to_string();
-                let path = text.split_whitespace().nth(1).unwrap_or("").to_string();
-                let range = text.to_lowercase().lines().find_map(|l| l.strip_prefix("range: bytes=").map(str::to_string)).and_then(|r| {
-                    let (a, b) = r.trim().split_once('-')?;
-                    Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()))
-                });
-                let data = files.get(path.as_str());
-                let (status, extra, body): (&str, String, &[u8]) = match (data, range) {
-                    (None, _) => ("404 Not Found", String::new(), &[]),
-                    (Some(data), Some((start, _))) if start >= data.len() => ("416 Range", String::new(), &[]),
-                    (Some(data), Some((start, end))) => {
-                        let end = end.unwrap_or(data.len() - 1).min(data.len() - 1);
-                        let header = format!("Content-Range: bytes {start}-{end}/{}\r\n", data.len());
-                        ("206 Partial Content", header, &data[start..=end])
-                    }
-                    (Some(data), None) => ("200 OK", String::new(), &data[..]),
-                };
-                let head =
-                    format!("HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                let _ = socket.write_all(head.as_bytes()).await;
-                let _ = socket.write_all(body).await;
-                let _ = socket.shutdown().await;
-            });
-        }
-    });
-    (base, count)
-}
-
 async fn index(app: &Arc<App>, url: &str) -> IndexedEmbeddedTimeline {
     app.subsync_load.embedded_subtitle_timeline_loader.load(url, &HashMap::new()).await.expect("an index")
 }
@@ -283,7 +213,7 @@ async fn find(
 /// Kotlin `serveMkvAndSrt` followed by one search: the found intercept must be within `tolerance`.
 async fn search(video: Vec<u8>, subtitle: String, expected_ms: f64, tolerance: f64) -> AutoSyncResolvedTimeline {
     let app = crate::testing::test_app(None);
-    let (base, _) = serve(vec![("/video.mkv", video), ("/external.srt", subtitle.into_bytes())]).await;
+    let (base, _) = serve(vec![("/video.mkv", video), ("/external.srt", subtitle.into_bytes())], Behaviour::default()).await;
     let resolved = find(&app, &format!("{base}/video.mkv"), &format!("{base}/external.srt"), Vec::new()).await;
     assert!(resolved.timeline.confident);
     let got = resolved.timeline.alignment_intercept_ms;
@@ -346,7 +276,7 @@ fn activity_rejected_unrelated_timeline_confirms_no_fit_without_running_dp() {
     let timings = Mutex::new(None);
     let observer = |t: AutoSyncRetimePhaseTimings| *timings.lock() = Some(t);
     let result = AutoSyncTimelineRetimer::retime(
-        &reference, &unrelated, 1.0, 0.0, true, false, &HashSet::new(), None, None, None, None, true, None,
+        &reference, &unrelated, false, &HashSet::new(), None, None, None, None, true, None,
         Some(&observer),
     )
     .unwrap()
@@ -488,7 +418,6 @@ fn ass_typeset_tag_scanner_and_swapped_column_text_retimer_are_exact() {
         target_coverage: 1.0,
         reference_coverage: 1.0,
         skipped_target_cues: 0,
-        skipped_reference_cues: 0,
         longest_target_skip_run: 0,
         average_group_cost: 0.0,
         one_to_one_groups: 1,
@@ -501,11 +430,8 @@ fn ass_typeset_tag_scanner_and_swapped_column_text_retimer_are_exact() {
         alignment_source: "provided".into(),
         alignment_scale: 1.0,
         alignment_intercept_ms: 1_500.0,
-        activity_score: 0.0,
         activity_margin: 0.0,
-        coverage_segments_passed: 0,
         simple_group_ratio: 0.0,
-        localized_mismatch_ignored: false,
         median_group_residual_ms: 0.0,
         reject_reason: None,
     };
@@ -526,7 +452,7 @@ async fn mkv_tail_scan_reuses_tail_bytes_and_handles_out_of_order_cue_fields() {
         MkvOptions { seek_head: false, cluster_bytes: 600 * 1024, positions_first: true, sort_points: false },
     );
     let app = crate::testing::test_app(None);
-    let (base, requests) = serve(vec![("/tail-scan.mkv", video)]).await;
+    let (base, requests) = serve(vec![("/tail-scan.mkv", video)], Behaviour::default()).await;
     let loaded = index(&app, &format!("{base}/tail-scan.mkv")).await;
     assert_eq!(1, loaded.tracks.len());
     assert_eq!(
@@ -556,7 +482,7 @@ async fn startup_search_finds_fps_drift_and_rejects_mistimed_reference_outlier()
         files.push((*path, srt(&movie(250, 15_000, 600 + i as i32)).into_bytes()));
     }
     let app = crate::testing::test_app(None);
-    let (base, _) = serve(files).await;
+    let (base, _) = serve(files, Behaviour::default()).await;
     let candidate = |path: &str, name: &str| AutoSyncSubtitleCandidate {
         url: format!("{base}{path}"),
         language: "en".into(),
@@ -591,7 +517,7 @@ async fn pgs_anomalies_and_single_frame_durations_pair_without_phase_inversion()
     }
     let video = mkv(&[track(3, "S_HDMV/PGS", "eng", "English PGS", pgs)], MkvOptions::default());
     let app = crate::testing::test_app(None);
-    let (base, _) = serve(vec![("/pgs.mkv", video.clone())]).await;
+    let (base, _) = serve(vec![("/pgs.mkv", video.clone())], Behaviour::default()).await;
     let loaded = index(&app, &format!("{base}/pgs.mkv")).await;
     let cues = &loaded.tracks[0].cues;
     let matched = dialogue[dialogue.len() - 50..]
@@ -605,7 +531,7 @@ async fn pgs_anomalies_and_single_frame_durations_pair_without_phase_inversion()
     let pgs: Vec<(i64, i64)> =
         dialogue.iter().flat_map(|c| [(c.start_time_ms, 41), (c.end_time_ms, 41)]).collect();
     let video = mkv(&[track(3, "S_HDMV/PGS", "eng", "English PGS", pgs)], MkvOptions::default());
-    let (base, _) = serve(vec![("/pgs-41.mkv", video.clone())]).await;
+    let (base, _) = serve(vec![("/pgs-41.mkv", video.clone())], Behaviour::default()).await;
     let loaded = index(&app, &format!("{base}/pgs-41.mkv")).await;
     let cues = &loaded.tracks[0].cues;
     assert_eq!(dialogue.len(), cues.len());
@@ -627,7 +553,7 @@ async fn forced_pgs_and_unflagged_forced_tracks_lock_forced_externals() {
     forced_track.forced = true;
     let video = mkv(&[track(3, "S_TEXT/UTF8", "eng", "English Full", events(&full)), forced_track], MkvOptions::default());
     let app = crate::testing::test_app(None);
-    let (base, _) = serve(vec![("/forced.mkv", video.clone())]).await;
+    let (base, _) = serve(vec![("/forced.mkv", video.clone())], Behaviour::default()).await;
     let loaded = index(&app, &format!("{base}/forced.mkv")).await;
     let found = loaded
         .tracks
@@ -735,7 +661,7 @@ async fn external_sdh_subtitle_locks_and_keeps_all_sdh_cues() {
     let clean = mkv(&[track(3, "S_TEXT/UTF8", "eng", "English", events(&dialogue))], MkvOptions::default());
     let resolved = search(clean, body.clone(), shift as f64, 30.0).await;
     let retimed = AutoSyncSubtitleTextRetimer::retime_timeline(
-        resolved.subtitle_body.as_deref().expect("body"),
+        &resolved.subtitle_body,
         &resolved.timeline,
     )
     .expect("retimed");
@@ -904,13 +830,13 @@ async fn ass_fansub_with_fonts_karaoke_signs_and_sdh_keeps_sign_timing() {
     let body = lines.join("\n") + "\n";
     let video = mkv(&[track(3, "S_TEXT/ASS", "eng", "English ASS", events(&dialogue))], MkvOptions::default());
     let app = crate::testing::test_app(None);
-    let (base, _) = serve(vec![("/anime.mkv", video), ("/fansub.ass", body.into_bytes())]).await;
+    let (base, _) = serve(vec![("/anime.mkv", video), ("/fansub.ass", body.into_bytes())], Behaviour::default()).await;
     let resolved = find(&app, &format!("{base}/anime.mkv"), &format!("{base}/fansub.ass"), Vec::new()).await;
     assert!(resolved.timeline.confident);
     assert!((resolved.timeline.alignment_intercept_ms - shift as f64).abs() <= 25.0);
 
     let retimed = AutoSyncSubtitleTextRetimer::retime_timeline(
-        resolved.subtitle_body.as_deref().expect("body"),
+        &resolved.subtitle_body,
         &resolved.timeline,
     )
     .expect("retimed");

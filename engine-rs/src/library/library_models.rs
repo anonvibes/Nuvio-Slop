@@ -200,15 +200,6 @@ pub struct LibraryDeltaEvent {
     pub item: LibraryItem,
 }
 
-#[async_trait::async_trait]
-pub trait LibrarySyncAdapter: Send + Sync {
-    async fn pull_snapshot(&self, profile_id: i32, page_size: i32) -> anyhow::Result<Vec<LibraryItem>>;
-    async fn get_delta_cursor(&self, profile_id: i32) -> anyhow::Result<i64>;
-    async fn pull_delta(&self, profile_id: i32, since_event_id: i64, limit: i32) -> anyhow::Result<Vec<LibraryDeltaEvent>>;
-    async fn push_items(&self, profile_id: i32, items: &[LibraryItem]) -> anyhow::Result<()>;
-    async fn delete_items(&self, profile_id: i32, keys: &[LibrarySyncKey]) -> anyhow::Result<()>;
-}
-
 /// library/sync/LibrarySyncPaging.kt
 pub const LIBRARY_SNAPSHOT_PAGE_SIZE: i32 = 500;
 pub const LIBRARY_DELTA_PAGE_SIZE: i32 = 500;

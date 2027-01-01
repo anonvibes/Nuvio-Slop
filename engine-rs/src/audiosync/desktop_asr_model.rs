@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::asr::asr_model_files::{self as files, Asset, Format};
 use super::desktop_speech_recognizer::RecognizerFiles;
-use super::subtitle_sync_status::{SpeechModelActions, SpeechModelState};
+use super::subtitle_sync_status::SpeechModelState;
 use crate::core::Core;
 
 const TAG: &str = "NuvioAsrModel";
@@ -41,8 +41,6 @@ impl DesktopAsrModel {
     }
 
     pub fn initialize(&self) {
-        let actions = Arc::new(Actions { model: self.model.clone() });
-        self.model.core.app().audiosync.subtitle_sync_status.set_model_actions(Some(actions));
         self.model.publish(0.0, None);
     }
 
@@ -63,12 +61,8 @@ impl DesktopAsrModel {
     }
 }
 
-struct Actions {
-    model: Arc<Model>,
-}
-
-impl SpeechModelActions for Actions {
-    fn download(&self) {
+impl DesktopAsrModel {
+    pub fn download(&self) {
         let model = &self.model;
         // Marked as downloading here, so a cancel that follows at once is not lost.
         if model.ready_directory().is_some() {
@@ -86,13 +80,14 @@ impl SpeechModelActions for Actions {
         runtime.spawn(async move { model.download_model().await });
     }
 
-    fn cancel(&self) {
+    /// Stops a running download and removes what it fetched.
+    pub fn cancel(&self) {
         if self.model.downloading.load(Ordering::SeqCst) {
             self.model.cancel_requested.store(true, Ordering::SeqCst);
         }
     }
 
-    fn delete(&self) {
+    pub fn delete(&self) {
         if self.model.downloading.load(Ordering::SeqCst) {
             return;
         }

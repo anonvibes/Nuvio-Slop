@@ -119,19 +119,5 @@ pub fn from_header_lines(lines: &[String]) -> Headers {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn browser_agent_retries_once_with_the_fallback() {
-        let requested = with_default_user_agent(&vec![]);
-        let retry = retry_headers(Some(403), &requested, &requested, false, false).unwrap();
-        assert_eq!(user_agent(&retry).as_deref(), Some(FALLBACK_USER_AGENT));
-        assert!(retry_headers(Some(403), &requested, &requested, false, true).is_none());
-        assert!(retry_headers(Some(404), &requested, &requested, false, false).is_none());
-    }
-}
-
-#[cfg(test)]
 #[path = "user_agent_tests.rs"]
 mod ported_tests;

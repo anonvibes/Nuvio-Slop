@@ -41,7 +41,6 @@ impl PlaybackSession {
         self.still_watching.lock().countdown
     }
 
-    /// `countEpisodeSwitch`
     pub fn count_episode_switch(&self, is_auto_play: bool) {
         let mut state = self.still_watching.lock();
         state.consecutive_auto_play_count = next_consecutive_auto_play_count(state.consecutive_auto_play_count, is_auto_play);
@@ -51,7 +50,6 @@ impl PlaybackSession {
         self.still_watching.lock().consecutive_auto_play_count
     }
 
-    /// `enterStillWatchingPrompt`
     pub fn enter_still_watching_prompt(self: &Arc<Self>) {
         if self.still_watching_countdown().is_some() {
             return;
@@ -110,7 +108,6 @@ impl PlaybackSession {
         }
     }
 
-    /// `onStillWatchingContinue`
     fn on_still_watching_continue(self: &Arc<Self>) {
         self.cancel_still_watching_prompt();
         self.still_watching.lock().consecutive_auto_play_count = 0;
@@ -119,7 +116,6 @@ impl PlaybackSession {
         self.push_controls_now();
     }
 
-    /// `exitFromStillWatching`
     pub(super) fn exit_from_still_watching(self: &Arc<Self>) {
         self.cancel_still_watching_prompt();
         self.still_watching.lock().consecutive_auto_play_count = 0;
@@ -127,7 +123,6 @@ impl PlaybackSession {
         self.request_back();
     }
 
-    /// `cancelStillWatchingPrompt`
     pub(super) fn cancel_still_watching_prompt(&self) {
         let job = {
             let mut state = self.still_watching.lock();

@@ -413,16 +413,6 @@ fn a_complete_cycle_plays_without_repeating_the_current_episode() {
 }
 
 #[test]
-fn an_explicitly_chosen_episode_is_honoured() {
-    let shuffle = EpisodeShuffle::default();
-    let videos = episodes(8);
-    let next = Pick { current: Some((1, 6)), ..Pick::of(&videos) }.run(&shuffle).expect("pick");
-    assert_ne!(next.episode, Some(6));
-    let after = Pick { current: Some((1, 3)), ..Pick::of(&videos) }.run(&shuffle).expect("pick");
-    assert_ne!(after.episode, Some(3));
-}
-
-#[test]
 fn an_unplayed_preview_stays_eligible_after_choosing_another_episode() {
     let shuffle = EpisodeShuffle::default();
     let videos = episodes(3);

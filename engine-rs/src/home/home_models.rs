@@ -3,13 +3,13 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use chrono::TimeZone;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::app::App;
 use crate::content::{enabled_addons, AddonCatalog, AddonManifest, ManagedAddon, MetaDetails, MetaExternalRating};
+use crate::core::time::episode_release::parse_episode_release_epoch_ms;
 use crate::home::{supports_pagination, CatalogTarget};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,7 +111,7 @@ pub fn filter_released_items(items: &[MetaPreview], today_iso_date: &str, now_ep
 }
 
 fn is_unreleased(item: &MetaPreview, today_iso_date: &str, now_epoch_ms: i64) -> bool {
-    let aired = |raw: &str| parse_release_epoch_ms(raw).map(|at| at <= now_epoch_ms);
+    let aired = |raw: &str| parse_episode_release_epoch_ms(Some(raw)).map(|at| at <= now_epoch_ms);
     if let Some(raw) = item.raw_release_date.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
         if let Some(has_aired) = aired(raw) {
             return !has_aired;
@@ -127,72 +127,9 @@ fn is_unreleased(item: &MetaPreview, today_iso_date: &str, now_epoch_ms: i64) ->
 }
 
 static YEAR: OnceLock<Regex> = OnceLock::new();
-static DATE_TIME: OnceLock<Regex> = OnceLock::new();
-static ANY_DATE: OnceLock<Regex> = OnceLock::new();
 
 fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("constant pattern"))
-}
-
-/// Kotlin `core/time/EpisodeReleaseDateParser.parseEpisodeReleaseEpochMs`: zoned instant, then local
-/// date-time, then plain date (midnight UTC), then a date embedded in other text.
-fn parse_release_epoch_ms(raw: &str) -> Option<i64> {
-    let value = raw.trim();
-    if value.is_empty() {
-        return None;
-    }
-    let full = regex(
-        &DATE_TIME,
-        r"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:?[0-9]{2})?$",
-    );
-    if let Some(c) = full.captures(value) {
-        if let Some(local) = date_time_of(&c) {
-            match c.get(8).map(|m| m.as_str()) {
-                Some("Z") => return Some(local.and_utc().timestamp_millis()),
-                Some(offset) => {
-                    let sign = if offset.starts_with('-') { -1 } else { 1 };
-                    let digits = offset[1..].replace(':', "");
-                    let hours: i64 = digits[..2].parse().ok()?;
-                    let minutes: i64 = digits[2..].parse().ok()?;
-                    if hours <= 23 && minutes <= 59 {
-                        return Some(local.and_utc().timestamp_millis() - sign * (hours * 3_600_000 + minutes * 60_000));
-                    }
-                }
-                None => {
-                    if let Some(at) = chrono::Local.from_local_datetime(&local).earliest() {
-                        return Some(at.timestamp_millis());
-                    }
-                }
-            }
-        }
-    }
-    if let Some(at) = date_epoch_ms(value) {
-        return Some(at);
-    }
-    // Kotlin's lookarounds: an ISO date not touching other digits.
-    let bytes = value.as_bytes();
-    let found = regex(&ANY_DATE, r"[0-9]{4}-[0-9]{2}-[0-9]{2}").find_iter(value).find(|m| {
-        !(m.start() > 0 && bytes[m.start() - 1].is_ascii_digit()) && !bytes.get(m.end()).is_some_and(u8::is_ascii_digit)
-    })?;
-    date_epoch_ms(found.as_str())
-}
-
-fn date_time_of(c: &regex::Captures) -> Option<chrono::NaiveDateTime> {
-    let n = |i: usize| c.get(i).and_then(|m| m.as_str().parse::<u32>().ok());
-    let millis = match c.get(7) {
-        Some(m) => format!("{:0<3}", m.as_str())[..3].parse().unwrap_or(0),
-        None => 0,
-    };
-    chrono::NaiveDate::from_ymd_opt(n(1)? as i32, n(2)?, n(3)?)?.and_hms_milli_opt(n(4)?, n(5)?, n(6)?, millis)
-}
-
-fn date_epoch_ms(date: &str) -> Option<i64> {
-    let b = date.as_bytes();
-    if b.len() != 10 || !b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() }) {
-        return None;
-    }
-    let day = chrono::NaiveDate::from_ymd_opt(date[..4].parse().ok()?, date[5..7].parse().ok()?, date[8..].parse().ok()?)?;
-    Some(day.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis())
 }
 
 // HomeCatalogParser.kt
@@ -526,7 +463,7 @@ mod tests {
     #[test]
     fn only_titles_dated_after_today_are_unreleased() {
         let today = "2026-05-06";
-        let now = parse_release_epoch_ms("2026-05-06T12:00:00Z").unwrap();
+        let now = parse_episode_release_epoch_ms(Some("2026-05-06T12:00:00Z")).unwrap();
         let future = [
             preview("a", Some("2026-06-15T00:00:00.000Z"), Some("2026")),
             preview("b", None, Some("2026-06-15")),

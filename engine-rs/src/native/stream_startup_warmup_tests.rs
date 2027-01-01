@@ -121,16 +121,6 @@ async fn until(done: impl Fn() -> bool) {
 }
 
 #[tokio::test]
-async fn follows_redirects_and_hands_the_player_the_final_url() {
-    let _one = ONE_AT_A_TIME.lock();
-    let (base, _served) = server().await;
-    let source = format!("{base}/addon/resolve");
-    start(Core::for_tests(None), &source, false, None);
-    assert_eq!(player_source(&source).await, format!("{base}/cdn/file.mkv?token=abc"));
-    cancel();
-}
-
-#[tokio::test]
 async fn warms_start_end_and_resume_area_in_parallel() {
     let _one = ONE_AT_A_TIME.lock();
     let (base, served) = server().await;

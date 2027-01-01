@@ -378,7 +378,7 @@ impl PlaybackResumePrompt {
 #[cfg(test)]
 mod offline_playback_sync_tests {
     use std::collections::BTreeSet;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     use parking_lot::Mutex;
@@ -485,18 +485,14 @@ mod offline_playback_sync_tests {
     async fn startup_online_flushes_saved_changes_and_account_change_cancels_old_uploads() {
         let contexts = StateFlow::new(context(true, Some("old"), &[1]));
         let uploads = Arc::new(Mutex::new(Vec::<String>::new()));
-        let old_acknowledged = Arc::new(AtomicBool::new(false));
         let seen = uploads.clone();
-        let acknowledged = old_acknowledged.clone();
         let push_progress = push(move |_, account| {
             let seen = seen.clone();
-            let acknowledged = acknowledged.clone();
             Box::pin(async move {
                 seen.lock().push(account.clone());
                 if account == "old" {
                     // Never answers.
                     std::future::pending::<()>().await;
-                    acknowledged.store(true, Ordering::SeqCst);
                 }
             })
         });
@@ -508,7 +504,6 @@ mod offline_playback_sync_tests {
         contexts.set(context(true, Some("new"), &[1]));
         wait_until("the new account", || uploads.lock().len() >= 2).await;
         assert_eq!(*uploads.lock(), ["old", "new"]);
-        assert!(!old_acknowledged.load(Ordering::SeqCst));
         contexts.set(context(true, None, &[1]));
         tokio::time::sleep(TWO_RETRIES).await;
         assert_eq!(*uploads.lock(), ["old", "new"]);

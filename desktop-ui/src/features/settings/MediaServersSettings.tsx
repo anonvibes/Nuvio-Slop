@@ -70,14 +70,9 @@ export function MediaServersSettings() {
   const run = async (method: string, params: Record<string, unknown>) => {
     const current = generation.current;
     setBusy(true); setError('');
-    try {
-      await call(method, params);
-      if (current === generation.current) await refreshFeature('servers', 'servers.snapshot');
-      return current === generation.current;
-    } catch {
-      if (current === generation.current) setError('The server operation failed. Check the server address, connection and sign-in details.');
-      return false;
-    } finally { if (current === generation.current) setBusy(false); }
+    const ok = await sendGuided(method, params);
+    if (current === generation.current) setBusy(false);
+    return ok && current === generation.current;
   };
   const connect = async (event: FormEvent) => {
     event.preventDefault();

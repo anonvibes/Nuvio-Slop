@@ -1553,11 +1553,6 @@ impl ProviderCredentialSync {
         }
     }
 
-    pub async fn sync(&self, profile_id: i32) {
-        // Failures are logged inside.
-        let _ = self.sync_from_remote(profile_id).await;
-    }
-
     /// Kotlin `syncFromRemote`: true when the cloud copy changed something here.
     pub async fn sync_from_remote(&self, profile_id: i32) -> anyhow::Result<bool> {
         let _guard = self.sync_mutex.lock().await;
@@ -1879,11 +1874,6 @@ impl MediaServerSync {
         if let Some(job) = self.observe_job.lock().take() {
             job.abort();
         }
-    }
-
-    pub async fn sync(&self, profile_id: i32) {
-        // Failures are logged inside.
-        let _ = self.sync_from_remote(profile_id).await;
     }
 
     pub async fn sync_from_remote(&self, profile_id: i32) -> anyhow::Result<bool> {
@@ -2444,10 +2434,6 @@ mod manager_tests {
         sync.build_snapshot(1, &Default::default(), key, "", &Default::default())
     }
 
-    fn tmdb_value(snapshot: &ProviderCredentialSnapshot) -> Option<&str> {
-        snapshot.values.iter().find(|v| v.provider == "tmdb").map(|v| v.value.as_str())
-    }
-
     /// Uploads a snapshot and returns the profile and the TMDB credential the server received.
     async fn uploaded_tmdb_credential(key: &str) -> (Value, Value) {
         let server = FakeServer::start(|_: &Recorded| (200, Value::Null)).await;
@@ -2477,21 +2463,6 @@ mod manager_tests {
         let (_, credential) = uploaded_tmdb_credential("").await;
 
         assert_eq!(credential, json!({ "api_key": "" }));
-    }
-
-    #[test]
-    fn remote_tmdb_override_can_be_replaced_and_cleared() {
-        let sync = ProviderCredentialSync::new(Core::for_tests(None));
-        let local = snapshot_with_tmdb(&sync, "local-key");
-        let remote = [SupabaseProviderCredential {
-            provider: "tmdb".to_string(),
-            credential_json: json!({ "api_key": "remote-key" }).as_object().cloned().expect("object"),
-        }];
-
-        let merged = local.merge_remote(&remote, false).expect("merge");
-        assert_eq!(tmdb_value(&merged), Some("remote-key"));
-        let cleared = merged.merge_remote(&[], false).expect("merge");
-        assert_eq!(tmdb_value(&cleared), Some(""));
     }
 
     // --- DesktopIntegrationPreferencesTest: two profiles ---
@@ -2939,16 +2910,6 @@ mod kids_tmdb_policy_tests {
         let tmdb = tmdb_settings_from_profile_blob(&disabled);
         assert_eq!(decode_sync_boolean(&tmdb, "tmdb_use_credits"), Some(false));
         assert!(preference(None, &json!({}), "tmdb_use_credits", true));
-    }
-
-    #[test]
-    fn later_key_changes_preserve_the_local_opt_out_and_fresh_devices_respect_synced_opt_out() {
-        let remote_enabled = enriched(true, None);
-        let remote_disabled = enriched(false, None);
-        assert!(!preference(Some(false), &remote_enabled, "tmdb_enabled", true));
-        assert!(!preference(None, &remote_disabled, "tmdb_enabled", true));
-        assert!(preference(Some(true), &remote_disabled, "tmdb_enabled", true));
-        assert!(preference(None, &json!({}), "tmdb_enabled", true));
     }
 
     #[test]

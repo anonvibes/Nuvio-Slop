@@ -143,14 +143,6 @@ const DP_CODE_GROUP_3_1: u8 = 8;
 const DP_CODE_GROUP_2_2: u8 = 9;
 const TRANSFORM_DISAGREEMENT_MS: f64 = 300.0;
 
-/// Kotlin `Double.roundToInt()` (half up).
-fn round_to_int(v: f64) -> i32 {
-    if v.is_nan() {
-        return 0;
-    }
-    (v + 0.5).floor() as i32
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActivityTimeline {
     pub bin_count: i32,
@@ -219,7 +211,6 @@ pub struct ActivityCandidate {
 pub struct DelayOnlySearchSeed {
     pub coarse: ActivityCandidate,
     pub margin: f64,
-    /// Kotlin `@Volatile var fine`.
     pub fine: Mutex<Option<ActivityCandidate>>,
     pub tie_start_ms: i64,
     pub tie_end_ms: i64,
@@ -267,19 +258,17 @@ pub struct AutoSyncDelayOnlyAlignment {
     pub score: f64,
     pub margin: f64,
     pub segments_passed: i32,
-    /// Kotlin default false.
     pub stable_segment_margin_override: bool,
 }
 
-/// Kotlin defaults: alignment_source "provided", alignment_scale 1.0, the rest 0 / false / None.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(test, derive(Default))]
 pub struct AutoSyncTimelineRetimeResult {
     pub cues: Vec<AutoSyncRetimedCue>,
     pub groups: Vec<AutoSyncCueGroup>,
     pub target_coverage: f64,
     pub reference_coverage: f64,
     pub skipped_target_cues: i32,
-    pub skipped_reference_cues: i32,
     pub longest_target_skip_run: i32,
     pub average_group_cost: f64,
     pub one_to_one_groups: i32,
@@ -292,11 +281,8 @@ pub struct AutoSyncTimelineRetimeResult {
     pub alignment_source: String,
     pub alignment_scale: f64,
     pub alignment_intercept_ms: f64,
-    pub activity_score: f64,
     pub activity_margin: f64,
-    pub coverage_segments_passed: i32,
     pub simple_group_ratio: f64,
-    pub localized_mismatch_ignored: bool,
     pub median_group_residual_ms: f64,
     pub reject_reason: Option<String>,
 }
@@ -390,15 +376,10 @@ impl AutoSyncTimelineRetimer {
         Some(PreparedActivity::new(coarse, fine, starts))
     }
 
-    /// Kotlin defaults: discover_alignment false, allow_ambiguous_delay_only_margin false,
-    /// allow_precomputed_delay_fast_path true, the rest empty / None.
     #[allow(clippy::too_many_arguments)]
     pub fn retime(
         reference: &[SubtitleSyncCue],
         target: &[SubtitleSyncCue],
-        coarse_scale: f64,
-        coarse_intercept_ms: f64,
-        discover_alignment: bool,
         allow_ambiguous_delay_only_margin: bool,
         reference_estimated_end_starts_ms: &HashSet<i64>,
         prepared_reference_activity: Option<&PreparedActivity>,
@@ -426,38 +407,6 @@ impl AutoSyncTimelineRetimer {
                 observer(AutoSyncRetimePhaseTimings { path: path.to_string(), total_ms: elapsed_ms(total_mark), ..t.clone() });
             }
         };
-
-        if !discover_alignment {
-            let dp_mark = mark();
-            let Some(result) = retime_with_seed(
-                reference, target, coarse_scale, coarse_intercept_ms, reference_estimated_end_starts_ms, false,
-                cancellation_check,
-            )?
-            else {
-                return Ok(None);
-            };
-            t.dp_ms += elapsed_ms(dp_mark);
-
-            let validation_mark = mark();
-            let coverage = coverage_segments_passed(&result, target.len());
-            let simple = structural_group_ratio(&result, reference.len(), target.len());
-            let mut finalized = AutoSyncTimelineRetimeResult {
-                alignment_source: "provided".into(),
-                alignment_scale: coarse_scale,
-                alignment_intercept_ms: coarse_intercept_ms,
-                coverage_segments_passed: coverage,
-                simple_group_ratio: simple,
-                ..result
-            };
-            if finalized.confident {
-                finalized = refine_grouped_reply_timing(
-                    reference, target, finalized, reference_estimated_end_starts_ms, cancellation_check,
-                )?;
-            }
-            t.validation_ms += elapsed_ms(validation_mark);
-            report("provided", &t);
-            return Ok(Some(finalized));
-        }
 
         if reference.is_empty() || target.is_empty() {
             return Ok(None);
@@ -505,7 +454,7 @@ impl AutoSyncTimelineRetimer {
             if let Some(fast_result) = fast_result {
                 let fast_validation_mark = mark();
                 let validated = finalize_discovered_result(
-                    fast_result, reference.len(), target.len(), 1.0, fast.offset_ms, fast.score, fast.margin, true,
+                    fast_result, reference.len(), target.len(), 1.0, fast.offset_ms, fast.margin, true,
                 );
                 t.validation_ms += elapsed_ms(fast_validation_mark);
                 if validated.confident {
@@ -665,7 +614,6 @@ impl AutoSyncTimelineRetimer {
                 target_coverage: 0.0,
                 reference_coverage: 0.0,
                 skipped_target_cues: target.len() as i32,
-                skipped_reference_cues: reference.len() as i32,
                 longest_target_skip_run: target.len() as i32,
                 average_group_cost: f64::INFINITY,
                 one_to_one_groups: 0,
@@ -679,11 +627,8 @@ impl AutoSyncTimelineRetimer {
                     .into(),
                 alignment_scale: candidate_scale,
                 alignment_intercept_ms: candidate_intercept_ms,
-                activity_score: candidate_activity_score,
                 activity_margin: candidate_activity_margin,
-                coverage_segments_passed: 0,
                 simple_group_ratio: 0.0,
-                localized_mismatch_ignored: false,
                 median_group_residual_ms: 0.0,
                 reject_reason: Some(reject_reasons.join(",")),
             }));
@@ -705,7 +650,6 @@ impl AutoSyncTimelineRetimer {
             target.len(),
             candidate_scale,
             candidate_intercept_ms,
-            candidate_activity_score,
             candidate_activity_margin,
             delay_only.is_some(),
         );
@@ -731,7 +675,6 @@ impl AutoSyncTimelineRetimer {
                             target.len(),
                             scale,
                             intercept,
-                            candidate_activity_score,
                             candidate_activity_margin,
                             false,
                         );
@@ -793,8 +736,6 @@ impl AutoSyncTimelineRetimer {
         Ok(Some(DelayOnlySearchEvidence { coarse_scores: scores, first_offset_bins: first_offset, seed: Arc::new(seed) }))
     }
 
-    /// Kotlin defaults: allow_ambiguous_margin false, seed None, allow_stable_segment_margin_override false,
-    /// max_abs_offset_ms f64::INFINITY.
     #[allow(clippy::too_many_arguments)]
     pub fn find_delay_only_alignment_prepared(
         reference_activity: &PreparedActivity,
@@ -865,7 +806,7 @@ impl AutoSyncTimelineRetimer {
             return Ok(None);
         }
 
-        let global_offset_bins = round_to_int(best.intercept_ms as f64 / ACTIVITY_FINE_BIN_MS as f64);
+        let global_offset_bins = round_to_long(best.intercept_ms as f64 / ACTIVITY_FINE_BIN_MS as f64) as i32;
         let local_radius_bins = (DELAY_ONLY_SEGMENT_SEARCH_RADIUS_MS / ACTIVITY_FINE_BIN_MS) as i32;
         let max_delta_bins = (DELAY_ONLY_MAX_SEGMENT_OFFSET_DELTA_MS / ACTIVITY_FINE_BIN_MS) as i32;
 
@@ -938,37 +879,6 @@ impl AutoSyncTimelineRetimer {
             segments_passed: passed_segments,
             stable_segment_margin_override: !margin_accepted && can_use_stable_margin_override,
         }))
-    }
-
-    pub fn build_delay_only_timeline(target: &[SubtitleSyncCue], alignment: &AutoSyncDelayOnlyAlignment) -> AutoSyncTimelineRetimeResult {
-        let retimed = build_uniform_delay_cues(target, round_to_long(alignment.offset_ms));
-        AutoSyncTimelineRetimeResult {
-            cues: retimed,
-            groups: Vec::new(),
-            target_coverage: 1.0,
-            reference_coverage: 0.0,
-            skipped_target_cues: 0,
-            skipped_reference_cues: 0,
-            longest_target_skip_run: 0,
-            average_group_cost: 0.0,
-            one_to_one_groups: 0,
-            one_to_two_groups: 0,
-            two_to_one_groups: 0,
-            one_to_three_groups: 0,
-            three_to_one_groups: 0,
-            two_to_two_groups: 0,
-            confident: true,
-            alignment_source: "delay-only".into(),
-            alignment_scale: 1.0,
-            alignment_intercept_ms: alignment.offset_ms,
-            activity_score: alignment.score,
-            activity_margin: alignment.margin,
-            coverage_segments_passed: alignment.segments_passed,
-            simple_group_ratio: 1.0,
-            localized_mismatch_ignored: false,
-            median_group_residual_ms: 0.0,
-            reject_reason: None,
-        }
     }
 }
 
@@ -1108,7 +1018,7 @@ fn fine_activity_search(
     let mut offset_ms = from_ms;
     while offset_ms <= to_ms {
         check(cancellation_check)?;
-        let offset_bins = round_to_int(offset_ms as f64 / ACTIVITY_FINE_BIN_MS as f64);
+        let offset_bins = round_to_long(offset_ms as f64 / ACTIVITY_FINE_BIN_MS as f64) as i32;
         if let Some(score) = score_activity_offset(reference_fine, target_fine, offset_bins) {
             scored.push(ActivityCandidate { scale, intercept_ms: offset_bins as i64 * ACTIVITY_FINE_BIN_MS, score });
         }
@@ -1377,7 +1287,6 @@ fn finalize_discovered_result(
     target_size: usize,
     candidate_scale: f64,
     candidate_intercept_ms: f64,
-    candidate_activity_score: f64,
     candidate_activity_margin: f64,
     delay_only: bool,
 ) -> AutoSyncTimelineRetimeResult {
@@ -1446,14 +1355,11 @@ fn finalize_discovered_result(
 
     AutoSyncTimelineRetimeResult {
         confident: confirmed,
-        localized_mismatch_ignored: confirmed && (skip_run_only_failure || asymmetric_accepted),
         reject_reason: if distinct.is_empty() { None } else { Some(distinct.join(",")) },
         alignment_source: if delay_only { "delay-only-validated" } else { "activity-correlation" }.into(),
         alignment_scale: candidate_scale,
         alignment_intercept_ms: candidate_intercept_ms,
-        activity_score: candidate_activity_score,
         activity_margin: candidate_activity_margin,
-        coverage_segments_passed: if asymmetric_accepted { coverage_segments.max(3) } else { coverage_segments },
         simple_group_ratio: simple_ratio,
         ..result
     }
@@ -2008,7 +1914,6 @@ fn build_retime_result_from_groups(
     let target_coverage = matched_target_count as f64 / tgt_size as f64;
     let reference_coverage = matched_reference_count as f64 / ref_size as f64;
     let skipped_target = tgt_size as i32 - matched_target_count;
-    let skipped_reference = ref_size as i32 - matched_reference_count;
     let longest_target_skip_run = longest_false_run(&matched_target);
     let average_group_cost = backtracked.group_cost_sum / groups.len() as f64;
 
@@ -2046,7 +1951,6 @@ fn build_retime_result_from_groups(
         target_coverage,
         reference_coverage,
         skipped_target_cues: skipped_target,
-        skipped_reference_cues: skipped_reference,
         longest_target_skip_run,
         average_group_cost,
         one_to_one_groups: backtracked.one_to_one,
@@ -2059,11 +1963,8 @@ fn build_retime_result_from_groups(
         alignment_source: "provided".into(),
         alignment_scale: 1.0,
         alignment_intercept_ms: 0.0,
-        activity_score: 0.0,
         activity_margin: 0.0,
-        coverage_segments_passed: 0,
         simple_group_ratio: 0.0,
-        localized_mismatch_ignored: false,
         median_group_residual_ms,
         reject_reason: if reasons.is_empty() { None } else { Some(reasons.join(",")) },
     }
@@ -2103,16 +2004,6 @@ fn median_of_f64(values: &mut [f64]) -> f64 {
         values[count / 2]
     } else {
         (values[count / 2 - 1] + values[count / 2]) * 0.5
-    }
-}
-
-fn median_of_i64(values: &mut [i64]) -> f64 {
-    values.sort_unstable();
-    let count = values.len();
-    if count & 1 == 1 {
-        values[count / 2] as f64
-    } else {
-        (values[count / 2 - 1] + values[count / 2]) as f64 * 0.5
     }
 }
 
@@ -2405,7 +2296,6 @@ fn search_sparse_target_at_max_offset(
         target_coverage: best.match_ratio,
         reference_coverage: best.matched_count as f64 / ref_size as f64,
         skipped_target_cues: tgt_size as i32 - matched,
-        skipped_reference_cues: ref_size as i32 - matched,
         longest_target_skip_run: best.longest_skip_run,
         average_group_cost: best.median_abs_residual_ms / START_END_TOLERANCE_MS,
         one_to_one_groups: matched,
@@ -2418,11 +2308,8 @@ fn search_sparse_target_at_max_offset(
         alignment_source: if best.scale == 1.0 { "sparse-target-delay" } else { "sparse-target-affine" }.into(),
         alignment_scale: best.scale,
         alignment_intercept_ms: best.offset_ms,
-        activity_score: best.score,
         activity_margin: margin,
-        coverage_segments_passed: best.segments_passed,
         simple_group_ratio: 1.0,
-        localized_mismatch_ignored: false,
         median_group_residual_ms: best.median_abs_residual_ms,
         reject_reason: None,
     }))
@@ -2458,16 +2345,16 @@ fn evaluate_sparse_peak_candidate(
 ) -> Option<SparsePeakCandidate> {
     let ref_size = ref_starts.len();
     let tgt_size = scaled_starts.len();
-    let mut coarse_diffs: Vec<i64> = Vec::with_capacity(tgt_size);
+    let mut coarse_diffs: Vec<f64> = Vec::with_capacity(tgt_size);
     for &start in scaled_starts {
         if let Some(idx) = nearest_ref_index(ref_starts, start + approx_offset_ms, -1, 1_000) {
-            coarse_diffs.push(ref_starts[idx] - start);
+            coarse_diffs.push((ref_starts[idx] - start) as f64);
         }
     }
     if coarse_diffs.len() < 4 {
         return None;
     }
-    let refined_offset_ms = median_of_i64(&mut coarse_diffs);
+    let refined_offset_ms = median_of_f64(&mut coarse_diffs);
     let rounded_offset_ms = round_to_long(refined_offset_ms);
 
     let mut matched = vec![false; tgt_size];

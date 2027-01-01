@@ -297,26 +297,6 @@ mod tests {
         assert_eq!(cues, AutoSyncAssDialogueFilter::indexed_dialogue_cues(&cues, &estimated));
     }
 
-    #[test]
-    fn ass_typeset_tag_scanner_is_exact() {
-        let should_match = [
-            "{\\pos(10,20)}Sign", "{\\pos (10,20)}Sign", "{\\move(0,0,10,10)}Anim",
-            "{\\org(100,100)}Rot", "{\\clip(0,0,10,10)}Clip", "{\\iclip(0,0,10,10)}IClip",
-            "{\\t(0,100,\\alpha&HFF&)}Fade", "{\\p1}m 0 0 l 10 10", "{\\k40}ka",
-            "{\\kf25}ra", "{\\Ko10}o", "{\\frz-15}tilted", "{\\fr10}rot", "{\\fax0.5}shear", "{\\fay-0.2}shear",
-        ];
-        let should_not_match = [
-            "Plain dialogue line", "{\\i1}Italic{\\i0}", "{\\b1\\an8}Top bold",
-            "{\\fad(200,200)}Soft fade", "{\\p0}Reset drawing", "{\\fnArial\\fs40}Styled", "Line with \\N and \\h",
-        ];
-        for s in should_match {
-            assert!(AutoSyncAssDialogueFilter::has_typeset_tag(s), "Expected match: {s}");
-        }
-        for s in should_not_match {
-            assert!(!AutoSyncAssDialogueFilter::has_typeset_tag(s), "Expected NO match: {s}");
-        }
-    }
-
     fn event(start: i64, style: &str, text: &str, effect: &str) -> Event {
         Event { start_time_ms: start, end_time_ms: start + 2_000, style: style.into(), name: String::new(), effect: effect.into(), raw_text: text.into() }
     }

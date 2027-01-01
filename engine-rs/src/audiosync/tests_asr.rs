@@ -48,7 +48,7 @@ fn pause(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
 
-fn track_of(cues: &[Cue]) -> Arc<SubtitleSpeechTrack> {
+pub(super) fn track_of(cues: &[Cue]) -> Arc<SubtitleSpeechTrack> {
     Arc::new(SubtitleSpeechTrack::from_cues(cues))
 }
 
@@ -61,11 +61,11 @@ fn segment(tag: i32) -> Vec<f32> {
     vec![tag as f32; CHUNK_SAMPLES * 10]
 }
 
-fn frame_of(ms: i64) -> i32 {
+pub(super) fn frame_of(ms: i64) -> i32 {
     (ms as f64 / FRAME_DURATION_MS) as i32
 }
 
-fn vocabulary() -> Vec<String> {
+pub(super) fn vocabulary() -> Vec<String> {
     let syllables = ["ka", "lo", "mir", "den", "sa", "tor", "vel", "ni", "ra", "bex"];
     (0..600).map(|i| format!("{}{}{}", syllables[i % 10], syllables[(i / 10) % 10], syllables[(i / 100) % 10])).collect()
 }
@@ -84,13 +84,13 @@ fn script(seed: i32, lines: usize) -> Vec<Cue> {
     script_with(&mut random, lines)
 }
 
-fn script_with(random: &mut KotlinRandom, lines: usize) -> Vec<Cue> {
+pub(super) fn script_with(random: &mut KotlinRandom, lines: usize) -> Vec<Cue> {
     let words = vocabulary();
     let mut t = 20_000;
     (0..lines).map(|_| line_from(random, &words, &mut t)).collect()
 }
 
-fn hear(cues: &[Cue], shift_sec: f64, random: &mut KotlinRandom, up_to: usize) -> Vec<HeardWord> {
+pub(super) fn hear(cues: &[Cue], shift_sec: f64, random: &mut KotlinRandom, up_to: usize) -> Vec<HeardWord> {
     let mut out = Vec::new();
     for (line, (start, end, text)) in cues.iter().take(up_to).enumerate() {
         let words: Vec<&str> = text.split(' ').collect();

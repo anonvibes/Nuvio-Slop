@@ -59,9 +59,8 @@ impl SkipIntroRepository {
         &self,
         content_id: Option<&str>,
         video_id: Option<&str>,
-        require_skip_intro_enabled: bool,
     ) -> Vec<SkipInterval> {
-        if !self.intro_db_configured() || (require_skip_intro_enabled && !self.settings().skip_intro_enabled) {
+        if !self.intro_db_configured() || !self.settings().skip_intro_enabled {
             return Vec::new();
         }
         let app = self.core.app();
@@ -100,11 +99,10 @@ impl SkipIntroRepository {
         imdb_id: Option<&str>,
         season: i32,
         episode: i32,
-        require_skip_intro_enabled: bool,
     ) -> Vec<SkipInterval> {
         let Some(imdb_id) = imdb_id else { return Vec::new() };
         let settings = self.settings();
-        if require_skip_intro_enabled && !settings.skip_intro_enabled {
+        if !settings.skip_intro_enabled {
             return Vec::new();
         }
         let anime_skip_client_id = enabled_anime_skip_client_id(&settings);
@@ -170,24 +168,22 @@ impl SkipIntroRepository {
         &self,
         mal_id: &str,
         episode: i32,
-        require_skip_intro_enabled: bool,
         imdb_id: Option<&str>,
         imdb_season: Option<i32>,
         imdb_episode: Option<i32>,
     ) -> Vec<SkipInterval> {
-        self.get_skip_intervals_for_anime("mal", mal_id, episode, require_skip_intro_enabled, imdb_id, imdb_season, imdb_episode).await
+        self.get_skip_intervals_for_anime("mal", mal_id, episode, imdb_id, imdb_season, imdb_episode).await
     }
 
     pub async fn get_skip_intervals_for_kitsu(
         &self,
         kitsu_id: &str,
         episode: i32,
-        require_skip_intro_enabled: bool,
         imdb_id: Option<&str>,
         imdb_season: Option<i32>,
         imdb_episode: Option<i32>,
     ) -> Vec<SkipInterval> {
-        self.get_skip_intervals_for_anime("kitsu", kitsu_id, episode, require_skip_intro_enabled, imdb_id, imdb_season, imdb_episode)
+        self.get_skip_intervals_for_anime("kitsu", kitsu_id, episode, imdb_id, imdb_season, imdb_episode)
             .await
     }
 
@@ -197,13 +193,12 @@ impl SkipIntroRepository {
         source: &str,
         id: &str,
         episode: i32,
-        require_skip_intro_enabled: bool,
         imdb_id: Option<&str>,
         imdb_season: Option<i32>,
         imdb_episode: Option<i32>,
     ) -> Vec<SkipInterval> {
         let settings = self.settings();
-        if require_skip_intro_enabled && !settings.skip_intro_enabled {
+        if !settings.skip_intro_enabled {
             return Vec::new();
         }
         let anime_skip_client_id = enabled_anime_skip_client_id(&settings);
@@ -407,7 +402,7 @@ impl SkipIntroRepository {
     }
 }
 
-fn merge_by_priority(provider_results: &[Vec<SkipInterval>]) -> Vec<SkipInterval> {
+pub(crate) fn merge_by_priority(provider_results: &[Vec<SkipInterval>]) -> Vec<SkipInterval> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut chosen = Vec::new();
     for result in provider_results {

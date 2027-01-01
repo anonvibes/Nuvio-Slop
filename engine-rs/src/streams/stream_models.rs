@@ -117,10 +117,6 @@ impl StreamItem {
     pub fn is_addon_debrid_candidate(&self) -> bool {
         self.is_installed_addon_stream() && (self.needs_local_debrid_resolve() || self.is_direct_debrid_stream())
     }
-    pub fn has_playable_source(&self) -> bool {
-        self.url.is_some() || self.info_hash.is_some() || self.external_url.is_some() || self.client_resolve.is_some()
-            || self.yt_id.is_some() || self.server_target.is_some() || self.is_usenet()
-    }
     pub fn needs_server_preparation(&self) -> bool { self.server_target.is_some() && self.playable_direct_url().is_none() }
     /// Kotlin `StreamItem.isSelectableForPlayback(debridEnabled)`.
     pub fn is_selectable_for_playback(&self, debrid_enabled: bool) -> bool {
@@ -128,15 +124,12 @@ impl StreamItem {
             || self.server_target.is_some()
             || self.should_open_externally()
             || self.you_tube_id_to_resolve().is_some()
-            || (P2P_ENABLED && self.needs_local_debrid_resolve() && self.p2p_info_hash().is_some())
             || (debrid_enabled && self.is_addon_debrid_candidate())
     }
 }
 
 /// Kotlin AppFeaturePolicy (desktop values).
-pub const P2P_ENABLED: bool = false;
 pub const PLUGINS_ENABLED: bool = true;
-pub const IN_APP_TRAILER_PLAYBACK: bool = true;
 
 pub(crate) fn is_blank(value: &Option<String>) -> bool { value.as_deref().map_or(true, |v| v.trim().is_empty()) }
 
@@ -181,8 +174,6 @@ fn extract_btih_info_hash(value: Option<&str>) -> Option<String> {
     let hash = raw[start..end].trim();
     (!hash.is_empty()).then(|| hash.to_string())
 }
-
-pub const LABEL_BADGE_STYLE: &str = "label";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -333,15 +324,6 @@ pub struct StreamsUiState {
     pub show_direct_auto_play_overlay: bool,
     pub overlay_message: Option<String>,
     pub content_video_id: Option<String>,
-}
-impl StreamsUiState {
-    pub fn filtered_groups(&self) -> Vec<AddonStreamGroup> {
-        match &self.selected_filter {
-            None => self.groups.clone(),
-            Some(filter) => self.groups.iter().filter(|g| &g.addon_id == filter).cloned().collect(),
-        }
-    }
-    pub fn all_streams(&self) -> Vec<StreamItem> { self.filtered_groups().into_iter().flat_map(|g| g.streams).collect() }
 }
 
 /// Kotlin top-level helpers other areas import.

@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::core::storage::profile_key;
 use crate::core::{Core, StateFlow};
 use crate::library::{
-    bitrate_choices_kbps, effective_preset, is_legacy_high, DataUsePreset, DownloadFilterConfig,
-    FilterConfigStore, StreamResolutionTier, PRESET_TIERS, SETTING_TIERS,
+    effective_preset, is_legacy_high, DataUsePreset, DownloadFilterConfig, FilterConfigStore, StreamResolutionTier,
+    PRESET_TIERS,
 };
 use crate::streams::StreamItem;
 
@@ -334,14 +334,6 @@ impl DataSaverDesktopAccess {
             .data_saver_playback_repository
             .snapshot()
             .list_filter(app.social.data_saver_settings_repository.snapshot())
-    }
-    /// The resolutions the settings pages offer, highest first: 4K, 1080p, 720p.
-    pub fn setting_resolutions(&self) -> &'static [StreamResolutionTier] {
-        &SETTING_TIERS
-    }
-    /// The bitrate choices offered for `tier`, in kbps, as on mobile.
-    pub fn bitrate_choices(&self, tier: StreamResolutionTier) -> Vec<i32> {
-        bitrate_choices_kbps(tier)
     }
 }
 

@@ -5,12 +5,11 @@
 //! number suffix) match, to avoid false positives on scene-named chapters like "The Opening".
 //! "Intro" is promoted to opening only when no dedicated OP/Opening chapter exists.
 
-use std::collections::HashSet;
-
 use once_cell::sync::Lazy;
 use regex::Regex;
 
 use super::player_chapters::PlayerChapter;
+use super::skip::skip_intro_repository::merge_by_priority;
 use super::skip::{segment_category, SkipInterval};
 
 const PROVIDER: &str = "chapters";
@@ -148,14 +147,7 @@ pub fn merge_skip_intervals(api_intervals: &[SkipInterval], chapter_intervals: &
     if is_movie {
         return api_intervals.to_vec();
     }
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut chosen: Vec<SkipInterval> = Vec::new();
-    for interval in chapter_intervals.iter().chain(api_intervals.iter()) {
-        let Some(category) = segment_category(&interval.r#type) else { continue };
-        if seen.insert(category) {
-            chosen.push(interval.clone());
-        }
-    }
+    let mut chosen = merge_by_priority(&[chapter_intervals.to_vec(), api_intervals.to_vec()]);
     let uncategorized = chapter_intervals.iter().chain(api_intervals.iter()).filter(|it| segment_category(&it.r#type).is_none()).cloned();
     chosen.extend(uncategorized);
     chosen

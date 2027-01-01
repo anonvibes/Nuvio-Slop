@@ -134,7 +134,7 @@ pub fn prepare(
         // g covers frames [from_frame - max_lag, from_frame + n - min_lag).
         let g_length = (n as i64 + lag_count - 1).max(0) as usize;
         let interval = lag_count <= INTERVAL_MAX_LAGS;
-        let size = if interval { n + 1 } else { Fft::size_for(g_length) };
+        let size = if interval { n + 1 } else { g_length.next_power_of_two() };
         let mut re = vec![0.0; size];
         let mut im = vec![0.0; size];
         let mut known = 0usize;

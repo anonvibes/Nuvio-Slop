@@ -600,18 +600,13 @@ impl SearchRepository {
                 key: format!("server:{}:{}", library.connection.id, library.library.id),
                 addon_name: app.servers.server_repository.source_label(&library.connection),
                 manifest_url: String::new(),
-                r#type: content_type.clone(),
+                r#type: content_type,
                 catalog_id: library.library.id.clone(),
                 catalog_name: library.title(),
                 genre_options: Vec::new(),
                 genre_required: false,
                 supports_pagination: true,
-                server: Some(CatalogTarget::Server {
-                    connection_id: library.connection.id.clone(),
-                    library_id: Some(library.library.id.clone()),
-                    content_type,
-                    collection_id: None,
-                }),
+                server: Some(library.target()),
             });
         }
         let current = self.discover_ui_state.value();

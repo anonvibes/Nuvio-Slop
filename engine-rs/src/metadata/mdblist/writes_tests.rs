@@ -3,6 +3,7 @@ use serde_json::Value;
 
 use super::auth::is_cancelled;
 use super::http::{MdbListApiException, MdbListHttpResponse};
+use super::library_tests::switch_on_request;
 use super::sync::synchronize;
 use super::sync_tests::{movie, playback, Remote, SyncHarness, TIME};
 use super::values::*;
@@ -154,21 +155,7 @@ async fn unsupported_ids_make_no_requests_and_report_unresolved_items() {
 async fn late_history_response_cannot_write_into_another_profile() {
     let s = SyncHarness::new();
     s.h.ok(r#"{"updated":{"movies":1}}"#);
-    let app = s.h.app.clone();
-    let expires = s.h.now() + 120_000;
-    s.h.engine.on_request(move |_| {
-        let tracker = &app.metadata.mdb_list_tracker;
-        tracker.active_profile.set(2);
-        tracker.store.select_profile(2);
-        let tokens = super::auth::MdbListTokens {
-            access_token: "access-one".into(),
-            refresh_token: "refresh-one".into(),
-            expires_at_epoch_ms: expires,
-        };
-        tracker.store.authorize(tokens, tracker.store.scope());
-        let user = super::auth::MdbListUser { id: Some(84), ..Default::default() };
-        tracker.store.save_user(user, tracker.store.scope());
-    });
+    switch_on_request(&s);
     let result = add(&s, vec![item(1)]).await;
     assert!(is_cancelled(&result.err().unwrap()));
     assert_eq!(1, s.h.engine.count());

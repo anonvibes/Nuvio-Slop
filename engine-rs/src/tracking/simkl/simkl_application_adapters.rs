@@ -333,7 +333,6 @@ impl TrackingProgressProvider for SimklTrackingProgressProvider {
         repository.state.with(|s| to_simkl_show_id_siblings(&s.snapshot, preference))
     }
 
-    fn provides_complete_metadata(&self) -> bool { false }
 
     fn ensure_loaded(&self) { self.core.app().tracking.simkl_progress_repository.ensure_loaded(); }
 

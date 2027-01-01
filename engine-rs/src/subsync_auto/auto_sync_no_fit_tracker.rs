@@ -90,12 +90,7 @@ mod tests {
     }
 
     fn fit() -> AutoSyncTimelineRetimeResult {
-        let mut r = AutoSyncTimelineRetimer::build_delay_only_timeline(
-            &timeline(1),
-            &crate::subsync_auto::AutoSyncDelayOnlyAlignment { offset_ms: 0.0, score: 1.0, margin: 0.5, segments_passed: 3, stable_segment_margin_override: false },
-        );
-        r.confident = true;
-        r
+        AutoSyncTimelineRetimeResult { confident: true, activity_margin: 0.5, ..Default::default() }
     }
 
     #[test]

@@ -264,7 +264,7 @@ impl Service {
                 )?;
                 let hwnd = window.hwnd();
                 let sink = events.clone();
-                let started = Self::start_session(&library, hwnd, controls_page_url, request, self.remembered_volume(), *self.resize_mode.lock(), sink, self.volume_saver());
+                let started = PlayerSession::start(library.clone(), hwnd, controls_page_url, request, self.remembered_volume(), *self.resize_mode.lock(), sink, self.volume_saver());
                 match started {
                     Ok(session) => {
                         *session_slot.lock() = Some(session.clone());
@@ -288,8 +288,8 @@ impl Service {
                 }
             }
         };
-        let session = Self::start_session(
-            &library,
+        let session = PlayerSession::start(
+            library.clone(),
             host_hwnd,
             controls_page_url,
             request,
@@ -302,20 +302,6 @@ impl Service {
         session.set_fullscreen_handler(toggle);
         *self.current.lock() = Some(Current { session: session.clone(), host });
         Ok(session)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn start_session(
-        library: &Arc<Library>,
-        host_hwnd: isize,
-        controls_page_url: String,
-        request: AttachRequest,
-        remembered_volume: f32,
-        resize_mode: ResizeMode,
-        sink: PlayerEventSink,
-        on_volume_saved: Box<dyn Fn(f32) + Send + Sync>,
-    ) -> Result<PlayerSession, NativeError> {
-        PlayerSession::start(library.clone(), host_hwnd, controls_page_url, request, remembered_volume, resize_mode, sink, on_volume_saved)
     }
 
     /// The running player, if any.

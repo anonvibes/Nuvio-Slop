@@ -84,7 +84,7 @@ impl SimklMutationService<'_> {
     }
 }
 
-/// Kotlin `object SimklMutationRepository`: the registry's list writer, history writer and scrobbler.
+/// Kotlin `object SimklMutationRepository`: the registry's history writer and scrobbler.
 pub struct SimklMutationPort {
     core: Arc<Core>,
 }
@@ -105,13 +105,8 @@ impl SimklMutationPort {
         }
         receipt.result
     }
-}
 
-#[async_trait]
-impl TrackingListWriter for SimklMutationPort {
-    fn provider_id(&self) -> TrackingProviderId { TrackingProviderId::Simkl }
-
-    async fn move_to_list(
+    pub async fn move_to_list(
         &self,
         profile_id: i32,
         items: &[TrackingMediaReference],
@@ -124,10 +119,6 @@ impl TrackingListWriter for SimklMutationPort {
         let generation = app.tracking.simkl_sync_repository.write_generation();
         let receipt = SimklMutationService { client: &app.tracking.simkl_api }.move_to_list(items, destination).await?;
         Ok(self.commit(receipt, generation).await)
-    }
-
-    async fn remove_from_list(&self, profile_id: i32, items: &[TrackingMediaReference]) -> anyhow::Result<TrackingMutationResult> {
-        TrackingHistoryWriter::remove_from_history(self, profile_id, items).await
     }
 }
 
@@ -611,7 +602,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn history_response_exposes_resolved_status_catalog_and_anime_subtype() {
+    async fn history_response_exposes_resolved_status() {
         let (_app, client, _engine) = test_client(&[(
             201,
             r#"{"added":{"movies":0,"shows":1,"episodes":1,"statuses":[{"request":{"title":"Attack on Titan","type":"show"},"response":{"status":"watching","simkl_type":"anime","anime_type":"tv"}}]},"not_found":{"movies":[],"shows":[],"episodes":[]}}"#,
@@ -626,8 +617,6 @@ mod tests {
 
         assert_eq!(receipt.result.resolved_list_statuses(), vec![TrackingListStatus::Watching]);
         assert_eq!(receipt.result.resolutions.len(), 1);
-        assert_eq!(receipt.result.resolutions[0].media_kind, Some(TrackingMediaKind::Anime));
-        assert_eq!(receipt.result.resolutions[0].provider_subtype.as_deref(), Some("tv"));
     }
 
     #[tokio::test]

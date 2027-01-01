@@ -29,13 +29,6 @@ export function readListPosition(key: string): number | undefined {
   return positions.get(key);
 }
 
-export function clearProfilePositions(profileId: number | string | null): void {
-  const prefix = `${profileId ?? 'default'}|`;
-  for (const key of [...positions.keys()]) {
-    if (key.startsWith(prefix)) positions.delete(key);
-  }
-}
-
 export function mainScroller(): HTMLElement | null {
   return document.querySelector<HTMLElement>('.main-area');
 }

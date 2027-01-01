@@ -889,7 +889,6 @@ impl PlaybackSession {
             available,
             panel_token,
             busy: ui.busy,
-            can_start,
             start_note: start_note.to_string(),
             profile: PlayerControlPartyMember {
                 initial: initial(&name),
@@ -1025,7 +1024,6 @@ fn chat_rows(
             let color = member.map(|m| m.avatar_color.clone()).unwrap_or_else(|| message.avatar_color.clone());
             PlayerControlChatMessage {
                 key: message.key.clone(),
-                member_id: message.member_id.clone(),
                 initial: initial(&name),
                 name,
                 image_url: image(avatar),

@@ -119,73 +119,10 @@ pub struct AddonSubtitle {
 pub const SUBTITLE_DELAY_MIN_MS: i32 = -60_000;
 pub const SUBTITLE_DELAY_MAX_MS: i32 = 60_000;
 pub const SUBTITLE_AUTO_SYNC_REACTION_COMPENSATION_MS: i64 = 300;
-pub const AUDIO_DELAY_MIN_MS: i32 = -60_000;
-pub const AUDIO_DELAY_MAX_MS: i32 = 60_000;
-pub const AUDIO_AMPLIFICATION_MIN_DB: i32 = 0;
-pub const AUDIO_AMPLIFICATION_MAX_DB: i32 = 10;
-pub const CENTER_MIX_LEVEL_MIN_DB: i32 = -10;
-pub const CENTER_MIX_LEVEL_MAX_DB: i32 = 30;
 pub const SUBTITLE_OUTLINE_WIDTH_DEFAULT: i32 = 2;
 pub const SUBTITLE_OUTLINE_WIDTH_RANGE: std::ops::RangeInclusive<i32> = 1..=5;
 /// Desktop value of `subtitleFontSizeRangeSp`.
 pub const SUBTITLE_FONT_SIZE_RANGE_SP: std::ops::RangeInclusive<i32> = 6..=40;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum AudioOutputChannels {
-    #[default]
-    #[serde(rename = "2.0")]
-    Channels2_0,
-    #[serde(rename = "2.1")]
-    Channels2_1,
-    #[serde(rename = "3.0")]
-    Channels3_0,
-    #[serde(rename = "3.1")]
-    Channels3_1,
-    #[serde(rename = "4.0")]
-    Channels4_0,
-    #[serde(rename = "4.1")]
-    Channels4_1,
-    #[serde(rename = "5.0")]
-    Channels5_0,
-    #[serde(rename = "5.1")]
-    Channels5_1,
-    #[serde(rename = "7.0")]
-    Channels7_0,
-    #[serde(rename = "7.1")]
-    Channels7_1,
-}
-
-impl AudioOutputChannels {
-    pub const ENTRIES: [AudioOutputChannels; 10] = [
-        Self::Channels2_0,
-        Self::Channels2_1,
-        Self::Channels3_0,
-        Self::Channels3_1,
-        Self::Channels4_0,
-        Self::Channels4_1,
-        Self::Channels5_0,
-        Self::Channels5_1,
-        Self::Channels7_0,
-        Self::Channels7_1,
-    ];
-    pub fn setting_value(&self) -> &'static str {
-        match self {
-            Self::Channels2_0 => "2.0",
-            Self::Channels2_1 => "2.1",
-            Self::Channels3_0 => "3.0",
-            Self::Channels3_1 => "3.1",
-            Self::Channels4_0 => "4.0",
-            Self::Channels4_1 => "4.1",
-            Self::Channels5_0 => "5.0",
-            Self::Channels5_1 => "5.1",
-            Self::Channels7_0 => "7.0",
-            Self::Channels7_1 => "7.1",
-        }
-    }
-    pub fn from_setting_value(value: Option<&str>) -> Self {
-        Self::ENTRIES.into_iter().find(|c| Some(c.setting_value()) == value).unwrap_or_default()
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

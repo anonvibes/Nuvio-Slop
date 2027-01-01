@@ -27,8 +27,15 @@ fn unsupported<T>() -> ServerResult<T> {
 pub trait ServerProvider: Send + Sync {
     fn id(&self) -> &str;
     fn display_name(&self) -> &str;
-    fn capabilities(&self) -> &[ServerCapability];
-    fn minimum_version(&self) -> &str;
+    fn capabilities(&self) -> &[ServerCapability] {
+        &[
+            ServerCapability::Search,
+            ServerCapability::ExternalIdLookup,
+            ServerCapability::UserStateRead,
+            ServerCapability::UserStateWrite,
+            ServerCapability::Transcoding,
+        ]
+    }
 
     async fn sign_in(&self, _address: &str, _username: &str, _password: &str) -> ServerResult<ServerSignIn> {
         unsupported()

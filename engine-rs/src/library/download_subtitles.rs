@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::app::App;
 use crate::content::{enabled_addons, fetch_addon_response_text, http_get_text_with_headers};
+use crate::player_runtime::session_host::sanitize_playback_headers;
 use crate::player_settings::{
     build_subtitle_request_url, language_label_for_code, normalize_language_code, PlayerSubtitleCueParser, SubtitleAddonRequest,
     SubtitleRequestExtras,
@@ -239,12 +240,7 @@ async fn load_addon_subtitles(app: &App, requests: &[SubtitleAddonRequest]) -> V
 
 /// PlayerEngine.kt `sanitizePlaybackHeaders` (Range removed), also without Accept-Encoding as downloads want.
 pub(crate) fn sanitize_download_headers(headers: Option<&BTreeMap<String, String>>) -> BTreeMap<String, String> {
-    headers
-        .into_iter()
-        .flatten()
-        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        .filter(|(k, v)| {
-            !k.is_empty() && !v.is_empty() && !k.eq_ignore_ascii_case("Range") && !k.eq_ignore_ascii_case("Accept-Encoding")
-        })
-        .collect()
+    let mut sanitized = sanitize_playback_headers(headers);
+    sanitized.retain(|key, _| !key.eq_ignore_ascii_case("Accept-Encoding"));
+    sanitized
 }
