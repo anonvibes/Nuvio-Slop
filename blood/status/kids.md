@@ -71,5 +71,12 @@ Test: "nothing that is not served yet answers at all".
 
 ## Not checked
 
+- Tried once for real on Linux (built engine, stand-in add-on and rating service, Kids profile, over the
+  local server): no blocked or unjudged title in any reply or screen update, and Home settled to loaded.
+  Not tried on Windows.
 - No run with the real KidsScreen service or a real account.
 - The screens (`blood/app`) were not looked at with a Kids profile.
+
+## Noticed, not changed
+
+- `bridge/server.blood` closes a connection that asks for `Connection: close` before sending the reply.
