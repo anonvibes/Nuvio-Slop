@@ -1,0 +1,83 @@
+namespace nuvio.streams
+
+const HASH: str = "0123456789abcdef0123456789abcdef01234567"
+const BASE32: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+fn model_stream(url: Option<str>, external: Option<str>) -> StreamItem {
+    StreamItem { url: url.clone(), external_url: external.clone(), addon_name: "TestAddon", addon_id: "test.addon" }
+}
+
+fn model_url(value: str) -> StreamItem { model_stream(.Some(value.clone()), .None) }
+
+fn text_is(value: Option<str>, want: str) -> bool {
+    match value {
+        .Some(v) => v == want,
+        .None => false,
+    }
+}
+
+test "torrent and magnet links are never playable urls" {
+    let values: Vec<str> = [
+        "torrent://$HASH", "torrent://$HASH/0", "TORRENT://$HASH", "  torrent://$HASH",
+        "\nmagnet:?xt=urn:btih:$HASH", "torrent://null",
+    ]
+    for value in values {
+        let item = model_url(value)
+        assert item.is_torrent_stream()
+        assert item.playable_direct_url().is_none()
+    }
+    assert model_stream(.None, .Some("torrent://$HASH")).is_torrent_stream()
+    let plain: Vec<str> = ["https://cdn.example.invalid/video.mp4", "https://cdn.example.invalid/torrent/download.mp4"]
+    for address in plain {
+        let item = model_url(address)
+        assert !item.is_torrent_stream()
+        assert text_is(item.playable_direct_url(), address)
+    }
+}
+
+test "the null sentinel and upper case schemes are still torrents" {
+    assert model_url("torrent://null").is_torrent_stream()
+    let upper = "0123456789ABCDEF0123456789ABCDEF01234567"
+    assert text_is(model_url("TORRENT://$upper").p2p_info_hash(), upper)
+}
+
+test "external links only open externally" {
+    let page = "https://example.invalid/watch"
+    let item = model_stream(.None, .Some(page.clone()))
+    assert item.playable_direct_url().is_none()
+    assert text_is(item.external_open_url(), page)
+    assert item.should_open_externally()
+    assert item.is_selectable_for_playback(false)
+    let both = model_stream(.Some("torrent://$HASH"), .Some(page.clone()))
+    assert both.playable_direct_url().is_none()
+    assert text_is(both.external_open_url(), page)
+    assert !both.should_open_externally()
+}
+
+test "info hash and file index are read from links" {
+    assert text_is(model_url("torrent://$HASH").p2p_info_hash(), HASH)
+    assert text_is(model_url("torrent://$BASE32").p2p_info_hash(), BASE32)
+    assert text_is(model_url("torrent://$HASH/3").p2p_info_hash(), HASH)
+    assert text_is(model_url("torrent://$HASH?index=2").p2p_info_hash(), HASH)
+    assert text_is(model_url("magnet:?xt=urn:btih:$HASH&dn=Test").p2p_info_hash(), HASH)
+    assert text_is(model_url("magnet:?xt=urn:btih:$BASE32&dn=Test").p2p_info_hash(), BASE32)
+    let other = "fedcba9876543210fedcba9876543210fedcba98"
+    let dedicated = model_url("torrent://$HASH")
+    dedicated.info_hash = .Some(other.clone())
+    assert text_is(dedicated.p2p_info_hash(), other)
+    assert model_url("torrent://null").p2p_info_hash().is_none()
+    assert model_url("torrent://abcdef123456").p2p_info_hash().is_none()
+
+    assert model_url("torrent://$HASH/3").p2p_file_idx() == .Some(3)
+    assert model_url("torrent://$HASH/2?foo=bar").p2p_file_idx() == .Some(2)
+    let indexed = model_url("torrent://$HASH/3")
+    indexed.file_idx = .Some(7)
+    assert indexed.p2p_file_idx() == .Some(7)
+    assert model_url("torrent://$HASH").p2p_file_idx().is_none()
+    assert model_url("torrent://$HASH/name.mkv").p2p_file_idx().is_none()
+}
+
+test "a stream is written with the same keys as the Rust engine" {
+    let item = model_url("https://example.invalid/a.mp4")
+    assert std.json.encode(item) == r#"{"name":null,"title":null,"description":null,"url":"https://example.invalid/a.mp4","infoHash":null,"fileIdx":null,"externalUrl":null,"ytId":null,"sources":[],"sourceName":null,"addonName":"TestAddon","addonId":"test.addon","addonLogo":null,"streamType":null,"behaviorHints":{"bingeGroup":null,"notWebReady":false,"videoHash":null,"videoSize":null,"filename":null,"proxyHeaders":null,"clearKeys":null},"clientResolve":null,"debridCacheStatus":null,"externalSubtitles":[],"badges":[],"serverTarget":null,"debridResolved":false,"nzbUrl":null,"fileMustInclude":null,"publishedAt":null}"#
+}

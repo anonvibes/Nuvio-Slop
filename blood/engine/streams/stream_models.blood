@@ -1,0 +1,419 @@
+namespace nuvio.streams
+
+// Port of stream_models.rs. `StreamsUiState` waits for the library area
+// (`DownloadStreamFilterMode`), see blood/status/streams.md.
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamSubtitle {
+    pub url: str,
+    pub language: str,
+    pub name: Option<str> = .None,
+    pub headers: Option<std.BTreeMap<str, str>> = .None,
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamItem {
+    pub name: Option<str> = .None,
+    pub title: Option<str> = .None,
+    pub description: Option<str> = .None,
+    pub url: Option<str> = .None,
+    pub info_hash: Option<str> = .None,
+    pub file_idx: Option<i32> = .None,
+    pub external_url: Option<str> = .None,
+    pub yt_id: Option<str> = .None,
+    pub sources: Vec<str> = [],
+    pub source_name: Option<str> = .None,
+    pub addon_name: str,
+    pub addon_id: str,
+    pub addon_logo: Option<str> = .None,
+    pub stream_type: Option<str> = .None,
+    pub behavior_hints: StreamBehaviorHints = StreamBehaviorHints {},
+    pub client_resolve: Option<StreamClientResolve> = .None,
+    pub debrid_cache_status: Option<StreamDebridCacheStatus> = .None,
+    pub external_subtitles: Vec<StreamSubtitle> = [],
+    pub badges: Vec<StreamBadge> = [],
+    pub server_target: Option<nuvio.servers.ServerPlaybackTarget> = .None,
+    pub debrid_resolved: bool = false,
+    pub nzb_url: Option<str> = .None,
+    pub file_must_include: Option<str> = .None,
+    pub published_at: Option<i64> = .None,
+}
+
+/// No text, or white space only.
+pub fn is_blank_opt(value: Option<str>) -> bool {
+    match value {
+        .Some(v) => nuvio.content.is_blank(v),
+        .None => true,
+    }
+}
+
+/// The trimmed text, if anything is left.
+pub fn trimmed_opt(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    let t = nuvio.content.uni_trim(v)
+    if t.is_empty() { return .None }
+    .Some(t.clone())
+}
+
+priv fn starts_with_ignore_case(value: Option<str>, prefix: str) -> bool {
+    let .Some(v) = value else { return false }
+    let text = nuvio.content.uni_trim(v)
+    if text.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if std.text.ascii_lower(text.byte(i)) != std.text.ascii_lower(prefix.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn is_magnet_link(value: Option<str>) -> bool { starts_with_ignore_case(value, "magnet:") }
+
+pub fn is_torrent_scheme_url(value: Option<str>) -> bool { starts_with_ignore_case(value, "torrent://") }
+
+priv fn is_valid_info_hash(hash: str) -> bool {
+    if hash.len() == 40 {
+        for i in 0..hash.len() {
+            if !std.text.is_ascii_hexdigit(hash.byte(i)) { return false }
+        }
+        return true
+    }
+    if hash.len() != 32 { return false }
+    for i in 0..hash.len() {
+        let b = hash.byte(i)
+        if !((b >= '2' && b <= '7') || std.text.is_ascii_alpha(b)) { return false }
+    }
+    true
+}
+
+/// Byte position of the first `needle` byte at or after `from`, else the length.
+pub fn byte_index(text: str, needle: u8, from: u64) -> u64 {
+    let i = from
+    while i < text.len() {
+        if text.byte(i) == needle { return i }
+        i += 1
+    }
+    text.len()
+}
+
+/// The part after `torrent://`, up to any `?`.
+priv fn torrent_path(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    if !is_torrent_scheme_url(value) { return .None }
+    let raw = nuvio.content.uni_trim(v)
+    let rest = raw[10..raw.len()]
+    .Some(rest[0..byte_index(rest, '?', 0)].clone())
+}
+
+priv fn torrent_scheme_info_hash(value: Option<str>) -> Option<str> {
+    let .Some(path) = torrent_path(value) else { return .None }
+    let hash = nuvio.content.uni_trim(path[0..byte_index(path, '/', 0)])
+    if !is_valid_info_hash(hash) { return .None }
+    .Some(hash.clone())
+}
+
+priv fn torrent_scheme_file_idx(value: Option<str>) -> Option<i32> {
+    let .Some(path) = torrent_path(value) else { return .None }
+    let slash = byte_index(path, '/', 0)
+    if slash == path.len() { return .None }
+    let segment = nuvio.content.uni_trim(path[slash + 1..path.len()])
+    if segment.is_empty() { return .None }
+    for i in 0..segment.len() {
+        if !std.text.is_ascii_digit(segment.byte(i)) { return .None }
+    }
+    nuvio.content.parse_i32(segment)
+}
+
+priv fn btih_info_hash(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    if !is_magnet_link(value) { return .None }
+    let raw = nuvio.content.uni_trim(v)
+    let lower = std.text.ascii_lower_str(raw)
+    let found: Option<u64> = try lower.find("btih:")
+    let .Some(at) = found else { return .None }
+    let start = at + 5
+    let hash = nuvio.content.uni_trim(raw[start..byte_index(raw, '&', start)])
+    if hash.is_empty() { return .None }
+    .Some(hash.clone())
+}
+
+// Kotlin computed properties of StreamItem.
+
+pub fn StreamItem.stream_label(s: StreamItem) -> str {
+    match s.name {
+        .Some(n) if !nuvio.content.is_blank(n) => n.clone(),
+        _ => "Stream",
+    }
+}
+
+pub fn StreamItem.stream_subtitle(s: StreamItem) -> Option<str> { s.description.clone() }
+
+pub fn StreamItem.direct_playback_url(s: StreamItem) -> Option<str> { trimmed_opt(s.url) }
+
+pub fn StreamItem.playable_direct_url(s: StreamItem) -> Option<str> {
+    let url = s.direct_playback_url()
+    if is_magnet_link(url) || is_torrent_scheme_url(url) { return .None }
+    url
+}
+
+pub fn StreamItem.external_open_url(s: StreamItem) -> Option<str> {
+    let url = trimmed_opt(s.external_url)
+    if is_magnet_link(url) || is_torrent_scheme_url(url) { return .None }
+    url
+}
+
+pub fn StreamItem.is_usenet(s: StreamItem) -> bool { !is_blank_opt(s.nzb_url) && is_blank_opt(s.url) }
+
+pub fn StreamItem.should_open_externally(s: StreamItem) -> bool {
+    !s.is_usenet() && is_blank_opt(s.url) && is_blank_opt(s.info_hash) && s.client_resolve.is_none()
+        && s.external_open_url().is_some()
+}
+
+pub fn StreamItem.you_tube_id_to_resolve(s: StreamItem) -> Option<str> {
+    let id = trimmed_opt(s.yt_id)
+    if id.is_none() { return .None }
+    if is_blank_opt(s.url) && is_blank_opt(s.external_url) && is_blank_opt(s.info_hash) && s.client_resolve.is_none() {
+        id
+    } else {
+        .None
+    }
+}
+
+pub fn StreamItem.torrent_magnet_uri(s: StreamItem) -> Option<str> {
+    if is_magnet_link(s.url) { return s.url.clone() }
+    if is_magnet_link(s.external_url) { return s.external_url.clone() }
+    .None
+}
+
+pub fn StreamItem.torrent_scheme_uri(s: StreamItem) -> Option<str> {
+    if is_torrent_scheme_url(s.url) { return s.url.clone() }
+    if is_torrent_scheme_url(s.external_url) { return s.external_url.clone() }
+    .None
+}
+
+pub fn StreamItem.is_direct_debrid_stream(s: StreamItem) -> bool {
+    match s.client_resolve {
+        .Some(resolve) => resolve.is_direct_debrid_candidate(),
+        .None => false,
+    }
+}
+
+pub fn StreamItem.is_installed_addon_stream(s: StreamItem) -> bool { s.addon_id.starts_with("addon:") }
+
+pub fn StreamItem.is_torrent_stream(s: StreamItem) -> bool {
+    !s.is_usenet() && !s.is_direct_debrid_stream() && (!is_blank_opt(s.info_hash)
+        || is_magnet_link(s.url)
+        || is_magnet_link(s.external_url)
+        || is_torrent_scheme_url(s.url)
+        || is_torrent_scheme_url(s.external_url))
+}
+
+pub fn StreamItem.is_cached_debrid_torrent_stream(s: StreamItem) -> bool {
+    if !s.is_torrent_stream() { return false }
+    match s.debrid_cache_status {
+        .Some(status) => status.state == .Cached,
+        .None => false,
+    }
+}
+
+pub fn StreamItem.needs_local_debrid_resolve(s: StreamItem) -> bool {
+    s.is_torrent_stream() && s.playable_direct_url().is_none()
+}
+
+pub fn StreamItem.p2p_info_hash(s: StreamItem) -> Option<str> {
+    if trimmed_opt(s.info_hash) is .Some(h) { return .Some(h.clone()) }
+    if s.client_resolve is .Some(resolve) {
+        if trimmed_opt(resolve.info_hash) is .Some(h) { return .Some(h.clone()) }
+    }
+    if btih_info_hash(s.torrent_magnet_uri()) is .Some(h) { return .Some(h.clone()) }
+    torrent_scheme_info_hash(s.torrent_scheme_uri())
+}
+
+pub fn StreamItem.p2p_file_idx(s: StreamItem) -> Option<i32> {
+    if s.file_idx is .Some(i) { return .Some(i) }
+    torrent_scheme_file_idx(s.torrent_scheme_uri())
+}
+
+pub fn StreamItem.p2p_trackers(s: StreamItem) -> Vec<str> {
+    let out: Vec<str> = []
+    for source in s.sources {
+        if !source.starts_with("tracker:") { continue }
+        let tracker = nuvio.content.uni_trim(source[8..source.len()])
+        if !tracker.is_empty() && !out.contains(tracker) { out.push(tracker.clone()) }
+    }
+    out
+}
+
+pub fn StreamItem.is_addon_debrid_candidate(s: StreamItem) -> bool {
+    s.is_installed_addon_stream() && (s.needs_local_debrid_resolve() || s.is_direct_debrid_stream())
+}
+
+pub fn StreamItem.needs_server_preparation(s: StreamItem) -> bool {
+    s.server_target.is_some() && s.playable_direct_url().is_none()
+}
+
+/// Kotlin `StreamItem.isSelectableForPlayback(debridEnabled)`.
+pub fn StreamItem.is_selectable_for_playback(s: StreamItem, debrid_enabled: bool) -> bool {
+    s.playable_direct_url().is_some()
+        || s.server_target.is_some()
+        || s.should_open_externally()
+        || s.you_tube_id_to_resolve().is_some()
+        || (debrid_enabled && s.is_addon_debrid_candidate())
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamBadge {
+    pub name: str,
+    @std.Json(rename: "imageURL")
+    pub image_url: str = "",
+    pub tag_color: str = "",
+    pub tag_style: str = "",
+    pub text_color: str = "",
+    pub border_color: str = "",
+}
+
+pub fn normalize_stream_type(raw: Option<str>) -> Option<str> {
+    let .Some(r) = raw else { return .None }
+    let t = std.text.lower(nuvio.content.uni_trim(r))
+    if t.is_empty() { return .None }
+    .Some(t)
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamBehaviorHints {
+    pub binge_group: Option<str> = .None,
+    pub not_web_ready: bool = false,
+    pub video_hash: Option<str> = .None,
+    pub video_size: Option<i64> = .None,
+    pub filename: Option<str> = .None,
+    pub proxy_headers: Option<StreamProxyHeaders> = .None,
+    pub clear_keys: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct StreamProxyHeaders {
+    pub request: Option<std.BTreeMap<str, str>> = .None,
+    pub response: Option<std.BTreeMap<str, str>> = .None,
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub enum StreamDebridCacheState {
+    @std.Json(rename: "CHECKING")
+    Checking,
+    @std.Json(rename: "CACHED")
+    Cached,
+    @std.Json(rename: "NOT_CACHED")
+    NotCached,
+    @std.Json(rename: "UNKNOWN")
+    Unknown,
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamDebridCacheStatus {
+    pub provider_id: str,
+    pub provider_name: str,
+    pub state: StreamDebridCacheState,
+    pub cached_name: Option<str> = .None,
+    pub cached_size: Option<i64> = .None,
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamClientResolve {
+    @std.Json(rename: "type")
+    pub type_: Option<str> = .None,
+    pub info_hash: Option<str> = .None,
+    pub file_idx: Option<i32> = .None,
+    pub magnet_uri: Option<str> = .None,
+    pub sources: Vec<str> = [],
+    pub torrent_name: Option<str> = .None,
+    pub filename: Option<str> = .None,
+    pub media_type: Option<str> = .None,
+    pub media_id: Option<str> = .None,
+    pub media_only_id: Option<str> = .None,
+    pub title: Option<str> = .None,
+    pub season: Option<i32> = .None,
+    pub episode: Option<i32> = .None,
+    pub service: Option<str> = .None,
+    pub service_index: Option<i32> = .None,
+    pub service_extension: Option<str> = .None,
+    pub is_cached: Option<bool> = .None,
+    pub stream: Option<StreamClientResolveStream> = .None,
+}
+
+pub fn StreamClientResolve.is_direct_debrid_candidate(c: StreamClientResolve) -> bool {
+    let debrid = match c.type_ {
+        .Some(t) => std.text.eq_ignore_ascii_case(t, "debrid"),
+        .None => false,
+    }
+    let cached = match c.is_cached {
+        .Some(v) => v,
+        .None => false,
+    }
+    debrid && !is_blank_opt(c.service) && cached
+}
+
+@derive(std.Eq, std.Json)
+pub struct StreamClientResolveStream {
+    pub raw: Option<StreamClientResolveRaw> = .None,
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamClientResolveRaw {
+    pub torrent_name: Option<str> = .None,
+    pub filename: Option<str> = .None,
+    pub size: Option<i64> = .None,
+    pub folder_size: Option<i64> = .None,
+    pub tracker: Option<str> = .None,
+    pub indexer: Option<str> = .None,
+    pub network: Option<str> = .None,
+    pub parsed: Option<StreamClientResolveParsed> = .None,
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamClientResolveParsed {
+    pub raw_title: Option<str> = .None,
+    pub parsed_title: Option<str> = .None,
+    pub year: Option<i32> = .None,
+    pub resolution: Option<str> = .None,
+    pub seasons: Vec<i32> = [],
+    pub episodes: Vec<i32> = [],
+    pub quality: Option<str> = .None,
+    pub hdr: Vec<str> = [],
+    pub codec: Option<str> = .None,
+    pub audio: Vec<str> = [],
+    pub channels: Vec<str> = [],
+    pub languages: Vec<str> = [],
+    pub group: Option<str> = .None,
+    pub network: Option<str> = .None,
+    pub edition: Option<str> = .None,
+    pub duration: Option<i64> = .None,
+    pub bit_depth: Option<str> = .None,
+    pub extended: Option<bool> = .None,
+    pub theatrical: Option<bool> = .None,
+    pub remastered: Option<bool> = .None,
+    pub unrated: Option<bool> = .None,
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct AddonStreamGroup {
+    pub addon_name: str,
+    pub addon_id: str,
+    pub streams: Vec<StreamItem>,
+    pub is_loading: bool = false,
+    pub error: Option<str> = .None,
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub enum StreamsEmptyStateReason { NoAddonsInstalled, NoCompatibleAddons, NoStreamsFound, StreamFetchFailed }
+
+/// Kotlin `ManagedAddon.streamAddonInstanceId(manifestId)`.
+pub fn stream_addon_instance_id(addon: nuvio.content.ManagedAddon, manifest_id: str) -> str {
+    "addon:$manifest_id:${addon.manifest_url}"
+}
