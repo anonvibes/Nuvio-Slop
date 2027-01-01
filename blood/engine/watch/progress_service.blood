@@ -1,0 +1,609 @@
+namespace nuvio.watch
+
+// The service part of engine-rs/src/watch/watch_progress_repository.rs for Nuvio Sync: load, save,
+// record playback, remove, pull and push. Tracking providers are not a progress source here, and
+// titles are not filled in from add-ons (blood/status/watch.md). Server calls happen on the calling
+// thread.
+
+pub const WATCH_PROGRESS_STORE: str = "nuvio_watch_progress"
+priv const PROGRESS_LOG_TAG: str = "WatchProgressRepository"
+priv const DELTA_PAGE_SIZE: i32 = 900
+priv const REMOTE_WRITE_DEDUP_WINDOW_MS: i64 = 5000
+
+pub struct RecentWrite {
+    pub profile_id: i32,
+    // The entry without its time.
+    pub entry: WatchProgressEntry,
+    pub sent_at: i64,
+}
+
+pub struct ProgressState {
+    pub has_loaded: bool = false,
+    pub has_loaded_remote: bool = false,
+    pub profile_id: i32 = 1,
+    pub generation: i64 = 0,
+    pub entries: Map<str, WatchProgressEntry> = [],
+    pub dirty_keys: Vec<str> = [],
+    // Removals the server has not confirmed, stamped with the time of removal.
+    pub pending_deletes: Map<str, WatchProgressEntry> = [],
+    pub last_successful_push_epoch_ms: i64 = 0,
+    pub delta_cursor_event_id: i64 = 0,
+    pub delta_initialized: bool = false,
+    pub recent_writes: Vec<RecentWrite> = [],
+}
+
+pub struct ProgressService {
+    pub state: std.sync.Mutex<ProgressState>,
+}
+
+pub fn ProgressService.new() -> ProgressService { ProgressService { state: std.sync.Mutex.new(ProgressState {}) } }
+
+pub fn ProgressService.close(move s: ProgressService) {
+    let ProgressService { state } = move s
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+fn progress_store_key(profile_id: i32) -> str { "watch_progress_$profile_id" }
+
+fn read_progress_payload(storage: nuvio.core.Storage, profile_id: i32) -> StoredWatchProgressPayload
+    needs { std.sys.Fs, std.sys.Clock } {
+    let key = progress_store_key(profile_id)
+    let raw: str = storage.get_string(WATCH_PROGRESS_STORE, key) ?? ""
+    let text: str = raw.trim().clone()
+    if text.is_empty() { return StoredWatchProgressPayload {} }
+    let readable: Option<StoredWatchProgressPayload> = try std.json.decode<StoredWatchProgressPayload>(text)
+    if readable.is_none() { storage.keep_unreadable(WATCH_PROGRESS_STORE, key, raw) }
+    decode_watch_progress_payload(text)
+}
+
+fn write_progress_payload(storage: nuvio.core.Storage, profile_id: i32, payload: StoredWatchProgressPayload)
+    needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_string(WATCH_PROGRESS_STORE, progress_store_key(profile_id), .Some(encode_watch_progress_payload(payload)))
+}
+
+// In progress key order, as the Rust map keeps them.
+fn entries_by_key(map: Map<str, WatchProgressEntry>) -> Vec<WatchProgressEntry> {
+    let keys: Vec<str> = []
+    let view = map.keys_view()
+    for k in view { keys.push(k.clone()) }
+    keys.sort()
+    let out: Vec<WatchProgressEntry> = []
+    for k in keys {
+        if map.lookup(k) is .Some(e) { out.push(e.clone()) }
+    }
+    out
+}
+
+fn progress_payload_of(s: ProgressState) -> StoredWatchProgressPayload {
+    StoredWatchProgressPayload {
+        entries: entries_by_key(s.entries),
+        last_successful_push_epoch_ms: s.last_successful_push_epoch_ms,
+        delta_cursor_event_id: s.delta_cursor_event_id,
+        delta_initialized: s.delta_initialized,
+        dirty_progress_keys: sorted_unique(s.dirty_keys),
+        pending_deletes: entries_by_key(s.pending_deletes),
+    }
+}
+
+fn save_progress(storage: nuvio.core.Storage, s: ProgressState) needs { std.sys.Fs, std.sys.Clock } {
+    write_progress_payload(storage, s.profile_id, progress_payload_of(s))
+}
+
+fn rows_by_progress_key(entries: [WatchProgressEntry]) -> Map<str, WatchProgressEntry> {
+    let map: Map<str, WatchProgressEntry> = Map.new()
+    let newest = newest_by_progress_key_ordered(entries)
+    for e in newest { map.insert(resolved_progress_key(e), e.clone()) }
+    map
+}
+
+fn progress_state_from(storage: nuvio.core.Storage, profile_id: i32, generation: i64) -> ProgressState
+    needs { std.sys.Fs, std.sys.Clock } {
+    let payload = read_progress_payload(storage, profile_id)
+    let s = ProgressState { has_loaded: true, profile_id, generation }
+    for e in payload.pending_deletes { s.pending_deletes.insert(resolved_progress_key(e), e.clone()) }
+    s.last_successful_push_epoch_ms = payload.last_successful_push_epoch_ms
+    s.delta_cursor_event_id = payload.delta_cursor_event_id
+    s.delta_initialized = payload.delta_initialized
+    s.entries = rows_by_progress_key(payload.entries)
+    for k in payload.dirty_progress_keys {
+        if s.entries.contains(k) { s.dirty_keys.push(k.clone()) }
+    }
+    s
+}
+
+pub fn ProgressService.ensure_loaded(p: ProgressService, core: nuvio.core.Core, profile_id: i32)
+    needs { std.sys.Fs, std.sys.Clock } {
+    p.state.with { mut s =>
+        if !s.has_loaded || s.profile_id != profile_id {
+            let next = progress_state_from(core.storage, profile_id, s.generation + 1)
+            let _ = std.mem.replace(mut s, move next)
+        }
+    }
+}
+
+pub fn ProgressService.clear_local_state(p: ProgressService) {
+    p.state.with { mut s =>
+        let next = ProgressState { generation: s.generation + 1 }
+        let _ = std.mem.replace(mut s, move next)
+    }
+}
+
+// Newest first.
+pub fn ProgressService.entries(p: ProgressService) -> Vec<WatchProgressEntry> {
+    let out = p.state.with { mut s => entries_by_key(s.entries) }
+    std.sort.sort_by_key(mut out) { e => -e.last_updated_epoch_ms }
+    out
+}
+
+pub fn ProgressService.ui_state(p: ProgressService) -> WatchProgressUiState {
+    let loaded = p.state.with { mut s => s.has_loaded_remote }
+    WatchProgressUiState {
+        source: .NuvioSync,
+        entries: p.entries(),
+        has_loaded_remote_progress: loaded,
+    }
+}
+
+pub fn ProgressService.progress_for_video(p: ProgressService, video_id: str, parent_meta_id: Option<str>, season: Option<i32>, episode: Option<i32>) -> Option<WatchProgressEntry> {
+    let all = p.entries()
+    resolve_progress_for_video(all, video_id, parent_meta_id, season, episode)
+}
+
+// What the player reports about the thing being played.
+pub struct ProgressCandidate {
+    pub profile_id: i32,
+    pub position_ms: i64,
+    pub duration_ms: i64,
+    pub is_ended: bool = false,
+    // Identity and artwork; position, duration, time and completion are filled in.
+    pub entry: WatchProgressEntry,
+}
+
+// True when the same write left less than 5 seconds ago; otherwise remembers this one.
+fn ProgressState.sent_recently(mut s: ProgressState, profile_id: i32, entry: WatchProgressEntry, now: i64) -> bool {
+    s.recent_writes.retain { w => now - w.sent_at >= 0 && now - w.sent_at < REMOTE_WRITE_DEDUP_WINDOW_MS }
+    let normalized = entry.clone()
+    normalized.last_updated_epoch_ms = 0
+    let key = resolved_progress_key(entry)
+    for i in 0..s.recent_writes.len() {
+        if s.recent_writes[i].profile_id == profile_id && resolved_progress_key(s.recent_writes[i].entry) == key {
+            if s.recent_writes[i].entry == normalized { return true }
+            s.recent_writes[i] = RecentWrite { profile_id, entry: move normalized, sent_at: now }
+            return false
+        }
+    }
+    s.recent_writes.push(RecentWrite { profile_id, entry: move normalized, sent_at: now })
+    false
+}
+
+// Keeps the position of what is playing. Answers the stored entry, or None when there is nothing new
+// to keep. Send it with `push_entries` when `sync_remote`.
+pub fn ProgressService.record_playback(p: ProgressService, core: nuvio.core.Core, active_profile_id: i32, candidate: ProgressCandidate, sync_remote: bool) -> Option<WatchProgressEntry>
+    needs { std.sys.Fs, std.sys.Clock } {
+    p.ensure_loaded(core, active_profile_id)
+    let position = std.num.max(candidate.position_ms, 0i64)
+    let duration = std.num.max(candidate.duration_ms, 0i64)
+    let completed = is_progress_complete(position, duration, candidate.is_ended)
+    if !completed && !should_store_progress(position, duration) { return .None }
+    let draft = candidate.entry.clone()
+    draft.last_position_ms = if completed && duration > 0 { duration } else { position }
+    draft.duration_ms = duration
+    draft.last_updated_epoch_ms = nuvio.core.now_millis()
+    draft.is_completed = completed
+    draft.progress_percent = .None
+    draft.source = WATCH_PROGRESS_SOURCE_LOCAL.clone()
+    draft.progress_key = .None
+    let built = draft.normalized_completion()
+    let now = built.last_updated_epoch_ms
+    let target = candidate.profile_id
+    p.state.with { mut s =>
+        if s.profile_id != target || active_profile_id != target {
+            // Another profile's player: write straight to its file.
+            let stored = read_progress_payload(core.storage, target)
+            let entry = resolve_identity_for_upsert(stored.entries, built)
+            if sync_remote && s.sent_recently(target, entry, now) { return .None }
+            let key = resolved_progress_key(entry)
+            stored.entries.retain { e => resolved_progress_key(e) != key }
+            stored.pending_deletes.retain { e => resolved_progress_key(e) != key }
+            stored.entries.push(entry.clone())
+            stored.dirty_progress_keys.push(key.clone())
+            write_progress_payload(core.storage, target, stored)
+            return .Some(entry)
+        }
+        let local = entries_by_key(s.entries)
+        let entry = resolve_identity_for_upsert(local, built)
+        if sync_remote && s.sent_recently(target, entry, now) { return .None }
+        let key = resolved_progress_key(entry)
+        s.entries.insert(key.clone(), entry.clone())
+        let _ = s.pending_deletes.shift_remove(key)
+        if !s.dirty_keys.contains(key) { s.dirty_keys.push(key.clone()) }
+        save_progress(core.storage, s)
+        .Some(entry)
+    }
+}
+
+// Rows from somewhere else (another player's file, a server): an older or equal time loses.
+pub fn ProgressService.apply_external(p: ProgressService, core: nuvio.core.Core, profile_id: i32, incoming: [WatchProgressEntry])
+    needs { std.sys.Fs, std.sys.Clock } {
+    p.ensure_loaded(core, profile_id)
+    p.state.with { mut s =>
+        let changed = false
+        for candidate in incoming {
+            let local = entries_by_key(s.entries)
+            let entry = resolve_identity_for_upsert(local, candidate)
+            let key = resolved_progress_key(entry)
+            if s.entries.lookup(key) is .Some(held) && held.last_updated_epoch_ms >= entry.last_updated_epoch_ms { continue }
+            s.entries.insert(move key, with_resolved_progress_key(entry))
+            changed = true
+        }
+        if changed { save_progress(core.storage, s) }
+    }
+}
+
+// Removes these rows and queues the removal. Answers what was removed, for `push_deletes`.
+fn ProgressService.remove_keys(p: ProgressService, core: nuvio.core.Core, targets: [WatchProgressEntry]) -> Vec<WatchProgressEntry>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let now = nuvio.core.now_millis()
+    p.state.with { mut s =>
+        let removed: Vec<WatchProgressEntry> = []
+        for target in targets {
+            let key = resolved_progress_key(target)
+            if s.entries.shift_remove(key) is .Some(held) {
+                let stamped = held.clone()
+                stamped.last_updated_epoch_ms = now
+                s.pending_deletes.insert(key.clone(), move stamped)
+                let gone: str = key.clone()
+                s.dirty_keys.retain { k => k != gone }
+                removed.push(held.clone())
+            }
+        }
+        if !removed.is_empty() { save_progress(core.storage, s) }
+        removed
+    }
+}
+
+pub fn ProgressService.clear_progress(p: ProgressService, core: nuvio.core.Core, profile_id: i32, video_ids: [str], parent_meta_id: Option<str>) -> Vec<WatchProgressEntry>
+    needs { std.sys.Fs, std.sys.Clock } {
+    p.ensure_loaded(core, profile_id)
+    let matching: Vec<WatchProgressEntry> = []
+    let all = p.entries()
+    for e in all {
+        let mut_ok = match parent_meta_id {
+            .Some(id) => e.parent_meta_id == id,
+            .None => true,
+        }
+        let listed = false
+        for v in video_ids { if v == e.video_id { listed = true } }
+        if listed && mut_ok { matching.push(e.clone()) }
+    }
+    p.remove_keys(core, matching)
+}
+
+// A title, or with both numbers one episode of it.
+pub fn ProgressService.remove_progress(p: ProgressService, core: nuvio.core.Core, profile_id: i32, content_id: str, season: Option<i32>, episode: Option<i32>) -> Vec<WatchProgressEntry>
+    needs { std.sys.Fs, std.sys.Clock } {
+    p.ensure_loaded(core, profile_id)
+    let wanted: str = content_id.trim().clone()
+    if wanted.is_empty() { return [] }
+    let matching: Vec<WatchProgressEntry> = []
+    let all = p.entries()
+    for e in all {
+        if e.parent_meta_id != wanted { continue }
+        if season is .Some(sn) && episode is .Some(ep) {
+            if e.season_number != .Some(sn) || e.episode_number != .Some(ep) { continue }
+        }
+        matching.push(e.clone())
+    }
+    p.remove_keys(core, matching)
+}
+
+fn not_server_rows(entries: [WatchProgressEntry]) -> Vec<WatchProgressEntry> {
+    let out: Vec<WatchProgressEntry> = []
+    for e in entries {
+        if !nuvio.servers.ServerItemRef.is_server_id(.Some(e.parent_meta_id.clone())) { out.push(e.clone()) }
+    }
+    out
+}
+
+pub fn progress_push_params(profile_id: i32, entries: [WatchProgressEntry]) -> str {
+    let rows: Vec<ProgressSyncRecord> = []
+    for e in entries {
+        rows.push(ProgressSyncRecord {
+            content_id: e.parent_meta_id.clone(),
+            content_type: e.content_type.clone(),
+            video_id: e.video_id.clone(),
+            season: e.season_number,
+            episode: e.episode_number,
+            position: e.last_position_ms,
+            duration: e.duration_ms,
+            last_watched: e.last_updated_epoch_ms,
+            progress_key: resolved_progress_key(e),
+        })
+    }
+    profile_params(profile_id, ",\"p_entries\":${std.json.encode(rows)}")
+}
+
+pub fn progress_delete_params(profile_id: i32, entries: [WatchProgressEntry]) -> str {
+    let keys: Vec<str> = []
+    for e in entries { keys.push(resolved_progress_key(e)) }
+    profile_params(profile_id, ",\"p_keys\":${std.json.encode(keys)}")
+}
+
+fn ProgressService.record_successful_push(p: ProgressService, core: nuvio.core.Core, profile_id: i32, pushed: [WatchProgressEntry])
+    needs { std.sys.Fs, std.sys.Clock } {
+    let latest: i64 = 0
+    for e in pushed { latest = std.num.max(latest, e.last_updated_epoch_ms) }
+    p.state.with { mut s =>
+        if s.profile_id != profile_id { return }
+        for e in pushed {
+            let key = resolved_progress_key(e)
+            let newer = match s.entries.lookup(key) {
+                .Some(c) => c.last_updated_epoch_ms > e.last_updated_epoch_ms,
+                .None => false,
+            }
+            if !newer { s.dirty_keys.retain { k => k != key } }
+        }
+        s.last_successful_push_epoch_ms = std.num.max(s.last_successful_push_epoch_ms, latest)
+        save_progress(core.storage, s)
+    }
+}
+
+pub fn ProgressService.push_entries(p: ProgressService, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, profile_id: i32, entries: [WatchProgressEntry])
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let mine = not_server_rows(entries)
+    if mine.is_empty() || signed_in_user(core).is_none() { return }
+    try {
+        let params = with_origin(core, progress_push_params(profile_id, mine))
+        let _ = sync_rpc(core, "sync_push_watch_progress", params)?
+        p.record_successful_push(core, profile_id, mine)
+    } catch {
+        SyncError { message } => bridge.log(PROGRESS_LOG_TAG, "Failed to push watch progress: $message")
+    }
+}
+
+pub fn ProgressService.push_deletes(p: ProgressService, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, profile_id: i32, entries: [WatchProgressEntry])
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let mine = not_server_rows(entries)
+    if mine.is_empty() || signed_in_user(core).is_none() { return }
+    try {
+        let params = with_origin(core, progress_delete_params(profile_id, mine))
+        let _ = sync_rpc(core, "sync_delete_watch_progress", params)?
+        p.state.with { mut s =>
+            if s.profile_id != profile_id { return }
+            for e in mine { let _ = s.pending_deletes.shift_remove(resolved_progress_key(e)) }
+            save_progress(core.storage, s)
+        }
+    } catch {
+        SyncError { message } => bridge.log(PROGRESS_LOG_TAG, "Failed to push watch progress delete: $message")
+    }
+}
+
+pub fn ProgressService.push_pending(p: ProgressService, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, profile_id: i32)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    p.ensure_loaded(core, profile_id)
+    if signed_in_user(core).is_none() { return }
+    let deletes: Vec<WatchProgressEntry> = p.state.with { mut s => entries_by_key(s.pending_deletes) }
+    p.push_deletes(core, bridge, profile_id, deletes)
+    let pending: Vec<WatchProgressEntry> = p.state.with { mut s =>
+        let out: Vec<WatchProgressEntry> = []
+        let all = entries_by_key(s.entries)
+        for e in all {
+            if s.dirty_keys.contains(resolved_progress_key(e)) { out.push(e.clone()) }
+        }
+        out
+    }
+    p.push_entries(core, bridge, profile_id, pending)
+}
+
+// A row the server removed afterwards. Newer playback from elsewhere cancels the removal.
+fn ProgressState.is_pending_delete(mut s: ProgressState, key: str, last_watched: i64) -> bool {
+    let removed_at: i64 = match s.pending_deletes.lookup(key) {
+        .Some(e) => e.last_updated_epoch_ms,
+        .None => {
+            return false
+        }
+    }
+    if last_watched <= removed_at { return true }
+    let _ = s.pending_deletes.shift_remove(key)
+    false
+}
+
+// The server's change stream (Kotlin applyWatchProgressDeltaEvents). True when a row changed.
+pub fn ProgressState.apply_delta_events(mut s: ProgressState, events: [ProgressDeltaEvent]) -> bool {
+    let sorted: Vec<ProgressDeltaEvent> = []
+    for e in events { sorted.push(e.clone()) }
+    std.sort.sort_by_key(mut sorted) { e => e.event_id }
+    let latest: Map<str, ProgressDeltaEvent> = Map.new()
+    for event in sorted {
+        let key = delta_resolved_progress_key(event)
+        if nuvio.content.is_blank(key) { continue }
+        let operation = std.text.lower(event.operation)
+        if operation == "delete" {
+            latest.insert(move key, event.clone())
+        } else if operation == "upsert" {
+            if !nuvio.content.is_blank(event.video_id) && !s.is_pending_delete(key, event.last_watched) {
+                latest.insert(move key, event.clone())
+            }
+        }
+    }
+    let keys: Vec<str> = []
+    let view = latest.keys_view()
+    for k in view { keys.push(k.clone()) }
+    keys.sort()
+    let changed = false
+    for key in keys {
+        let .Some(event) = latest.lookup(key) else { continue }
+        let current: Option<WatchProgressEntry> = match s.entries.lookup(key) {
+            .Some(c) => .Some(c.clone()),
+            .None => .None,
+        }
+        let dirty = s.dirty_keys.contains(key)
+        if std.text.lower(event.operation) == "delete" {
+            if current.is_some() && !dirty {
+                let _ = s.entries.shift_remove(key)
+                changed = true
+            }
+            continue
+        }
+        let record = ProgressSyncRecord {
+            progress_key: event.progress_key.clone(),
+            content_id: event.content_id.clone(),
+            content_type: event.content_type.clone(),
+            video_id: event.video_id.clone(),
+            season: event.season,
+            episode: event.episode,
+            position: event.position,
+            duration: event.duration,
+            last_watched: event.last_watched,
+        }
+        let updated = record_to_entry(record, current.clone())
+        let keep_local = match current {
+            .Some(c) => dirty && is_fresher_than(c, updated),
+            .None => false,
+        }
+        if keep_local { continue }
+        let same = match current {
+            .Some(c) => c == updated,
+            .None => false,
+        }
+        if !same {
+            s.entries.insert(resolved_progress_key(updated), with_resolved_progress_key(updated))
+            changed = true
+        }
+        s.dirty_keys.retain { k => k != key }
+    }
+    changed
+}
+
+fn ProgressService.is_current(p: ProgressService, generation: i64) -> bool {
+    p.state.with { mut s => s.generation == generation }
+}
+
+fn ProgressService.pull_full(p: ProgressService, core: nuvio.core.Core, profile_id: i32, generation: i64, reset_delta: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SyncError } {
+    let pulled = progress_pull(core, profile_id, .None, .None)?
+    p.state.with { mut s =>
+        if s.generation != generation { return }
+        let server: Vec<ProgressSyncRecord> = []
+        for record in pulled {
+            if !s.is_pending_delete(record_resolved_progress_key(record), record.last_watched) {
+                server.push(record.clone())
+            }
+        }
+        let local = entries_by_key(s.entries)
+        let reconciled = reconcile_local_progress_keys_with_snapshot(server, local)
+        for m in reconciled.migrated_keys {
+            if s.dirty_keys.contains(m.old_key) {
+                let gone: str = m.old_key.clone()
+                s.dirty_keys.retain { k => k != gone }
+                s.dirty_keys.push(m.new_key.clone())
+            }
+        }
+        let dirty_before = sorted_unique(s.dirty_keys)
+        let merged = merge_watch_progress_entries_preserving_unsynced(server, reconciled.entries, dirty_before)
+        let updated: Vec<WatchProgressEntry> = []
+        let pairs = merged.entries_cloned()
+        for pair in pairs {
+            let (_, entry) = pair.clone()
+            updated.push(move entry)
+        }
+        s.entries = rows_by_progress_key(updated)
+        // Rows the server already holds in an equal or newer state are sent.
+        let local_by_key = rows_by_progress_key(reconciled.entries)
+        let remote: Map<str, WatchProgressEntry> = Map.new()
+        for record in server {
+            let key = record_resolved_progress_key(record)
+            let cached: Option<WatchProgressEntry> = match local_by_key.lookup(key) {
+                .Some(c) => .Some(c.clone()),
+                .None => .None,
+            }
+            let candidate = record_to_entry(record, cached)
+            let replace = match remote.lookup(key) {
+                .Some(held) => is_fresher_than(candidate, held),
+                .None => true,
+            }
+            if replace { remote.insert(move key, move candidate) }
+        }
+        for key in dirty_before {
+            let .Some(server_row) = remote.lookup(key) else { continue }
+            let local_wins = match local_by_key.lookup(key) {
+                .Some(l) => is_fresher_than(l, server_row),
+                .None => false,
+            }
+            if !local_wins { s.dirty_keys.retain { k => k != key } }
+        }
+        if reset_delta {
+            s.delta_cursor_event_id = 0
+            s.delta_initialized = false
+        }
+        s.has_loaded_remote = true
+        save_progress(core.storage, s)
+    }
+}
+
+fn ProgressService.pull_snapshot(p: ProgressService, core: nuvio.core.Core, profile_id: i32, generation: i64)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SyncError } {
+    let cursor: Option<i64> = try { .Some(progress_delta_cursor(core, profile_id)?) } catch { SyncError { .. } => .None }
+    p.pull_full(core, profile_id, generation, cursor.is_none())?
+    if !p.is_current(generation) { return }
+    if cursor is .Some(c) {
+        p.state.with { mut s =>
+            s.delta_cursor_event_id = c
+            s.delta_initialized = true
+            save_progress(core.storage, s)
+        }
+    }
+}
+
+fn ProgressService.pull_delta(p: ProgressService, core: nuvio.core.Core, profile_id: i32, generation: i64)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SyncError } {
+    let (initialized, cursor) = p.state.with { mut s => (s.delta_initialized, s.delta_cursor_event_id) }
+    if !initialized {
+        p.pull_snapshot(core, profile_id, generation)?
+        return
+    }
+    let at: i64 = cursor
+    while (true) {
+        let events: Vec<ProgressDeltaEvent> = try { progress_pull_delta(core, profile_id, at, DELTA_PAGE_SIZE)? } catch {
+            SyncError { .. } => {
+                // No change stream: take everything again.
+                p.pull_full(core, profile_id, generation, true)?
+                return
+            }
+        }
+        if !p.is_current(generation) { return }
+        if events.is_empty() { break }
+        let before = at
+        for e in events { at = std.num.max(at, e.event_id) }
+        let reached = at
+        p.state.with { mut s =>
+            let changed = s.apply_delta_events(events)
+            s.delta_cursor_event_id = reached
+            s.delta_initialized = true
+            if changed || reached > before { save_progress(core.storage, s) }
+        }
+        if events.len() < DELTA_PAGE_SIZE.to_u64() { break }
+    }
+    p.state.with { mut s => s.has_loaded_remote = true }
+}
+
+// `force` pulls everything again. False when the server could not be reached.
+pub fn ProgressService.refresh(p: ProgressService, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, profile_id: i32, force: bool) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    p.ensure_loaded(core, profile_id)
+    // Without a Nuvio account the local state is the truth.
+    if signed_in_user(core).is_none() {
+        p.state.with { mut s => s.has_loaded_remote = true }
+        return true
+    }
+    let generation = p.state.with { mut s => s.generation }
+    try {
+        if force { p.pull_snapshot(core, profile_id, generation)? } else { p.pull_delta(core, profile_id, generation)? }
+        true
+    } catch {
+        SyncError { message } => {
+            bridge.log(PROGRESS_LOG_TAG, "Failed to refresh Nuvio watch progress: $message")
+            false
+        }
+    }
+}
