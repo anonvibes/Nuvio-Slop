@@ -1,0 +1,312 @@
+namespace nuvio.social
+
+// Port of party_chat.rs (Kotlin PartyChat.kt) without the network: the chat's state and rules. The
+// party repository does the sending and fetching, and feeds the answers back here.
+
+pub const CHAT_MAX_LENGTH: u64 = 500
+const CHAT_HISTORY_LIMIT: u64 = 100
+const CHAT_MESSAGE_LIMIT: u64 = 200
+const CHAT_CLIENT_ID_LENGTH: u64 = 20
+const CHAT_CLIENT_ID_ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+@derive(std.Eq, Copy)
+pub enum PartyChatStatus {
+    Sent,
+    Sending,
+    Failed,
+}
+
+@derive(std.Eq)
+pub struct PartyChatMessage {
+    pub key: str,
+    pub id: Option<i64> = .None,
+    pub member_id: str,
+    pub name: str = "",
+    pub avatar_url: Option<str> = .None,
+    pub avatar_color: Option<str> = .None,
+    pub body: str,
+    pub sent_at: i64 = 0,
+    pub mine: bool = false,
+    pub client_id: Option<str> = .None,
+    pub status: PartyChatStatus = .Sent,
+}
+
+pub struct PartyChatRoom {
+    pub party_id: str,
+    pub member_id: str,
+    pub members: Vec<PartyMember>,
+}
+
+pub struct PartyChatMerge {
+    pub messages: Vec<PartyChatMessage>,
+    pub added: Vec<PartyChatMessage>,
+}
+
+/// Kotlin `String.take(n)` (UTF-16 units; never leaves half a surrogate pair).
+pub fn take_utf16(text: str, max: u64) -> str {
+    let out = ""
+    let used: u64 = 0
+    for c in text.chars() {
+        let u: u32 = c
+        used += if u < 0x10000 { 1 } else { 2 }
+        if used > max { break }
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+
+pub fn new_chat_client_id() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let out = std.bytes.Bytes.new()
+    // 248 is the largest multiple of the alphabet's 62 letters that fits a byte, so none is favoured.
+    while out.len() < CHAT_CLIENT_ID_LENGTH {
+        let bytes = std.sys.Random.bytes(CHAT_CLIENT_ID_LENGTH)?
+        for i in 0..bytes.len() {
+            let b = bytes[i].to_u64()
+            if b < 248 && out.len() < CHAT_CLIENT_ID_LENGTH {
+                let at = b % 62
+                out.push_str(CHAT_CLIENT_ID_ALPHABET[at..at + 1])
+            }
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn merge_party_chat(
+    current: [PartyChatMessage],
+    incoming: [PartyChatMessage],
+    replace_older: bool,
+    limit: u64,
+) -> PartyChatMerge {
+    let ids: Vec<i64> = []
+    for i in 0..incoming.len() {
+        if incoming[i].id is .Some(id) { ids.push(id) }
+    }
+    ids.sort()
+    let oldest: Option<i64> = if replace_older && !ids.is_empty() { .Some(ids[0]) } else { .None }
+
+    let confirmed: Vec<PartyChatMessage> = []
+    let pending: Vec<PartyChatMessage> = []
+    for i in 0..current.len() {
+        if current[i].id is .Some(id) {
+            if oldest is .Some(floor) {
+                if id < floor { continue }
+            }
+            insert_by_id(mut confirmed, current[i].clone())
+        } else {
+            pending.push(current[i].clone())
+        }
+    }
+
+    let added: Vec<PartyChatMessage> = []
+    for id in ids {
+        if has_id(confirmed, id) { continue }
+        for i in 0..incoming.len() {
+            if incoming[i].id != .Some(id) { continue }
+            let next = incoming[i].clone()
+            let local: Option<u64> = .None
+            if next.mine && next.client_id is .Some(client_id) {
+                for p in 0..pending.len() {
+                    if pending[p].key == client_id {
+                        local = .Some(p)
+                        break
+                    }
+                }
+            }
+            if local is .Some(index) {
+                next.key = pending[index].key.clone()
+                let gone = try pending.remove(index)
+            } else {
+                added.push(next.clone())
+            }
+            insert_by_id(mut confirmed, move next)
+            break
+        }
+    }
+
+    for p in pending {
+        confirmed.push(p.clone())
+    }
+    while confirmed.len() > limit {
+        let dropped = try confirmed.remove(0)
+    }
+    PartyChatMerge { messages: confirmed, added }
+}
+
+priv fn has_id(list: [PartyChatMessage], id: i64) -> bool {
+    for i in 0..list.len() {
+        if list[i].id == .Some(id) { return true }
+    }
+    false
+}
+
+priv fn insert_by_id(mut list: Vec<PartyChatMessage>, move message: PartyChatMessage) {
+    let at = list.len()
+    while at > 0 && (list[at - 1].id ?? 0) > (message.id ?? 0) {
+        at -= 1
+    }
+    let placed = try list.insert(at, move message)
+}
+
+priv fn sent_message(p: PartyChatPayload, own_member_ids: [str]) -> PartyChatMessage {
+    let mine = p.mine
+    for i in 0..own_member_ids.len() {
+        if own_member_ids[i] == p.member_id { mine = true }
+    }
+    PartyChatMessage {
+        key: "id:${p.id}",
+        id: .Some(p.id),
+        mine,
+        member_id: p.member_id.clone(),
+        name: p.name.clone(),
+        avatar_url: p.avatar_url.clone(),
+        avatar_color: p.avatar_color.clone(),
+        body: p.body.clone(),
+        sent_at: p.sent_at,
+        client_id: p.client_id.clone(),
+        status: .Sent,
+    }
+}
+
+pub struct PartyChat {
+    pub room: Option<PartyChatRoom> = .None,
+    pub own_member_ids: Vec<str> = [],
+    pub messages: Vec<PartyChatMessage> = [],
+    pub unread: i32 = 0,
+    pub loaded: bool = false,
+    pub open: bool = false,
+}
+
+pub fn PartyChat.set_open(mut chat: PartyChat, value: bool) {
+    chat.open = value
+    if value { chat.unread = 0 }
+}
+
+pub fn PartyChat.room_id(chat: PartyChat) -> Option<str> {
+    if chat.room is .Some(room) { return .Some(room.party_id.clone()) }
+    .None
+}
+
+pub fn PartyChat.start(mut chat: PartyChat, move next: PartyChatRoom) {
+    if (chat.room_id() ?? "") != next.party_id { chat.stop() }
+    chat.own_member_ids.push(next.member_id.clone())
+    chat.room = .Some(move next)
+}
+
+pub fn PartyChat.stop(mut chat: PartyChat) {
+    chat.room = .None
+    chat.own_member_ids = []
+    chat.loaded = false
+    chat.messages = []
+    chat.unread = 0
+}
+
+/// Adds the typed text as a message on its way; `.None` when there is nothing to send. The caller
+/// delivers it and answers with `delivered`.
+pub fn PartyChat.compose(mut chat: PartyChat, text: str, client_id: str, now_ms: i64) -> Option<PartyChatMessage> {
+    let body = take_utf16(nuvio.content.uni_trim(text), CHAT_MAX_LENGTH)
+    if body.is_empty() { return .None }
+    let .Some(room) = chat.room else { return .None }
+    let message = PartyChatMessage {
+        key: client_id.clone(),
+        member_id: room.member_id.clone(),
+        body,
+        sent_at: now_ms,
+        mine: true,
+        client_id: .Some(client_id.clone()),
+        status: .Sending,
+    }
+    for m in room.members {
+        if m.id == room.member_id {
+            message.name = m.display_name.clone()
+            message.avatar_url = m.avatar_url.clone()
+            message.avatar_color = m.avatar_color.clone()
+            break
+        }
+    }
+    chat.messages.push(message.clone())
+    .Some(message)
+}
+
+/// Marks a failed message as on its way again and hands it back for delivery.
+pub fn PartyChat.retry(mut chat: PartyChat, key: str) -> Option<PartyChatMessage> {
+    if chat.room.is_none() { return .None }
+    let found: Option<PartyChatMessage> = .None
+    for m in chat.messages {
+        if m.key == key && m.status == .Failed {
+            found = .Some(m.clone())
+            break
+        }
+    }
+    let .Some(message) = found else { return .None }
+    chat.set_status(key, .Sending)
+    message.status = .Sending
+    .Some(message)
+}
+
+pub fn PartyChat.failed_keys(chat: PartyChat) -> Vec<str> {
+    let keys: Vec<str> = []
+    for m in chat.messages {
+        if m.status == .Failed { keys.push(m.key.clone()) }
+    }
+    keys
+}
+
+pub fn PartyChat.set_status(mut chat: PartyChat, key: str, status: PartyChatStatus) {
+    for i in 0..chat.messages.len() {
+        if chat.messages[i].key == key && chat.messages[i].id.is_none() {
+            chat.messages[i].status = status
+        }
+    }
+}
+
+/// The answer to one send; `.None` means it failed.
+pub fn PartyChat.delivered(mut chat: PartyChat, party_id: str, key: str, sent: Option<PartyChatPayload>) {
+    if (chat.room_id() ?? "") != party_id { return }
+    if sent is .Some(payload) {
+        let list: Vec<PartyChatMessage> = [sent_message(payload, chat.own_member_ids)]
+        chat.merge(list, false, false)
+    } else {
+        chat.set_status(key, .Failed)
+    }
+}
+
+/// A message pushed by the party channel.
+pub fn PartyChat.receive(mut chat: PartyChat, payload: str) {
+    if chat.room.is_none() { return }
+    let read: Option<PartyChatPayload> = try std.json.decode<PartyChatPayload>(payload)
+    let .Some(message) = read else { return }
+    let list: Vec<PartyChatMessage> = [sent_message(message, chat.own_member_ids)]
+    chat.merge(list, false, true)
+}
+
+/// The message id to fetch history after; `.None` for the first load.
+pub fn PartyChat.history_after(chat: PartyChat) -> Option<i64> {
+    let after: Option<i64> = .None
+    if !chat.loaded { return after }
+    for m in chat.messages {
+        if m.id.is_some() { after = m.id }
+    }
+    after
+}
+
+pub fn PartyChat.apply_history(mut chat: PartyChat, party_id: str, after: Option<i64>, history: PartyChatHistory) {
+    if (chat.room_id() ?? "") != party_id || history.error.is_some() { return }
+    let first_load = !chat.loaded
+    chat.loaded = true
+    let replace_older = after.is_some() && history.messages.len() >= CHAT_HISTORY_LIMIT
+    let list: Vec<PartyChatMessage> = []
+    for p in history.messages {
+        list.push(sent_message(p, chat.own_member_ids))
+    }
+    chat.merge(list, replace_older, !first_load)
+}
+
+priv fn PartyChat.merge(mut chat: PartyChat, incoming: Vec<PartyChatMessage>, replace_older: bool, notify: bool) {
+    let result = merge_party_chat(chat.messages, incoming, replace_older, CHAT_MESSAGE_LIMIT)
+    if notify && !chat.open {
+        for m in result.added {
+            if !m.mine { chat.unread += 1 }
+        }
+    }
+    chat.messages = result.messages.clone()
+}

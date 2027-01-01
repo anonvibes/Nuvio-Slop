@@ -1,0 +1,108 @@
+namespace nuvio.social
+
+fn chat_message(key: str, id: Option<i64>, member: str, mine: bool, client: Option<str>) -> PartyChatMessage {
+    PartyChatMessage { key: key.clone(), id, member_id: member.clone(), name: member.clone(), body: "text", mine, client_id: client.clone() }
+}
+
+fn chat_sent(id: i64) -> PartyChatMessage {
+    chat_message("id:$id", .Some(id), "b", false, .None)
+}
+
+fn chat_pending(client: str, status: PartyChatStatus) -> PartyChatMessage {
+    let m = chat_message(client, .None, "a", true, .Some(client.clone()))
+    m.status = status
+    m
+}
+
+fn chat_keys(list: [PartyChatMessage]) -> str {
+    let out = ""
+    for i in 0..list.len() {
+        out = "$out ${list[i].key}"
+    }
+    out
+}
+
+test "new messages are added in id order without duplicates" {
+    let current: Vec<PartyChatMessage> = [chat_sent(1)]
+    let incoming: Vec<PartyChatMessage> = [chat_sent(3), chat_sent(2), chat_sent(1)]
+    let result = merge_party_chat(current, incoming, false, 200)
+    assert chat_keys(result.messages) == " id:1 id:2 id:3"
+    assert chat_keys(result.added) == " id:2 id:3"
+}
+
+test "only my own confirmation replaces a pending message" {
+    let current: Vec<PartyChatMessage> = [chat_sent(1), chat_pending("localAAAA0001", .Sending)]
+    let mine: Vec<PartyChatMessage> = [chat_message("id:2", .Some(2), "a", true, .Some("localAAAA0001"))]
+    let result = merge_party_chat(current, mine, false, 200)
+    assert chat_keys(result.messages) == " id:1 localAAAA0001"
+    assert result.messages[1].status == .Sent && result.added.is_empty()
+
+    let waiting: Vec<PartyChatMessage> = [chat_pending("localAAAA0001", .Sending)]
+    let spoof: Vec<PartyChatMessage> = [chat_message("id:5", .Some(5), "b", false, .Some("localAAAA0001"))]
+    let other = merge_party_chat(waiting, spoof, false, 200)
+    assert chat_keys(other.messages) == " id:5 localAAAA0001"
+    assert other.messages[1].status == .Sending
+    assert chat_keys(other.added) == " id:5"
+}
+
+test "a full catch-up page drops older messages and the limit drops the oldest" {
+    let current: Vec<PartyChatMessage> = [chat_sent(1), chat_sent(2), chat_pending("localAAAA0001", .Failed)]
+    let page: Vec<PartyChatMessage> = []
+    for i in 50..150 {
+        page.push(chat_sent(i.to_i64()))
+    }
+    let result = merge_party_chat(current, page, true, 200)
+    assert result.messages.len() == 101
+    assert result.messages[0].id == .Some(50)
+    assert result.messages[100].key == "localAAAA0001"
+
+    let five: Vec<PartyChatMessage> = [chat_sent(1), chat_sent(2), chat_sent(3), chat_sent(4), chat_sent(5)]
+    let six: Vec<PartyChatMessage> = [chat_sent(6)]
+    assert chat_keys(merge_party_chat(five, six, false, 4).messages) == " id:3 id:4 id:5 id:6"
+}
+
+test "a message is composed, fails, is retried and then confirmed with its text" {
+    let chat = PartyChat {}
+    assert chat.compose("hello", "c1", 5).is_none()
+    let members: Vec<PartyMember> = [PartyMember { id: "a", display_name: "Ann" }]
+    chat.start(PartyChatRoom { party_id: "p", member_id: "a", members })
+    assert chat.compose("   ", "c1", 5).is_none()
+    let .Some(message) = chat.compose(" الحلقه 1125 من one piece ", "localAAAA0001", 5) else {
+        assert false
+        return
+    }
+    assert message.name == "Ann" && message.status == .Sending
+    chat.delivered("p", "localAAAA0001", .None)
+    assert chat.failed_keys().len() == 1
+    assert chat.retry("localAAAA0001").is_some()
+    chat.delivered("p", "localAAAA0001", .Some(PartyChatPayload { id: 2, member_id: "a", body: "الحلقه 1125 من one piece", client_id: .Some("localAAAA0001") }))
+    assert chat.messages.len() == 1
+    assert chat.messages[0].id == .Some(2) && chat.messages[0].status == .Sent
+    assert chat.messages[0].body == "الحلقه 1125 من one piece"
+    assert chat.unread == 0
+}
+
+test "others' messages count as unread until the chat is open" {
+    let chat = PartyChat {}
+    let members: Vec<PartyMember> = []
+    chat.start(PartyChatRoom { party_id: "p", member_id: "a", members })
+    chat.apply_history("p", chat.history_after(), PartyChatHistory { messages: [PartyChatPayload { id: 1, member_id: "b", body: "x" }] })
+    assert chat.unread == 0
+    assert chat.history_after() == .Some(1)
+    chat.receive(r#"{"id":2,"member_id":"b","body":"y"}"#)
+    assert chat.unread == 1
+    chat.set_open(true)
+    chat.receive(r#"{"id":3,"member_id":"b","body":"z"}"#)
+    assert chat.unread == 0 && chat.messages.len() == 3
+    chat.stop()
+    assert chat.messages.len() == 0 && chat.room.is_none()
+}
+
+test "client ids and the length limit" {
+    provide { std.sys.Random.Fixed } {
+        let id = new_chat_client_id()?
+        assert id.len() == 20
+    }
+    assert take_utf16("ab😀c", 3) == "ab"
+    assert take_utf16("ab😀c", 4) == "ab😀"
+}
