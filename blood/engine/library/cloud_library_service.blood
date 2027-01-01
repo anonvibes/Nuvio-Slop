@@ -165,7 +165,7 @@ pub fn CloudLibraryService.resolve_playback(c: CloudLibraryService, core: nuvio.
     }
     if api_key.is_empty() { return .MissingCredentials }
     let filename: Option<str> = if file.name.trim().is_empty() { .None } else { .Some(file.name.clone()) }
-    let url: str = file.playback_url ?? ""
+    let url: str = match file.playback_url { .Some(u) => u.clone(), .None => "" }
     let size = file.size_bytes
     if url.trim().is_empty() {
         url = ""
@@ -225,7 +225,7 @@ pub fn CloudLibraryService.resolve_playback(c: CloudLibraryService, core: nuvio.
         let next = with_resolved_playback_url(s.ui, item, file, address)
         s.ui = move next
     }
-    .Success { url: move url, filename, video_size_bytes: size }
+    .Success { url: url.clone(), filename: filename.clone(), video_size_bytes: size }
 }
 
 fn json_rows(rows: [str]) -> str { "[${std.text.join(rows.to_vec(), ",")}]" }
