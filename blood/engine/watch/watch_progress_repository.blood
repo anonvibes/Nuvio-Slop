@@ -1,0 +1,534 @@
+namespace nuvio.watch
+
+// Port of the rules, codec, identity and snapshot merge in
+// engine-rs/src/watch/watch_progress_repository.rs. The repository service itself is not ported yet.
+
+pub const CONTINUE_WATCHING_LIMIT: u64 = 20
+
+// The stored JSON.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StoredWatchProgressPayload {
+    pub entries: Vec<WatchProgressEntry> = [],
+    pub last_successful_push_epoch_ms: i64 = 0,
+    pub delta_cursor_event_id: i64 = 0,
+    pub delta_initialized: bool = false,
+    // A sorted set.
+    pub dirty_progress_keys: Vec<str> = [],
+    pub pending_deletes: Vec<WatchProgressEntry> = [],
+}
+
+pub fn build_watch_progress_key(content_id: str, season: Option<i32>, episode: Option<i32>) -> str {
+    if season is .Some(s) {
+        if episode is .Some(e) {
+            return "${content_id}_s${s}e$e"
+        }
+    }
+    content_id.clone()
+}
+
+pub fn resolved_progress_key(entry: WatchProgressEntry) -> str {
+    if entry.progress_key is .Some(k) {
+        if !nuvio.content.is_blank(k) {
+            return k.clone()
+        }
+    }
+    build_watch_progress_key(entry.parent_meta_id, entry.season_number, entry.episode_number)
+}
+
+pub fn with_resolved_progress_key(entry: WatchProgressEntry) -> WatchProgressEntry {
+    let out = entry.clone()
+    out.progress_key = .Some(resolved_progress_key(entry))
+    out
+}
+
+pub fn record_resolved_progress_key(record: ProgressSyncRecord) -> str {
+    if !nuvio.content.is_blank(record.progress_key) {
+        record.progress_key.clone()
+    } else {
+        build_watch_progress_key(record.content_id, record.season, record.episode)
+    }
+}
+
+pub fn delta_resolved_progress_key(event: ProgressDeltaEvent) -> str {
+    if !nuvio.content.is_blank(event.progress_key) {
+        event.progress_key.clone()
+    } else {
+        build_watch_progress_key(event.content_id, event.season, event.episode)
+    }
+}
+
+fn text_cmp(a: Option<str>, b: Option<str>) -> Ordering {
+    let left: str = ""
+    if a is .Some(v) {
+        left = v.clone()
+    }
+    let right: str = ""
+    if b is .Some(v) {
+        right = v.clone()
+    }
+    left.cmp(right)
+}
+
+fn percent_rank(entry: WatchProgressEntry) -> f32 {
+    // Percentages are clamped to 0..100, so -1 stands for "none".
+    entry.normalized_progress_percent() ?? -1.0
+}
+
+fn percent_cmp(a: f32, b: f32) -> Ordering {
+    if a < b {
+        .Less
+    } else if a > b {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+pub fn watch_progress_entry_freshness_cmp(a: WatchProgressEntry, b: WatchProgressEntry) -> Ordering {
+    let lowest: i32 = -2147483648
+    a.last_updated_epoch_ms.cmp(b.last_updated_epoch_ms)
+        .then(a.last_position_ms.cmp(b.last_position_ms))
+        .then(a.duration_ms.cmp(b.duration_ms))
+        .then(a.video_id.cmp(b.video_id))
+        .then(a.parent_meta_id.cmp(b.parent_meta_id))
+        .then(a.content_type.cmp(b.content_type))
+        .then((a.season_number ?? lowest).cmp(b.season_number ?? lowest))
+        .then((a.episode_number ?? lowest).cmp(b.episode_number ?? lowest))
+        .then(bool_rank(a.is_completed).cmp(bool_rank(b.is_completed)))
+        .then(percent_cmp(percent_rank(a), percent_rank(b)))
+        .then(a.source.cmp(b.source))
+        .then(a.parent_meta_type.cmp(b.parent_meta_type))
+        .then(a.title.cmp(b.title))
+        .then(text_cmp(a.logo, b.logo))
+        .then(text_cmp(a.poster, b.poster))
+        .then(text_cmp(a.background, b.background))
+        .then(text_cmp(a.episode_title, b.episode_title))
+        .then(text_cmp(a.episode_thumbnail, b.episode_thumbnail))
+        .then(text_cmp(a.provider_name, b.provider_name))
+        .then(text_cmp(a.provider_addon_id, b.provider_addon_id))
+        .then(text_cmp(a.last_stream_title, b.last_stream_title))
+        .then(text_cmp(a.last_stream_subtitle, b.last_stream_subtitle))
+        .then(text_cmp(a.pause_description, b.pause_description))
+        .then(text_cmp(a.last_source_url, b.last_source_url))
+        .then(text_cmp(a.progress_key, b.progress_key))
+}
+
+pub fn is_fresher_than(a: WatchProgressEntry, b: WatchProgressEntry) -> bool {
+    watch_progress_entry_freshness_cmp(a, b) == .Greater
+}
+
+// The freshest entry of each progress key, in first-seen key order.
+pub fn newest_by_progress_key_ordered(entries: [WatchProgressEntry]) -> Vec<WatchProgressEntry> {
+    let index: Map<str, u64> = Map.new()
+    let out: Vec<WatchProgressEntry> = []
+    for raw in entries {
+        let entry = with_resolved_progress_key(raw)
+        let key = resolved_progress_key(entry)
+        if index.lookup(key) is .Some(at) {
+            if is_fresher_than(entry, out[at]) {
+                out[at] = move entry
+            }
+        } else {
+            index.insert(move key, out.len())
+            out.push(move entry)
+        }
+    }
+    out
+}
+
+fn sorted_freshest_first(move entries: Vec<WatchProgressEntry>) -> Vec<WatchProgressEntry> {
+    entries.sort_by { a, b => watch_progress_entry_freshness_cmp(b, a) }
+    entries
+}
+
+fn sorted_unique(keys: [str]) -> Vec<str> {
+    let sorted: Vec<str> = []
+    for k in keys {
+        sorted.push(k.clone())
+    }
+    sorted.sort()
+    let out: Vec<str> = []
+    for k in sorted {
+        if out.is_empty() || out[out.len() - 1] != k {
+            out.push(k.clone())
+        }
+    }
+    out
+}
+
+pub fn decode_watch_progress_payload(payload: str) -> StoredWatchProgressPayload {
+    let decoded: Option<StoredWatchProgressPayload> = try std.json.decode<StoredWatchProgressPayload>(payload)
+    let .Some(stored) = decoded else {
+        return .{}
+    }
+    let normalized: Vec<WatchProgressEntry> = []
+    for e in stored.entries {
+        normalized.push(with_resolved_progress_key(e.normalized_completion()))
+    }
+    let migrated = sorted_freshest_first(newest_by_progress_key_ordered(normalized))
+    let present: Set<str> = []
+    for e in migrated {
+        let _ = present.insert(resolved_progress_key(e))
+    }
+    let dirty: Vec<str> = []
+    let stored_dirty = sorted_unique(stored.dirty_progress_keys)
+    for k in stored_dirty {
+        if present.contains(k) {
+            dirty.push(k.clone())
+        }
+    }
+    let out = stored.clone()
+    out.entries = move migrated
+    out.dirty_progress_keys = move dirty
+    out
+}
+
+pub fn decode_watch_progress_entries(payload: str) -> Vec<WatchProgressEntry> {
+    decode_watch_progress_payload(payload).entries.clone()
+}
+
+pub fn encode_watch_progress_payload(payload: StoredWatchProgressPayload) -> str {
+    let normalized = payload.clone()
+    normalized.entries = sorted_freshest_first(newest_by_progress_key_ordered(payload.entries))
+    normalized.dirty_progress_keys = sorted_unique(payload.dirty_progress_keys)
+    std.json.encode(normalized)
+}
+
+pub fn encode_watch_progress_entries(entries: [WatchProgressEntry]) -> str {
+    let copies: Vec<WatchProgressEntry> = []
+    for e in entries {
+        copies.push(e.clone())
+    }
+    encode_watch_progress_payload(.{ entries: move copies })
+}
+
+pub fn should_treat_as_in_progress_for_continue_watching(entry: WatchProgressEntry) -> bool {
+    let e = entry.normalized_completion()
+    if e.is_effectively_completed() {
+        return false
+    }
+    if e.last_position_ms > 0 {
+        return true
+    }
+    if e.normalized_progress_percent() is .Some(p) {
+        return p > 0.0
+    }
+    false
+}
+
+pub fn should_cascade_completed_progress_to_watched_history(
+    entry: WatchProgressEntry,
+    provider_owns_completed_history: bool,
+) -> bool {
+    !provider_owns_completed_history && entry.normalized_completion().is_completed
+}
+
+fn to_domain_progress_record(entry: WatchProgressEntry) -> WatchingProgressRecord {
+    let e = entry.normalized_completion()
+    .{
+        content: .{ content_type: e.parent_meta_type.clone(), id: e.parent_meta_id.clone() },
+        video_id: e.video_id.clone(),
+        season_number: e.season_number,
+        episode_number: e.episode_number,
+        last_updated_epoch_ms: e.last_updated_epoch_ms,
+        last_position_ms: e.last_position_ms,
+        is_completed: e.is_effectively_completed(),
+        episode_title: e.episode_title.clone(),
+        episode_thumbnail: e.episode_thumbnail.clone(),
+        identity_key: resolved_progress_key(e),
+    }
+}
+
+pub fn continue_watching_entries_with(
+    entries: [WatchProgressEntry],
+    limit: u64,
+    prefer_furthest_episode: bool,
+) -> Vec<WatchProgressEntry> {
+    let filtered: Vec<WatchProgressEntry> = []
+    for e in entries {
+        if e.is_effectively_completed() || should_treat_as_in_progress_for_continue_watching(e) {
+            filtered.push(e.clone())
+        }
+    }
+    let selection = newest_by_progress_key_ordered(filtered)
+    let records: Vec<WatchingProgressRecord> = []
+    for e in selection {
+        records.push(to_domain_progress_record(e))
+    }
+    let chosen = continue_watching_progress_entries(records, limit, prefer_furthest_episode)
+    let keys: Set<str> = []
+    for r in chosen {
+        let _ = keys.insert(r.identity_key.clone())
+    }
+    let out: Vec<WatchProgressEntry> = []
+    for e in selection {
+        if keys.contains(resolved_progress_key(e)) && should_treat_as_in_progress_for_continue_watching(e) {
+            out.push(e.clone())
+        }
+    }
+    out.sort_by { a, b => b.last_updated_epoch_ms.cmp(a.last_updated_epoch_ms) }
+    out
+}
+
+pub fn continue_watching_entries(entries: [WatchProgressEntry], limit: u64) -> Vec<WatchProgressEntry> {
+    continue_watching_entries_with(entries, limit, true)
+}
+
+// The freshest of the entries at `indexes`; the first one wins a tie.
+fn freshest(entries: [WatchProgressEntry], indexes: [u64]) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in indexes {
+        if best is .Some(b) {
+            if is_fresher_than(entries[i], entries[b]) {
+                best = .Some(i)
+            }
+        } else {
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+// Reuses an existing opaque server key when playback updates the same logical content row.
+pub fn resolve_identity_for_upsert(entries: [WatchProgressEntry], candidate: WatchProgressEntry) -> WatchProgressEntry {
+    let logical: Vec<u64> = []
+    let same_video: Vec<u64> = []
+    for i in 0..entries.len() {
+        if entries[i].parent_meta_id == candidate.parent_meta_id
+            && entries[i].season_number == candidate.season_number
+            && entries[i].episode_number == candidate.episode_number {
+            logical.push(i)
+            if entries[i].video_id == candidate.video_id {
+                same_video.push(i)
+            }
+        }
+    }
+    let existing = freshest(entries, same_video)
+    if existing.is_none() {
+        existing = freshest(entries, logical)
+    }
+    let out = candidate.clone()
+    if existing is .Some(i) {
+        out.progress_key = .Some(resolved_progress_key(entries[i]))
+    } else {
+        out.progress_key = .Some(resolved_progress_key(candidate))
+    }
+    out
+}
+
+pub fn resolve_progress_for_video(
+    entries: [WatchProgressEntry],
+    video_id: str,
+    parent_meta_id: Option<str>,
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
+) -> Option<WatchProgressEntry> {
+    let candidates: Vec<u64> = []
+    for i in 0..entries.len() {
+        if entries[i].video_id != video_id {
+            continue
+        }
+        if parent_meta_id is .Some(p) {
+            if entries[i].parent_meta_id != p {
+                continue
+            }
+        }
+        if season_number.is_some() && entries[i].season_number != season_number {
+            continue
+        }
+        if episode_number.is_some() && entries[i].episode_number != episode_number {
+            continue
+        }
+        candidates.push(i)
+    }
+    if candidates.is_empty() {
+        return .None
+    }
+    let first = candidates[0]
+    for i in candidates {
+        if entries[i].parent_meta_id != entries[first].parent_meta_id
+            || entries[i].season_number != entries[first].season_number
+            || entries[i].episode_number != entries[first].episode_number {
+            return .None
+        }
+    }
+    if freshest(entries, candidates) is .Some(i) {
+        return .Some(entries[i].clone())
+    }
+    .None
+}
+
+pub struct ProgressKeyMigration {
+    pub old_key: str,
+    pub new_key: str,
+}
+
+pub struct WatchProgressIdentityReconciliation {
+    pub entries: Vec<WatchProgressEntry>,
+    // In the order first found.
+    pub migrated_keys: Vec<ProgressKeyMigration>,
+}
+
+fn same_row(record: ProgressSyncRecord, entry: WatchProgressEntry) -> bool {
+    record.content_id == entry.parent_meta_id
+        && record.season == entry.season_number
+        && record.episode == entry.episode_number
+}
+
+// Migrates a legacy synthetic local key to the server's sole opaque key for the same logical row.
+pub fn reconcile_local_progress_keys_with_snapshot(
+    server_entries: [ProgressSyncRecord],
+    local_entries: [WatchProgressEntry],
+) -> WatchProgressIdentityReconciliation {
+    let server_keys: Set<str> = []
+    for r in server_entries {
+        let _ = server_keys.insert(record_resolved_progress_key(r))
+    }
+    let migrations: Vec<ProgressKeyMigration> = []
+    let reconciled: Vec<WatchProgressEntry> = []
+    for entry in local_entries {
+        let local_key = resolved_progress_key(entry)
+        if server_keys.contains(local_key)
+            || local_key != build_watch_progress_key(entry.parent_meta_id, entry.season_number, entry.episode_number) {
+            reconciled.push(entry.clone())
+            continue
+        }
+        let keys: Set<str> = []
+        let server_key: str = ""
+        for r in server_entries {
+            if same_row(r, entry) {
+                server_key = record_resolved_progress_key(r)
+                let _ = keys.insert(server_key.clone())
+            }
+        }
+        if keys.len() != 1 || server_key == local_key {
+            reconciled.push(entry.clone())
+            continue
+        }
+        let known = false
+        for i in 0..migrations.len() {
+            if migrations[i].old_key == local_key {
+                migrations[i].new_key = server_key.clone()
+                known = true
+                break
+            }
+        }
+        if !known {
+            migrations.push(.{ old_key: move local_key, new_key: server_key.clone() })
+        }
+        let migrated = entry.clone()
+        migrated.progress_key = .Some(move server_key)
+        reconciled.push(move migrated)
+    }
+    .{ entries: move reconciled, migrated_keys: move migrations }
+}
+
+pub fn project_watch_progress_source_entries(
+    source: nuvio.tracking.WatchProgressSource,
+    nuvio_entries: [WatchProgressEntry],
+    provider_entries: [WatchProgressEntry],
+) -> Vec<WatchProgressEntry> {
+    let out: Vec<WatchProgressEntry> = []
+    if source.provider_id().is_none() {
+        for e in nuvio_entries {
+            out.push(e.clone())
+        }
+    } else {
+        for e in provider_entries {
+            out.push(e.clone())
+        }
+    }
+    out
+}
+
+// A server record, filled in from the local entry of the same key.
+fn record_to_entry(record: ProgressSyncRecord, cached: Option<WatchProgressEntry>) -> WatchProgressEntry {
+    let out = WatchProgressEntry {
+        content_type: record.content_type.clone(),
+        parent_meta_id: record.content_id.clone(),
+        parent_meta_type: record.content_type.clone(),
+        video_id: record.video_id.clone(),
+        title: record.content_id.clone(),
+        season_number: record.season,
+        episode_number: record.episode,
+        last_position_ms: record.position,
+        duration_ms: record.duration,
+        last_updated_epoch_ms: record.last_watched,
+        is_completed: is_progress_complete(record.position, record.duration, false),
+        progress_key: .Some(record_resolved_progress_key(record)),
+    }
+    if cached is .Some(c) {
+        out.parent_meta_type = c.parent_meta_type.clone()
+        if !nuvio.content.is_blank(c.title) {
+            out.title = c.title.clone()
+        }
+        out.logo = c.logo.clone()
+        out.poster = c.poster.clone()
+        out.background = c.background.clone()
+        out.episode_title = c.episode_title.clone()
+        out.episode_thumbnail = c.episode_thumbnail.clone()
+        out.provider_name = c.provider_name.clone()
+        out.provider_addon_id = c.provider_addon_id.clone()
+        out.last_stream_title = c.last_stream_title.clone()
+        out.last_stream_subtitle = c.last_stream_subtitle.clone()
+        out.pause_description = c.pause_description.clone()
+        out.last_source_url = c.last_source_url.clone()
+    }
+    out
+}
+
+// The merged rows by progress key, in key order.
+pub fn merge_watch_progress_entries_preserving_unsynced(
+    server_entries: [ProgressSyncRecord],
+    local_entries: [WatchProgressEntry],
+    dirty_progress_keys: [str],
+) -> std.BTreeMap<str, WatchProgressEntry> {
+    let reconciliation = reconcile_local_progress_keys_with_snapshot(server_entries, local_entries)
+    let dirty: Set<str> = []
+    for key in dirty_progress_keys {
+        let effective = key.clone()
+        for m in reconciliation.migrated_keys {
+            if m.old_key == key {
+                effective = m.new_key.clone()
+                break
+            }
+        }
+        let _ = dirty.insert(move effective)
+    }
+    let local = newest_by_progress_key_ordered(reconciliation.entries)
+    let local_index: Map<str, u64> = Map.new()
+    for i in 0..local.len() {
+        local_index.insert(resolved_progress_key(local[i]), i)
+    }
+    let merged: std.BTreeMap<str, WatchProgressEntry> = std.BTreeMap.new()
+    for record in server_entries {
+        let key = record_resolved_progress_key(record)
+        let cached: Option<WatchProgressEntry> = .None
+        if local_index.lookup(key) is .Some(i) {
+            cached = .Some(local[i].clone())
+        }
+        let candidate = record_to_entry(record, cached)
+        let replace = true
+        if merged.get_cloned(key) is .Some(existing) {
+            replace = is_fresher_than(candidate, existing)
+        }
+        if replace {
+            merged.insert(move key, move candidate)
+        }
+    }
+    for entry in local {
+        let key = resolved_progress_key(entry)
+        if !dirty.contains(key) {
+            continue
+        }
+        let replace = true
+        if merged.get_cloned(key) is .Some(remote) {
+            replace = is_fresher_than(entry, remote)
+        }
+        if replace {
+            merged.insert(move key, entry.clone())
+        }
+    }
+    merged
+}

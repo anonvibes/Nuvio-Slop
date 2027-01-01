@@ -1,0 +1,120 @@
+namespace nuvio.library
+
+// Port of engine-rs/src/library/cloud_library_models.rs. The provider state and UI state need the
+// debrid area's `DebridProvider`.
+
+@derive(Copy, Eq, Show)
+pub enum CloudLibraryItemType {
+    Torrent,
+    Usenet,
+    WebDownload,
+    File,
+}
+
+pub fn CloudLibraryItemType.name(t: CloudLibraryItemType) -> str {
+    match t {
+        .Torrent => "Torrent",
+        .Usenet => "Usenet",
+        .WebDownload => "WebDownload",
+        .File => "File",
+    }
+}
+
+@derive(Eq, Show)
+pub struct CloudLibraryFile {
+    pub id: Option<str> = .None,
+    pub name: str,
+    pub size_bytes: Option<i64> = .None,
+    pub mime_type: Option<str> = .None,
+    pub playable: bool,
+    pub playback_url: Option<str> = .None,
+}
+
+pub fn CloudLibraryFile.stable_key(f: CloudLibraryFile) -> str {
+    if f.id is .Some(id) {
+        return id.clone()
+    }
+    f.name.clone()
+}
+
+@derive(Eq, Show)
+pub struct CloudLibraryItem {
+    pub provider_id: str,
+    pub provider_name: str,
+    pub id: str,
+    pub item_type: CloudLibraryItemType,
+    pub name: str,
+    pub status: Option<str> = .None,
+    pub size_bytes: Option<i64> = .None,
+    pub progress_fraction: Option<f32> = .None,
+    pub files: Vec<CloudLibraryFile> = [],
+}
+
+pub fn CloudLibraryItem.stable_key(i: CloudLibraryItem) -> str {
+    "${i.provider_id}:${i.item_type.name()}:${i.id}"
+}
+
+pub fn CloudLibraryItem.playable_files(i: CloudLibraryItem) -> Vec<CloudLibraryFile> {
+    let out: Vec<CloudLibraryFile> = []
+    for f in i.files {
+        if f.playable {
+            out.push(f.clone())
+        }
+    }
+    out
+}
+
+pub fn CloudLibraryItem.playback_video_id(i: CloudLibraryItem, file: CloudLibraryFile) -> str {
+    "${i.stable_key()}:${file.stable_key()}"
+}
+
+@derive(Eq, Show)
+pub struct CloudLibraryPlaybackTarget {
+    pub item: CloudLibraryItem,
+    pub file: CloudLibraryFile,
+}
+
+@derive(Eq, Show)
+pub enum CloudLibraryPlaybackTargetLookupResult {
+    Found { target: CloudLibraryPlaybackTarget },
+    Disabled,
+    NotConnected { provider_name: Option<str> },
+    NotFound,
+}
+
+@derive(Eq, Show)
+pub enum CloudLibraryPlaybackResult {
+    Success { url: str, filename: Option<str>, video_size_bytes: Option<i64> },
+    MissingCredentials,
+    NotPlayable,
+    Failed { message: Option<str> },
+}
+
+pub const CLOUD_LIBRARY_CONTENT_TYPE: str = "cloud"
+pub const TORBOX_CLOUD_LIBRARY_POSTER_URL: str = "https://torbox.app/assets/logo-bb7a9579.svg"
+pub const PREMIUMIZE_CLOUD_LIBRARY_POSTER_URL: str = "https://www.premiumize.me/icon_normal.svg"
+
+// The provider part of "cloud:torbox:..." or "torbox:...", lowercased.
+pub fn cloud_library_provider_id(provider_id_or_content_id: Option<str>) -> str {
+    let value: str = ""
+    if provider_id_or_content_id is .Some(v) {
+        value = nuvio.content.uni_trim(v)
+    }
+    if value.starts_with("cloud:") {
+        value = value[6..value.len()].clone()
+    }
+    let parts = value.split(":")
+    if parts.is_empty() {
+        return ""
+    }
+    std.text.lower(parts[0])
+}
+
+pub fn cloud_library_provider_poster_url(provider_id_or_content_id: Option<str>) -> Option<str> {
+    let id = cloud_library_provider_id(provider_id_or_content_id)
+    match id {
+        "torbox" => .Some(TORBOX_CLOUD_LIBRARY_POSTER_URL.clone()),
+        "premiumize" => .Some(PREMIUMIZE_CLOUD_LIBRARY_POSTER_URL.clone()),
+        _ => .None,
+    }
+}

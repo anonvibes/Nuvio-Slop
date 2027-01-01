@@ -1,0 +1,308 @@
+namespace nuvio.watch
+
+// Port of engine-rs/src/watch/watch_progress_models.rs.
+
+pub const WATCH_PROGRESS_COMPLETION_PERCENT_THRESHOLD: f32 = 90.0
+pub const WATCH_PROGRESS_SOURCE_LOCAL: str = "local"
+pub const WATCH_PROGRESS_SOURCE_SIMKL_PLAYBACK: str = "simkl_playback"
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ContinueWatchingSectionStyle {
+    Card,
+    Wide,
+    Poster,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ContinueWatchingSortMode {
+    DEFAULT,
+    STREAMING_STYLE,
+    SPLIT_UPCOMING,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ContinueWatchingClickAction {
+    STREAM,
+    DETAILS,
+    DETAILS_FOR_UPCOMING,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct WatchProgressEntry {
+    pub content_type: str,
+    pub parent_meta_id: str,
+    pub parent_meta_type: str,
+    pub video_id: str,
+    pub title: str,
+    pub logo: Option<str> = .None,
+    pub poster: Option<str> = .None,
+    pub background: Option<str> = .None,
+    pub season_number: Option<i32> = .None,
+    pub episode_number: Option<i32> = .None,
+    pub episode_title: Option<str> = .None,
+    pub episode_thumbnail: Option<str> = .None,
+    pub last_position_ms: i64,
+    pub duration_ms: i64,
+    pub last_updated_epoch_ms: i64,
+    pub provider_name: Option<str> = .None,
+    pub provider_addon_id: Option<str> = .None,
+    pub last_stream_title: Option<str> = .None,
+    pub last_stream_subtitle: Option<str> = .None,
+    pub pause_description: Option<str> = .None,
+    pub last_source_url: Option<str> = .None,
+    pub is_completed: bool = false,
+    pub progress_percent: Option<f32> = .None,
+    pub source: str = "local",
+    pub tracking_provider_id: Option<str> = .None,
+    pub tracking_provider_item_id: Option<str> = .None,
+    pub tracking_source_url: Option<str> = .None,
+    pub progress_key: Option<str> = .None,
+    // A sorted set.
+    pub excluded_next_up_seasons: Vec<i32> = [],
+}
+
+fn clamp_f32(value: f32, low: f32, high: f32) -> f32 {
+    if value < low {
+        low
+    } else if value > high {
+        high
+    } else {
+        value
+    }
+}
+
+// The value when it holds something other than white space.
+pub fn non_blank(value: Option<str>) -> Option<str> {
+    if value is .Some(v) {
+        if !nuvio.content.is_blank(v) {
+            return .Some(v.clone())
+        }
+    }
+    .None
+}
+
+fn first_of(a: Option<str>, b: Option<str>) -> Option<str> {
+    if a.is_some() { a.clone() } else { b.clone() }
+}
+
+pub fn WatchProgressEntry.normalized_progress_percent(e: WatchProgressEntry) -> Option<f32> {
+    if e.progress_percent is .Some(p) {
+        return .Some(clamp_f32(p, 0.0, 100.0))
+    }
+    .None
+}
+
+pub fn WatchProgressEntry.is_effectively_completed(e: WatchProgressEntry) -> bool {
+    if e.is_completed {
+        return true
+    }
+    if e.normalized_progress_percent() is .Some(p) {
+        if p >= WATCH_PROGRESS_COMPLETION_PERCENT_THRESHOLD {
+            return true
+        }
+    }
+    e.duration_ms > 0 && is_progress_complete(e.last_position_ms, e.duration_ms, false)
+}
+
+pub fn WatchProgressEntry.progress_fraction(e: WatchProgressEntry) -> f32 {
+    if e.normalized_progress_percent() is .Some(explicit) {
+        return clamp_f32(explicit / 100.0, 0.0, 1.0)
+    }
+    if e.duration_ms > 0 {
+        clamp_f32(e.last_position_ms.to_f32() / e.duration_ms.to_f32(), 0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+pub fn WatchProgressEntry.is_episode(e: WatchProgressEntry) -> bool {
+    e.season_number.is_some() && e.episode_number.is_some()
+}
+
+pub fn WatchProgressEntry.is_resumable(e: WatchProgressEntry) -> bool {
+    !e.is_effectively_completed()
+}
+
+// The position is kept as received; completion is derived at the 90% threshold.
+pub fn WatchProgressEntry.normalized_completion(e: WatchProgressEntry) -> WatchProgressEntry {
+    let completed = e.is_effectively_completed()
+    let percent = e.normalized_progress_percent()
+    if percent.is_none() && completed && e.duration_ms <= 0 {
+        percent = .Some(100.0)
+    }
+    let out = e.clone()
+    out.last_position_ms = if e.last_position_ms < 0 { 0 } else { e.last_position_ms }
+    out.is_completed = completed
+    out.progress_percent = percent
+    out
+}
+
+fn cloud_library_poster_fallback_url(e: WatchProgressEntry) -> Option<str> {
+    let cloud = nuvio.library.CLOUD_LIBRARY_CONTENT_TYPE
+    if !std.text.eq_ignore_ascii_case(e.content_type, cloud) && !std.text.eq_ignore_ascii_case(e.parent_meta_type, cloud) {
+        return .None
+    }
+    let found = nuvio.library.cloud_library_provider_poster_url(.Some(e.parent_meta_id.clone()))
+    if found.is_some() {
+        return found
+    }
+    nuvio.library.cloud_library_provider_poster_url(e.provider_addon_id.clone())
+}
+
+@derive(Eq, Show)
+pub struct ContinueWatchingItem {
+    pub parent_meta_id: str = "",
+    pub parent_meta_type: str = "",
+    pub video_id: str = "",
+    pub title: str = "",
+    pub subtitle: str = "",
+    pub image_url: Option<str> = .None,
+    pub logo: Option<str> = .None,
+    pub poster: Option<str> = .None,
+    pub background: Option<str> = .None,
+    pub season_number: Option<i32> = .None,
+    pub episode_number: Option<i32> = .None,
+    pub episode_title: Option<str> = .None,
+    pub episode_thumbnail: Option<str> = .None,
+    pub pause_description: Option<str> = .None,
+    pub released: Option<str> = .None,
+    pub is_next_up: bool = false,
+    pub resume_position_ms: i64 = 0,
+    pub resume_progress_fraction: Option<f32> = .None,
+    pub duration_ms: i64 = 0,
+    pub progress_fraction: f32 = 0.0,
+    pub raw_poster_url: Option<str> = .None,
+    pub raw_background_url: Option<str> = .None,
+}
+
+pub fn build_continue_watching_episode_subtitle(
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
+    episode_title: Option<str>,
+) -> str {
+    let out = ""
+    if localized_season_episode_code(season_number, episode_number) is .Some(code) {
+        out.push(code)
+    }
+    if localized_episode_title(episode_title, episode_number) is .Some(title) {
+        if !out.is_empty() {
+            out.push(" • ")
+        }
+        out.push(title)
+    }
+    out
+}
+
+pub fn WatchProgressEntry.to_continue_watching_item(e: WatchProgressEntry) -> ContinueWatchingItem {
+    let n = e.normalized_completion()
+    let cloud_poster = non_blank(cloud_library_poster_fallback_url(n))
+    let resolved_poster = first_of(non_blank(n.poster), cloud_poster)
+    let resolved_background = non_blank(n.background)
+    let resolved_thumb = non_blank(n.episode_thumbnail)
+    let explicit_fraction: Option<f32> = .None
+    if n.normalized_progress_percent() is .Some(p) {
+        if e.duration_ms <= 0 && p > 0.0 {
+            explicit_fraction = .Some(clamp_f32(p / 100.0, 0.0, 1.0))
+        }
+    }
+    .{
+        parent_meta_id: n.parent_meta_id.clone(),
+        parent_meta_type: n.parent_meta_type.clone(),
+        video_id: n.video_id.clone(),
+        title: n.title.clone(),
+        subtitle: build_continue_watching_episode_subtitle(n.season_number, n.episode_number, n.episode_title),
+        image_url: first_of(first_of(resolved_thumb, resolved_background), resolved_poster),
+        logo: non_blank(n.logo),
+        poster: resolved_poster.clone(),
+        background: resolved_background.clone(),
+        season_number: n.season_number,
+        episode_number: n.episode_number,
+        episode_title: non_blank(n.episode_title),
+        episode_thumbnail: resolved_thumb.clone(),
+        pause_description: non_blank(n.pause_description),
+        resume_position_ms: if explicit_fraction.is_some() { 0 } else { n.last_position_ms },
+        resume_progress_fraction: explicit_fraction,
+        duration_ms: n.duration_ms,
+        progress_fraction: n.progress_fraction(),
+    }
+}
+
+pub fn WatchProgressEntry.to_up_next_continue_watching_item(
+    e: WatchProgressEntry,
+    next_episode: nuvio.content.MetaVideo,
+) -> ContinueWatchingItem {
+    let resolved_poster = non_blank(e.poster)
+    let resolved_background = non_blank(e.background)
+    let current_thumb = non_blank(e.episode_thumbnail)
+    let next_thumb = non_blank(next_episode.thumbnail)
+    let video_id = if !nuvio.content.is_blank(next_episode.id) {
+        next_episode.id.clone()
+    } else {
+        build_playback_video_id(e.parent_meta_id, next_episode.season, next_episode.episode, .Some(next_episode.id.clone()))
+    }
+    .{
+        parent_meta_id: e.parent_meta_id.clone(),
+        parent_meta_type: e.parent_meta_type.clone(),
+        video_id,
+        title: e.title.clone(),
+        subtitle: build_continue_watching_episode_subtitle(next_episode.season, next_episode.episode, .Some(next_episode.title.clone())),
+        image_url: first_of(first_of(first_of(next_thumb, current_thumb), resolved_background), resolved_poster),
+        logo: non_blank(e.logo),
+        poster: resolved_poster.clone(),
+        background: resolved_background.clone(),
+        season_number: next_episode.season,
+        episode_number: next_episode.episode,
+        episode_title: non_blank(.Some(next_episode.title.clone())),
+        episode_thumbnail: next_thumb.clone(),
+        pause_description: non_blank(next_episode.overview),
+        released: non_blank(next_episode.released),
+        is_next_up: true,
+    }
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct WatchProgressPlaybackSession {
+    pub profile_id: i32,
+    pub content_type: str,
+    pub parent_meta_id: str,
+    pub parent_meta_type: str,
+    pub video_id: str,
+    pub title: str,
+    pub logo: Option<str> = .None,
+    pub poster: Option<str> = .None,
+    pub background: Option<str> = .None,
+    pub season_number: Option<i32> = .None,
+    pub episode_number: Option<i32> = .None,
+    pub episode_title: Option<str> = .None,
+    pub episode_thumbnail: Option<str> = .None,
+    pub provider_name: Option<str> = .None,
+    pub provider_addon_id: Option<str> = .None,
+    pub last_stream_title: Option<str> = .None,
+    pub last_stream_subtitle: Option<str> = .None,
+    pub pause_description: Option<str> = .None,
+    pub last_source_url: Option<str> = .None,
+}
+
+// Also the saved and account-synced form: the field names must stay.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ContinueWatchingPreferencesUiState {
+    pub is_visible: bool = true,
+    pub style: ContinueWatchingSectionStyle = .Card,
+    pub up_next_from_furthest_episode: bool = true,
+    @std.Json(rename: "use_episode_thumbnails_in_cw")
+    pub use_episode_thumbnails: bool = true,
+    @std.Json(rename: "show_unaired_next_up")
+    pub show_unaired_next_up: bool = true,
+    @std.Json(rename: "blur_continue_watching_next_up")
+    pub blur_next_up: bool = false,
+    // A sorted set.
+    pub dismissed_next_up_keys: Vec<str> = [],
+    pub show_resume_prompt_on_launch: bool = true,
+    @std.Json(rename: "sort_mode")
+    pub sort_mode: ContinueWatchingSortMode = .DEFAULT,
+    @std.Json(rename: "click_action")
+    pub click_action: ContinueWatchingClickAction = .STREAM,
+}

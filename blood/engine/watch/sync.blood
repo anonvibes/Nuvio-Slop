@@ -1,0 +1,31 @@
+namespace nuvio.watch
+
+// Port of engine-rs/src/watch/sync.rs: the watch progress records the account service returns.
+
+@derive(Eq, Show, std.Json)
+pub struct ProgressSyncRecord {
+    pub content_id: str,
+    pub content_type: str,
+    pub video_id: str,
+    pub season: Option<i32> = .None,
+    pub episode: Option<i32> = .None,
+    pub position: i64 = 0,
+    pub duration: i64 = 0,
+    pub last_watched: i64 = 0,
+    pub progress_key: str = "",
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ProgressDeltaEvent {
+    pub event_id: i64,
+    pub operation: str,
+    pub progress_key: str,
+    pub content_id: str = "",
+    pub content_type: str = "",
+    pub video_id: str = "",
+    pub season: Option<i32> = .None,
+    pub episode: Option<i32> = .None,
+    pub position: i64 = 0,
+    pub duration: i64 = 0,
+    pub last_watched: i64 = 0,
+}

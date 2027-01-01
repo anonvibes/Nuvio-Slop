@@ -1,0 +1,76 @@
+namespace nuvio.watch
+
+// Port of engine-rs/src/watch/release_date.rs: the English labels. The date functions it re-exports
+// belong to core/time/episode_release.
+
+pub fn localized_season_episode_code(season_number: Option<i32>, episode_number: Option<i32>) -> Option<str> {
+    let .Some(e) = episode_number else {
+        return .None
+    }
+    if season_number is .Some(s) {
+        return .Some("S$s E$e")
+    }
+    .Some("E$e")
+}
+
+pub fn localized_play_label(season_number: Option<i32>, episode_number: Option<i32>) -> str {
+    if localized_season_episode_code(season_number, episode_number) is .Some(code) {
+        return "Play $code"
+    }
+    "Play"
+}
+
+pub fn localized_resume_label(season_number: Option<i32>, episode_number: Option<i32>) -> str {
+    if localized_season_episode_code(season_number, episode_number) is .Some(code) {
+        return "Resume $code"
+    }
+    "Resume"
+}
+
+pub fn localized_up_next_label(season_number: Option<i32>, episode_number: Option<i32>) -> str {
+    if season_number is .Some(s) {
+        if episode_number is .Some(e) {
+            return "Next Up • S$s E$e"
+        }
+    }
+    "Next Up"
+}
+
+// The number of a title that is only "Episode 12" (`(?i)^Episode\s+(\d+)$`).
+fn generic_episode_digits(title: str) -> Option<str> {
+    try {
+        let pattern = regex.Matcher.compile(r"(?i)^Episode\s+(\d+)$", .{})?
+        if pattern.captures(title) is .Some(found) {
+            if found.text(title, 1) is .Some(digits) {
+                return .Some(digits.clone())
+            }
+        }
+        .None
+    } catch {
+        _ => .None,
+    }
+}
+
+pub fn localized_episode_title(episode_title: Option<str>, episode_number: Option<i32>) -> Option<str> {
+    let .Some(raw) = episode_title else {
+        return .None
+    }
+    let title = nuvio.content.uni_trim(raw)
+    if title.is_empty() {
+        return .None
+    }
+    let .Some(digits) = generic_episode_digits(title) else {
+        return .Some(move title)
+    }
+    let number = episode_number
+    let parsed: Option<u64> = try std.num.parse_u64(digits)
+    if parsed is .Some(n) {
+        if n <= 2147483647 {
+            number = .Some(n.to_i32())
+        }
+    }
+    if number is .Some(n) {
+        return .Some("Episode $n")
+    }
+    .Some(move title)
+}

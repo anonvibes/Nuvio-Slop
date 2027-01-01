@@ -1,0 +1,263 @@
+namespace nuvio.watch
+
+fn row(video_id: str, season: Option<i32>, episode: Option<i32>, updated: i64) -> WatchProgressEntry {
+    let kind = if season.is_some() { "series" } else { "movie" }
+    let parts = video_id.split(":")
+    .{
+        content_type: kind.clone(),
+        parent_meta_id: parts[0].clone(),
+        parent_meta_type: kind.clone(),
+        video_id: video_id.clone(),
+        title: "Title",
+        season_number: season,
+        episode_number: episode,
+        last_position_ms: 120000,
+        duration_ms: 1000000,
+        last_updated_epoch_ms: updated,
+    }
+}
+
+fn movie(video_id: str, updated: i64) -> WatchProgressEntry {
+    row(video_id, .None, .None, updated)
+}
+
+fn show_row(video_id: str, season: i32, episode: i32, updated: i64) -> WatchProgressEntry {
+    row(video_id, .Some(season), .Some(episode), updated)
+}
+
+fn video_ids(entries: [WatchProgressEntry]) -> str {
+    let out = ""
+    for e in entries {
+        out.push(e.video_id)
+        out.push(" ")
+    }
+    out
+}
+
+fn keyed(key: str, updated: i64, position: i64) -> WatchProgressEntry {
+    let e = show_row("show:1:2", 1, 2, updated)
+    e.progress_key = .Some(key.clone())
+    e.last_position_ms = position
+    e.duration_ms = 1000
+    e
+}
+
+fn server_row(content_id: str, key: str, video_id: str, last_watched: i64, position: i64) -> ProgressSyncRecord {
+    .{
+        content_id: content_id.clone(),
+        content_type: "series",
+        video_id: video_id.clone(),
+        season: .Some(1),
+        episode: .Some(2),
+        position,
+        duration: 1000,
+        last_watched,
+        progress_key: key.clone(),
+    }
+}
+
+test "entry json has the rust field names and order" {
+    let e = movie("tt1", 5)
+    e.progress_percent = .Some(12.5)
+    let text = std.json.encode(e.clone())
+    assert text == r#"{"contentType":"movie","parentMetaId":"tt1","parentMetaType":"movie","videoId":"tt1","title":"Title","logo":null,"poster":null,"background":null,"seasonNumber":null,"episodeNumber":null,"episodeTitle":null,"episodeThumbnail":null,"lastPositionMs":120000,"durationMs":1000000,"lastUpdatedEpochMs":5,"providerName":null,"providerAddonId":null,"lastStreamTitle":null,"lastStreamSubtitle":null,"pauseDescription":null,"lastSourceUrl":null,"isCompleted":false,"progressPercent":12.5,"source":"local","trackingProviderId":null,"trackingProviderItemId":null,"trackingSourceUrl":null,"progressKey":null,"excludedNextUpSeasons":[]}"#
+    assert std.json.decode<WatchProgressEntry>(text)? == e
+}
+
+test "continue watching preferences json" {
+    let text = std.json.encode(ContinueWatchingPreferencesUiState {})
+    assert text == r#"{"isVisible":true,"style":"Card","upNextFromFurthestEpisode":true,"use_episode_thumbnails_in_cw":true,"show_unaired_next_up":true,"blur_continue_watching_next_up":false,"dismissedNextUpKeys":[],"showResumePromptOnLaunch":true,"sort_mode":"DEFAULT","click_action":"STREAM"}"#
+    assert std.json.decode<ContinueWatchingPreferencesUiState>("{}")? == ContinueWatchingPreferencesUiState {}
+}
+
+test "episode subtitles and labels" {
+    assert build_continue_watching_episode_subtitle(.Some(1), .Some(2), .Some("episode 7")) == "S1 E2 • Episode 7"
+    assert build_continue_watching_episode_subtitle(.None, .Some(2), .Some(" The End ")) == "E2 • The End"
+    assert build_continue_watching_episode_subtitle(.None, .None, .Some("  ")) == ""
+    assert localized_play_label(.Some(1), .Some(2)) == "Play S1 E2"
+    assert localized_resume_label(.None, .None) == "Resume"
+    assert localized_up_next_label(.None, .Some(2)) == "Next Up"
+}
+
+test "cloud items get the provider poster and up next takes the episode id" {
+    let cloud = movie("torbox:Torrent:29773238:8", 1)
+    cloud.content_type = "cloud"
+    cloud.parent_meta_id = "torbox:Torrent:29773238"
+    let item = cloud.to_continue_watching_item()
+    assert item.poster == .Some(nuvio.library.TORBOX_CLOUD_LIBRARY_POSTER_URL.clone())
+    assert item.image_url == .Some(nuvio.library.TORBOX_CLOUD_LIBRARY_POSTER_URL.clone())
+
+    let next = std.json.decode<nuvio.content.MetaVideo>(r#"{"id":"kitsu:244:2","title":"Episode 2","season":1,"episode":2}"#)?
+    assert show_row("kitsu:244:1", 1, 1, 1).to_up_next_continue_watching_item(next).video_id == "kitsu:244:2"
+}
+
+test "codec orders entries and drops orphan dirty keys" {
+    let payload = encode_watch_progress_entries([movie("movie-1", 100), movie("movie-2", 200)])
+    assert video_ids(decode_watch_progress_entries(payload)) == "movie-2 movie-1 "
+
+    let one = movie("show:1:2", 1)
+    one.progress_key = .Some("opaque-key")
+    let stored = encode_watch_progress_payload(.{ entries: [one], dirty_progress_keys: ["opaque-key", "missing-key"] })
+    let kept = decode_watch_progress_payload(stored).dirty_progress_keys.clone()
+    assert kept.len() == 1
+    assert kept[0] == "opaque-key"
+    assert decode_watch_progress_entries("{not json").is_empty()
+
+    let by_percent = movie("movie-complete", 1)
+    by_percent.last_position_ms = 0
+    by_percent.duration_ms = 0
+    by_percent.progress_percent = .Some(100.0)
+    let decoded = decode_watch_progress_entries(encode_watch_progress_entries([by_percent]))
+    assert decoded.len() == 1
+    assert decoded[0].is_completed
+}
+
+test "store and completion thresholds for short clips" {
+    let durations: Vec<i64> = [8000, 30000, 120999]
+    for duration in durations {
+        let positions: Vec<i64> = [1000, duration * 9 / 10, duration]
+        for position in positions {
+            assert !should_store_progress(position, duration)
+            assert !is_progress_complete(position, duration, false)
+            assert !is_progress_complete(position, duration, true)
+        }
+    }
+    assert should_store_progress(1000, 121000)
+    assert !is_progress_complete(108899, 121000, false)
+    assert is_progress_complete(108900, 121000, false)
+}
+
+test "continue watching is sorted capped and one per series" {
+    let many: Vec<WatchProgressEntry> = []
+    for i in 1..=25 {
+        many.push(movie("video-$i", i.to_i64()))
+    }
+    let result = continue_watching_entries(many, CONTINUE_WATCHING_LIMIT)
+    assert result.len() == 20
+    assert result[0].video_id == "video-25"
+    assert result[19].video_id == "video-6"
+
+    let series = [show_row("show:1:1", 1, 1, 10), show_row("show:1:2", 1, 2, 20), movie("movie-1", 15)]
+    assert video_ids(continue_watching_entries(series, 20)) == "show:1:2 movie-1 "
+
+    let done = show_row("show:2:2", 2, 2, 20)
+    done.is_completed = true
+    assert video_ids(continue_watching_entries([show_row("show:2:4", 2, 4, 10), done], 20)) == "show:2:4 "
+
+    let by_percent = movie("movie-complete", 20)
+    by_percent.last_position_ms = 0
+    by_percent.duration_ms = 0
+    by_percent.progress_percent = .Some(100.0)
+    let part = movie("movie-progress", 10)
+    part.progress_percent = .Some(12.0)
+    assert video_ids(continue_watching_entries([by_percent, part], 20)) == "movie-progress "
+}
+
+fn crossed(parent: str, video_id: str, number: i32, updated: i64, completed: bool) -> WatchProgressEntry {
+    let e = show_row(video_id, 1, number, updated)
+    e.parent_meta_id = parent.clone()
+    e.progress_key = .Some("${parent}_s1e$number")
+    e.is_completed = completed
+    e
+}
+
+test "continue watching never crosses shared video ids" {
+    assert continue_watching_entries([movie("movie-a", 10), movie("movie-b", 20)], 20).len() == 2
+    let rows = [
+        crossed("completed-show", "shared-video", 1, 10, false),
+        crossed("active-show", "shared-video", 1, 30, false),
+        crossed("completed-show", "completed-show:1:2", 2, 20, true),
+    ]
+    let result = continue_watching_entries(rows, 20)
+    assert result.len() == 1
+    assert resolved_progress_key(result[0]) == "active-show_s1e1"
+}
+
+test "history cascade" {
+    let done = movie("movie-complete", 1)
+    done.is_completed = true
+    assert !should_cascade_completed_progress_to_watched_history(done, true)
+    assert should_cascade_completed_progress_to_watched_history(done, false)
+    assert !should_cascade_completed_progress_to_watched_history(movie("movie-complete", 1), false)
+}
+
+test "codec keeps opaque keys and derives legacy ones" {
+    let legacy = r#"{"entries":[{"contentType":"series","parentMetaId":"show","parentMetaType":"series","videoId":"show:1:2","title":"Show","seasonNumber":1,"episodeNumber":2,"lastPositionMs":2820000,"durationMs":3000000,"lastUpdatedEpochMs":100}]}"#
+    let decoded = decode_watch_progress_entries(legacy)
+    assert decoded[0].progress_key == .Some("show_s1e2")
+    assert decoded[0].last_position_ms == 2820000
+    assert decoded[0].is_completed
+
+    let custom = "  Remote/KEY:S1E2  "
+    let again = decode_watch_progress_entries(encode_watch_progress_entries([keyed(custom, 10, 100)]))
+    assert again[0].progress_key == .Some(custom.clone())
+    assert resolved_progress_key(again[0]) == custom
+
+    let delete = ProgressDeltaEvent { event_id: 1, operation: "delete", progress_key: "  Remote/Delete-Key  " }
+    assert delta_resolved_progress_key(delete) == "  Remote/Delete-Key  "
+}
+
+test "same key completion tie is independent of input order" {
+    let incomplete = keyed("opaque", 100, 900)
+    let completed = incomplete.clone()
+    completed.is_completed = true
+    let forward = newest_by_progress_key_ordered([incomplete.clone(), completed.clone()])
+    let reversed = newest_by_progress_key_ordered([completed, incomplete])
+    assert forward[0].is_completed
+    assert forward[0] == reversed[0]
+}
+
+test "video lookup rejects ambiguous aliases and resolves them with context" {
+    let a = keyed("opaque-a", 10, 100)
+    a.parent_meta_id = "show-a"
+    let b = keyed("opaque-b", 20, 100)
+    b.parent_meta_id = "show-b"
+    let both = [a, b]
+    assert resolve_progress_for_video(both, "show:1:2", .None, .None, .None).is_none()
+    let found = resolve_progress_for_video(both, "show:1:2", .Some("show-a"), .None, .None)
+    assert found is .Some(e) && resolved_progress_key(e) == "opaque-a"
+
+    let one = keyed("episode-one", 10, 100)
+    one.episode_number = .Some(1)
+    let two = keyed("episode-two", 20, 100)
+    let pair = [one, two]
+    assert resolve_progress_for_video(pair, "show:1:2", .Some("show"), .None, .None).is_none()
+    assert resolve_progress_for_video(pair, "show:1:2", .Some("show"), .Some(1), .None).is_none()
+    let picked = resolve_progress_for_video(pair, "show:1:2", .Some("show"), .Some(1), .Some(2))
+    assert picked is .Some(e) && resolved_progress_key(e) == "episode-two"
+}
+
+test "optimistic update reuses the exact key before a fresher alias" {
+    let exact = keyed("remote-exact-key", 10, 100)
+    exact.video_id = "provider-video-a"
+    let other = keyed("remote-other-key", 20, 100)
+    other.video_id = "provider-video-b"
+    let candidate = exact.clone()
+    candidate.progress_key = .None
+    candidate.last_updated_epoch_ms = 30
+    assert resolve_identity_for_upsert([other, exact], candidate).progress_key == .Some("remote-exact-key")
+}
+
+test "snapshot merge follows keys and unsynced rows" {
+    let two = merge_watch_progress_entries_preserving_unsynced(
+        [server_row("show-a", "opaque-a", "shared-video", 10, 100), server_row("show-b", "opaque-b", "shared-video", 20, 100)], [], [])
+    assert two.len() == 2
+
+    let older = server_row("show", "opaque", "older-video", 10, 100)
+    let newer = server_row("show", "opaque", "newer-video", 20, 200)
+    let forward = merge_watch_progress_entries_preserving_unsynced([older.clone(), newer.clone()], [], [])
+    let reversed = merge_watch_progress_entries_preserving_unsynced([newer, older], [], [])
+    assert forward.get_cloned("opaque") is .Some(e) && e.video_id == "newer-video"
+    assert forward.get_cloned("opaque") == reversed.get_cloned("opaque")
+
+    let tied = merge_watch_progress_entries_preserving_unsynced(
+        [server_row("show", "opaque", "shared-video", 100, 100)], [keyed("opaque", 100, 200)], ["opaque"])
+    assert tied.get_cloned("opaque") is .Some(e) && e.last_position_ms == 200
+
+    assert merge_watch_progress_entries_preserving_unsynced([], [keyed("opaque", 10, 100)], []).len() == 0
+
+    let migrated = merge_watch_progress_entries_preserving_unsynced(
+        [server_row("show", "server/opaque", "shared-video", 10, 100)], [keyed("show_s1e2", 20, 100)], ["show_s1e2"])
+    assert migrated.len() == 1
+    assert migrated.get_cloned("server/opaque") is .Some(e) && e.last_updated_epoch_ms == 20
+}
