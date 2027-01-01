@@ -26,10 +26,12 @@ pub const SEEK_NOTICE_MS: i64 = 2000
 pub const REJOIN_GAP_MS: i64 = 2000
 pub const BEHIND_STEP_MS: i64 = 5000
 
+@overflow(wrap)
 priv fn distance_ms(value: i64) -> i64 {
     if value < 0 { 0 - value } else { value }
 }
 
+@overflow(wrap)
 pub fn expected_position_ms(playback: PartyPlayback, now_ms: i64, duration_ms: i64) -> i64 {
     let position = playback.position_ms
     if !playback.paused && now_ms > playback.at {
@@ -47,6 +49,7 @@ pub fn is_newer(candidate: PartyPlayback, current: Option<PartyPlayback>) -> boo
     (candidate.member_id ?? "") > (now.member_id ?? "")
 }
 
+@overflow(wrap)
 pub fn correction(local_position_ms: i64, expected_ms: i64, playback: PartyPlayback, nudging: bool) -> PartyCorrection {
     let drift = local_position_ms - expected_ms
     let distance = distance_ms(drift)
@@ -78,6 +81,7 @@ pub fn coordinator_id(party: ActiveParty) -> Option<str> {
     .Some(party.member_id.clone())
 }
 
+@overflow(wrap)
 pub fn action_of(previous: Option<PartyPlayback>, next: PartyPlayback) -> Option<PartyAction> {
     let .Some(before) = previous else { return .None }
     if before.waiting || next.waiting || before.media_key != next.media_key { return .None }
@@ -93,6 +97,7 @@ pub fn action_of(previous: Option<PartyPlayback>, next: PartyPlayback) -> Option
     .None
 }
 
+@overflow(wrap)
 pub fn own_seek(target_ms: i64, party_position_ms: i64, behind: bool) -> OwnSeek {
     if target_ms < party_position_ms - REJOIN_GAP_MS { return .Behind { position_ms: target_ms } }
     if behind { return .CatchUp }
@@ -103,6 +108,7 @@ pub fn should_rejoin(gap_ms: i64, playing: bool) -> bool {
     playing && gap_ms <= REJOIN_GAP_MS
 }
 
+@overflow(wrap)
 pub fn reported_gap_ms(gap_ms: i64) -> i64 {
     let gap: i64 = if gap_ms > 0 { gap_ms } else { 0 }
     let rounded = (gap + BEHIND_STEP_MS / 2) / BEHIND_STEP_MS * BEHIND_STEP_MS

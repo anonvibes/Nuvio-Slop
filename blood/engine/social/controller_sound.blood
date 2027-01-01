@@ -1,0 +1,9 @@
+namespace nuvio.social
+
+// Port of controller_sound.rs (ported from NuvioDeck, GPLv3).
+
+pub const CONTROLLER_SOUND_STORE: str = "nuvio_controller_sound"
+
+pub fn controller_sound_setting() -> nuvio.core.BoolSetting {
+    nuvio.core.BoolSetting { store: CONTROLLER_SOUND_STORE, default_value: true }
+}

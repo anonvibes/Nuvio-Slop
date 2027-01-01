@@ -1,0 +1,55 @@
+namespace nuvio.streams
+
+// Port of stream_background_tests.rs, with the other switches and the badge import.
+
+fn payload_value(text: str) -> std.json.Value {
+    let read: Option<std.json.Value> = try std.json.decode<std.json.Value>(text)
+    read ?? std.json.Value.Null
+}
+
+test "the background mode defaults, survives sync and older settings restore the default" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let opened: Option<nuvio.core.Core> = try nuvio.core.Core.for_tests(.None)
+        let .Some(core) = move opened else {
+            assert false
+            return
+        }
+        defer nuvio.core.Core.close(move core)
+        assert load_badge_settings(core, 1).background_mode == .Normal
+        change_badge_setting(core, 1, .Background { mode: .Cinematic })
+        change_badge_setting(core, 1, .Placement { placement: .TOP })
+        change_badge_setting(core, 1, .ShowFileSizeBadges { enabled: false })
+        assert load_badge_settings(core, 1).background_mode == .Cinematic
+        let payload = export_badge_sync_payload(core, 1)
+        assert payload.contains("\"stream_background_mode\":{\"type\":\"string\",\"value\":\"cinematic\"}")
+        change_badge_setting(core, 1, .Background { mode: .Normal })
+        replace_badge_settings_from_sync(core, 1, payload_value(payload))
+        let back = load_badge_settings(core, 1)
+        assert back.background_mode == .Cinematic && back.badge_placement == .TOP && !back.show_file_size_badges
+        change_badge_setting(core, 2, .Background { mode: .Cinematic })
+        replace_badge_settings_from_sync(core, 1, payload_value("{}"))
+        let reset = load_badge_settings(core, 1)
+        assert reset.background_mode == .Normal && reset.show_file_size_badges
+        assert load_badge_settings(core, 2).background_mode == .Cinematic
+        core.storage.put_string(BADGE_STORE, "stream_background_mode_1", .Some("dominantcolor"))
+        assert load_badge_settings(core, 1).background_mode == .Normal
+    }
+}
+
+test "badge rules are imported from an address and deleted" {
+    let body = r#"{"filters":[{"name":"HDR","pattern":"hdr"}]}"#
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(body) })
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(move config) } {
+        let opened: Option<nuvio.core.Core> = try nuvio.core.Core.for_tests(.None)
+        let .Some(core) = move opened else {
+            assert false
+            return
+        }
+        defer nuvio.core.Core.close(move core)
+        assert import_badge_rules_from_url(core, 1, "ftp://x") is .Err(_)
+        assert import_badge_rules_from_url(core, 1, " https://example.invalid/b.json ") is .Ok(_)
+        assert load_badge_settings(core, 1).rules.imports.len() == 1
+        delete_badge_source(core, 1, "HTTPS://example.invalid/B.json")
+        assert !load_badge_settings(core, 1).rules.has_import()
+    }
+}

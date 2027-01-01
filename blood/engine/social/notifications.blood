@@ -1,0 +1,43 @@
+namespace nuvio.social
+
+// Port of notifications.rs. The desktop app schedules no notifications, so only the saved switch and
+// the series type rule exist.
+
+pub const EPISODE_RELEASE_NOTIFICATIONS_STORE: str = "nuvio_episode_release_notifications"
+
+@derive(std.Eq, std.Json)
+pub struct StoredEpisodeReleaseNotificationsPayload {
+    pub enabled: bool = false,
+}
+
+priv fn notifications_key(profile_id: i32) -> str {
+    nuvio.core.profile_key("episode_release_notifications", profile_id)
+}
+
+pub fn episode_release_notifications_enabled(core: nuvio.core.Core, profile_id: i32) -> bool needs { std.sys.Fs } {
+    let payload = core.storage.get_string(EPISODE_RELEASE_NOTIFICATIONS_STORE, notifications_key(profile_id)) ?? ""
+    let read: Option<StoredEpisodeReleaseNotificationsPayload> =
+        try std.json.decode<StoredEpisodeReleaseNotificationsPayload>(nuvio.content.uni_trim(payload))
+    if read is .Some(stored) { return stored.enabled }
+    false
+}
+
+pub fn set_episode_release_notifications(core: nuvio.core.Core, profile_id: i32, enabled: bool)
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    if episode_release_notifications_enabled(core, profile_id) == enabled { return }
+    let payload = std.json.encode(StoredEpisodeReleaseNotificationsPayload { enabled })
+    core.storage.put_string(EPISODE_RELEASE_NOTIFICATIONS_STORE, notifications_key(profile_id), .Some(payload))
+}
+
+pub fn normalize_series_type(kind: str) -> str {
+    let lower = std.text.lower(nuvio.content.uni_trim(kind))
+    match lower {
+        "tv" | "show" | "series" | "tvshow" => "series",
+        _ => lower.clone(),
+    }
+}
+
+pub fn is_series_library_type(kind: str) -> bool {
+    normalize_series_type(kind) == "series"
+}

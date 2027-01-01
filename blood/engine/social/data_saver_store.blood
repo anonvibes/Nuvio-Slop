@@ -1,0 +1,20 @@
+namespace nuvio.social
+
+// The saved Data Saver playback choice (DataSaverPlaybackRepository in data_saver.rs). The stream
+// list rules (DataSaverSettingsRepository) need the library's filter store, which is not ported.
+
+priv fn playback_key(profile_id: i32) -> str {
+    nuvio.core.profile_key("data_saver_playback", profile_id)
+}
+
+pub fn load_data_saver_playback(core: nuvio.core.Core, profile_id: i32) -> DataSaverPlaybackConfig needs { std.sys.Fs } {
+    let payload = core.storage.get_string(DATA_SAVER_STORE, playback_key(profile_id)) ?? ""
+    if nuvio.content.is_blank(payload) { return DataSaverPlaybackConfig {} }
+    parse_playback_config(payload) ?? DataSaverPlaybackConfig {}
+}
+
+pub fn save_data_saver_playback(core: nuvio.core.Core, profile_id: i32, config: DataSaverPlaybackConfig)
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    core.storage.put_string(DATA_SAVER_STORE, playback_key(profile_id), .Some(std.json.encode(config)))
+}

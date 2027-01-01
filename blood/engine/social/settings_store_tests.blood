@@ -1,0 +1,28 @@
+namespace nuvio.social
+
+test "the sound, notification and data saver choices are saved" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let opened: Option<nuvio.core.Core> = try nuvio.core.Core.for_tests(.None)
+        let .Some(core) = move opened else {
+            assert false
+            return
+        }
+        defer nuvio.core.Core.close(move core)
+        let sound = controller_sound_setting()
+        assert sound.is_enabled(core.storage)
+        sound.set_enabled(core.storage, false)
+        assert !sound.is_enabled(core.storage)
+        assert core.storage.get_boolean(CONTROLLER_SOUND_STORE, "enabled") == .Some(false)
+
+        assert !episode_release_notifications_enabled(core, 1)
+        set_episode_release_notifications(core, 1, true)
+        assert episode_release_notifications_enabled(core, 1) && !episode_release_notifications_enabled(core, 2)
+        assert is_series_library_type(" TVShow ") && !is_series_library_type("movie")
+
+        assert load_data_saver_playback(core, 1) == DataSaverPlaybackConfig {}
+        let config = DataSaverPlaybackConfig {}
+        config.enabled = true
+        save_data_saver_playback(core, 1, config)
+        assert load_data_saver_playback(core, 1).enabled
+    }
+}

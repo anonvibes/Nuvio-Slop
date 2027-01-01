@@ -1,0 +1,201 @@
+namespace nuvio.streams
+
+// Port of StreamBadgeSettingsRepository (+Storage) from stream_badges.rs. Each call reads the saved
+// copy; the profile number is a parameter.
+
+pub const BADGE_STORE: str = "nuvio_stream_badge_settings"
+const BADGE_LEGACY_STORE: str = "nuvio_debrid_settings"
+const RULES_KEY: str = "stream_badge_rules"
+const FILE_SIZE_KEY: str = "show_file_size_badges"
+const ADDON_LOGO_KEY: str = "show_addon_logo"
+const IN_PLAYER_KEY: str = "show_badges_in_player"
+const PLAYER_SOURCE_KEY: str = "player_badge_source"
+const BACKGROUND_KEY: str = "stream_background_mode"
+const PLACEMENT_KEY: str = "stream_badge_placement"
+const LEGACY_RULES_KEY: str = "debrid_stream_badge_rules"
+
+priv fn badge_key(base: str, profile_id: i32) -> str {
+    nuvio.core.profile_key(base, profile_id)
+}
+
+priv fn badge_text(core: nuvio.core.Core, profile_id: i32, key: str) -> Option<str> needs { std.sys.Fs } {
+    core.storage.get_string(BADGE_STORE, badge_key(key, profile_id))
+}
+
+priv fn badge_flag(core: nuvio.core.Core, profile_id: i32, key: str) -> Option<bool> needs { std.sys.Fs } {
+    core.storage.get_boolean(BADGE_STORE, badge_key(key, profile_id))
+}
+
+priv fn save_badge_rules(core: nuvio.core.Core, profile_id: i32, rules: StreamBadgeRules) needs { std.sys.Fs, std.sys.Clock } {
+    let normalized = rules.normalized()
+    let payload: str = if normalized.has_import() { encode_badge_rules(normalized) } else { "" }
+    core.storage.put_string(BADGE_STORE, badge_key(RULES_KEY, profile_id), .Some(payload.clone()))
+}
+
+/// The saved settings; rules saved by the old debrid settings are moved over on the way.
+pub fn load_badge_settings(core: nuvio.core.Core, profile_id: i32) -> StreamBadgeSettingsUiState
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    let stored = parse_stored_badge_rules(badge_text(core, profile_id, RULES_KEY))
+    let legacy: Option<StreamBadgeRules> = .None
+    if stored.is_none() {
+        legacy = parse_stored_badge_rules(core.storage.get_string(BADGE_LEGACY_STORE, badge_key(LEGACY_RULES_KEY, profile_id)))
+    }
+    let state = StreamBadgeSettingsUiState {}
+    state.show_file_size_badges = badge_flag(core, profile_id, FILE_SIZE_KEY) ?? true
+    state.show_addon_logo = badge_flag(core, profile_id, ADDON_LOGO_KEY) ?? false
+    state.show_in_player = badge_flag(core, profile_id, IN_PLAYER_KEY) ?? false
+    state.player_badge_source = badge_text(core, profile_id, PLAYER_SOURCE_KEY) ?? ""
+    if StreamBackgroundMode.from_stored(badge_text(core, profile_id, BACKGROUND_KEY)) is .Some(mode) {
+        state.background_mode = mode
+    }
+    if StreamBadgePlacement.from_stored(badge_text(core, profile_id, PLACEMENT_KEY)) is .Some(placement) {
+        state.badge_placement = placement
+    }
+    if stored is .Some(rules) {
+        state.rules = rules.normalized()
+    } else if legacy is .Some(rules) {
+        state.rules = rules.normalized()
+        save_badge_rules(core, profile_id, rules)
+        core.storage.remove(BADGE_LEGACY_STORE, badge_key(LEGACY_RULES_KEY, profile_id))
+    }
+    state
+}
+
+pub fn import_badge_rules_from_url(core: nuvio.core.Core, profile_id: i32, url: str) -> Result<StreamBadgeRules, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock }
+{
+    let address = nuvio.content.uni_trim(url)
+    if address.is_empty() { return .Err("Enter a badge JSON URL.") }
+    let lower = std.text.lower(address)
+    if !lower.starts_with("https://") && !lower.starts_with("http://") {
+        return .Err("Badge URL must start with http:// or https://.")
+    }
+    let current = load_badge_settings(core, profile_id).rules.normalized()
+    let existing = false
+    for i in current.imports {
+        if std.text.lower(i.source_url) == lower { existing = true }
+    }
+    if !existing && current.imports.len() >= STREAM_BADGE_IMPORT_LIMIT {
+        return .Err("You can import up to $STREAM_BADGE_IMPORT_LIMIT badge URLs.")
+    }
+    match try nuvio.core.get_text(address, []) {
+        .Err(e) => .Err(e.message()),
+        .Ok(payload) => match move parse_stream_badge_import(address, payload) {
+            .Err(message) => .Err(message),
+            .Ok(import) => {
+                let next = current.upsert(import, true)
+                save_badge_rules(core, profile_id, next)
+                .Ok(next)
+            },
+        },
+    }
+}
+
+pub fn set_active_badge_source(core: nuvio.core.Core, profile_id: i32, source_url: str) needs { std.sys.Fs, std.sys.Clock } {
+    let current = load_badge_settings(core, profile_id).rules.normalized()
+    let next = current.set_active_source(source_url)
+    if next != current { save_badge_rules(core, profile_id, next) }
+}
+
+pub fn delete_badge_source(core: nuvio.core.Core, profile_id: i32, source_url: str) needs { std.sys.Fs, std.sys.Clock } {
+    let current = load_badge_settings(core, profile_id).rules.normalized()
+    let next = current.remove_source(source_url)
+    if next != current { save_badge_rules(core, profile_id, next) }
+}
+
+/// One of the simple switches and choices.
+pub enum BadgeSettingChange {
+    ShowFileSizeBadges { enabled: bool },
+    ShowAddonLogo { enabled: bool },
+    ShowInPlayer { enabled: bool },
+    PlayerBadgeSource { source: str },
+    Placement { placement: StreamBadgePlacement },
+    Background { mode: StreamBackgroundMode },
+}
+
+pub fn change_badge_setting(core: nuvio.core.Core, profile_id: i32, change: BadgeSettingChange)
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    let state = load_badge_settings(core, profile_id)
+    match change {
+        .ShowFileSizeBadges { enabled } => {
+            if state.show_file_size_badges != enabled {
+                core.storage.put_boolean(BADGE_STORE, badge_key(FILE_SIZE_KEY, profile_id), enabled)
+            }
+        },
+        .ShowAddonLogo { enabled } => {
+            if state.show_addon_logo != enabled {
+                core.storage.put_boolean(BADGE_STORE, badge_key(ADDON_LOGO_KEY, profile_id), enabled)
+            }
+        },
+        .ShowInPlayer { enabled } => {
+            if state.show_in_player != enabled {
+                core.storage.put_boolean(BADGE_STORE, badge_key(IN_PLAYER_KEY, profile_id), enabled)
+            }
+        },
+        .PlayerBadgeSource { source } => {
+            if state.player_badge_source != source {
+                core.storage.put_string(BADGE_STORE, badge_key(PLAYER_SOURCE_KEY, profile_id), .Some(source.clone()))
+            }
+        },
+        .Placement { placement } => {
+            if state.badge_placement != placement {
+                let name: str = if placement == .TOP { "TOP" } else { "BOTTOM" }
+                core.storage.put_string(BADGE_STORE, badge_key(PLACEMENT_KEY, profile_id), .Some(name.clone()))
+            }
+        },
+        .Background { mode } => {
+            if state.background_mode != mode {
+                let name: str = if mode == .Cinematic { "cinematic" } else { "normal" }
+                core.storage.put_string(BADGE_STORE, badge_key(BACKGROUND_KEY, profile_id), .Some(name.clone()))
+            }
+        },
+    }
+}
+
+// Order matters: sync compares the payload as text. The flag says whether the value is text.
+priv fn badge_sync_keys() -> Vec<(str, bool)> {
+    [(RULES_KEY, true), (FILE_SIZE_KEY, false), (IN_PLAYER_KEY, false),
+        (PLAYER_SOURCE_KEY, true), (BACKGROUND_KEY, true), (PLACEMENT_KEY, true)]
+}
+
+/// Kotlin `StreamBadgeSettingsStorage.exportToSyncPayload()`, as JSON text.
+pub fn export_badge_sync_payload(core: nuvio.core.Core, profile_id: i32) -> str needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    let written: u64 = 0
+    for (key, is_text) in badge_sync_keys() {
+        let value: Option<std.json.Value> = .None
+        if is_text {
+            if badge_text(core, profile_id, key) is .Some(text) { value = .Some(nuvio.account.encode_sync_string(text)) }
+        } else {
+            if badge_flag(core, profile_id, key) is .Some(flag) { value = .Some(nuvio.account.encode_sync_boolean(flag)) }
+        }
+        if value is .Some(v) {
+            if written > 0 { out.push_byte(',') }
+            out.push_str("\"$key\":")
+            out.push_str(v.encode())
+            written += 1
+        }
+    }
+    out.push_byte('}')
+    out.to_str() ?? "{}"
+}
+
+pub fn replace_badge_settings_from_sync(core: nuvio.core.Core, profile_id: i32, payload: std.json.Value)
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    let changes: Vec<nuvio.core.Change> = []
+    for (key, is_text) in badge_sync_keys() {
+        let value: Option<str> = .None
+        if is_text {
+            value = nuvio.account.decode_sync_string(payload, key)
+        } else if nuvio.account.decode_sync_boolean(payload, key) is .Some(flag) {
+            let text: str = if flag { "true" } else { "false" }
+            value = .Some(text.clone())
+        }
+        changes.push(nuvio.core.Change { key: badge_key(key, profile_id), value })
+    }
+    core.storage.put_strings(BADGE_STORE, changes)
+}

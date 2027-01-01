@@ -136,3 +136,10 @@ test "rewinding, rejoining and the reported gap" {
     assert !should_rejoin(1500, false) && !should_rejoin(10000, true)
     assert reported_gap_ms(1200) == 5000 && reported_gap_ms(8000) == 10000 && reported_gap_ms(81900) == 80000
 }
+
+test "absurd values from the network do not stop the engine" {
+    let wild = playback(1, "a", false, 10000, 1.0e30, 0)
+    assert expected_position_ms(wild, 5000, 100000) >= 0
+    let ancient = playback(1, "a", false, 10000, 1.0, -9000000000000000000)
+    assert expected_position_ms(ancient, 9000000000000000000, 100000) >= 0
+}
