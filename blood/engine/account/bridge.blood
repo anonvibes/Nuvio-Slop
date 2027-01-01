@@ -1,0 +1,16 @@
+namespace nuvio.account
+
+// Port of engine-rs/src/account/bridge.rs: the pure parts only.
+
+// The app languages as (code, label), in the order the picker shows them.
+pub fn languages() -> Vec<(str, str)> {
+    [
+        ("device", "Device language"), ("ar", "Arabic"), ("bn", "Bengali"), ("bg", "Bulgarian"), ("hr", "Croatian"),
+        ("cs", "Czech"), ("nl", "Dutch"), ("en", "English"), ("fr", "French"), ("de", "German"), ("el", "Greek"),
+        ("he", "Hebrew"), ("hu", "Hungarian"), ("id", "Indonesian"), ("it", "Italian"), ("pl", "Polish"),
+        ("pt-BR", "Portuguese (Brazil)"), ("pt", "Portuguese (Portugal)"), ("ro", "Romanian"), ("ru", "Russian"),
+        ("sk", "Slovak"), ("es", "Spanish"), ("ta", "Tamil"), ("tr", "Turkish"), ("uk", "Ukrainian"), ("ur", "Urdu"),
+        ("nb", "Norwegian"), ("ja", "Japanese"), ("vi", "Vietnamese"), ("zh", "Chinese"),
+        ("zh-Hant", "Chinese (Traditional)"),
+    ]
+}

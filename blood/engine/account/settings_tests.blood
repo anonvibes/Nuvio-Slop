@@ -1,0 +1,43 @@
+namespace nuvio.account
+
+test "community answers are filtered and ordered" {
+    let body = json_object("{\"contributors\":[{\"name\":\"b\",\"total\":2},{\"name\":\"A\",\"total\":2},{\"name\":\"c\",\"total\":5},{\"name\":\" \",\"total\":9},{\"name\":\"none\",\"total\":0}]}")?
+    let contributors = parse_contributors(body)
+    assert contributors.len() == 3
+    assert contributors[0].login == "c"
+    assert contributors[1].login == "A"
+    assert contributors[2].login == "b"
+    assert contributor_to_json(contributors[0]) == "{\"login\":\"c\",\"avatarUrl\":null,\"profileUrl\":null,\"totalContributions\":5}"
+    let supporters = parse_supporters(json_object("{\"top\":{\"members\":[{\"displayName\":\" \"},{\"displayName\":\"Ann\",\"supporterSince\":\"2024\"}]}}")?)
+    assert supporters.len() == 1
+    assert supporters[0].key == "ann-2024#0"
+    assert supporters[0].membership_level == "SUPPORTER"
+    assert supporter_to_json(supporters[0]) == "{\"key\":\"ann-2024#0\",\"name\":\"Ann\",\"avatarUrl\":null,\"membershipLevel\":\"SUPPORTER\",\"supporterSince\":\"2024\"}"
+}
+
+test "icon names round trip and the original has none" {
+    assert app_icon_platform_name(AppIconOption.ORIGINAL) is .None
+    for icon in all_app_icons() {
+        if icon != AppIconOption.ORIGINAL {
+            assert saved_app_icon(.None, app_icon_platform_name(icon)) == icon
+        }
+    }
+}
+
+test "an unknown saved icon falls back to the original" {
+    assert saved_app_icon(.None, .Some("AppIconGold")) == AppIconOption.GOLD
+    assert saved_app_icon(.None, .None) == AppIconOption.ORIGINAL
+    assert saved_app_icon(.None, .Some("UnknownIcon")) == AppIconOption.ORIGINAL
+    assert saved_app_icon(.Some("copper"), .Some("AppIconGold")) == AppIconOption.COPPER
+}
+
+test "saved choices are read without regard to case and fall back" {
+    assert navigation_layout_from_name(.Some("TopBar")) == DesktopNavigationLayout.TopBar
+    assert navigation_layout_from_name(.Some("sidebar")) == DesktopNavigationLayout.Sidebar
+    assert navigation_layout_from_name(.Some("unknown")) == DesktopNavigationLayout.TopBar
+    assert nav_bar_style_from_key(.Some("Compact")) == NavBarStyle.COMPACT
+    assert nav_bar_style_from_key(.None) == NavBarStyle.ADAPTIVE
+    assert app_language_code(.Some("PT-br")) == "pt-BR"
+    assert app_language_code(.Some("xx")) == "device"
+    assert languages().len() == 31
+}

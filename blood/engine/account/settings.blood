@@ -1,0 +1,257 @@
+namespace nuvio.account
+
+// Port of engine-rs/src/account/settings.rs: choices and community lists.
+
+@derive(Copy, Eq, Show)
+pub enum DesktopNavigationLayout {
+    Sidebar,
+    TopBar,
+}
+
+pub const DEFAULT_NAVIGATION_LAYOUT: DesktopNavigationLayout = DesktopNavigationLayout.TopBar
+
+pub fn navigation_layout_name(layout: DesktopNavigationLayout) -> str {
+    match layout {
+        .Sidebar => "Sidebar",
+        .TopBar => "TopBar",
+    }
+}
+
+pub fn navigation_layout_from_name(name: Option<str>) -> DesktopNavigationLayout {
+    let .Some(n) = name else { return DEFAULT_NAVIGATION_LAYOUT }
+    for layout in [DesktopNavigationLayout.Sidebar, DesktopNavigationLayout.TopBar] {
+        if std.text.eq_ignore_ascii_case(n, navigation_layout_name(layout)) {
+            return layout
+        }
+    }
+    DEFAULT_NAVIGATION_LAYOUT
+}
+
+@derive(Copy, Eq, Show)
+pub enum NavBarStyle {
+    ADAPTIVE,
+    EXPANDED,
+    COMPACT,
+    CLASSIC,
+}
+
+pub fn nav_bar_style_key(style: NavBarStyle) -> str {
+    match style {
+        .ADAPTIVE => "adaptive",
+        .EXPANDED => "expanded",
+        .COMPACT => "compact",
+        .CLASSIC => "classic",
+    }
+}
+
+pub fn nav_bar_style_from_key(key: Option<str>) -> NavBarStyle {
+    let .Some(k) = key else { return NavBarStyle.ADAPTIVE }
+    for style in [NavBarStyle.ADAPTIVE, NavBarStyle.EXPANDED, NavBarStyle.COMPACT, NavBarStyle.CLASSIC] {
+        if std.text.eq_ignore_ascii_case(k, nav_bar_style_key(style)) {
+            return style
+        }
+    }
+    NavBarStyle.ADAPTIVE
+}
+
+// The language code of an app language, "device" when unknown.
+pub fn app_language_code(code: Option<str>) -> str {
+    let .Some(c) = code else { return "device" }
+    for (known, _) in languages() {
+        if std.text.eq_ignore_ascii_case(c, known) {
+            return known.clone()
+        }
+    }
+    "device"
+}
+
+@derive(Copy, Eq, Show)
+pub enum AppIconOption {
+    ORIGINAL,
+    GOLD,
+    ARCTIC_BLUE,
+    EMERALD,
+    ROSE_GOLD,
+    COPPER,
+    GRAPHITE,
+}
+
+pub fn all_app_icons() -> Vec<AppIconOption> {
+    [
+        AppIconOption.ORIGINAL, AppIconOption.GOLD, AppIconOption.ARCTIC_BLUE, AppIconOption.EMERALD,
+        AppIconOption.ROSE_GOLD, AppIconOption.COPPER, AppIconOption.GRAPHITE,
+    ]
+}
+
+pub fn app_icon_key(icon: AppIconOption) -> str {
+    match icon {
+        .ORIGINAL => "original",
+        .GOLD => "gold",
+        .ARCTIC_BLUE => "arctic_blue",
+        .EMERALD => "emerald",
+        .ROSE_GOLD => "rose_gold",
+        .COPPER => "copper",
+        .GRAPHITE => "graphite",
+    }
+}
+
+// The supporter entitlement an icon needs; the others are free.
+pub fn app_icon_entitlement(icon: AppIconOption) -> Option<CosmeticEntitlement> {
+    if icon == AppIconOption.GOLD {
+        return .Some(CosmeticEntitlement.GOLD_THEME)
+    }
+    .None
+}
+
+pub fn app_icon_platform_name(icon: AppIconOption) -> Option<str> {
+    match icon {
+        .ORIGINAL => .None,
+        .GOLD => .Some("AppIconGold"),
+        .ARCTIC_BLUE => .Some("AppIconArcticBlue"),
+        .EMERALD => .Some("AppIconEmerald"),
+        .ROSE_GOLD => .Some("AppIconRoseGold"),
+        .COPPER => .Some("AppIconCopper"),
+        .GRAPHITE => .Some("AppIconGraphite"),
+    }
+}
+
+// Which icon is selected, from what is saved: the key first, then the platform's icon name.
+pub fn saved_app_icon(saved_key: Option<str>, platform_name: Option<str>) -> AppIconOption {
+    if saved_key is .Some(key) {
+        for icon in all_app_icons() {
+            if app_icon_key(icon) == key {
+                return icon
+            }
+        }
+    }
+    for icon in all_app_icons() {
+        if app_icon_platform_name(icon) == platform_name {
+            return icon
+        }
+    }
+    AppIconOption.ORIGINAL
+}
+
+@derive(Eq, Show)
+pub struct CommunityContributor {
+    pub login: str,
+    pub avatar_url: Option<str>,
+    pub profile_url: Option<str>,
+    pub total_contributions: i64,
+}
+
+@derive(Eq, Show)
+pub struct CommunitySupporter {
+    pub key: str,
+    pub name: str,
+    pub avatar_url: Option<str>,
+    pub membership_level: str,
+    pub supporter_since: Option<str>,
+}
+
+fn filled(entry: std.json.Value, key: str) -> Option<str> {
+    let .Some(v) = field_of(entry, key) else { return .None }
+    let .Some(text) = v.as_str() else { return .None }
+    let trimmed = text.trim().clone()
+    if trimmed.is_empty() {
+        return .None
+    }
+    .Some(trimmed)
+}
+
+fn array_items(v: Option<std.json.Value>) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let .Some(list) = v else { return out }
+    if !list.is_array() {
+        return out
+    }
+    for i in 0..list.len() {
+        let item = list.at(i) catch { _ => continue }
+        out.push(item.clone())
+    }
+    out
+}
+
+fn positive_total(entry: std.json.Value) -> Option<i64> {
+    let .Some(v) = field_of(entry, "total") else { return .None }
+    if !v.is_number() {
+        return .None
+    }
+    let total = std.json.decode<i64>(v.encode()) catch { _ => return .None }
+    if total <= 0 {
+        return .None
+    }
+    .Some(total)
+}
+
+// Most contributions first, then by name without regard to (ASCII) case.
+pub fn parse_contributors(body: std.json.Value) -> Vec<CommunityContributor> {
+    let list: Vec<CommunityContributor> = []
+    for entry in array_items(field_of(body, "contributors")) {
+        let .Some(login) = filled(entry, "name") else { continue }
+        let .Some(total) = positive_total(entry) else { continue }
+        list.push(.{
+            login: login,
+            avatar_url: filled(entry, "avatar"),
+            profile_url: filled(entry, "profile"),
+            total_contributions: total,
+        })
+    }
+    list.sort_by { a, b =>
+        if a.total_contributions != b.total_contributions {
+            if a.total_contributions > b.total_contributions { std.Ordering.Less } else { std.Ordering.Greater }
+        } else {
+            std.text.ascii_lower_str(a.login).cmp(std.text.ascii_lower_str(b.login))
+        }
+    }
+    list
+}
+
+pub fn parse_supporters(body: std.json.Value) -> Vec<CommunitySupporter> {
+    let list: Vec<CommunitySupporter> = []
+    let top = field_of(body, "top")
+    let members: Option<std.json.Value> = match top {
+        .Some(t) => field_of(t, "members"),
+        .None => .None,
+    }
+    for member in array_items(members) {
+        let .Some(name) = filled(member, "displayName") else { continue }
+        let since = match field_of(member, "supporterSince") {
+            .Some(v) => match v.as_str() {
+                .Some(s) => s.clone(),
+                .None => "",
+            },
+            .None => "",
+        }
+        let lower = std.text.ascii_lower_str(name)
+        let index = list.len()
+        list.push(.{
+            key: "$lower-$since#$index",
+            name: name,
+            avatar_url: filled(member, "avatarUrl"),
+            membership_level: filled(member, "membershipLevel") ?? "SUPPORTER",
+            supporter_since: filled(member, "supporterSince"),
+        })
+    }
+    list
+}
+
+pub fn contributor_to_json(c: CommunityContributor) -> str {
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "login", c.login)
+    put_opt_str(mut out, "avatarUrl", c.avatar_url)
+    put_opt_str(mut out, "profileUrl", c.profile_url)
+    put_key(mut out, "totalContributions")
+    out.push_i64(c.total_contributions)
+    finish_object(move out)
+}
+
+pub fn supporter_to_json(s: CommunitySupporter) -> str {
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "key", s.key)
+    put_str(mut out, "name", s.name)
+    put_opt_str(mut out, "avatarUrl", s.avatar_url)
+    put_str(mut out, "membershipLevel", s.membership_level)
+    put_opt_str(mut out, "supporterSince", s.supporter_since)
+    finish_object(move out)
+}

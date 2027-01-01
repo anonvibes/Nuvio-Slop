@@ -1,0 +1,264 @@
+namespace nuvio.account
+
+// Port of engine-rs/src/account/membership.rs: access rules and saved shapes.
+
+@derive(Copy, Eq, Show)
+pub enum MemberTier {
+    SUPPORTER,
+    SUPPORTER_PLUS,
+}
+
+@derive(Copy, Eq, Show)
+pub enum CosmeticEntitlement {
+    GOLD_THEME,
+    JADE_THEME,
+    ROSE_GOLD_THEME,
+    ARCTIC_BLUE_THEME,
+    GRAPHITE_THEME,
+    PROFILE_BACKGROUNDS,
+    PROFILE_AVATARS,
+}
+
+// Listed in this order, which is the order they are written and shown in.
+pub fn all_entitlements() -> Vec<CosmeticEntitlement> {
+    [
+        CosmeticEntitlement.GOLD_THEME, CosmeticEntitlement.JADE_THEME, CosmeticEntitlement.ROSE_GOLD_THEME,
+        CosmeticEntitlement.ARCTIC_BLUE_THEME, CosmeticEntitlement.GRAPHITE_THEME,
+        CosmeticEntitlement.PROFILE_BACKGROUNDS, CosmeticEntitlement.PROFILE_AVATARS,
+    ]
+}
+
+pub fn entitlement_name(e: CosmeticEntitlement) -> str {
+    match e {
+        .GOLD_THEME => "GOLD_THEME",
+        .JADE_THEME => "JADE_THEME",
+        .ROSE_GOLD_THEME => "ROSE_GOLD_THEME",
+        .ARCTIC_BLUE_THEME => "ARCTIC_BLUE_THEME",
+        .GRAPHITE_THEME => "GRAPHITE_THEME",
+        .PROFILE_BACKGROUNDS => "PROFILE_BACKGROUNDS",
+        .PROFILE_AVATARS => "PROFILE_AVATARS",
+    }
+}
+
+@derive(Eq, Show)
+pub struct MemberAccess {
+    pub tier: Option<MemberTier>,
+    pub entitlements: Vec<CosmeticEntitlement>,
+}
+
+pub fn no_member_access() -> MemberAccess {
+    .{ tier: .None, entitlements: [] }
+}
+
+pub fn access_includes(access: MemberAccess, needed: CosmeticEntitlement) -> bool {
+    access.entitlements.contains(needed)
+}
+
+pub fn entitlement_names(access: MemberAccess) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in access.entitlements {
+        out.push(entitlement_name(e))
+    }
+    out
+}
+
+pub const VERIFICATION_INTERVAL_MS: i64 = 900000
+
+pub fn member_tier(name: str) -> Option<MemberTier> {
+    match name {
+        "SUPPORTER" => .Some(MemberTier.SUPPORTER),
+        "SUPPORTER_PLUS" => .Some(MemberTier.SUPPORTER_PLUS),
+        _ => .None,
+    }
+}
+
+// Unknown names are dropped; without a known tier there is no access at all.
+pub fn member_access_from(tier: Option<str>, entitlements: Vec<str>) -> MemberAccess {
+    let .Some(name) = tier else { return no_member_access() }
+    let .Some(known) = member_tier(name) else { return no_member_access() }
+    let values: Vec<CosmeticEntitlement> = []
+    for e in all_entitlements() {
+        if entitlements.contains(entitlement_name(e)) {
+            values.push(e)
+        }
+    }
+    .{ tier: .Some(known), entitlements: values }
+}
+
+@derive(Eq, Show)
+pub struct StoredMemberAccess {
+    pub user_id: str,
+    pub tier: Option<str>,
+    pub entitlements: Vec<str>,
+}
+
+pub fn stored_access_from_json(text: str) -> StoredMemberAccess fails { std.json.Bad } {
+    let v = json_object(text)?
+    let entitlements = opt_str_list_field(v, "entitlements")?
+    // A saved null is not a list.
+    if entitlements is .None && field_of(v, "entitlements") is .Some(_) {
+        fail std.json.Bad { at: 0, expected: "a list", found: .Null }
+    }
+    .{
+        user_id: required_str_field(v, "userId")?,
+        tier: opt_str_field(v, "tier")?,
+        entitlements: entitlements ?? [],
+    }
+}
+
+pub fn stored_access_to_json(a: StoredMemberAccess) -> str {
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "userId", a.user_id)
+    put_opt_str(mut out, "tier", a.tier)
+    put_key(mut out, "entitlements")
+    out.push_str(std.json.encode(a.entitlements.clone()))
+    finish_object(move out)
+}
+
+// The membership details the screens show, from one server row. `extra` is a JSON object.
+@derive(Eq, Show)
+pub struct MembershipOverview {
+    pub tier: Option<str>,
+    pub extra: str,
+}
+
+fn row_text(row: std.json.Value, key: str) -> Option<str> {
+    let .Some(v) = field_of(row, key) else { return .None }
+    let .Some(s) = v.as_str() else { return .None }
+    .Some(s.clone())
+}
+
+fn row_flag(row: std.json.Value, key: str) -> bool {
+    let .Some(v) = field_of(row, key) else { return false }
+    v.as_bool() ?? false
+}
+
+fn row_tier(row: std.json.Value, key: str) -> Option<str> {
+    let .Some(name) = row_text(row, key) else { return .None }
+    if member_tier(name) is .None {
+        return .None
+    }
+    .Some(name)
+}
+
+pub fn overview_from_row(row: std.json.Value) -> MembershipOverview {
+    let grant = row_flag(row, "has_active_grant")
+    let grant_kind: Option<str> = if grant { row_text(row, "grant_kind") } else { .None }
+    let grant_tier: Option<str> = if grant { row_tier(row, "grant_tier") } else { .None }
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "status", row_text(row, "status") ?? "inactive")
+    put_opt_str(mut out, "supporterSince", row_text(row, "supporter_since"))
+    put_bool(mut out, "providerConnected", row_flag(row, "provider_connected"))
+    put_bool(mut out, "subscriptionActive", row_flag(row, "subscription_access_active"))
+    put_bool(mut out, "hasActiveGrant", grant)
+    put_opt_str(mut out, "grantKind", grant_kind)
+    put_opt_str(mut out, "grantTier", grant_tier)
+    .{ tier: row_tier(row, "tier"), extra: finish_object(move out) }
+}
+
+// The tier first, then the other details, as one object.
+pub fn overview_to_json(o: MembershipOverview) -> str {
+    let out = std.bytes.Bytes.new()
+    put_opt_str(mut out, "tier", o.tier)
+    if o.extra.len() > 2 {
+        out.push_str(",")
+        out.push_str(o.extra[1..o.extra.len()])
+        return out.to_str() catch { _ => "{}" }
+    }
+    finish_object(move out)
+}
+
+// One supporter background as the server lists it and as it is saved.
+@derive(Eq, Show)
+pub struct ProfileBackgroundItem {
+    pub id: str,
+    pub display_name: str,
+    pub storage_path: str,
+    pub portrait_storage_path: Option<str>,
+    pub asset_version: i32,
+}
+
+// What the profile editor lists.
+@derive(Eq, Show)
+pub struct ProfileBackgroundCatalogItem {
+    pub id: str,
+    pub display_name: str,
+    pub asset_version: i32,
+}
+
+pub fn catalog_entry(item: ProfileBackgroundItem) -> ProfileBackgroundCatalogItem {
+    .{ id: item.id.clone(), display_name: item.display_name.clone(), asset_version: item.asset_version }
+}
+
+pub fn background_item_from_value(v: std.json.Value) -> ProfileBackgroundItem fails { std.json.Bad } {
+    let .Some(version) = opt_i32_field(v, "asset_version")? else {
+        fail std.json.Bad { at: 0, expected: "asset_version", found: .Missing }
+    }
+    .{
+        id: required_str_field(v, "id")?,
+        display_name: required_str_field(v, "display_name")?,
+        storage_path: required_str_field(v, "storage_path")?,
+        portrait_storage_path: opt_str_field(v, "portrait_storage_path")?,
+        asset_version: version,
+    }
+}
+
+pub fn background_item_to_json(item: ProfileBackgroundItem) -> str {
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "id", item.id)
+    put_str(mut out, "display_name", item.display_name)
+    put_str(mut out, "storage_path", item.storage_path)
+    put_opt_str(mut out, "portrait_storage_path", item.portrait_storage_path)
+    put_i32(mut out, "asset_version", item.asset_version)
+    finish_object(move out)
+}
+
+// The saved catalogue; anything unreadable counts as empty.
+pub fn background_catalog_from_json(payload: str) -> Vec<ProfileBackgroundItem> {
+    let items: Vec<ProfileBackgroundItem> = []
+    let v = json_object(payload) catch { _ => return items }
+    if !v.is_object() {
+        return items
+    }
+    let .Some(list) = field_of(v, "items") else { return items }
+    if !list.is_array() {
+        return items
+    }
+    for i in 0..list.len() {
+        let entry = list.at(i) catch { _ => return [] }
+        let item = background_item_from_value(entry) catch { _ => return [] }
+        items.push(item)
+    }
+    items
+}
+
+pub fn background_catalog_to_json(items: Vec<ProfileBackgroundItem>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"items\":[")
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        out.push_str(background_item_to_json(items[i]))
+    }
+    out.push_str("]}")
+    out.to_str() catch { _ => "{\"items\":[]}" }
+}
+
+// A file name made from `value`: anything but ASCII letters, digits, '.', '_' and '-' becomes '_'.
+pub fn safe_key(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < value.len()) {
+        let b = value.byte(i)
+        let keep = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if keep {
+            out.push_byte(b)
+        } else if b < 128 || b >= 192 {
+            // One '_' per character: continuation bytes add nothing.
+            out.push_byte('_')
+        }
+        i += 1
+    }
+    out.to_str() catch { _ => "" }
+}

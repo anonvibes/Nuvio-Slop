@@ -1,0 +1,37 @@
+namespace nuvio.account
+
+test "access needs a known tier and keeps entitlements in order" {
+    assert member_access_from(.None, ["GOLD_THEME"]) == no_member_access()
+    assert member_access_from(.Some("gold"), ["GOLD_THEME"]) == no_member_access()
+    let access = member_access_from(.Some("SUPPORTER"), ["PROFILE_AVATARS", "nope", "GOLD_THEME", "GOLD_THEME"])
+    assert access.tier is .Some(_)
+    assert std.text.join(entitlement_names(access), ",") == "GOLD_THEME,PROFILE_AVATARS"
+    assert access_includes(access, CosmeticEntitlement.GOLD_THEME)
+    assert !access_includes(access, CosmeticEntitlement.JADE_THEME)
+}
+
+test "saved access is written in the saved shape" {
+    let text = "{\"userId\":\"u\",\"tier\":null,\"entitlements\":[]}"
+    assert stored_access_to_json(stored_access_from_json(text)?) == text
+    assert stored_access_to_json(stored_access_from_json("{\"userId\":\"u\"}")?) == text
+    let missing = try stored_access_from_json("{}")
+    assert missing.is_err()
+}
+
+test "an overview hides the grant unless one is active" {
+    let row = json_object("{\"tier\":\"SUPPORTER\",\"grant_kind\":\"gift\",\"grant_tier\":\"SUPPORTER\",\"has_active_grant\":false}")?
+    assert overview_to_json(overview_from_row(row)) == "{\"tier\":\"SUPPORTER\",\"status\":\"inactive\",\"supporterSince\":null,\"providerConnected\":false,\"subscriptionActive\":false,\"hasActiveGrant\":false,\"grantKind\":null,\"grantTier\":null}"
+    let granted = json_object("{\"tier\":\"x\",\"status\":\"active\",\"grant_kind\":\"gift\",\"grant_tier\":\"SUPPORTER_PLUS\",\"has_active_grant\":true}")?
+    assert overview_to_json(overview_from_row(granted)) == "{\"tier\":null,\"status\":\"active\",\"supporterSince\":null,\"providerConnected\":false,\"subscriptionActive\":false,\"hasActiveGrant\":true,\"grantKind\":\"gift\",\"grantTier\":\"SUPPORTER_PLUS\"}"
+}
+
+test "the background catalogue reads back and unreadable text is empty" {
+    let text = "{\"items\":[{\"id\":\"a\",\"display_name\":\"A\",\"storage_path\":\"p\",\"portrait_storage_path\":null,\"asset_version\":2}]}"
+    assert background_catalog_to_json(background_catalog_from_json(text)) == text
+    assert background_catalog_from_json("{\"items\":[{}]}").len() == 0
+    assert background_catalog_from_json("nonsense").len() == 0
+}
+
+test "file names keep only safe characters" {
+    assert safe_key("ab-1.2_v/..\\é x") == "ab-1.2_v_..___x"
+}
