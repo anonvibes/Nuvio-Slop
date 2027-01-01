@@ -1,0 +1,113 @@
+namespace nuvio.player_settings
+
+// Port of player_track_preference_storage.rs, store "nuvio_player_track_preferences".
+
+pub const TRACK_PREFERENCE_STORE: str = "nuvio_player_track_preferences"
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PersistedPlayerTrackPreference {
+    pub subtitle_type: Option<str> = .None,
+    pub subtitle_language: Option<str> = .None,
+    pub subtitle_name: Option<str> = .None,
+    pub subtitle_track_id: Option<str> = .None,
+    pub addon_subtitle_id: Option<str> = .None,
+    pub addon_subtitle_url: Option<str> = .None,
+    pub addon_subtitle_item_id: Option<str> = .None,
+    pub addon_subtitle_addon_name: Option<str> = .None,
+    pub audio_language: Option<str> = .None,
+    pub audio_name: Option<str> = .None,
+    pub audio_track_id: Option<str> = .None,
+    pub subtitle_is_forced: Option<bool> = .None,
+}
+
+pub const SUBTITLE_SELECTION_INTERNAL: str = "INTERNAL"
+pub const SUBTITLE_SELECTION_ADDON: str = "ADDON"
+pub const SUBTITLE_SELECTION_DISABLED: str = "DISABLED"
+
+@derive(Copy)
+pub struct PlayerTrackPreferenceStorage {
+    pub profile_id: i32,
+}
+
+priv fn PlayerTrackPreferenceStorage.scoped_key(s: PlayerTrackPreferenceStorage, field: str, content_id: str) -> str {
+    nuvio.core.profile_key("$field|$content_id", s.profile_id)
+}
+
+priv fn PlayerTrackPreferenceStorage.load_field(s: PlayerTrackPreferenceStorage, storage: nuvio.core.Storage, field: str, id: str) -> Option<str>
+    needs { std.sys.Fs } {
+    let .Some(value) = storage.get_string(TRACK_PREFERENCE_STORE, s.scoped_key(field, id)) else { return .None }
+    if nuvio.content.is_blank(value) { .None } else { .Some(value.clone()) }
+}
+
+priv fn storage_id(value: str) -> Option<str> {
+    let id = nuvio.content.uni_trim(value)
+    if id.is_empty() { .None } else { .Some(id) }
+}
+
+pub fn PlayerTrackPreferenceStorage.load(s: PlayerTrackPreferenceStorage, storage: nuvio.core.Storage, content_id: str) -> Option<PersistedPlayerTrackPreference>
+    needs { std.sys.Fs } {
+    let .Some(id) = storage_id(content_id) else { return .None }
+    let preference = PersistedPlayerTrackPreference {
+        subtitle_type: s.load_field(storage, "subtitle_type", id),
+        subtitle_language: s.load_field(storage, "subtitle_language", id),
+        subtitle_name: s.load_field(storage, "subtitle_name", id),
+        subtitle_track_id: s.load_field(storage, "subtitle_track_id", id),
+        subtitle_is_forced: storage.get_boolean(TRACK_PREFERENCE_STORE, s.scoped_key("subtitle_is_forced", id)),
+        addon_subtitle_id: s.load_field(storage, "addon_subtitle_id", id),
+        addon_subtitle_url: s.load_field(storage, "addon_subtitle_url", id),
+        addon_subtitle_item_id: s.load_field(storage, "addon_subtitle_item_id", id),
+        addon_subtitle_addon_name: s.load_field(storage, "addon_subtitle_addon_name", id),
+        audio_language: s.load_field(storage, "audio_language", id),
+        audio_name: s.load_field(storage, "audio_name", id),
+        audio_track_id: s.load_field(storage, "audio_track_id", id),
+    }
+    let any = preference.subtitle_type.is_some() || preference.subtitle_language.is_some() || preference.subtitle_name.is_some()
+        || preference.subtitle_track_id.is_some() || preference.addon_subtitle_id.is_some() || preference.addon_subtitle_url.is_some()
+        || preference.addon_subtitle_item_id.is_some() || preference.addon_subtitle_addon_name.is_some()
+        || preference.audio_language.is_some() || preference.audio_name.is_some() || preference.audio_track_id.is_some()
+    if any { .Some(preference) } else { .None }
+}
+
+priv fn PlayerTrackPreferenceStorage.put_field(s: PlayerTrackPreferenceStorage, storage: nuvio.core.Storage, field: str, id: str, value: Option<str>)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let kept: Option<str> = match value {
+        .Some(v) => if nuvio.content.is_blank(v) { .None } else { .Some(v.clone()) },
+        .None => .None,
+    }
+    storage.put_string(TRACK_PREFERENCE_STORE, s.scoped_key(field, id), kept)
+}
+
+pub fn PlayerTrackPreferenceStorage.save(s: PlayerTrackPreferenceStorage, storage: nuvio.core.Storage, content_id: str, preference: PersistedPlayerTrackPreference)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(id) = storage_id(content_id) else { return }
+    s.put_field(storage, "subtitle_type", id, preference.subtitle_type)
+    s.put_field(storage, "subtitle_language", id, preference.subtitle_language)
+    s.put_field(storage, "subtitle_name", id, preference.subtitle_name)
+    s.put_field(storage, "subtitle_track_id", id, preference.subtitle_track_id)
+    let forced_key = s.scoped_key("subtitle_is_forced", id)
+    match preference.subtitle_is_forced {
+        .Some(value) => storage.put_boolean(TRACK_PREFERENCE_STORE, forced_key, value),
+        .None => storage.remove(TRACK_PREFERENCE_STORE, forced_key),
+    }
+    s.put_field(storage, "addon_subtitle_id", id, preference.addon_subtitle_id)
+    s.put_field(storage, "addon_subtitle_url", id, preference.addon_subtitle_url)
+    s.put_field(storage, "addon_subtitle_item_id", id, preference.addon_subtitle_item_id)
+    s.put_field(storage, "addon_subtitle_addon_name", id, preference.addon_subtitle_addon_name)
+    s.put_field(storage, "audio_language", id, preference.audio_language)
+    s.put_field(storage, "audio_name", id, preference.audio_name)
+    s.put_field(storage, "audio_track_id", id, preference.audio_track_id)
+}
+
+pub fn PlayerTrackPreferenceStorage.load_subtitle_delay_ms(s: PlayerTrackPreferenceStorage, storage: nuvio.core.Storage, video_id: str) -> Option<i32>
+    needs { std.sys.Fs } {
+    let .Some(id) = storage_id(video_id) else { return .None }
+    storage.get_int(TRACK_PREFERENCE_STORE, s.scoped_key("subtitle_delay_ms", id))
+}
+
+pub fn PlayerTrackPreferenceStorage.save_subtitle_delay_ms(s: PlayerTrackPreferenceStorage, storage: nuvio.core.Storage, video_id: str, delay_ms: i32)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(id) = storage_id(video_id) else { return }
+    let value = std.num.clamp(delay_ms, SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS)
+    storage.put_int(TRACK_PREFERENCE_STORE, s.scoped_key("subtitle_delay_ms", id), value)
+}

@@ -1,0 +1,67 @@
+namespace nuvio.player_settings
+
+// Port of player_settings_storage.rs, store "nuvio_player_settings" (profile-scoped keys).
+// The Kotlin's typed load/save pairs are the generic accessors here, called with the exact key base
+// name. The profile is passed in; there is no live active-profile service in Blood yet.
+
+pub const PLAYER_SETTINGS_STORE: str = "nuvio_player_settings"
+priv const CUSTOM_PLAYER_PATH_KEY: str = "desktop_custom_player_path"
+
+@derive(Copy)
+pub struct PlayerSettingsStorage {
+    pub profile_id: i32,
+}
+
+priv fn PlayerSettingsStorage.scoped(s: PlayerSettingsStorage, key: str) -> str { nuvio.core.profile_key(key, s.profile_id) }
+
+pub fn PlayerSettingsStorage.load_bool(s: PlayerSettingsStorage, storage: nuvio.core.Storage, key: str) -> Option<bool> needs { std.sys.Fs } {
+    storage.get_boolean(PLAYER_SETTINGS_STORE, s.scoped(key))
+}
+
+pub fn PlayerSettingsStorage.save_bool(s: PlayerSettingsStorage, storage: nuvio.core.Storage, key: str, value: bool) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_boolean(PLAYER_SETTINGS_STORE, s.scoped(key), value)
+}
+
+pub fn PlayerSettingsStorage.load_int(s: PlayerSettingsStorage, storage: nuvio.core.Storage, key: str) -> Option<i32> needs { std.sys.Fs } {
+    storage.get_int(PLAYER_SETTINGS_STORE, s.scoped(key))
+}
+
+pub fn PlayerSettingsStorage.save_int(s: PlayerSettingsStorage, storage: nuvio.core.Storage, key: str, value: i32) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_int(PLAYER_SETTINGS_STORE, s.scoped(key), value)
+}
+
+pub fn PlayerSettingsStorage.load_float(s: PlayerSettingsStorage, storage: nuvio.core.Storage, key: str) -> Option<f32> needs { std.sys.Fs } {
+    storage.get_float(PLAYER_SETTINGS_STORE, s.scoped(key))
+}
+
+pub fn PlayerSettingsStorage.save_float(s: PlayerSettingsStorage, storage: nuvio.core.Storage, key: str, value: f32) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_float(PLAYER_SETTINGS_STORE, s.scoped(key), value)
+}
+
+pub fn PlayerSettingsStorage.load_string(s: PlayerSettingsStorage, storage: nuvio.core.Storage, key: str) -> Option<str> needs { std.sys.Fs } {
+    storage.get_string(PLAYER_SETTINGS_STORE, s.scoped(key))
+}
+
+pub fn PlayerSettingsStorage.save_string(s: PlayerSettingsStorage, storage: nuvio.core.Storage, key: str, value: Option<str>) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_string(PLAYER_SETTINGS_STORE, s.scoped(key), value)
+}
+
+pub fn PlayerSettingsStorage.load_string_set(s: PlayerSettingsStorage, storage: nuvio.core.Storage, key: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    storage.get_string_set(PLAYER_SETTINGS_STORE, s.scoped(key))
+}
+
+pub fn PlayerSettingsStorage.save_string_set(s: PlayerSettingsStorage, storage: nuvio.core.Storage, key: str, value: [str]) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_string_set(PLAYER_SETTINGS_STORE, s.scoped(key), value)
+}
+
+pub fn PlayerSettingsStorage.load_custom_player_path(s: PlayerSettingsStorage, storage: nuvio.core.Storage) -> Option<str> needs { std.sys.Fs } {
+    s.load_string(storage, CUSTOM_PLAYER_PATH_KEY)
+}
+
+pub fn PlayerSettingsStorage.save_custom_player_path(s: PlayerSettingsStorage, storage: nuvio.core.Storage, path: Option<str>) needs { std.sys.Fs, std.sys.Clock } {
+    let kept: Option<str> = match path {
+        .Some(p) => if nuvio.content.is_blank(p) { .None } else { .Some(p.clone()) },
+        .None => .None,
+    }
+    s.save_string(storage, CUSTOM_PLAYER_PATH_KEY, kept)
+}

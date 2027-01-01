@@ -1,0 +1,117 @@
+namespace nuvio.player_settings
+
+// The tests of external_player_platform.rs and the command-line ones of external_player_command_tests.rs.
+
+priv fn headers_of(entries: [(str, str)]) -> std.BTreeMap<str, str> {
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for i in 0..entries.len() {
+        let (k, v) = entries[i].clone()
+        out.insert(k, v)
+    }
+    out
+}
+
+priv fn player_request(source: str, headers: [(str, str)]) -> ExternalPlayerPlaybackRequest {
+    ExternalPlayerPlaybackRequest {
+        source_url: source.clone(),
+        title: "Episode & credits",
+        source_headers: headers_of(headers),
+        resume_position_ms: 12500i64,
+        season: .Some(1i32),
+        episode: .Some(2i32),
+    }
+}
+
+priv fn usual_request(source: str) -> ExternalPlayerPlaybackRequest {
+    player_request(source, [("user-agent", "Playback test"), ("Referer", "https://example.invalid/")])
+}
+
+priv fn player_named(id: str) -> InstalledPlayer {
+    let app = ExternalPlayerApp { id: id.clone(), name: id.clone(), supported_headers: .None }
+    InstalledPlayer.new(app, id, [], .Some(id.clone()))
+}
+
+priv fn line_of(id: str, request: ExternalPlayerPlaybackRequest) -> str needs { std.sys.Fs } {
+    match player_named(id).command(request) {
+        .Some(command) => std.text.join(command, " | "),
+        .None => "none",
+    }
+}
+
+test "headers_must_be_supported_and_safe" {
+    let app = ExternalPlayerApp { id: "x", name: "x", supported_headers: .Some(["referer"]) }
+    assert app.accepts_headers(.Some(headers_of([("Referer", "https://a/")])))
+    assert !app.accepts_headers(.Some(headers_of([("Cookie", "a=1")])))
+    assert !app.accepts_headers(.Some(headers_of([("Referer", "a\"b")])))
+    assert !(ExternalPlayerApp { id: "x", name: "x", supported_headers: .Some([]) }).supports_playback_options()
+}
+
+test "raw_characters_after_the_host_are_encoded" {
+    assert encode_illegal_url_characters("http://h/a b[1]%zz%20") == "http://h/a%20b%5B1%5D%25zz%20"
+    assert encode_illegal_url_characters("http://[::1]") == "http://[::1]"
+}
+
+test "mpv_and_vlc_get_position_and_headers" {
+    provide { std.sys.MemFs } {
+        let url = "https://example.invalid/video%20clip.mp4?part=4&format=hd"
+        assert line_of("mpv", usual_request(url)) == "mpv | --no-terminal | --force-media-title=Episode & credits - S01E02 | --start=12.5 | --user-agent=Playback test | --referrer=https://example.invalid/ | -- | https://example.invalid/video%20clip.mp4?part=4&format=hd"
+        assert line_of("vlc", usual_request(url)) == "vlc | --no-one-instance | --play-and-exit | --meta-title=Episode & credits - S01E02 | --start-time=12.5 | --http-referrer=https://example.invalid/ | -- | https://example.invalid/video%20clip.mp4?part=4&format=hd | :http-user-agent=Playback test"
+        assert line_of("mpv", usual_request("https://example.invalid/Movie [1080p].mkv")).ends_with(" | https://example.invalid/Movie%20%5B1080p%5D.mkv")
+    }
+}
+
+test "unplayable_links_and_unsafe_headers_do_not_launch" {
+    provide { std.sys.MemFs } {
+        for id in ["mpv", "vlc"] {
+            for source in ["", "--version", "javascript:void(0)", "http:///missing-host", "magnet:?xt=abc"] {
+                assert line_of(id, usual_request(source)) == "none"
+            }
+            assert line_of(id, player_request("https://a.invalid/x", [("User-Agent", "invalid\r\nvalue")])) == "none"
+            assert line_of(id, player_request("https://a.invalid/x", [("Origin", "https://example.invalid,Extra: x")])) == "none"
+            assert line_of(id, player_request("https://a.invalid/x", [("Authorization", "private")])) == "none"
+        }
+    }
+}
+
+test "local_files_are_decoded_and_missing_files_rejected" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/media")?
+        std.sys.Fs.write("/media/Movie trailer.mp4", std.bytes.of_str(""))?
+        std.sys.Fs.write("/media/Movie trailer.en.srt", std.bytes.of_str(""))?
+        let request = ExternalPlayerPlaybackRequest {
+            source_url: "file:///media/Movie%20trailer.mp4",
+            subtitles: .Some([SubtitleInput { url: "file:///media/Movie%20trailer.en.srt", name: "English" }]),
+        }
+        assert line_of("mpv", request) == "mpv | --no-terminal | --sub-file=/media/Movie trailer.en.srt | -- | /media/Movie trailer.mp4"
+        std.sys.Fs.remove("/media/Movie trailer.mp4")?
+        assert line_of("mpv", request) == "none"
+    }
+}
+
+test "registered_windows_players" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/Program Files")?
+        for name in ["Video Player.exe", "mpc-hc64.exe", "msedge.exe", "chrome.exe", "Video Editor.exe", "rundll32.exe", "cmd.exe"] {
+            std.sys.Fs.write("/Program Files/$name", std.bytes.of_str(""))?
+        }
+        let video = "/Program Files/Video Player.exe"
+        let handler = windows_video_handler("\"$video\" /prefetch:6 /Play \"%L\"", .Some("Media Player"))
+        let summary: str = match handler {
+            .Some(h) => "${h.executable};${h.name};${std.text.join(h.arguments.clone(), ",")}",
+            .None => "",
+        }
+        assert summary == "/Program Files/Video Player.exe;Media Player;/prefetch:6,/Play"
+        let named: str = match windows_video_handler("\"$video\" %1", .Some("@app.dll,-1")) {
+            .Some(h) => "${h.name};${h.arguments.len()}",
+            .None => "",
+        }
+        assert named == "Video Player;0"
+        let mpc = "/Program Files/mpc-hc64.exe"
+        for command in ["mpc-hc64.exe %1", "\"$mpc\" \"%1\" /queue", "\"$mpc\" \"%1\" & echo hello", "\"$mpc\" --open=%1", "\"$mpc\"", "\"$mpc.missing.exe\" \"%1\""] {
+            assert windows_video_handler(command, .None).is_none()
+        }
+        for name in ["msedge.exe", "chrome.exe", "Video Editor.exe", "rundll32.exe", "cmd.exe"] {
+            assert windows_video_handler("\"/Program Files/$name\" \"%1\"", .None).is_none()
+        }
+    }
+}

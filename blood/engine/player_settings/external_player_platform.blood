@@ -1,0 +1,538 @@
+namespace nuvio.player_settings
+
+// Port of external_player_platform.rs: player discovery in the usual folders, the command line and
+// its safety rules. The Windows registry lookup and the file dialog are not ported (see
+// status/player_settings.md); `windows_video_handler` is, for when the registry can be read.
+
+@derive(std.Eq)
+pub struct ExternalPlayerApp {
+    pub id: str,
+    pub name: str,
+    /// Lower-case header names, sorted. `.None`: any.
+    pub supported_headers: Option<Vec<str>>,
+}
+
+pub fn ExternalPlayerApp.supports_playback_options(a: ExternalPlayerApp) -> bool {
+    match a.supported_headers {
+        .Some(headers) => !headers.is_empty(),
+        .None => true,
+    }
+}
+
+priv fn list_has(list: [str], value: str) -> bool {
+    for i in 0..list.len() {
+        if list[i] == value { return true }
+    }
+    false
+}
+
+priv fn is_control_unit(c: std.text.Char) -> bool {
+    let u: u32 = c
+    u < 32 || (u >= 127 && u <= 159)
+}
+
+priv fn safe_header_value(value: str) -> bool {
+    for c in value.chars() {
+        let u: u32 = c
+        if is_control_unit(c) || u == 34 { return false }
+    }
+    !value.ends_with("\\")
+}
+
+/// Kotlin `sanitizePlaybackHeaders`: trimmed, without blanks and `Range`, sorted.
+priv fn sanitized_headers(headers: std.BTreeMap<str, str>) -> Vec<(str, str)> {
+    let entries: Vec<(str, str)> = []
+    for (k, v) in headers.entries_cloned() {
+        let key = nuvio.content.uni_trim(k)
+        let value = nuvio.content.uni_trim(v)
+        if !key.is_empty() && !value.is_empty() && !std.text.eq_ignore_ascii_case(key, "Range") {
+            entries.push((key, value))
+        }
+    }
+    entries.sort()
+    entries
+}
+
+pub fn ExternalPlayerApp.accepts_headers(a: ExternalPlayerApp, headers: Option<std.BTreeMap<str, str>>) -> bool {
+    let .Some(given) = headers else { return true }
+    let entries = sanitized_headers(given)
+    for i in 0..entries.len() {
+        let (name, value) = entries[i].clone()
+        let key = std.text.lower(name)
+        if a.supported_headers is .Some(supported) && !list_has(supported, key) { return false }
+        if !safe_header_value(value) { return false }
+        if key == "origin" && value.contains(",") { return false }
+    }
+    true
+}
+
+@derive(std.Eq)
+pub struct SubtitleInput {
+    pub url: str,
+    pub name: str,
+}
+
+pub struct ExternalPlayerPlaybackRequest {
+    pub source_url: str = "",
+    pub title: str = "",
+    pub source_headers: std.BTreeMap<str, str> = std.BTreeMap.new(),
+    pub resume_position_ms: i64 = 0i64,
+    pub subtitles: Option<Vec<SubtitleInput>> = .None,
+    pub season: Option<i32> = .None,
+    pub episode: Option<i32> = .None,
+    pub episode_title: Option<str> = .None,
+    pub duration_ms: Option<i64> = .None,
+    pub playback_session: Option<nuvio.watch.WatchProgressPlaybackSession> = .None,
+}
+
+priv fn two_digits(value: i32) -> str {
+    let text = "$value"
+    if text.len() < 2 { "0$text" } else { text }
+}
+
+pub fn ExternalPlayerPlaybackRequest.build_player_title(r: ExternalPlayerPlaybackRequest, include_episode_title: bool) -> str {
+    let .Some(season) = r.season else { return r.title.clone() }
+    let .Some(episode) = r.episode else { return r.title.clone() }
+    let season_text = two_digits(season)
+    let episode_text = two_digits(episode)
+    let season_episode = "S${season_text}E$episode_text"
+    if r.episode_title is .Some(episode_title) && include_episode_title && !nuvio.content.is_blank(episode_title) {
+        return "${r.title} - $season_episode - $episode_title"
+    }
+    "${r.title} - $season_episode"
+}
+
+@derive(Copy, std.Eq)
+pub enum ExternalPlayerOpenResult { Opened, Failed, NotConfigured }
+
+pub struct ExternalPlaybackResult {
+    pub position_ms: i64,
+    pub duration_ms: Option<i64>,
+    pub ended_by_user: bool,
+    pub playback_session: Option<nuvio.watch.WatchProgressPlaybackSession>,
+}
+
+pub struct VideoHandler {
+    pub executable: str,
+    pub name: str,
+    pub arguments: Vec<str>,
+}
+
+pub struct InstalledPlayer {
+    pub app: ExternalPlayerApp,
+    pub executable: str,
+    pub arguments: Vec<str>,
+    pub protocol: Option<str>,
+}
+
+pub fn InstalledPlayer.new(move app: ExternalPlayerApp, executable: str, move arguments: Vec<str>, protocol: Option<str>) -> InstalledPlayer {
+    let name: str = protocol.clone() ?? ""
+    let supported: Vec<str> = if name == "mpv" {
+        ["origin", "referer", "referrer", "user-agent"]
+    } else if name == "vlc" {
+        ["referer", "referrer", "user-agent"]
+    } else {
+        []
+    }
+    InstalledPlayer {
+        app: ExternalPlayerApp { id: app.id.clone(), name: app.name.clone(), supported_headers: .Some(move supported) },
+        executable: executable.clone(),
+        arguments: arguments,
+        protocol: protocol.clone(),
+    }
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let stat = std.sys.Fs.stat(path)?
+        match stat.kind {
+            .File => true,
+            _ => false,
+        }
+    } catch {
+        _ => false
+    }
+}
+
+/// The existing file a `file:` link names.
+priv fn local_path(value: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(url) = (try std.url.parse(value)).ok() else { return .None }
+    if url.scheme != "file" { return .None }
+    if !url.host.is_empty() && url.host != "localhost" { return .None }
+    let path = ""
+    try {
+        std.url.decode_segment(url.path, mut path)?
+    } catch {
+        _ => { return .None }
+    }
+    let bytes = std.bytes.of_str(path)
+    if bytes.len() > 2 && bytes[0] == 47 && bytes[2] == 58 {
+        let tail: str = path[1..path.len()].clone()
+        path = tail.replace("/", "\\")
+    }
+    if is_file(path) { .Some(path) } else { .None }
+}
+
+priv fn is_hex_digit(b: u8) -> bool { std.enc.hex_nibble(b).is_some() }
+
+/// Add-on links may carry raw spaces or brackets after the host, which a URI parser rejects.
+pub fn encode_illegal_url_characters(value: str) -> str {
+    let scheme = value.find_from("://", 0) ?? value.len()
+    if scheme >= value.len() { return value.clone() }
+    let bytes = std.bytes.of_str(value)
+    let path = scheme + 3
+    while path < bytes.len() && bytes[path] != 47 && bytes[path] != 63 && bytes[path] != 35 {
+        path += 1
+    }
+    if path >= bytes.len() { return value.clone() }
+    let out: str = value[0..path].clone()
+    let copied = path
+    for at in path..bytes.len() {
+        let b = bytes[at]
+        // space [ ] { } | ^ ` " < > \
+        let illegal = b == 32 || b == 91 || b == 93 || b == 123 || b == 125 || b == 124 || b == 94 || b == 96 || b == 34
+            || b == 60 || b == 62 || b == 92
+            || (b == 37 && !(at + 2 < bytes.len() && is_hex_digit(bytes[at + 1]) && is_hex_digit(bytes[at + 2])))
+        if illegal {
+            out.push(value[copied..at])
+            let digits = "0123456789ABCDEF"
+            let high = (b / 16).to_u64()
+            let low = (b % 16).to_u64()
+            out.push("%")
+            out.push(digits[high..high + 1])
+            out.push(digits[low..low + 1])
+            copied = at + 1
+        }
+    }
+    out.push(value[copied..value.len()])
+    out
+}
+
+/// Milliseconds as seconds, written like Rust's `{:?}` of the number (`12.5`, `13.0`).
+priv fn seconds_text(ms: i64) -> str {
+    let whole = ms / 1000i64
+    let rest = ms % 1000i64
+    if rest == 0i64 { return "$whole.0" }
+    let digits = "${rest + 1000i64}"
+    let end = digits.len()
+    while digits[end - 1..end] == "0" {
+        end -= 1
+    }
+    "$whole.${digits[1..end]}"
+}
+
+priv fn player_title(request: ExternalPlayerPlaybackRequest) -> str {
+    let full = request.build_player_title(true)
+    let out = ""
+    let at: u64 = 0
+    while at < full.len() {
+        let next = std.text.decode_char(full, at)
+        let u: u32 = next.c
+        if !is_control_unit(next.c) && u != 34 { out.push(full[at..at + next.len]) }
+        at += next.len
+    }
+    let end = out.len()
+    while end > 0 && out[end - 1..end] == "\\" {
+        end -= 1
+    }
+    out[0..end].clone()
+}
+
+/// The command line that starts this player, or `.None` when the link or a header cannot be passed.
+pub fn InstalledPlayer.command(p: InstalledPlayer, request: ExternalPlayerPlaybackRequest) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let source = encode_illegal_url_characters(nuvio.content.uni_trim(request.source_url))
+    let .Some(uri) = (try std.url.parse(source)).ok() else { return .None }
+    let scheme = std.text.lower(uri.scheme)
+    let media = ""
+    if scheme == "http" || scheme == "https" {
+        // A URL parser may read "http:///name" as a host; players do not.
+        let at = source.find_from("://", 0) ?? source.len()
+        if at >= source.len() || source[at + 3..source.len()].starts_with("/") || uri.host.is_empty() { return .None }
+        media = source.clone()
+    } else if scheme == "file" {
+        let .Some(path) = local_path(source) else { return .None }
+        media = path.clone()
+    } else {
+        return .None
+    }
+    if !p.app.accepts_headers(.Some(request.source_headers.clone())) { return .None }
+    let command: Vec<str> = [p.executable.clone()]
+    if !p.app.supports_playback_options() {
+        for i in 0..p.arguments.len() {
+            command.push(p.arguments[i].clone())
+        }
+        command.push(media)
+        return .Some(command)
+    }
+    let headers: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let entries = sanitized_headers(request.source_headers)
+    for i in 0..entries.len() {
+        let (k, v) = entries[i].clone()
+        headers.insert(std.text.lower(k), v)
+    }
+    let user_agent: str = nuvio.content.uni_trim(headers.get_cloned("user-agent") ?? "")
+    let referrer: Option<str> = match headers.get_cloned("referer") {
+        .Some(v) => .Some(v.clone()),
+        .None => headers.get_cloned("referrer"),
+    }
+    let is_mpv = (p.protocol.clone() ?? "") == "mpv"
+    let start: str = if request.resume_position_ms > 0i64 { seconds_text(request.resume_position_ms) } else { "" }
+    let title = player_title(request)
+    let subtitles: Vec<str> = []
+    if request.subtitles is .Some(list) {
+        for i in 0..list.len() {
+            if local_path(list[i].url) is .Some(path) && !list_has(subtitles, path) { subtitles.push(path.clone()) }
+        }
+    }
+    if is_mpv {
+        command.push("--no-terminal")
+        if !nuvio.content.is_blank(title) { command.push("--force-media-title=$title") }
+        if !start.is_empty() { command.push("--start=$start") }
+        if !user_agent.is_empty() { command.push("--user-agent=$user_agent") }
+        if referrer is .Some(r) { command.push("--referrer=$r") }
+        if headers.get_cloned("origin") is .Some(origin) { command.push("--http-header-fields-append=Origin: $origin") }
+        for i in 0..subtitles.len() {
+            let s = subtitles[i].clone()
+            command.push("--sub-file=$s")
+        }
+    } else {
+        command.push("--no-one-instance")
+        command.push("--play-and-exit")
+        if !nuvio.content.is_blank(title) { command.push("--meta-title=$title") }
+        if !start.is_empty() { command.push("--start-time=$start") }
+        if referrer is .Some(r) { command.push("--http-referrer=$r") }
+        if !subtitles.is_empty() {
+            let first = subtitles[0].clone()
+            command.push("--sub-file=$first")
+        }
+    }
+    command.push("--")
+    command.push(media)
+    if !is_mpv && !user_agent.is_empty() { command.push(":http-user-agent=$user_agent") }
+    .Some(command)
+}
+
+/// Java `UUID.nameUUIDFromBytes`.
+pub fn name_uuid(bytes: [u8]) -> str {
+    let digest = std.crypto.md5(bytes)
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..16 {
+        let b: u8 = digest[i]
+        if i == 6 { b = (b % 16) + 48 }
+        if i == 8 { b = (b % 64) + 128 }
+        let high = (b / 16).to_u64()
+        let low = (b % 16).to_u64()
+        if i == 4 || i == 6 || i == 8 || i == 10 { out.push("-") }
+        out.push(digits[high..high + 1])
+        out.push(digits[low..low + 1])
+    }
+    out
+}
+
+priv fn is_absolute_path(path: str) -> bool {
+    let bytes = std.bytes.of_str(path)
+    path.starts_with("/") || path.starts_with("\\\\") || (bytes.len() > 2 && bytes[1] == 58 && (bytes[2] == 92 || bytes[2] == 47))
+}
+
+/// Where the last path separator is, plus one.
+priv fn name_start(path: str) -> u64 {
+    let bytes = std.bytes.of_str(path)
+    let at = bytes.len()
+    while at > 0 && bytes[at - 1] != 47 && bytes[at - 1] != 92 {
+        at -= 1
+    }
+    at
+}
+
+priv fn file_name_of(path: str) -> str { path[name_start(path)..path.len()].clone() }
+
+priv fn file_stem_of(path: str) -> str {
+    let name = file_name_of(path)
+    let bytes = std.bytes.of_str(name)
+    let dot = bytes.len()
+    while dot > 0 && bytes[dot - 1] != 46 {
+        dot -= 1
+    }
+    if dot <= 1 { name } else { name[0..dot - 1].clone() }
+}
+
+priv fn parent_name_of(path: str) -> str {
+    let start = name_start(path)
+    if start == 0 { return "" }
+    file_name_of(path[0..start - 1])
+}
+
+priv fn to_player(handler: VideoHandler, custom: bool) -> Option<InstalledPlayer> needs { std.sys.Fs } {
+    let executable: str = handler.executable.clone()
+    if !is_absolute_path(executable) { return .None }
+    let file_name = std.text.lower(file_name_of(executable))
+    if !file_name.ends_with(".exe") || file_name.len() == 4 { return .None }
+    if !is_file(executable) { return .None }
+    let stem: str = file_name[0..file_name.len() - 4].clone()
+    let protocol: Option<str> = if stem == "mpv" || stem == "vlc" { .Some(stem.clone()) } else { .None }
+    let key: Vec<str> = [executable.clone()]
+    for i in 0..handler.arguments.len() {
+        key.push(handler.arguments[i].clone())
+    }
+    let key_id = name_uuid(std.bytes.of_str(std.text.join(key, "\0")))
+    let id: str = if custom {
+        "custom-$key_id"
+    } else {
+        match protocol {
+            .Some(p) => p.clone(),
+            .None => "app-$key_id",
+        }
+    }
+    let label: str = if stem == "mpv" { "mpv" } else if stem == "vlc" { "VLC" } else { handler.name.clone() }
+    let parent = parent_name_of(executable)
+    let name: str = if custom && protocol.is_some() { "$label ($parent)" } else { label }
+    let arguments: Vec<str> = []
+    for i in 0..handler.arguments.len() {
+        arguments.push(handler.arguments[i].clone())
+    }
+    .Some(InstalledPlayer.new(ExternalPlayerApp { id: id, name: name, supported_headers: .None }, executable, move arguments, protocol))
+}
+
+priv fn search_path_folders() -> Vec<str> needs { std.sys.Env } {
+    let value: str = nuvio.core.env_value("PATH") ?? ""
+    let bytes = std.bytes.of_str(value)
+    let windows = value.contains(";") || (bytes.len() > 1 && bytes[1] == 58)
+    let parts = value.split(if windows { ";" } else { ":" })
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        if is_absolute_path(parts[i]) { out.push(parts[i].clone()) }
+    }
+    out
+}
+
+/// mpv and VLC from their usual folders, then the registered `handlers` sorted by name.
+pub fn installed_players(handlers: [VideoHandler]) -> Vec<InstalledPlayer> needs { std.sys.Fs, std.sys.Env } {
+    let search_path = search_path_folders()
+    let players: Vec<InstalledPlayer> = []
+    for (id, name) in [("mpv", "mpv"), ("vlc", "VLC")] {
+        let candidates: Vec<str> = []
+        let relative: str = if id == "vlc" { "VideoLAN/VLC/vlc.exe" } else { "mpv/mpv.exe" }
+        for key in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
+            if nuvio.core.env_value(key) is .Some(root) { candidates.push("$root/$relative") }
+        }
+        if nuvio.core.env_value("LOCALAPPDATA") is .Some(root) { candidates.push("$root/Programs/$relative") }
+        if nuvio.core.env_value("USERPROFILE") is .Some(home) { candidates.push("$home/scoop/apps/$id/current/$id.exe") }
+        for i in 0..search_path.len() {
+            let folder = search_path[i].clone()
+            candidates.push("$folder/$id.exe")
+        }
+        for i in 0..candidates.len() {
+            if is_absolute_path(candidates[i]) && is_file(candidates[i]) {
+                let app = ExternalPlayerApp { id: id.clone(), name: name.clone(), supported_headers: .None }
+                players.push(InstalledPlayer.new(app, candidates[i], [], .Some(id.clone())))
+                break
+            }
+        }
+    }
+    let discovered: Vec<InstalledPlayer> = []
+    for i in 0..handlers.len() {
+        if to_player(handlers[i], false) is .Some(found) {
+            discovered.push(InstalledPlayer {
+                app: found.app.clone(),
+                executable: found.executable.clone(),
+                arguments: found.arguments.clone(),
+                protocol: found.protocol.clone(),
+            })
+        }
+    }
+    discovered.sort_by_key { p => std.text.lower(p.app.name) }
+    for i in 0..discovered.len() {
+        let known = false
+        for j in 0..players.len() {
+            if players[j].app.id == discovered[i].app.id { known = true }
+        }
+        if !known { players.push(discovered[i].clone()) }
+    }
+    players
+}
+
+priv const VIDEO_FILE_EXTENSIONS_NOTE: str = ".mp4 .mkv .avi .mov .webm .m4v .m3u8"
+
+/// A registry "open" command of the shape `"player.exe" [switches] "%1"`.
+pub fn windows_video_handler(command: str, name: Option<str>) -> Option<VideoHandler> needs { std.sys.Fs } {
+    let .Some(open) = compiled("(?i)^(?:\"([^\"]+\\.exe)\"|([^\\s\"]+\\.exe))\\s+((?:[-/][\\w.=:/-]+\\s+)*)(?:\"%[1l*]\"|%[1l*])$") else { return .None }
+    let text = nuvio.content.uni_trim(command)
+    let .Some(found) = open.captures(text) else { return .None }
+    let path: str = match found.get(1) {
+        .Some(span) => text[span.lo..span.hi].clone(),
+        .None => match found.get(2) {
+            .Some(span) => text[span.lo..span.hi].clone(),
+            .None => { return .None },
+        },
+    }
+    if path.starts_with("\\\\") || path.starts_with("//") { return .None }
+    if !is_absolute_path(path) || !is_file(path) { return .None }
+    let stem = file_stem_of(path)
+    let shells: Vec<str> = ["cmd", "explorer", "rundll32", "powershell", "pwsh", "mshta", "cscript", "wscript"]
+    if list_has(shells, std.text.lower(stem)) { return .None }
+    let label: str = match name {
+        .Some(n) => if nuvio.content.is_blank(n) || n.starts_with("@") { stem.clone() } else { n.clone() },
+        .None => stem.clone(),
+    }
+    let .Some(unrelated) = compiled("(?i)browser|editor|chrome|msedge|firefox|brave|opera|vivaldi|iexplore|notepad|photos|premiere|resolve|avidemux|handbrake|ffmpeg") else { return .None }
+    if regex.is_match(unrelated, label) || regex.is_match(unrelated, file_name_of(path)) { return .None }
+    let arguments: Vec<str> = []
+    if found.get(3) is .Some(span) {
+        let tail: str = text[span.lo..span.hi].clone()
+        let words = tail.replace("\t", " ").split(" ")
+        for i in 0..words.len() {
+            if !words[i].is_empty() { arguments.push(words[i].clone()) }
+        }
+    }
+    .Some(VideoHandler { executable: path, name: label, arguments: move arguments })
+}
+
+priv fn compiled(text: str) -> Option<regex.Matcher> {
+    (try regex.Matcher.compile(text, regex.CompileOptions { ucp: false, budget: .Runtime })).ok()
+}
+
+priv fn custom_player(file: str) -> Option<InstalledPlayer> needs { std.sys.Fs } {
+    let is_program = std.text.lower(file_name_of(file)).ends_with(".exe")
+    let name: str = if is_program { file_stem_of(file) } else { file_name_of(file) }
+    if name.is_empty() { return .None }
+    to_player(VideoHandler { executable: file.clone(), name: name, arguments: [] }, true)
+}
+
+/// The usual players plus the program the user picked.
+pub fn external_players(storage: nuvio.core.Storage, profile_id: i32) -> Vec<InstalledPlayer> needs { std.sys.Fs, std.sys.Env } {
+    let installed = installed_players([])
+    let custom: Option<InstalledPlayer> = match (PlayerSettingsStorage { profile_id: profile_id }).load_custom_player_path(storage) {
+        .Some(path) => custom_player(path),
+        .None => .None,
+    }
+    let .Some(picked) = custom else { return installed }
+    let out: Vec<InstalledPlayer> = []
+    for i in 0..installed.len() {
+        if installed[i].executable != picked.executable { out.push(installed[i].clone()) }
+    }
+    out.push(picked.clone())
+    out
+}
+
+/// Kotlin `ExternalPlayerPlatform.availablePlayers()`.
+pub fn available_external_players(storage: nuvio.core.Storage, profile_id: i32) -> Vec<ExternalPlayerApp> needs { std.sys.Fs, std.sys.Env } {
+    let players = external_players(storage, profile_id)
+    let out: Vec<ExternalPlayerApp> = []
+    for i in 0..players.len() {
+        out.push(players[i].app.clone())
+    }
+    out
+}
+
+/// Kotlin `selectCustomPlayer`: none when the file is not a program that can be started.
+pub fn select_custom_player(storage: nuvio.core.Storage, profile_id: i32, file: str) -> Option<ExternalPlayerApp>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let .Some(player) = custom_player(file) else { return .None }
+    let known = external_players(storage, profile_id)
+    for i in 0..known.len() {
+        if known[i].executable == player.executable { return .Some(known[i].app.clone()) }
+    }
+    PlayerSettingsStorage { profile_id: profile_id }.save_custom_player_path(storage, .Some(file.clone()))
+    .Some(player.app.clone())
+}
