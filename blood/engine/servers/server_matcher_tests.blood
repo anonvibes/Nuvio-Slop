@@ -1,0 +1,69 @@
+namespace nuvio.servers
+
+fn entry(item: str, move ids: nuvio.tracking.TrackingExternalIds, year: Option<i32>) -> ServerIndexEntry {
+    ServerIndexEntry { item_id: item.clone(), ids: move ids, year }
+}
+
+test "the index matches by any id and rejects conflicts" {
+    let entries: Vec<ServerIndexEntry> = [
+        entry("a", nuvio.tracking.TrackingExternalIds { imdb: .Some("tt1"), tmdb: .Some(10) }, .None),
+        entry("b", nuvio.tracking.TrackingExternalIds { imdb: .Some("tt2"), tmdb: .Some(10) }, .None),
+        entry("c", nuvio.tracking.TrackingExternalIds { tvdb: .Some("7") }, .None),
+    ]
+    let index = LibraryIndex.new(entries)
+    let wanted = nuvio.tracking.TrackingExternalIds { imdb: .Some("TT1"), tmdb: .Some(10), tvdb: .Some("7") }
+    let found = index.lookup(wanted)
+    assert found.len() == 2
+    assert found[0] == "a"
+    assert found[1] == "c"
+}
+
+test "title matches need the imdb id or a close year" {
+    let entries: Vec<ServerIndexEntry> = [
+        entry("near", nuvio.tracking.TrackingExternalIds { tmdb: .Some(5) }, .Some(2000)),
+        entry("far", nuvio.tracking.TrackingExternalIds { tmdb: .Some(5) }, .Some(1990)),
+    ]
+    let query = ServerTitleQuery { ids: nuvio.tracking.TrackingExternalIds { tmdb: .Some(5) }, name: .None, year: .Some(2001), original_name: .None }
+    let found = verified_title_matches(entries, query)
+    assert found.len() == 1
+    assert found[0] == "near"
+}
+
+test "air dates may drift by two days" {
+    assert epoch_day("1970-01-01") == .Some(0)
+    assert epoch_day("2024-03-01T10:00:00Z") == .Some(19783)
+    assert epoch_day("2023-02-29") == .None
+    assert dates_compatible(.Some("2024-01-01"), .Some("2024-01-03"))
+    assert !dates_compatible(.Some("2024-01-01"), .Some("2024-01-04"))
+    assert dates_compatible(.None, .Some("2024-01-04"))
+    assert dates_compatible(.Some("soon"), .Some("2024-01-04"))
+}
+
+test "requests are read from catalog video ids" {
+    let movie = match_request("movie", "tt0133093", .None, .None, .None, .None)
+    if movie is .Some(r) {
+        assert r.parent_id == "tt0133093"
+        assert r.season == .None
+    } else {
+        assert false
+    }
+    let episode = match_request("series", "tmdb:1399:2:3", .None, .None, .Some("tt0944947"), .Some(TitleName { name: "Thrones", year: .Some(2011) }))
+    if episode is .Some(r) {
+        assert r.parent_id == "tmdb:1399"
+        assert r.season == .Some(2)
+        assert r.episode == .Some(3)
+        assert r.ids.imdb == .Some("tt0944947")
+        assert r.name == .Some("Thrones")
+    } else {
+        assert false
+    }
+    assert match_request("series", "tt0944947", .None, .None, .None, .None).is_none()
+    assert match_request("movie", "srv1:c:1", .None, .None, .None, .None).is_none()
+    assert match_request("channel", "tt1", .None, .None, .None, .None).is_none()
+}
+
+test "a release year is found in the release text" {
+    assert title_name_of("A", .Some("2011–2019")) == .Some(TitleName { name: "A", year: .Some(2011) })
+    assert title_name_of("A", .Some("12345 in 1999")) == .Some(TitleName { name: "A", year: .Some(1999) })
+    assert title_name_of("  ", .Some("1999")) == .None
+}

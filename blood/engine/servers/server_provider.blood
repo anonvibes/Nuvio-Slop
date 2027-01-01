@@ -1,0 +1,59 @@
+namespace nuvio.servers
+
+// Port of the data types and pure matching of server_provider.rs. The provider interface itself
+// (the ServerProvider trait and the ServerProviders registry) waits for nuvio.core.
+
+@derive(Copy, Eq, Show)
+pub enum ServerCapability {
+    Search,
+    ExternalIdLookup,
+    UserStateRead,
+    UserStateWrite,
+}
+
+pub struct ServerIndexEntry {
+    pub item_id: str,
+    pub ids: nuvio.tracking.TrackingExternalIds,
+    pub year: Option<i32>,
+}
+
+pub struct ServerTitleQuery {
+    pub ids: nuvio.tracking.TrackingExternalIds,
+    pub name: Option<str>,
+    pub year: Option<i32>,
+    pub original_name: Option<str>,
+}
+
+pub struct ServerEpisode {
+    pub item_id: str,
+    pub premiere_date: Option<str>,
+}
+
+/// Items whose ids match the query; without an IMDb id on both sides the years must be a year apart at most.
+pub fn verified_title_matches(entries: Vec<ServerIndexEntry>, query: ServerTitleQuery) -> Vec<str> {
+    let index = LibraryIndex.new(entries)
+    let out: Vec<str> = []
+    for item_id in index.lookup(query.ids) {
+        let keep = false
+        for entry in entries {
+            if entry.item_id == item_id {
+                keep = (entry.ids.imdb.is_some() && query.ids.imdb.is_some()) || years_close(query.year, entry.year)
+            }
+        }
+        if keep {
+            out.push(item_id.clone())
+        }
+    }
+    out
+}
+
+fn years_close(wanted: Option<i32>, found: Option<i32>) -> bool {
+    let .Some(a) = wanted else {
+        return true
+    }
+    let .Some(b) = found else {
+        return true
+    }
+    let difference = a.to_i64() - b.to_i64()
+    difference >= -1 && difference <= 1
+}

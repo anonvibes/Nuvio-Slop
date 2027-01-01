@@ -1,0 +1,353 @@
+namespace nuvio.servers
+
+// Port of the pure half of server_matcher.rs. ServerMatcher itself (caches, indexing, lookups) waits for
+// nuvio.core and the server repository.
+
+pub const INDEX_PAGE_SIZE: i32 = 500
+pub const INDEX_TTL_MS: i64 = 600000
+pub const INDEX_WAIT_MS: u64 = 12000
+pub const LOOKUP_TTL_MS: i64 = 600000
+pub const LOOKUP_WAIT_MS: u64 = 6000
+pub const LOOKUP_CACHE_SIZE: u64 = 300
+pub const META_WAIT_MS: u64 = 3000
+pub const TITLE_NAME_CACHE_SIZE: u64 = 200
+pub const CONVERSION_TIMEOUT_MS: u64 = 5000
+const MAX_AIR_DATE_DRIFT_DAYS: i64 = 2
+
+pub struct MatchRequest {
+    pub kind: ServerMediaKind,
+    pub parent_id: str,
+    pub ids: nuvio.tracking.TrackingExternalIds,
+    pub season: Option<i32>,
+    pub episode: Option<i32>,
+    pub name: Option<str>,
+    pub year: Option<i32>,
+}
+
+@derive(Eq, Show)
+pub struct TitleName {
+    pub name: str,
+    pub year: Option<i32>,
+}
+
+pub struct LibraryIndex {
+    ids_by_item: Map<str, nuvio.tracking.TrackingExternalIds>,
+    items_by_key: Map<str, Vec<str>>,
+}
+
+pub fn LibraryIndex.new(entries: Vec<ServerIndexEntry>) -> LibraryIndex {
+    let ids_by_item: Map<str, nuvio.tracking.TrackingExternalIds> = Map.new()
+    let items_by_key: Map<str, Vec<str>> = Map.new()
+    for entry in entries {
+        for key in match_keys(entry.ids) {
+            let items = items_by_key.lookup(key) ?? []
+            if !items.contains(entry.item_id) {
+                items.push(entry.item_id.clone())
+            }
+            items_by_key.insert(key.clone(), move items)
+        }
+        ids_by_item.insert(entry.item_id.clone(), entry.ids.clone())
+    }
+    LibraryIndex { ids_by_item, items_by_key }
+}
+
+pub fn LibraryIndex.lookup(index: LibraryIndex, ids: nuvio.tracking.TrackingExternalIds) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for key in match_keys(ids) {
+        let items = index.items_by_key.lookup(key) ?? []
+        for item in items {
+            if !seen.insert(item.clone()) {
+                continue
+            }
+            let conflicting = match index.ids_by_item.lookup(item) {
+                .Some(mine) => conflicts_with(mine, ids),
+                .None => false,
+            }
+            if !conflicting {
+                out.push(item.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn catalog_ids(ids: nuvio.tracking.TrackingExternalIds) -> Vec<str> {
+    let out: Vec<str> = []
+    if ids.imdb is .Some(v) {
+        out.push(v.clone())
+    }
+    push_numbered(mut out, "tmdb", ids.tmdb)
+    if ids.tvdb is .Some(v) {
+        out.push("tvdb:$v")
+    }
+    push_numbered(mut out, "kitsu", ids.kitsu)
+    push_numbered(mut out, "mal", ids.mal)
+    push_numbered(mut out, "anilist", ids.anilist)
+    push_numbered(mut out, "anidb", ids.anidb)
+    push_numbered(mut out, "trakt", ids.trakt)
+    push_numbered(mut out, "simkl", ids.simkl)
+    out
+}
+
+fn push_numbered(mut out: Vec<str>, prefix: str, value: Option<i64>) {
+    if value is .Some(v) {
+        out.push("$prefix:$v")
+    }
+}
+
+fn match_keys(ids: nuvio.tracking.TrackingExternalIds) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in catalog_ids(ids) {
+        out.push(std.text.lower(id))
+    }
+    out
+}
+
+fn id_namespace(id: str) -> str {
+    let lower = std.text.lower(id)
+    before(lower, ":") ?? "imdb"
+}
+
+fn conflicts_with(mine: nuvio.tracking.TrackingExternalIds, other: nuvio.tracking.TrackingExternalIds) -> bool {
+    let by_namespace: Map<str, str> = Map.new()
+    for id in catalog_ids(mine) {
+        by_namespace.insert(id_namespace(id), id.clone())
+    }
+    for id in catalog_ids(other) {
+        if by_namespace.lookup(id_namespace(id)) is .Some(existing) {
+            if std.text.lower(existing) != std.text.lower(id) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// An episode found on the server may air a couple of days off the catalog's date; unknown dates pass.
+pub fn dates_compatible(catalog_date: Option<str>, server_date: Option<str>) -> bool {
+    let .Some(catalog) = epoch_day_of(catalog_date) else {
+        return true
+    }
+    let .Some(server) = epoch_day_of(server_date) else {
+        return true
+    }
+    let difference = catalog - server
+    difference >= -MAX_AIR_DATE_DRIFT_DAYS && difference <= MAX_AIR_DATE_DRIFT_DAYS
+}
+
+fn epoch_day_of(value: Option<str>) -> Option<i64> {
+    let .Some(text) = value else {
+        return .None
+    }
+    epoch_day(text)
+}
+
+/// Days since 1970-01-01 of the `YYYY-MM-DD` at the start of `value`.
+pub fn epoch_day(value: str) -> Option<i64> {
+    let day = first_chars(value, 10)
+    let parts = day.split("-")
+    if parts.len() != 3 {
+        return .None
+    }
+    let .Some(year) = digits_value(parts[0]) else {
+        return .None
+    }
+    let .Some(month) = digits_value(parts[1]) else {
+        return .None
+    }
+    let .Some(date) = digits_value(parts[2]) else {
+        return .None
+    }
+    if month < 1 || month > 12 || date < 1 || date > days_in_month(year, month) {
+        return .None
+    }
+    // Howard Hinnant's days-from-civil.
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let year_of_era = y - era * 400
+    let shifted = if month > 2 { month - 3 } else { month + 9 }
+    let day_of_year = (153 * shifted + 2) / 5 + date - 1
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year
+    .Some(era * 146097 + day_of_era - 719468)
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        },
+        _ => 31,
+    }
+}
+
+fn digits_value(text: str) -> Option<i64> {
+    if text.is_empty() {
+        return .None
+    }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < '0' || b > '9' {
+            return .None
+        }
+    }
+    let parsed: Option<i64> = try std.num.parse_i64(text)
+    parsed
+}
+
+/// The first `count` characters.
+pub fn first_chars(text: str, count: u64) -> str {
+    let end: u64 = 0
+    let taken: u64 = 0
+    while end < text.len() && taken < count {
+        end += 1
+        while end < text.len() && !text.is_char_boundary(end) {
+            end += 1
+        }
+        taken += 1
+    }
+    text[0..end].clone()
+}
+
+/// Kotlin `ServerMatcher.request`, without the lookups: `parent_id` is what `parent_id_of` gave,
+/// `meta_imdb` the cached metadata's IMDb id and `title` its remembered name.
+pub fn match_request(kind: str, video_id: str, season: Option<i32>, episode: Option<i32>, meta_imdb: Option<str>, title: Option<TitleName>) -> Option<MatchRequest> {
+    if ServerItemRef.is_server_id(.Some(video_id.clone())) {
+        return .None
+    }
+    let .Some(media_kind) = ServerMediaKind.from_content_type(.Some(kind.clone())) else {
+        return .None
+    }
+    let parent_id = parent_id_of(video_id)
+    let known_imdb: Option<str> = match meta_imdb {
+        .Some(id) => {
+            if id.starts_with("tt") {
+                .Some(id.clone())
+            } else {
+                .None
+            }
+        },
+        .None => .None,
+    }
+    let parsed = nuvio.tracking.parse_tracking_external_ids(.Some(parent_id.clone()))
+    let ids = parsed.merge_missing(nuvio.tracking.TrackingExternalIds { imdb: move known_imdb })
+    if catalog_ids(ids).is_empty() {
+        return .None
+    }
+    let name: Option<str> = match title {
+        .Some(t) => .Some(t.name.clone()),
+        .None => .None,
+    }
+    let year: Option<i32> = match title {
+        .Some(t) => t.year,
+        .None => .None,
+    }
+    if media_kind == .Movie {
+        return .Some(MatchRequest { kind: media_kind, parent_id, ids: move ids, season: .None, episode: .None, name, year })
+    }
+    let parts = video_id.split(":")
+    let skipped = parent_size(video_id)
+    let from_id_season: Option<i32> = if parts.len() == skipped + 2 { nuvio.content.parse_i32(parts[skipped]) } else { .None }
+    let from_id_episode: Option<i32> = if parts.len() == skipped + 2 { nuvio.content.parse_i32(parts[skipped + 1]) } else { .None }
+    let wanted_season = if season.is_some() { season } else { from_id_season }
+    let wanted_episode = if episode.is_some() { episode } else { from_id_episode }
+    if wanted_season.is_none() || wanted_episode.is_none() {
+        return .None
+    }
+    .Some(MatchRequest { kind: media_kind, parent_id, ids: move ids, season: wanted_season, episode: wanted_episode, name, year })
+}
+
+fn parent_size(video_id: str) -> u64 {
+    if video_id.starts_with("tt") {
+        1
+    } else {
+        2
+    }
+}
+
+pub fn parent_id_of(video_id: str) -> str {
+    let parts = video_id.split(":")
+    let wanted = parent_size(video_id)
+    let out = ""
+    for i in 0..parts.len() {
+        if i >= wanted {
+            break
+        }
+        if i > 0 {
+            out.push(":")
+        }
+        out.push(parts[i])
+    }
+    out
+}
+
+/// The name and release year a lookup can search by.
+pub fn title_name_of(name: str, release_info: Option<str>) -> Option<TitleName> {
+    if name.trim().is_empty() {
+        return .None
+    }
+    let year: Option<i32> = match release_info {
+        .Some(release) => first_year(release),
+        .None => .None,
+    }
+    .Some(TitleName { name: name.clone(), year })
+}
+
+/// The first run of exactly four digits standing as a word of its own.
+fn first_year(text: str) -> Option<i32> {
+    let start: u64 = 0
+    let length: u64 = 0
+    let all_digits = true
+    let at: u64 = 0
+    while at <= text.len() {
+        let width: u64 = 1
+        let code: u32 = 32
+        if at < text.len() {
+            let lead = text.byte(at).to_u32()
+            code = lead
+            if lead >= 240 {
+                width = 4
+                code = lead - 240
+            } else if lead >= 224 {
+                width = 3
+                code = lead - 224
+            } else if lead >= 192 {
+                width = 2
+                code = lead - 192
+            }
+            for i in 1..width {
+                code = code * 64 + (text.byte(at + i).to_u32() - 128)
+            }
+        }
+        if word_char(code) {
+            if length == 0 {
+                start = at
+                all_digits = true
+            }
+            length += 1
+            all_digits = all_digits && code >= 48 && code <= 57
+        } else {
+            if all_digits && length == 4 {
+                return nuvio.content.parse_i32(text[start..at])
+            }
+            length = 0
+        }
+        at += width
+    }
+    .None
+}
+
+// ASCII exactly; past it only the common punctuation blocks count as separators (the full Unicode
+// tables do not run in the test VM).
+fn word_char(u: u32) -> bool {
+    if u < 128 {
+        (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || (u >= 48 && u <= 57) || u == 95
+    } else {
+        !((u >= 160 && u <= 191) || (u >= 8192 && u <= 8303) || (u >= 12288 && u <= 12351))
+    }
+}
