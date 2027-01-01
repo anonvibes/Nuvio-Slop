@@ -14,3 +14,324 @@ pub fn languages() -> Vec<(str, str)> {
         ("zh-Hant", "Chinese (Traditional)"),
     ]
 }
+
+// ---- Profile editing rules -----------------------------------------------------------------------
+
+// A trimmed profile name of at most 40 UTF-16 units.
+pub fn valid_profile_name(name: str) -> str fails { nuvio.bridge.BridgeError } {
+    let trimmed = name.trim().clone()
+    if trimmed.is_empty() {
+        fail nuvio.bridge.BridgeError.of("INVALID_PROFILE_NAME", "Profile name cannot be empty")
+    }
+    let units: u64 = 0
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        // Count each character once, and those outside the first 65536 twice.
+        if b < 128 || b >= 192 {
+            units += 1
+        }
+        if b >= 240 {
+            units += 1
+        }
+    }
+    if units > 40 {
+        fail nuvio.bridge.BridgeError.of("INVALID_PROFILE_NAME", "Profile name is too long")
+    }
+    trimmed
+}
+
+pub fn require_four_digit_pin(pin: str) fails { nuvio.bridge.BridgeError } {
+    if !is_pin(pin) {
+        fail nuvio.bridge.BridgeError.of("INVALID_PROFILE_PIN", "Enter a four digit PIN")
+    }
+}
+
+fn has_text(value: Option<str>) -> bool {
+    match value {
+        .Some(v) => !v.trim().is_empty(),
+        .None => false,
+    }
+}
+
+// Refuses a picture or background the account may not use.
+pub fn validate_cosmetics(
+    access: MemberAccess,
+    avatars: Vec<AvatarCatalogItem>,
+    backgrounds: Vec<ProfileBackgroundCatalogItem>,
+    avatar_id: Option<str>,
+    avatar_url: Option<str>,
+    background_id: Option<str>,
+    background_url: Option<str>,
+) fails { nuvio.bridge.BridgeError } {
+    if has_text(avatar_url) && normalized_avatar_url(avatar_url) is .None {
+        fail nuvio.bridge.BridgeError.of("INVALID_AVATAR_URL", "Avatar URL must be a valid HTTP or HTTPS URL")
+    }
+    if avatar_id is .Some(id) {
+        let found = false
+        let member_only = false
+        for a in avatars {
+            if !found && a.id == id {
+                found = true
+                member_only = a.member_only
+            }
+        }
+        if !found {
+            fail nuvio.bridge.BridgeError.of("AVATAR_NOT_AVAILABLE", "Selected avatar is not available")
+        }
+        if member_only && !access_includes(access, CosmeticEntitlement.PROFILE_AVATARS) {
+            fail nuvio.bridge.BridgeError.of("CAPABILITY_UNAVAILABLE", "This avatar requires profile avatar access")
+        }
+    }
+    if (background_id is .Some(_)) || has_text(background_url) {
+        if !access_includes(access, CosmeticEntitlement.PROFILE_BACKGROUNDS) {
+            fail nuvio.bridge.BridgeError.of("CAPABILITY_UNAVAILABLE", "Profile backgrounds require profile background access")
+        }
+        if background_id is .Some(id) {
+            let listed = false
+            for b in backgrounds {
+                if b.id == id {
+                    listed = true
+                }
+            }
+            if !listed {
+                fail nuvio.bridge.BridgeError.of("BACKGROUND_NOT_AVAILABLE", "Selected profile background is not available")
+            }
+        }
+        if has_text(background_url) && normalized_avatar_url(background_url) is .None {
+            fail nuvio.bridge.BridgeError.of("INVALID_BACKGROUND_URL", "Background URL must be a valid HTTP or HTTPS URL")
+        }
+    }
+}
+
+// The chosen add-ons of a source profile, in its order, without repeats. Kids copies leave out the
+// catalogues that conflict with the rating rules.
+pub fn select_copied_addons(rows: Vec<nuvio.content.AddonRow>, urls: Vec<str>, kids: bool) -> Vec<nuvio.content.AddonRow>
+    fails { nuvio.bridge.BridgeError } {
+    for url in urls {
+        let present = false
+        for row in rows {
+            if row.url == url {
+                present = true
+            }
+        }
+        if !present {
+            fail nuvio.bridge.BridgeError.invalid("Source add-ons changed. Reload the selection and try again")
+        }
+    }
+    let order: Vec<(i32, u64)> = []
+    for i in 0..rows.len() {
+        order.push((rows[i].sort_order, i))
+    }
+    order.sort_by { a, b => a.0.cmp(b.0) }
+    let seen = std.Set.new<str>()
+    let out: Vec<nuvio.content.AddonRow> = []
+    for (_, i) in order {
+        if !urls.contains(rows[i].url) || (kids && nuvio.content.is_kids_conflicting_addon(rows[i])) {
+            continue
+        }
+        if seen.insert(rows[i].url.clone()) {
+            out.push(nuvio.content.AddonRow {
+                url: rows[i].url.clone(),
+                name: copy_text(rows[i].name),
+                enabled: rows[i].enabled,
+                sort_order: rows[i].sort_order,
+            })
+        }
+    }
+    out
+}
+
+fn copy_text(value: Option<str>) -> Option<str> {
+    match value {
+        .Some(s) => .Some(s.clone()),
+        .None => .None,
+    }
+}
+
+// ---- What the screens are sent -------------------------------------------------------------------
+
+pub struct MembershipOverviewState {
+    pub overview: Option<MembershipOverview>,
+    pub is_loading: bool,
+    pub is_refreshing: bool,
+    pub error_message: Option<str>,
+}
+
+pub fn initial_membership_state() -> MembershipOverviewState {
+    .{ overview: .None, is_loading: true, is_refreshing: false, error_message: .None }
+}
+
+pub fn membership_to_json(state: MembershipOverviewState) -> str {
+    let out = std.bytes.Bytes.new()
+    put_bool(mut out, "loading", state.is_loading)
+    put_bool(mut out, "refreshing", state.is_refreshing)
+    put_opt_str(mut out, "error", state.error_message)
+    if state.overview is .Some(overview) {
+        let extra = json_object(overview.extra) catch { _ => std.json.Value.Null }
+        let status_active = match field_of(extra, "status") {
+            .Some(v) => match v.as_str() {
+                .Some(s) => s == "active",
+                .None => false,
+            },
+            .None => false,
+        }
+        put_opt_str(mut out, "tier", overview.tier)
+        put_bool(mut out, "active", status_active && (overview.tier is .Some(_)))
+        for key in [
+            "status", "providerConnected", "subscriptionActive", "supporterSince", "hasActiveGrant", "grantKind",
+            "grantTier",
+        ] {
+            put_key(mut out, key)
+            match field_of(extra, key) {
+                .Some(v) => out.push_str(json_text(v)),
+                .None => out.push_str("null"),
+            }
+        }
+    }
+    finish_object(move out)
+}
+
+// The "about" topic. The version texts and community addresses come from the build.
+pub fn about_snapshot_json(
+    version_code: str,
+    based_on_version: str,
+    language: str,
+    membership: MembershipOverviewState,
+    donate_url: str,
+    contributions_url: str,
+) -> str {
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "versionCode", version_code)
+    put_str(mut out, "basedOnVersion", based_on_version)
+    put_str(mut out, "language", language)
+    put_key(mut out, "languages")
+    out.push_str("[")
+    let first = true
+    for (code, label) in languages() {
+        if !first {
+            out.push_str(",")
+        }
+        first = false
+        let item = std.bytes.Bytes.new()
+        put_str(mut item, "code", code)
+        put_str(mut item, "label", label)
+        out.push_str(finish_object(move item))
+    }
+    out.push_str("]")
+    put_key(mut out, "membership")
+    out.push_str(membership_to_json(membership))
+    let donate = donate_url.clone()
+    if donate.len() > 0 && donate.byte(donate.len() - 1) == '/' {
+        donate = donate_url[0..donate_url.len() - 1].clone()
+    }
+    let community = std.bytes.Bytes.new()
+    put_str(mut community, "donateUrl", donate)
+    put_str(mut community, "membershipUrl", "https://www.patreon.com/settings/memberships")
+    put_bool(mut community, "contributorsConfigured", !contributions_url.is_empty())
+    put_key(mut out, "community")
+    out.push_str(finish_object(move community))
+    finish_object(move out)
+}
+
+pub fn profile_screen_json(p: NuvioProfile) -> str {
+    let out = std.bytes.Bytes.new()
+    put_i32(mut out, "id", p.profile_index)
+    put_str(mut out, "name", p.name)
+    put_str(mut out, "avatarColorHex", p.avatar_color_hex)
+    put_opt_str(mut out, "avatarId", p.avatar_id)
+    put_opt_str(mut out, "avatarUrl", p.avatar_url)
+    put_opt_str(mut out, "backgroundId", p.profile_background_id)
+    put_opt_str(mut out, "backgroundUrl", p.profile_background_url)
+    put_bool(mut out, "kidsEnabled", p.kids_enabled)
+    put_str(mut out, "kidsMaxRating", p.kids_max_rating)
+    put_opt_str(mut out, "kidsServiceUrl", p.kids_service_url)
+    put_bool(mut out, "locked", p.pin_enabled)
+    put_bool(mut out, "usesPrimaryAddons", p.uses_primary_addons)
+    put_bool(mut out, "usesPrimaryPlugins", p.uses_primary_plugins)
+    put_opt_i32(mut out, "addonSyncProfileId", p.addon_sync_profile_id)
+    put_opt_str_list(mut out, "primaryAddonsAllowlist", p.primary_addons_allowlist)
+    finish_object(move out)
+}
+
+// The "profiles" topic.
+pub fn profiles_snapshot_json(
+    state: ProfileState,
+    avatars: Vec<AvatarCatalogItem>,
+    backgrounds: Vec<ProfileBackgroundCatalogItem>,
+    backend_url: str,
+) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"items\":[")
+    for i in 0..state.profiles.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        out.push_str(profile_screen_json(state.profiles[i]))
+    }
+    out.push_str("]")
+    let active: Option<i32> = match state.active_profile {
+        .Some(p) => .Some(p.profile_index),
+        .None => .None,
+    }
+    put_opt_i32(mut out, "activeProfile", active)
+    put_bool(mut out, "rememberLastProfileEnabled", state.remember_last_profile_enabled)
+    put_key(mut out, "avatars")
+    out.push_str("[")
+    for i in 0..avatars.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        let item = std.bytes.Bytes.new()
+        put_str(mut item, "id", avatars[i].id)
+        put_str(mut item, "name", avatars[i].display_name)
+        put_str(mut item, "category", avatars[i].category)
+        put_opt_str(mut item, "color", avatars[i].bg_color)
+        put_opt_str(mut item, "url", avatar_image_url(avatars[i], backend_url))
+        put_bool(mut item, "memberOnly", avatars[i].member_only)
+        out.push_str(finish_object(move item))
+    }
+    out.push_str("]")
+    put_key(mut out, "backgrounds")
+    out.push_str("[")
+    for i in 0..backgrounds.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        let item = std.bytes.Bytes.new()
+        put_str(mut item, "id", backgrounds[i].id)
+        put_str(mut item, "name", backgrounds[i].display_name)
+        let url = "nuvio-profile-background:${backgrounds[i].asset_version}:${backgrounds[i].id}"
+        put_str(mut item, "url", url)
+        out.push_str(finish_object(move item))
+    }
+    out.push_str("]}")
+    out.to_str() catch { _ => "{}" }
+}
+
+// The sign-in-by-code part of the "authOptions" topic.
+pub fn device_link_screen_json(state: DeviceLinkAuthState) -> str {
+    let out = std.bytes.Bytes.new()
+    match state {
+        .Idle => put_str(mut out, "status", "idle"),
+        .Starting => put_str(mut out, "status", "starting"),
+        .AwaitingApproval { code, web_url } => {
+            put_str(mut out, "status", "waiting")
+            put_str(mut out, "code", code)
+            put_str(mut out, "verificationUrl", web_url)
+            put_bool(mut out, "completing", false)
+        },
+        .Approved => {
+            put_str(mut out, "status", "waiting")
+            put_bool(mut out, "completing", true)
+        },
+        .Expired => {
+            put_str(mut out, "status", "failed")
+            put_str(mut out, "error", "Expired")
+        },
+        .Error { message } => {
+            put_str(mut out, "status", "failed")
+            put_str(mut out, "error", message)
+        },
+    }
+    finish_object(move out)
+}

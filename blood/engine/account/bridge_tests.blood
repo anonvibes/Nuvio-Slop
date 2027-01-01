@@ -1,0 +1,68 @@
+namespace nuvio.account
+
+fn row(url: str, name: str, sort_order: i32) -> nuvio.content.AddonRow {
+    nuvio.content.AddonRow { url: url.clone(), name: .Some(name.clone()), enabled: true, sort_order: sort_order }
+}
+
+fn two_rows() -> Vec<nuvio.content.AddonRow> {
+    [row("https://b.example/manifest.json", "B", 2), row("https://a.example/manifest.json", "A", 1)]
+}
+
+test "a copy keeps the source order and each add-on once" {
+    let wanted: Vec<str> = ["https://b.example/manifest.json", "https://a.example/manifest.json", "https://b.example/manifest.json"]
+    let picked = select_copied_addons(two_rows(), wanted, false)?
+    assert picked.len() == 2
+    assert picked[0].url == "https://a.example/manifest.json"
+    let none: Vec<str> = []
+    assert select_copied_addons(two_rows(), none, false)?.len() == 0
+    let missing = try select_copied_addons(two_rows(), ["https://missing/manifest.json"], false)
+    assert missing.is_err()
+}
+
+test "kids copies leave out conflicting catalogs even when asked for" {
+    let all = two_rows()
+    all.push(row("https://v3-cinemeta.strem.io/manifest.json", "Cinemeta", 0))
+    all.push(row("https://aiometadata.elfhosted.com/stremio/config/manifest.json", "AIOMetadata", 0))
+    let wanted: Vec<str> = []
+    for r in all {
+        wanted.push(r.url.clone())
+    }
+    assert select_copied_addons(all, wanted, true)?.len() == 2
+}
+
+test "names and PINs are checked" {
+    assert valid_profile_name("  Ann ")? == "Ann"
+    let empty = try valid_profile_name("  ")
+    assert empty.is_err()
+    assert (try valid_profile_name("éééééééééééééééééééééééééééééééééééééééé")).is_ok()
+    assert (try valid_profile_name("😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀")).is_err()
+    assert (try require_four_digit_pin("12345")).is_err()
+    assert (try require_four_digit_pin("1234")).is_ok()
+}
+
+test "pictures need the matching access" {
+    let avatars: Vec<AvatarCatalogItem> = [test_avatar("gold", "", .None, true)]
+    let backgrounds: Vec<ProfileBackgroundCatalogItem> = [ProfileBackgroundCatalogItem { id: "bg", display_name: "B", asset_version: 2 }]
+    let none = no_member_access()
+    let full = member_access_from(.Some("SUPPORTER"), ["PROFILE_AVATARS", "PROFILE_BACKGROUNDS"])
+    assert (try validate_cosmetics(none, avatars, backgrounds, .Some("gold"), .None, .None, .None)).is_err()
+    assert (try validate_cosmetics(full, avatars, backgrounds, .Some("gold"), .None, .Some("bg"), .None)).is_ok()
+    assert (try validate_cosmetics(full, avatars, backgrounds, .Some("nope"), .None, .None, .None)).is_err()
+    assert (try validate_cosmetics(full, avatars, backgrounds, .None, .None, .Some("nope"), .None)).is_err()
+    assert (try validate_cosmetics(full, avatars, backgrounds, .None, .Some("file:///x"), .None, .None)).is_err()
+    assert (try validate_cosmetics(none, avatars, backgrounds, .None, .None, .None, .Some("https://x/a.png"))).is_err()
+}
+
+test "screen snapshots have the Rust shapes" {
+    let state = initial_membership_state()
+    assert membership_to_json(state) == "{\"loading\":true,\"refreshing\":false,\"error\":null}"
+    state.overview = .Some(overview_from_row(json_object("{\"tier\":\"SUPPORTER\",\"status\":\"active\"}")?))
+    assert membership_to_json(state) == "{\"loading\":true,\"refreshing\":false,\"error\":null,\"tier\":\"SUPPORTER\",\"active\":true,\"status\":\"active\",\"providerConnected\":false,\"subscriptionActive\":false,\"supporterSince\":null,\"hasActiveGrant\":false,\"grantKind\":null,\"grantTier\":null}"
+    let about = about_snapshot_json("1.2", "1.0", "fr", initial_membership_state(), "https://d.example/", "")
+    assert about.starts_with("{\"versionCode\":\"1.2\",\"basedOnVersion\":\"1.0\",\"language\":\"fr\",\"languages\":[{\"code\":\"device\",\"label\":\"Device language\"},")
+    assert about.ends_with("\"community\":{\"donateUrl\":\"https://d.example\",\"membershipUrl\":\"https://www.patreon.com/settings/memberships\",\"contributorsConfigured\":false}}")
+    let profiles = ProfileState { profiles: [default_profile()], active_profile: .Some(default_profile()), is_loaded: true, has_ever_selected_profile: true, remember_last_profile_enabled: false }
+    let backgrounds: Vec<ProfileBackgroundCatalogItem> = [ProfileBackgroundCatalogItem { id: "bg", display_name: "B", asset_version: 2 }]
+    assert profiles_snapshot_json(profiles, [test_avatar("a", "a.png", .None, false)], backgrounds, "https://s.example") == "{\"items\":[{\"id\":1,\"name\":\"\",\"avatarColorHex\":\"#1E88E5\",\"avatarId\":null,\"avatarUrl\":null,\"backgroundId\":null,\"backgroundUrl\":null,\"kidsEnabled\":false,\"kidsMaxRating\":\"G\",\"kidsServiceUrl\":null,\"locked\":false,\"usesPrimaryAddons\":false,\"usesPrimaryPlugins\":false,\"addonSyncProfileId\":null,\"primaryAddonsAllowlist\":null}],\"activeProfile\":1,\"rememberLastProfileEnabled\":false,\"avatars\":[{\"id\":\"a\",\"name\":\"\",\"category\":\"character\",\"color\":null,\"url\":\"https://s.example/storage/v1/object/public/avatars/a.png\",\"memberOnly\":false}],\"backgrounds\":[{\"id\":\"bg\",\"name\":\"B\",\"url\":\"nuvio-profile-background:2:bg\"}]}"
+    assert device_link_screen_json(.AwaitingApproval { code: "ABC", web_url: "u" }) == "{\"status\":\"waiting\",\"code\":\"ABC\",\"verificationUrl\":\"u\",\"completing\":false}"
+}
