@@ -1,0 +1,26 @@
+namespace nuvio.tracking
+
+// Port of the decisions in engine-rs/src/tracking/tracking_refresh_gate.rs. The caller holds the
+// lock: read `observe` before waiting for it, then `enter` once inside, and `complete` after the
+// work however it ended (Kotlin `finally`).
+
+pub struct TrackingRefreshGate {
+    last_completed: Option<i64> = .None,
+    completion_sequence: u64 = 0,
+}
+
+pub fn TrackingRefreshGate.observe(g: TrackingRefreshGate) -> u64 {
+    g.completion_sequence
+}
+
+/// `.Executed` means: run the work now, then `complete`.
+pub fn TrackingRefreshGate.enter(g: TrackingRefreshGate, observed: u64, profile_generation: i64, should_run: () -> bool) -> TrackingRefreshGateOutcome {
+    if g.completion_sequence != observed && g.last_completed == .Some(profile_generation) { return .Coalesced }
+    if !should_run() { return .FreshnessSkipped }
+    .Executed
+}
+
+pub fn TrackingRefreshGate.complete(mut g: TrackingRefreshGate, profile_generation: i64) {
+    g.last_completed = .Some(profile_generation)
+    g.completion_sequence += 1
+}

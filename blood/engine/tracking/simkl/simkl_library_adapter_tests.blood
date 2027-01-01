@@ -1,0 +1,41 @@
+namespace nuvio.tracking.simkl
+
+fn library() -> SimklSyncSnapshot {
+    std.json.decode<SimklSyncSnapshot>(r#"{"entries":[{"mediaType":"movies","status":"plantowatch","movie":{"ids":{"imdb":"tt0181852"}}},{"mediaType":"movies","status":"plantowatch","user_rating":9,"movie":{"ids":{"imdb":"tt0068646"}}},{"mediaType":"shows","status":"plantowatch","show":{"ids":{"imdb":"tt1520211"}},"seasons":[{"number":1,"episodes":[{"number":1,"watched_at":"2023-11-14T22:13:20Z"}]}]}]}"#) ?? SimklSyncSnapshot {}
+}
+
+test "only a removal that would lose something needs confirmation" {
+    let snapshot = library()
+    assert membership_removal_confirmation(snapshot, "tt0181852", .Imdb).is_none()
+    assert membership_removal_confirmation(snapshot, "TT0068646", .Imdb).is_some()
+    let .Some(confirmation) = membership_removal_confirmation(snapshot, "tt1520211", .Imdb) else {
+        assert false
+        return
+    }
+    assert confirmation.impacts.len() == 2
+}
+
+test "default membership toggles the single status" {
+    let none: Vec<str> = []
+    let added = simkl_toggled_default_membership(simkl_status_membership(none))
+    assert added.len() == 5
+    assert added[1].key == "simkl:status:plantowatch"
+    assert added[1].selected
+    assert !added[0].selected
+    let watching: Vec<str> = ["simkl:status:watching"]
+    let removed = simkl_toggled_default_membership(simkl_status_membership(watching))
+    for entry in removed {
+        assert !entry.selected
+    }
+}
+
+test "library tabs name the statuses" {
+    let tabs = simkl_library_tabs()
+    let titles: Vec<str> = []
+    for tab in tabs {
+        titles.push(tab.title.clone())
+    }
+    assert std.text.join(titles, ",") == "Watching,Plan to Watch,On Hold,Completed,Dropped"
+    assert tabs[1].kind == nuvio.tracking.TrackingLibraryTabKind.Watchlist
+    assert tabs[0].kind == nuvio.tracking.TrackingLibraryTabKind.Status
+}

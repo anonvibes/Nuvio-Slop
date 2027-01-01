@@ -1,0 +1,134 @@
+namespace nuvio.tracking.simkl
+
+// Port of the pure parts of engine-rs/src/tracking/simkl/simkl_platform.rs.
+// The compiled-in client settings and the two stores need core: see blood/status/tracking.md.
+
+pub const SIMKL_API_BASE_URL: str = "https://api.simkl.com"
+
+/// Kotlin `SimklConfig` plus the app version. Never log these values.
+pub struct SimklClientConfig {
+    pub client_id: str = "",
+    pub app_name: str = "nuvio",
+    pub app_version: str = "dev",
+}
+
+fn set_param(mut parameters: Vec<SimklQueryParam>, name: str, value: str) {
+    for i in 0..parameters.len() {
+        if parameters[i].name == name {
+            parameters[i].value = value.clone()
+            return
+        }
+    }
+    parameters.push(SimklQueryParam { name: name.clone(), value: value.clone() })
+}
+
+pub fn build_simkl_api_url(config: SimklClientConfig, base_url: str, path: str, query: Vec<SimklQueryParam>) -> str {
+    let trimmed_path = path.trim()
+    let slash = if trimmed_path.starts_with("/") { "" } else { "/" }
+    let parameters: Vec<SimklQueryParam> = []
+    for param in query {
+        parameters.push(SimklQueryParam { name: param.name.clone(), value: param.value.clone() })
+    }
+    set_param(mut parameters, "client_id", config.client_id)
+    set_param(mut parameters, "app-name", config.app_name)
+    set_param(mut parameters, "app-version", config.app_version)
+    let joined: Vec<str> = []
+    for param in parameters {
+        let name = nuvio.servers.encode_parameter(param.name)
+        let value = nuvio.servers.encode_parameter(param.value)
+        joined.push("$name=$value")
+    }
+    let tail = std.text.join(joined, "&")
+    "$base_url$slash$trimmed_path?$tail"
+}
+
+pub fn simkl_request_headers(config: SimklClientConfig, access_token: Option<str>, content_type_json: bool) -> Vec<SimklHeader> {
+    let app = config.app_name.clone()
+    let version = config.app_version.clone()
+    let headers: Vec<SimklHeader> = [
+        SimklHeader { name: "User-Agent", value: "$app/$version" },
+        SimklHeader { name: "Accept", value: "application/json" },
+    ]
+    if access_token is .Some(raw) {
+        let token = raw.trim()
+        if !token.is_empty() { headers.push(SimklHeader { name: "Authorization", value: "Bearer $token" }) }
+    }
+    if content_type_json { headers.push(SimklHeader { name: "Content-Type", value: "application/json" }) }
+    headers
+}
+
+// ---- SimklPinAuthorization.kt ----
+
+@derive(std.Eq, std.Json)
+pub struct SimklPinResponse {
+    pub result: Option<str> = .None,
+    pub device_code: Option<str> = .None,
+    pub user_code: Option<str> = .None,
+    pub verification_uri: Option<str> = .None,
+    pub verification_url: Option<str> = .None,
+    pub expires_in: Option<i64> = .None,
+    pub interval: Option<i32> = .None,
+    pub access_token: Option<str> = .None,
+}
+
+pub struct SimklPendingPinAuthorization {
+    pub user_code: str,
+    pub verification_url: str,
+    pub interval_seconds: i32,
+    pub expires_at_epoch_ms: i64,
+}
+
+@derive(std.Eq)
+pub enum SimklPinPollResult {
+    Authorized { token: str },
+    Pending,
+    Gone,
+    Failed,
+}
+
+fn result_is(response: SimklPinResponse, expected: str) -> bool {
+    let .Some(result) = response.result else { return false }
+    std.text.eq_ignore_ascii_case(result, expected)
+}
+
+pub fn SimklPinResponse.to_pending_authorization(r: SimklPinResponse, now_epoch_ms: i64) -> Option<SimklPendingPinAuthorization> {
+    if !result_is(r, "OK") { return .None }
+    let .Some(user_code) = trimmed(r.user_code) else { return .None }
+    let url = trimmed(r.verification_uri)
+    if url.is_none() { url = trimmed(r.verification_url) }
+    let .Some(verification_url) = url else { return .None }
+    let lifetime: i64 = if r.expires_in is .Some(e) { std.num.max(e, 1i64) } else { 900 }
+    let interval: i32 = if r.interval is .Some(i) { std.num.max(i, 1i32) } else { 5 }
+    // Saturate instead of overflowing on an absurd lifetime.
+    let room = (std.i64.MAX - std.num.max(now_epoch_ms, 0i64)) / 1000
+    let expires: i64 = if lifetime > room { std.i64.MAX } else { now_epoch_ms + lifetime * 1000 }
+    .Some(SimklPendingPinAuthorization { user_code: user_code.clone(), verification_url: verification_url.clone(), interval_seconds: interval, expires_at_epoch_ms: expires })
+}
+
+pub fn SimklPinResponse.to_poll_result(r: SimklPinResponse) -> SimklPinPollResult {
+    if non_blank(r.device_code).is_some() { return .Gone }
+    if result_is(r, "OK") {
+        if non_blank(r.access_token) is .Some(token) {
+            let clean = token.trim()
+            return .Authorized { token: clean.clone() }
+        }
+    }
+    if result_is(r, "KO") { return .Pending }
+    .Failed
+}
+
+pub fn is_simkl_pin_authorization_expired(expires_at_epoch_ms: Option<i64>, now_epoch_ms: i64) -> bool {
+    let .Some(expires) = expires_at_epoch_ms else { return true }
+    now_epoch_ms >= expires
+}
+
+// ---- SimklRefreshPolicy.kt ----
+
+pub const SIMKL_AUTOMATIC_REFRESH_INTERVAL_MS: i64 = 900000
+
+pub fn should_run_simkl_refresh(intent: nuvio.tracking.TrackingRefreshIntent, last_checked_at_epoch_ms: Option<i64>, now_epoch_ms: i64, has_error: bool) -> bool {
+    if intent != nuvio.tracking.TrackingRefreshIntent.Automatic || has_error { return true }
+    let .Some(last) = last_checked_at_epoch_ms else { return true }
+    let elapsed = now_epoch_ms - last
+    elapsed < 0 || elapsed >= SIMKL_AUTOMATIC_REFRESH_INTERVAL_MS
+}

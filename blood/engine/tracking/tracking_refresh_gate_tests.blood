@@ -1,0 +1,24 @@
+namespace nuvio.tracking
+
+/// Two refreshes that overlap: the second observes before the first completes.
+fn overlapping(first: i64, second: i64) -> TrackingRefreshGateOutcome {
+    let gate = TrackingRefreshGate {}
+    let a = gate.observe()
+    assert gate.enter(a, first) { true } == TrackingRefreshGateOutcome.Executed
+    let b = gate.observe()
+    gate.complete(first)
+    gate.enter(b, second) { true }
+}
+
+test "overlapping refreshes for one profile generation are coalesced" {
+    assert overlapping(7, 7) == TrackingRefreshGateOutcome.Coalesced
+    assert overlapping(1, 2) == TrackingRefreshGateOutcome.Executed
+}
+
+test "sequential refreshes are judged on freshness" {
+    let gate = TrackingRefreshGate {}
+    assert gate.enter(gate.observe(), 7) { true } == TrackingRefreshGateOutcome.Executed
+    gate.complete(7)
+    assert gate.enter(gate.observe(), 7) { false } == TrackingRefreshGateOutcome.FreshnessSkipped
+    assert gate.enter(gate.observe(), 7) { true } == TrackingRefreshGateOutcome.Executed
+}

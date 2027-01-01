@@ -1,0 +1,67 @@
+namespace nuvio.tracking.simkl
+
+fn pin(text: str) -> SimklPinResponse {
+    std.json.decode<SimklPinResponse>(text) ?? SimklPinResponse {}
+}
+
+test "pin initialization uses documented code url interval and expiry" {
+    let response = pin(r#"{"result":"OK","device_code":"D","user_code":"ABCDE","verification_uri":"https://simkl.com/pin","verification_url":"https://legacy.example/pin","expires_in":900,"interval":5}"#)
+    let .Some(pending) = response.to_pending_authorization(1000) else {
+        assert false
+        return
+    }
+    assert pending.user_code == "ABCDE"
+    assert pending.verification_url == "https://simkl.com/pin"
+    assert pending.interval_seconds == 5
+    assert pending.expires_at_epoch_ms == 901000
+}
+
+test "pin initialization accepts the legacy url and rejects bad answers" {
+    let legacy = pin(r#"{"result":"OK","user_code":"FGHIJ","verification_url":"https://simkl.com/pin"}"#)
+    let .Some(pending) = legacy.to_pending_authorization(2000) else {
+        assert false
+        return
+    }
+    assert pending.interval_seconds == 5
+    assert pending.expires_at_epoch_ms == 902000
+    let refused = pin(r#"{"result":"KO"}"#)
+    assert refused.to_pending_authorization(0).is_none()
+    let bare = pin(r#"{"result":"OK","user_code":"ABCDE"}"#)
+    assert bare.to_pending_authorization(0).is_none()
+}
+
+test "pin polling follows documented response shapes" {
+    let authorized = pin(r#"{"result":"OK","access_token":" token "}"#)
+    assert authorized.to_poll_result() == SimklPinPollResult.Authorized { token: "token" }
+    let waiting = pin(r#"{"result":"KO"}"#)
+    assert waiting.to_poll_result() == SimklPinPollResult.Pending
+    let blank = pin(r#"{"result":"OK"}"#)
+    assert blank.to_poll_result() == SimklPinPollResult.Failed
+    let fresh = pin(r#"{"result":"OK","device_code":"D","access_token":"x"}"#)
+    assert fresh.to_poll_result() == SimklPinPollResult.Gone
+    assert !is_simkl_pin_authorization_expired(.Some(10000), 9999)
+    assert is_simkl_pin_authorization_expired(.Some(10000), 10000)
+    assert is_simkl_pin_authorization_expired(.None, 1)
+}
+
+test "automatic refresh is throttled for fifteen minutes" {
+    assert !should_run_simkl_refresh(.Automatic, .Some(1000), 900999, false)
+    assert should_run_simkl_refresh(.Automatic, .Some(1000), 901000, false)
+    assert should_run_simkl_refresh(.Automatic, .None, 1000, false)
+    assert should_run_simkl_refresh(.Automatic, .Some(1000), 1001, true)
+    assert should_run_simkl_refresh(.Automatic, .Some(2000), 1000, false)
+    assert should_run_simkl_refresh(.UserInitiated, .Some(1000), 1001, false)
+    assert should_run_simkl_refresh(.Invalidated, .Some(1000), 1001, false)
+}
+
+test "api urls carry the client and encode the query" {
+    let config = SimklClientConfig { client_id: "id 1", app_version: "2" }
+    let query: Vec<SimklQueryParam> = [SimklQueryParam { name: "date_from", value: "2026-05-08T14:23:11Z" }, SimklQueryParam { name: "client_id", value: "stale" }]
+    let url = build_simkl_api_url(config, SIMKL_API_BASE_URL, " sync/all-items ", query)
+    assert url == "https://api.simkl.com/sync/all-items?date_from=2026-05-08T14%3A23%3A11Z&client_id=id%201&app-name=nuvio&app-version=2"
+    let token: Option<str> = .Some(" t ")
+    let headers = simkl_request_headers(config, token, true)
+    assert headers.len() == 4
+    assert headers[2].value == "Bearer t"
+    assert simkl_request_headers(config, .None, false).len() == 2
+}

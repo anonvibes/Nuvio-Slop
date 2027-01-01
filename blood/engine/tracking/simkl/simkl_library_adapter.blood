@@ -1,0 +1,79 @@
+namespace nuvio.tracking.simkl
+
+// Port of the pure rules in engine-rs/src/tracking/simkl/simkl_library_adapter.rs: Simkl's list
+// statuses as library tabs and membership. The repository and provider are services.
+
+pub struct SimklMembership {
+    pub key: str,
+    pub selected: bool,
+}
+
+pub fn simkl_library_tabs() -> Vec<nuvio.tracking.TrackingLibraryTab> {
+    let tabs: Vec<nuvio.tracking.TrackingLibraryTab> = []
+    for definition in simkl_library_status_definitions() {
+        let types: Vec<str> = []
+        for name in definition.supported_content_types {
+            types.push(name.clone())
+        }
+        let kind: nuvio.tracking.TrackingLibraryTabKind = if definition.status == nuvio.tracking.TrackingListStatus.PlanToWatch { .Watchlist } else { .Status }
+        tabs.push(nuvio.tracking.TrackingLibraryTab {
+            key: definition.key.clone(),
+            title: definition.title.clone(),
+            provider_id: .Some(.Simkl),
+            kind,
+            supported_content_types: .Some(types),
+            is_membership_destination: definition.is_membership_destination,
+        })
+    }
+    tabs
+}
+
+/// Whether each status tab holds the item, given the list keys of the item found (if any).
+pub fn simkl_status_membership(list_keys: Vec<str>) -> Vec<SimklMembership> {
+    let out: Vec<SimklMembership> = []
+    for definition in simkl_library_status_definitions() {
+        out.push(SimklMembership { key: definition.key.clone(), selected: list_keys.contains(definition.key) })
+    }
+    out
+}
+
+/// Everything off; Plan to Watch on when nothing was selected.
+pub fn simkl_toggled_default_membership(current: Vec<SimklMembership>) -> Vec<SimklMembership> {
+    let any = false
+    for entry in current {
+        if entry.selected { any = true }
+    }
+    let out: Vec<SimklMembership> = []
+    for entry in current {
+        out.push(SimklMembership { key: entry.key.clone(), selected: false })
+    }
+    if any { return out }
+    let plan = "simkl:status:plantowatch"
+    for i in 0..out.len() {
+        if out[i].key == plan {
+            out[i].selected = true
+            return out
+        }
+    }
+    out.push(SimklMembership { key: plan.clone(), selected: true })
+    out
+}
+
+pub fn membership_removal_confirmation(snapshot: SimklSyncSnapshot, content_id: str, preference: SimklAnimeIdPreference) -> Option<nuvio.tracking.TrackingMembershipRemovalConfirmation> {
+    let wanted = std.text.lower(content_id)
+    for entry in snapshot.entries {
+        let .Some(media) = entry.media() else { continue }
+        let .Some(id) = canonical_content_id_with(media, preference) else { continue }
+        if std.text.lower(id) != wanted { continue }
+        let watched = false
+        for season in entry.seasons {
+            for episode in season.episodes {
+                if episode.watched_at.is_some() { watched = true }
+            }
+        }
+        let nothing_to_lose = entry.status == .Some(.PlanToWatch) && entry.last_watched_at.is_none() && entry.user_rating.is_none() && !watched
+        if nothing_to_lose { return .None }
+        return .Some(nuvio.tracking.TrackingMembershipRemovalConfirmation { provider_id: .Simkl, impacts: [.WatchedHistory, .Rating] })
+    }
+    .None
+}
