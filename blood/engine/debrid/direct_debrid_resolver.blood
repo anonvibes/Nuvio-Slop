@@ -176,7 +176,7 @@ priv fn kept(value: Option<str>) -> Option<str> {
 
 priv fn trimmed_lower(value: str) -> str { std.text.lower(nuvio.content.uni_trim(value)) }
 
-priv fn number_text(value: Option<i32>) -> str {
+fn number_text(value: Option<i32>) -> str {
     match value {
         .Some(i) => "$i",
         .None => "",

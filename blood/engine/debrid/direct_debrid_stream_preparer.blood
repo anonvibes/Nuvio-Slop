@@ -1,0 +1,233 @@
+namespace nuvio.debrid
+
+// Port of direct_debrid_stream_preparer.rs.
+
+pub const MAX_BACKGROUND_PREPARES_PER_MINUTE: u64 = 6
+pub const MAX_BACKGROUND_PREPARES_PER_HOUR: u64 = 30
+priv const MINUTE_WINDOW_MS: i64 = 60000
+priv const HOUR_WINDOW_MS: i64 = 3600000
+
+pub struct PrepareBudget {
+    pub minute_starts: Vec<i64> = [],
+    pub hour_starts: Vec<i64> = [],
+}
+
+priv fn not_older_than(queue: [i64], cutoff: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let keeping = false
+    for i in 0..queue.len() {
+        if queue[i] >= cutoff { keeping = true }
+        if keeping { out.push(queue[i]) }
+    }
+    out
+}
+
+/// Takes one background preparation from the budget; false when it is used up.
+pub fn PrepareBudget.consume(mut b: PrepareBudget, now: i64) -> bool {
+    b.minute_starts = not_older_than(b.minute_starts, now - MINUTE_WINDOW_MS)
+    b.hour_starts = not_older_than(b.hour_starts, now - HOUR_WINDOW_MS)
+    if b.minute_starts.len() >= MAX_BACKGROUND_PREPARES_PER_MINUTE || b.hour_starts.len() >= MAX_BACKGROUND_PREPARES_PER_HOUR {
+        return false
+    }
+    b.minute_starts.push(now)
+    b.hour_starts.push(now)
+    true
+}
+
+/// Kotlin `object DirectDebridStreamPreparer`. Close it with `close`.
+pub struct DirectDebridStreamPreparer {
+    budget: std.sync.Mutex<PrepareBudget>,
+}
+
+pub fn DirectDebridStreamPreparer.new() -> DirectDebridStreamPreparer {
+    DirectDebridStreamPreparer { budget: std.sync.Mutex.new(PrepareBudget {}) }
+}
+
+pub fn DirectDebridStreamPreparer.close(move p: DirectDebridStreamPreparer) {
+    let DirectDebridStreamPreparer { budget } = move p
+    let _ = std.sync.Mutex.into_inner(move budget)
+}
+
+/// Gets links for the most likely streams ahead of time; `on_prepared` is given each original with
+/// its playable copy.
+pub fn DirectDebridStreamPreparer.prepare(
+    p: DirectDebridStreamPreparer,
+    resolver: DirectDebridPlaybackResolver,
+    settings: DebridSettings,
+    streams: [nuvio.streams.StreamItem],
+    season: Option<i32>,
+    episode: Option<i32>,
+    player_settings: nuvio.player_settings.PlayerSettingsUiState,
+    installed_addon_names: [str],
+    on_prepared: (nuvio.streams.StreamItem, nuvio.streams.StreamItem) -> (),
+) needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let limit = settings.instant_playback_preparation_limit
+    if !settings.can_resolve_playable_links() || limit <= 0 { return }
+    let resolvable: Vec<nuvio.streams.StreamItem> = []
+    for i in 0..streams.len() {
+        if should_resolve_to_playable_stream(settings, streams[i]) { resolvable.push(streams[i].clone()) }
+    }
+    let ordered = prioritize_candidates(resolvable, limit, player_settings, installed_addon_names)
+    for i in 0..ordered.len() {
+        let stream = ordered[i].clone()
+        if resolver.cached_playable_stream(settings, stream, season, episode) is .Some(cached) {
+            on_prepared(stream.clone(), cached.clone())
+            continue
+        }
+        let now = nuvio.core.now_millis()
+        let allowed = p.budget.with { mut b => b.consume(now) }
+        if !allowed {
+            nuvio.core.log_line("DirectDebridPreparer", "Skipping instant playback preparation; local debrid budget reached")
+            return
+        }
+        if resolver.resolve_to_playable_stream(settings, stream, season, episode, false) is .Success(prepared) {
+            if prepared.playable_direct_url().is_some() { on_prepared(stream.clone(), prepared.clone()) }
+        }
+    }
+}
+
+priv fn set_of(values: [str]) -> Set<str> {
+    let out: Set<str> = []
+    for i in 0..values.len() {
+        out.insert(values[i].clone())
+    }
+    out
+}
+
+pub fn prioritize_candidates(
+    streams: [nuvio.streams.StreamItem],
+    limit: i32,
+    player_settings: nuvio.player_settings.PlayerSettingsUiState,
+    installed_addon_names: [str],
+) -> Vec<nuvio.streams.StreamItem> {
+    let none: Vec<nuvio.streams.StreamItem> = []
+    if limit <= 0 { return none }
+    let wanted: Vec<nuvio.streams.StreamItem> = []
+    for i in 0..streams.len() {
+        if streams[i].playable_direct_url().is_none() && streams[i].is_addon_debrid_candidate()
+            && (streams[i].is_direct_debrid_stream() || streams[i].is_cached_debrid_torrent_stream()) {
+            wanted.push(streams[i].clone())
+        }
+    }
+    let candidates = distinct_by_key(wanted)
+    if candidates.is_empty() { return none }
+    let selection = nuvio.streams.select_auto_play_stream(streams, nuvio.streams.StreamAutoPlayRequest {
+        mode: player_settings.stream_auto_play_mode,
+        regex_pattern: player_settings.stream_auto_play_regex.clone(),
+        source: player_settings.stream_auto_play_source,
+        installed_addon_names: set_of(installed_addon_names),
+        selected_addons: set_of(player_settings.stream_auto_play_selected_addons),
+        selected_plugins: set_of(player_settings.stream_auto_play_selected_plugins),
+        debrid_enabled: true,
+    })
+    let ordered: Vec<nuvio.streams.StreamItem> = []
+    if selection is .Some(selected) {
+        let key = preparation_key(selected)
+        for i in 0..candidates.len() {
+            if preparation_key(candidates[i]) == key {
+                ordered.push(candidates[i].clone())
+                break
+            }
+        }
+    }
+    if player_settings.stream_auto_play_mode == nuvio.streams.StreamAutoPlayMode.REGEX_MATCH {
+        let pattern = nuvio.content.uni_trim(player_settings.stream_auto_play_regex)
+        let compiled = try nuvio.streams.unicode_regex("(?i)$pattern")
+        if move compiled is .Ok(matcher) {
+            for i in 0..candidates.len() {
+                if regex.is_match(matcher, searchable_text(candidates[i])) { ordered.push(candidates[i].clone()) }
+            }
+        }
+    }
+    for i in 0..candidates.len() {
+        ordered.push(candidates[i].clone())
+    }
+    let all = distinct_by_key(ordered)
+    let out: Vec<nuvio.streams.StreamItem> = []
+    let max: u64 = limit.to_u64()
+    for i in 0..all.len() {
+        if out.len() < max { out.push(all[i].clone()) }
+    }
+    out
+}
+
+pub fn replace_prepared_stream(
+    groups: [nuvio.streams.AddonStreamGroup],
+    original: nuvio.streams.StreamItem,
+    prepared: nuvio.streams.StreamItem,
+    eligible_group_ids: Option<Vec<str>>,
+) -> Vec<nuvio.streams.AddonStreamGroup> {
+    let key = preparation_key(original)
+    let out: Vec<nuvio.streams.AddonStreamGroup> = []
+    for i in 0..groups.len() {
+        let group = groups[i].clone()
+        let eligible = match eligible_group_ids {
+            .Some(ids) => ids.contains(group.addon_id),
+            .None => true,
+        }
+        if eligible {
+            let streams: Vec<nuvio.streams.StreamItem> = []
+            for j in 0..group.streams.len() {
+                if preparation_key(group.streams[j]) == key {
+                    let replacement = prepared.clone()
+                    replacement.addon_name = group.streams[j].addon_name.clone()
+                    replacement.addon_id = group.streams[j].addon_id.clone()
+                    replacement.source_name = group.streams[j].source_name.clone()
+                    streams.push(replacement)
+                } else {
+                    streams.push(group.streams[j].clone())
+                }
+            }
+            group.streams = move streams
+        }
+        out.push(move group)
+    }
+    out
+}
+
+priv fn distinct_by_key(streams: [nuvio.streams.StreamItem]) -> Vec<nuvio.streams.StreamItem> {
+    let seen: Set<str> = []
+    let out: Vec<nuvio.streams.StreamItem> = []
+    for i in 0..streams.len() {
+        let key = preparation_key(streams[i])
+        if !seen.contains(key) {
+            seen.insert(key)
+            out.push(streams[i].clone())
+        }
+    }
+    out
+}
+
+priv fn lower_or_empty(value: Option<str>) -> str { std.text.lower(value.clone() ?? "") }
+
+priv fn preparation_key(stream: nuvio.streams.StreamItem) -> str {
+    let parts: Vec<str> = []
+    match stream.client_resolve {
+        .Some(r) => {
+            parts.push(lower_or_empty(r.service))
+            parts.push(lower_or_empty(r.info_hash))
+            parts.push(number_text(r.file_idx))
+            parts.push(lower_or_empty(r.filename))
+            parts.push(lower_or_empty(r.torrent_name))
+            parts.push(lower_or_empty(r.magnet_uri))
+        },
+        .None => {
+            parts.push(std.text.lower(stream.addon_id))
+            parts.push(lower_or_empty(stream.info_hash))
+            parts.push(number_text(stream.file_idx))
+            parts.push(lower_or_empty(stream.behavior_hints.filename))
+            parts.push(lower_or_empty(stream.playable_direct_url()))
+            parts.push(lower_or_empty(stream.name))
+            parts.push(lower_or_empty(stream.title))
+        },
+    }
+    std.text.join(parts, "|")
+}
+
+priv fn searchable_text(stream: nuvio.streams.StreamItem) -> str {
+    let name: str = stream.name.clone() ?? ""
+    let title: str = stream.title.clone() ?? ""
+    let description: str = stream.description.clone() ?? ""
+    let url: str = stream.playable_direct_url() ?? ""
+    "${stream.addon_name} $name $title $description $url"
+}

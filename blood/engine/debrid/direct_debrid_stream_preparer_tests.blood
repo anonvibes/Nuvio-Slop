@@ -1,0 +1,36 @@
+namespace nuvio.debrid
+
+// The Rust file has no tests of its own; these pin the budget and the ordering.
+
+priv fn debrid_candidate(hash: str, name: str) -> nuvio.streams.StreamItem {
+    nuvio.streams.StreamItem {
+        name: .Some(name.clone()),
+        addon_name: "A",
+        addon_id: "addon:a",
+        client_resolve: .Some(nuvio.streams.StreamClientResolve { type_: .Some("debrid"), info_hash: .Some(hash.clone()), service: .Some("torbox"), is_cached: .Some(true) }),
+    }
+}
+
+test "background_preparation_budget" {
+    let budget = PrepareBudget {}
+    for i in 0..6 {
+        assert budget.consume(1000i64)
+    }
+    assert !budget.consume(1000i64)
+    assert budget.consume(62000i64)
+}
+
+test "candidates_are_deduplicated_limited_and_regex_matches_come_first" {
+    let streams: Vec<nuvio.streams.StreamItem> = [debrid_candidate("a", "720p"), debrid_candidate("a", "720p"), debrid_candidate("b", "1080p"), debrid_candidate("c", "4k")]
+    let plain = prioritize_candidates(streams, 2, nuvio.player_settings.PlayerSettingsUiState {}, [])
+    assert plain.len() == 2
+    let wanted = nuvio.player_settings.PlayerSettingsUiState {
+        stream_auto_play_mode: nuvio.streams.StreamAutoPlayMode.REGEX_MATCH,
+        stream_auto_play_regex: "4K",
+    }
+    let ordered = prioritize_candidates(streams, 1, wanted, [])
+    assert ordered.len() == 1
+    let first: str = ordered[0].name.clone() ?? ""
+    assert first == "4k"
+    assert prioritize_candidates(streams, 0, wanted, []).is_empty()
+}
