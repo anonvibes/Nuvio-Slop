@@ -1,0 +1,260 @@
+namespace nuvio.tracking.simkl
+
+// Port of engine-rs/src/tracking/simkl/simkl_sync_engine.rs.
+// The Rust remote trait is one callback here: it is handed what to ask Simkl for and returns the
+// response body. `simkl_sync_request` gives the HTTP request the real remote sends for it.
+
+pub enum SimklFetch {
+    Activities,
+    BootstrapItems { media_type: SimklMediaType },
+    ChangedItems { date_from: str },
+    CurrentIds,
+    Playback,
+}
+
+/// A body from Simkl that does not have the expected shape.
+pub struct SimklDecodeFailed { pub what: str }
+
+fn query_param(name: str, value: str) -> SimklQueryParam {
+    SimklQueryParam { name: name.clone(), value: value.clone() }
+}
+
+pub fn simkl_sync_request(fetch: SimklFetch) -> SimklApiRequest {
+    let path = "/sync/all-items"
+    let query: Vec<SimklQueryParam> = []
+    let current_ids = false
+    match fetch {
+        .Activities => { return SimklApiRequest { method: .Get, path: "/sync/activities" } }
+        .Playback => { return SimklApiRequest { method: .Get, path: "/sync/playback" } }
+        .BootstrapItems { media_type } => {
+            let kind = media_type.api_value()
+            path = "/sync/all-items/$kind"
+        }
+        .ChangedItems { date_from } => { query.push(query_param("date_from", date_from)) }
+        .CurrentIds => { current_ids = true }
+    }
+    if current_ids {
+        query.push(query_param("extended", "simkl_ids_only"))
+    } else {
+        query.push(query_param("extended", "full_anime_seasons"))
+        query.push(query_param("episode_watched_at", "yes"))
+        query.push(query_param("episode_tvdb_id", "yes"))
+        query.push(query_param("include_all_episodes", "yes"))
+        query.push(query_param("language", "en"))
+    }
+    SimklApiRequest { method: .Get, path: path.clone(), query }
+}
+
+fn decode_activities(body: str) -> SimklActivities fails { SimklDecodeFailed } {
+    let decoded: Option<SimklActivities> = try std.json.decode<SimklActivities>(body)
+    let .Some(value) = decoded else { fail SimklDecodeFailed { what: "activities" } }
+    value.clone()
+}
+
+fn decode_playback(body: str) -> Vec<SimklPlaybackSession> fails { SimklDecodeFailed } {
+    let decoded: Option<Vec<SimklPlaybackSession>> = try std.json.decode<Vec<SimklPlaybackSession>>(body)
+    let .Some(value) = decoded else { fail SimklDecodeFailed { what: "playback" } }
+    value.clone()
+}
+
+/// Simkl answers `null` or `[]` when there is nothing.
+pub fn decode_all_items(body: str) -> SimklAllItemsResponse fails { SimklDecodeFailed } {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(body)
+    let .Some(element) = parsed else { fail SimklDecodeFailed { what: "all items" } }
+    if element.is_null() || (element.is_array() && element.len() == 0) { return SimklAllItemsResponse {} }
+    let decoded: Option<SimklAllItemsResponse> = try std.json.decode<SimklAllItemsResponse>(body)
+    let .Some(value) = decoded else { fail SimklDecodeFailed { what: "all items" } }
+    value.clone()
+}
+
+fn title_key(entry: SimklLibraryEntry) -> str {
+    let .Some(media) = entry.media() else { return "" }
+    let .Some(title) = media.title else { return "" }
+    std.text.lower(title)
+}
+
+fn type_order(media_type: SimklMediaType) -> u8 {
+    match media_type {
+        .Shows => 0,
+        .Movies => 1,
+        .Anime => 2,
+    }
+}
+
+fn compare_entries(a: SimklLibraryEntry, b: SimklLibraryEntry) -> Ordering {
+    let by_type = type_order(a.media_type).cmp(type_order(b.media_type))
+    if by_type != .Equal { return by_type }
+    let by_title = title_key(a).cmp(title_key(b))
+    if by_title != .Equal { return by_title }
+    let left = a.stable_key() ?? ""
+    let right = b.stable_key() ?? ""
+    left.cmp(right)
+}
+
+fn sorted(move entries: Vec<SimklLibraryEntry>) -> Vec<SimklLibraryEntry> {
+    entries.sort_by { (a: SimklLibraryEntry, b: SimklLibraryEntry) -> Ordering => compare_entries(a, b) }
+    entries
+}
+
+fn simkl_id_of(entry: SimklLibraryEntry) -> Option<str> {
+    let .Some(media) = entry.media() else { return .None }
+    simkl_id_value(media.ids)
+}
+
+/// A mark made here (no Simkl id) for the title the server now sends with one.
+fn replaced_by(held: SimklLibraryEntry, entry: SimklLibraryEntry, media: SimklMedia) -> bool {
+    if simkl_id_of(held).is_some() { return false }
+    if (held.media_type == SimklMediaType.Movies) != (entry.media_type == SimklMediaType.Movies) { return false }
+    let .Some(mine) = held.media() else { return false }
+    matches_target(mine, media)
+}
+
+pub fn merge_delta(current: Vec<SimklLibraryEntry>, delta: SimklAllItemsResponse) -> Vec<SimklLibraryEntry> {
+    let merged: Map<str, SimklLibraryEntry> = Map.new()
+    for entry in current {
+        if entry.stable_key() is .Some(key) { merged.insert(key.clone(), entry.clone()) }
+    }
+    for media_type in delta.present_types() {
+        for entry in delta.entries_for(media_type) {
+            let .Some(key) = entry.stable_key() else { continue }
+            // A mark made here has no Simkl id until the server sends the title back with one.
+            if simkl_id_of(entry).is_some() {
+                if entry.media() is .Some(media) {
+                    let stale: Vec<str> = []
+                    for held_key in merged.keys_view() {
+                        if merged.get_view(held_key) is .Some(held) {
+                            if replaced_by(held, entry, media) { stale.push(held_key.clone()) }
+                        }
+                    }
+                    for old in stale {
+                        let _ = merged.shift_remove(old)
+                    }
+                }
+            }
+            merged.insert(key.clone(), entry.clone())
+        }
+    }
+    let out: Vec<SimklLibraryEntry> = []
+    for key in merged.keys_view() {
+        if merged.get_view(key) is .Some(entry) { out.push(entry.to_owned()) }
+    }
+    sorted(move out)
+}
+
+pub fn reconcile_removed_entries(current: Vec<SimklLibraryEntry>, authoritative: SimklAllItemsResponse) -> Vec<SimklLibraryEntry> {
+    let allowed: Set<str> = Set.new()
+    for media_type in simkl_media_types() {
+        for entry in authoritative.entries_for(media_type) {
+            if entry.stable_key() is .Some(key) { let _ = allowed.insert(key.clone()) }
+        }
+    }
+    let kept: Vec<SimklLibraryEntry> = []
+    for entry in current {
+        if entry.stable_key() is .Some(key) {
+            if allowed.contains(key) { kept.push(entry.clone()) }
+        }
+    }
+    sorted(move kept)
+}
+
+fn has_all_items_activity_changed(previous: Option<SimklActivities>, current: SimklActivities) -> bool {
+    let .Some(before) = previous else { return true }
+    for media_type in simkl_media_types() {
+        let a = current.domain(media_type)
+        let b = before.domain(media_type)
+        if a.rated_at != b.rated_at || a.plantowatch != b.plantowatch || a.watching != b.watching || a.completed != b.completed || a.hold != b.hold || a.dropped != b.dropped {
+            return true
+        }
+    }
+    false
+}
+
+fn removed_changed(previous: Option<SimklActivities>, current: SimklActivities) -> bool {
+    let .Some(before) = previous else { return true }
+    for media_type in simkl_media_types() {
+        if before.domain(media_type).removed_from_list != current.domain(media_type).removed_from_list { return true }
+    }
+    false
+}
+
+fn playback_changed(previous: Option<SimklActivities>, current: SimklActivities) -> bool {
+    let .Some(before) = previous else { return true }
+    for media_type in simkl_media_types() {
+        if before.domain(media_type).playback != current.domain(media_type).playback { return true }
+    }
+    false
+}
+
+fn copy_playback(playback: Vec<SimklPlaybackSession>) -> Vec<SimklPlaybackSession> {
+    let out: Vec<SimklPlaybackSession> = []
+    for session in playback {
+        out.push(session.clone())
+    }
+    out
+}
+
+fn initial_sync<E>(now_epoch_ms: i64, preference: SimklAnimeIdPreference, fetch: SimklFetch -> str fails E) -> SimklSyncSnapshot fails { E, SimklDecodeFailed } {
+    let entries: Vec<SimklLibraryEntry> = []
+    let seen: Vec<Option<str>> = []
+    for media_type in simkl_media_types() {
+        let body = fetch(.BootstrapItems { media_type })?
+        let response = decode_all_items(body)?
+        for entry in response.entries_for(media_type) {
+            let key = entry.stable_key()
+            if seen.contains(key) { continue }
+            seen.push(key.clone())
+            entries.push(entry.clone())
+        }
+    }
+    let playback_body = fetch(.Playback)?
+    let playback = decode_playback(playback_body)?
+    let activities_body = fetch(.Activities)?
+    let activities = decode_activities(activities_body)?
+    let snapshot = SimklSyncSnapshot {
+        is_initialized: true,
+        watermark: activities.all.clone(),
+        activities: .Some(activities.clone()),
+        entries,
+        playback,
+        last_synced_at_epoch_ms: .Some(now_epoch_ms),
+        last_checked_at_epoch_ms: .Some(now_epoch_ms),
+    }
+    reconcile_watched_playback(preference, move snapshot)
+}
+
+pub fn synchronize<E>(current: SimklSyncSnapshot, now_epoch_ms: i64, preference: SimklAnimeIdPreference, fetch: SimklFetch -> str fails E) -> SimklSyncSnapshot fails { E, SimklDecodeFailed } {
+    if !current.is_initialized { return initial_sync<E>(now_epoch_ms, preference, fetch)? }
+    let activities_body = fetch(.Activities)?
+    let activities = decode_activities(activities_body)?
+    if activities.all == current.watermark {
+        let unchanged = current.clone()
+        unchanged.activities = .Some(activities.clone())
+        unchanged.last_checked_at_epoch_ms = .Some(now_epoch_ms)
+        return unchanged
+    }
+    let .Some(watermark) = current.watermark else { return initial_sync<E>(now_epoch_ms, preference, fetch)? }
+
+    let next = current.clone()
+    if has_all_items_activity_changed(current.activities, activities) {
+        let body = fetch(.ChangedItems { date_from: watermark.clone() })?
+        let delta = decode_all_items(body)?
+        next.entries = merge_delta(next.entries, delta)
+    }
+    if removed_changed(current.activities, activities) {
+        let body = fetch(.CurrentIds)?
+        let authoritative = decode_all_items(body)?
+        next.entries = reconcile_removed_entries(next.entries, authoritative)
+    }
+    if playback_changed(current.activities, activities) {
+        let body = fetch(.Playback)?
+        let fetched = decode_playback(body)?
+        next.playback = merge_fetched_playback(move fetched, current.playback)
+    } else {
+        next.playback = copy_playback(current.playback)
+    }
+    next.watermark = activities.all.clone()
+    next.activities = .Some(activities.clone())
+    next.last_synced_at_epoch_ms = .Some(now_epoch_ms)
+    next.last_checked_at_epoch_ms = .Some(now_epoch_ms)
+    reconcile_watched_playback(preference, move next)
+}

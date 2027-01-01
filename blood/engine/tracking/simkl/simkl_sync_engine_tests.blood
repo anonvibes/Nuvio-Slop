@@ -1,0 +1,208 @@
+namespace nuvio.tracking.simkl
+
+struct NoNetwork {}
+
+/// Answers the calls in order and writes down what was asked.
+fn scripted(mut answers: Vec<str>, mut asked: Vec<str>, fetch: SimklFetch) -> str fails { NoNetwork } {
+    let name: str = match fetch {
+        .Activities => "activities",
+        .BootstrapItems { media_type } => {
+            let kind = media_type.api_value()
+            "bootstrap $kind"
+        }
+        .ChangedItems { date_from } => "changes $date_from",
+        .CurrentIds => "ids",
+        .Playback => "playback",
+    }
+    asked.push(name)
+    if asked.len() > answers.len() { fail NoNetwork {} }
+    let body = answers[asked.len() - 1].clone()
+    if body == "fail" { fail NoNetwork {} }
+    body
+}
+
+struct Run {
+    snapshot: SimklSyncSnapshot,
+    asked: Vec<str>,
+}
+
+fn run(current: SimklSyncSnapshot, now: i64, move answers: Vec<str>) -> Run fails { NoNetwork, SimklDecodeFailed } {
+    let asked: Vec<str> = []
+    let snapshot = synchronize<NoNetwork>(current, now, .Imdb) { fetch => scripted(mut answers, mut asked, fetch)? }?
+    Run { snapshot, asked }
+}
+
+fn activities(all: str, removed: str, playback: str, library: str, settings: str) -> str {
+    let domain = "{\"all\":\"$all\",\"rated_at\":\"$library\",\"playback\":\"$playback\",\"plantowatch\":\"$library\",\"watching\":\"$library\",\"completed\":\"$library\",\"hold\":\"$library\",\"dropped\":\"$library\",\"removed_from_list\":\"$removed\"}"
+    "{\"all\":\"$all\",\"settings\":{\"all\":\"$settings\"},\"tv_shows\":$domain,\"movies\":$domain,\"anime\":$domain}"
+}
+
+fn entry(kind: str, id: u64, status: str) -> str {
+    let media = if kind == "movies" { "movie" } else { "show" }
+    "{\"mediaType\":\"$kind\",\"status\":\"$status\",\"$media\":{\"title\":\"Title $id\",\"ids\":{\"simkl\":$id}}}"
+}
+
+fn watched_show(id: u64, at: str) -> str {
+    "{\"mediaType\":\"shows\",\"status\":\"watching\",\"last_watched_at\":\"$at\",\"show\":{\"ids\":{\"simkl\":$id}},\"seasons\":[{\"number\":1,\"episodes\":[{\"number\":5,\"watched_at\":\"$at\"}]}]}"
+}
+
+fn movie_playback(id: u64) -> str {
+    "[{\"id\":$id,\"progress\":42,\"movie\":{\"ids\":{\"simkl\":$id}}}]"
+}
+
+fn episode_playback(id: u64, paused_at: str) -> str {
+    "[{\"id\":$id,\"progress\":62.5,\"paused_at\":\"$paused_at\",\"type\":\"episode\",\"episode\":{\"season\":1,\"number\":5},\"show\":{\"ids\":{\"simkl\":$id}}}]"
+}
+
+fn snapshot_of(activities_json: str, entries: str, playback: str) -> SimklSyncSnapshot {
+    let text = "{\"isInitialized\":true,\"watermark\":\"v1\",\"activities\":$activities_json,\"entries\":[$entries],\"playback\":$playback}"
+    std.json.decode<SimklSyncSnapshot>(text) ?? SimklSyncSnapshot {}
+}
+
+fn ids(entries: Vec<SimklLibraryEntry>) -> str {
+    let out: Vec<str> = []
+    for found in entries {
+        out.push(simkl_id_of(found) ?? "?")
+    }
+    std.text.join(out, ",")
+}
+
+test "a local mark without a simkl id is replaced by the server entry" {
+    let local = std.json.decode<SimklLibraryEntry>(r#"{"show":{"title":"Show","ids":{"imdb":"tt1"}}}"#)?
+    let delta = decode_all_items(r#"{"shows":[{"show":{"title":"Show","ids":{"simkl":"7","imdb":"tt1"}}}]}"#)?
+    let merged = merge_delta([move local], delta)
+    assert merged.len() == 1
+    assert ids(merged) == "7"
+}
+
+test "documented all items fixture decodes flexible ids and nullable fields" {
+    let response = decode_all_items(r#"{"shows":[{"last_watched_at":"2026-05-15T00:35:15Z","user_rating":null,"status":"watching","last_watched":"S01E01","watched_episodes_count":1,"total_episodes_count":177,"show":{"title":"The Walking Dead","year":2010,"ids":{"simkl":2090,"imdb":"tt1520211","tvdb":"153021"}},"seasons":[{"number":1,"episodes":[{"number":1,"watched_at":"2026-05-15T00:32:20Z"}]}]}],"movies":[{"user_rating":null,"status":"completed","movie":{"title":"The Godfather","year":1972,"ids":{"simkl":53434,"imdb":"tt0068646","tmdb":"238"}}}]}"#)?
+    let shows = response.entries_for(.Shows)
+    assert shows.len() == 1
+    assert simkl_id_of(shows[0]) == .Some("2090")
+    assert shows[0].status == .Some(.Watching)
+    assert shows[0].seasons[0].episodes[0].watched_at == .Some("2026-05-15T00:32:20Z")
+    let movies = response.entries_for(.Movies)
+    assert movies.len() == 1
+    assert movies[0].user_rating == .None
+    assert movies[0].media_type == SimklMediaType.Movies
+}
+
+test "empty all items variants are empty" {
+    for body in ["null", "[]"] {
+        let response = decode_all_items(body)?
+        assert response.present_types().is_empty()
+    }
+}
+
+test "initial sync pulls each type before playback and activities" {
+    let shows = entry("shows", 1, "watching")
+    let movies = entry("movies", 2, "watching")
+    let anime = entry("anime", 3, "watching")
+    let done = run(SimklSyncSnapshot {}, 500, ["{\"shows\":[$shows]}", "{\"movies\":[$movies]}", "{\"anime\":[$anime]}", movie_playback(2), activities("v1", "removed", "playback", "v1", "settings")])?
+    assert done.snapshot.is_initialized
+    assert done.snapshot.watermark == .Some("v1")
+    assert ids(done.snapshot.entries) == "1,2,3"
+    assert done.snapshot.playback.len() == 1
+    assert done.snapshot.last_synced_at_epoch_ms == .Some(500)
+    assert std.text.join(done.asked, "|") == "bootstrap shows|bootstrap movies|bootstrap anime|playback|activities"
+}
+
+test "unchanged activities gate avoids library and playback calls" {
+    let same = activities("v1", "removed", "playback", "v1", "settings")
+    let current = snapshot_of(same, entry("shows", 1, "watching"), "[]")
+    let done = run(current, 20, [same])?
+    assert ids(done.snapshot.entries) == "1"
+    assert done.snapshot.last_checked_at_epoch_ms == .Some(20)
+    assert done.asked.len() == 1
+}
+
+test "playback only activity refreshes playback without all items" {
+    let current = snapshot_of(activities("v1", "removed", "p1", "l1", "settings"), entry("shows", 1, "watching"), movie_playback(1))
+    let done = run(current, 900, [activities("v2", "removed", "p2", "l1", "settings"), movie_playback(2)])?
+    assert ids(done.snapshot.entries) == "1"
+    assert done.snapshot.playback.len() == 1
+    assert done.snapshot.playback[0].id == .Some(2)
+    assert done.snapshot.watermark == .Some("v2")
+    assert std.text.join(done.asked, "|") == "activities|playback"
+}
+
+test "settings only activity updates watermark without projection calls" {
+    let current = snapshot_of(activities("v1", "removed", "playback", "l1", "s1"), entry("shows", 1, "watching"), movie_playback(1))
+    let done = run(current, 900, [activities("v2", "removed", "playback", "l1", "s2")])?
+    assert done.snapshot.playback.len() == 1
+    assert done.snapshot.watermark == .Some("v2")
+    assert done.asked.len() == 1
+}
+
+test "removal only activity reconciles ids without delta" {
+    let kept = entry("shows", 1, "watching")
+    let gone = entry("movies", 2, "plantowatch")
+    let current = snapshot_of(activities("v1", "r1", "playback", "l1", "settings"), "$kept,$gone", "[]")
+    let done = run(current, 900, [activities("v2", "r2", "playback", "l1", "settings"), "{\"shows\":[$kept],\"movies\":[],\"anime\":[]}"])?
+    assert ids(done.snapshot.entries) == "1"
+    assert std.text.join(done.asked, "|") == "activities|ids"
+}
+
+test "each library activity timestamp requests an all items delta" {
+    let current = snapshot_of(activities("v1", "removed", "playback", "l1", "settings"), "", "[]")
+    let done = run(current, 900, [activities("v2", "removed", "playback", "l2", "settings"), "{}"])?
+    assert std.text.join(done.asked, "|") == "activities|changes v1"
+}
+
+test "watched delta discards retained playback without fetching playback" {
+    let current = snapshot_of(activities("v1", "removed", "p1", "v1", "settings"), entry("shows", 1, "watching"), episode_playback(1, "2024-04-30T22:13:00Z"))
+    let watched = watched_show(1, "2024-04-30T22:14:00Z")
+    let done = run(current, 900, [activities("v2", "removed", "p1", "v2", "settings"), "{\"shows\":[$watched]}"])?
+    assert done.snapshot.playback.is_empty()
+    assert simkl_watched_marks(done.snapshot, .Imdb).len() == 1
+    assert std.text.join(done.asked, "|") == "activities|changes v1"
+}
+
+test "initial sync discards playback superseded by watched history" {
+    let watched = watched_show(1, "2024-04-30T22:14:00Z")
+    let done = run(SimklSyncSnapshot {}, 900, ["{\"shows\":[$watched]}", "{\"movies\":[]}", "{\"anime\":[]}", episode_playback(1, "2024-04-30T22:13:00Z"), activities("v1", "removed", "p1", "v1", "settings")])?
+    assert done.snapshot.playback.is_empty()
+    assert simkl_watched_marks(done.snapshot, .Imdb).len() == 1
+}
+
+test "delta merge reconciles removals and replaces changed playback" {
+    let first = entry("shows", 1, "watching")
+    let second = entry("movies", 2, "plantowatch")
+    let current = snapshot_of(activities("v1", "r1", "p1", "v1", "settings"), "$first,$second", movie_playback(1))
+    let third = entry("shows", 3, "watching")
+    let dropped = entry("movies", 2, "dropped")
+    let movie = entry("movies", 2, "watching")
+    let done = run(current, 900, [activities("v2", "r2", "p2", "v2", "settings"), "{\"shows\":[$third],\"movies\":[$dropped]}", "{\"shows\":[$third],\"movies\":[$movie],\"anime\":[]}", movie_playback(3)])?
+    assert ids(done.snapshot.entries) == "3,2"
+    assert done.snapshot.entries[1].status == .Some(.Dropped)
+    assert done.snapshot.playback[0].id == .Some(3)
+    assert done.snapshot.watermark == .Some("v2")
+    assert std.text.join(done.asked, "|") == "activities|changes v1|ids|playback"
+}
+
+test "delta replaces local poster fallback with canonical simkl artwork" {
+    let current = snapshot_of(activities("v1", "removed", "playback", "l1", "settings"), r#"{"mediaType":"shows","localPosterUrl":"https://catalog.example/poster.webp","status":"watching","show":{"ids":{"simkl":1}}}"#, "[]")
+    let canonical = r#"{"shows":[{"status":"watching","show":{"poster":"12/canonical","ids":{"simkl":1}}}]}"#
+    let done = run(current, 900, [activities("v2", "removed", "playback", "l2", "settings"), canonical])?
+    assert done.snapshot.entries.len() == 1
+    assert done.snapshot.entries[0].local_poster_url == .None
+}
+
+test "a failed delta returns an error" {
+    let current = snapshot_of(activities("v1", "removed", "playback", "v1", "settings"), entry("shows", 1, "watching"), "[]")
+    let outcome: Option<Run> = try run(current, 1000, [activities("v2", "removed", "playback", "v2", "settings"), "fail"])
+    assert outcome.is_none()
+}
+
+test "sync requests carry the documented parameters" {
+    let bootstrap = simkl_sync_request(.BootstrapItems { media_type: .Shows })
+    assert bootstrap.path == "/sync/all-items/shows"
+    assert bootstrap.query.len() == 5
+    let changes = simkl_sync_request(.ChangedItems { date_from: "2026-05-08T14:23:11Z" })
+    assert changes.path == "/sync/all-items"
+    assert changes.query[0].name == "date_from"
+    let current = simkl_sync_request(.CurrentIds)
+    assert current.query.len() == 1
+    assert current.query[0].value == "simkl_ids_only"
+}
