@@ -1,0 +1,73 @@
+namespace nuvio.native
+
+// Port of native/user_agent_tests.rs (DesktopPlaybackUserAgentTest).
+
+fn ua_headers(name: str, value: str) -> Vec<Header> { [Header.of(name, value)] }
+
+fn ua_value(headers: Vec<Header>, name: str) -> str {
+    for h in headers {
+        if h.name == name { return h.value.clone() }
+    }
+    ""
+}
+
+test "a browser agent is added only when the addon sends none" {
+    let added = with_default_user_agent(ua_headers("Referer", "https://example.com/"))
+    assert ua_value(added, "User-Agent") == DEFAULT_USER_AGENT
+    assert ua_value(added, "Referer") == "https://example.com/"
+    let own = ua_headers("user-agent", "AddonAgent/1.0")
+    let kept = with_default_user_agent(own)
+    assert kept == own
+}
+
+test "retries once on 403 and 428 and only for browser agents" {
+    let requested = with_default_user_agent(ua_headers("Referer", "https://example.com/"))
+    for status in [403i32, 428i32] {
+        let retry = retry_headers(.Some(status), requested, requested, false, false)
+        assert retry.is_some()
+        if retry is .Some(headers) {
+            assert ua_value(headers, "User-Agent") == FALLBACK_USER_AGENT
+            assert ua_value(headers, "Referer") == "https://example.com/"
+        }
+    }
+    assert retry_headers(.Some(403i32), requested, requested, false, true).is_none()
+    assert retry_headers(.Some(404i32), requested, requested, false, false).is_none()
+    assert retry_headers(.None, requested, requested, false, false).is_none()
+    let other = ua_headers("User-Agent", "Lavf/60.3.100")
+    assert retry_headers(.Some(403i32), other, other, false, false).is_none()
+}
+
+test "a cached host rejecting the fallback gets the requested headers" {
+    let none: Vec<Header> = []
+    let requested = with_default_user_agent(none)
+    let sent = with_fallback_user_agent(requested)
+    let retry = retry_headers(.Some(428i32), sent, requested, true, false)
+    assert retry.is_some()
+    if retry is .Some(headers) { assert headers == requested }
+}
+
+test "remembers and forgets fallback hosts" {
+    let hosts = FallbackHosts.new()
+    let url = "https://CDN.ua-test.example/video/master.m3u8?token=abc"
+    let none: Vec<Header> = []
+    let requested = with_default_user_agent(none)
+    assert !hosts.uses_fallback(url, requested)
+    hosts.remember(url)
+    assert hosts.uses_fallback("https://cdn.ua-test.example/other.mp4", requested)
+    assert !hosts.uses_fallback(url, ua_headers("User-Agent", "Lavf/60.3.100"))
+    hosts.forget(url)
+    assert !hosts.uses_fallback(url, requested)
+    // Loopback hosts are never remembered.
+    hosts.remember("http://127.0.0.1:11470/stream")
+    assert !hosts.contains("http://127.0.0.1:11470/stream")
+    FallbackHosts.close(move hosts)
+}
+
+test "header lines go out and come back" {
+    let headers: Vec<Header> = [Header.of(" A ", " 1 "), Header.of("B", ""), Header.of("C", "x: y")]
+    let lines = to_header_lines(headers)
+    assert lines == ["A: 1", "C: x: y"]
+    let back = from_header_lines(["A: 1", ":nope", "bare", "A:2"])
+    assert back.len() == 1
+    assert back[0].value == "2"
+}

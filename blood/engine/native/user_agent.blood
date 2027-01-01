@@ -1,0 +1,158 @@
+namespace nuvio.native
+
+// Port of native/user_agent.rs (DesktopPlaybackUserAgent.kt): which User-Agent the player sends, and the
+// one retry after a 403/428.
+
+pub const DEFAULT_USER_AGENT: str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+pub const FALLBACK_USER_AGENT: str = "NuvioPlayer/1.0"
+const FALLBACK_UA_HOSTS_MAX: u64 = 64
+
+/// One request header. Lists keep the order the add-on gave.
+@derive(std.Eq)
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+pub fn Header.of(name: str, value: str) -> Header { Header { name: name.clone(), value: value.clone() } }
+
+fn copy_headers(headers: Vec<Header>) -> Vec<Header> {
+    let out: Vec<Header> = []
+    for h in headers { out.push(Header.of(h.name, h.value)) }
+    out
+}
+
+fn is_user_agent(name: str) -> bool { std.text.eq_ignore_ascii_case(name.trim(), "User-Agent") }
+
+pub fn is_browser_user_agent(agent: Option<str>) -> bool {
+    match agent {
+        .Some(ua) => std.text.ascii_lower_str(ua.trim()).starts_with("mozilla/"),
+        .None => false,
+    }
+}
+
+pub fn user_agent(headers: Vec<Header>) -> Option<str> {
+    for h in headers {
+        if is_user_agent(h.name) && !h.value.trim().is_empty() { return .Some(h.value.trim().clone()) }
+    }
+    .None
+}
+
+pub fn with_default_user_agent(headers: Vec<Header>) -> Vec<Header> {
+    let out = copy_headers(headers)
+    if user_agent(headers).is_none() {
+        out.retain({ h => h.name != "User-Agent" })
+        out.push(Header.of("User-Agent", DEFAULT_USER_AGENT))
+    }
+    out
+}
+
+pub fn with_fallback_user_agent(headers: Vec<Header>) -> Vec<Header> {
+    let out: Vec<Header> = []
+    for h in headers {
+        if !is_user_agent(h.name) { out.push(Header.of(h.name, h.value)) }
+    }
+    out.push(Header.of("User-Agent", FALLBACK_USER_AGENT))
+    out
+}
+
+/// None: do not retry. `requested` is what the add-on asked for (with the default agent).
+pub fn retry_headers(
+    http_status: Option<i32>,
+    sent: Vec<Header>,
+    requested: Vec<Header>,
+    fallback_from_host_cache: bool,
+    already_retried: bool,
+) -> Option<Vec<Header>> {
+    let rejected = match http_status {
+        .Some(code) => code == 403 || code == 428,
+        .None => false,
+    }
+    if already_retried || !rejected { return .None }
+    if fallback_from_host_cache { return .Some(copy_headers(requested)) }
+    let agent = user_agent(sent)
+    if !is_browser_user_agent(agent) { return .None }
+    .Some(with_fallback_user_agent(requested))
+}
+
+fn host_name(url: str) -> Option<str> {
+    let .Some(host) = nuvio.core.host_of(url) else { return .None }
+    .Some(host)
+}
+
+/// Hosts that rejected the browser agent and then played with the fallback one. Rust keeps this for the
+/// whole process; here the owner of the player service holds it.
+pub struct FallbackHosts {
+    priv hosts: std.sync.Mutex<Set<str>>
+}
+
+pub fn FallbackHosts.new() -> FallbackHosts {
+    let hosts: Set<str> = Set.new()
+    FallbackHosts { hosts: std.sync.Mutex.new(move hosts) }
+}
+
+/// Holds a lock, so it must be closed once.
+pub fn FallbackHosts.close(move f: FallbackHosts) {
+    let FallbackHosts { hosts } = move f
+    let _ = std.sync.Mutex.into_inner(move hosts)
+}
+
+pub fn FallbackHosts.contains(f: FallbackHosts, url: str) -> bool {
+    let .Some(host) = host_name(url) else { return false }
+    f.hosts.with { mut set => set.contains(host) }
+}
+
+pub fn FallbackHosts.remember(f: FallbackHosts, url: str) {
+    let .Some(host) = host_name(url) else { return }
+    if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" { return }
+    f.hosts.with { mut set =>
+        if set.len() >= FALLBACK_UA_HOSTS_MAX {
+            let empty: Set<str> = Set.new()
+            set = move empty
+        }
+        let _ = set.insert(host.clone())
+    }
+}
+
+pub fn FallbackHosts.forget(f: FallbackHosts, url: str) {
+    let .Some(host) = host_name(url) else { return }
+    f.hosts.with { mut set => { let _ = set.remove(host) } }
+}
+
+pub fn FallbackHosts.uses_fallback(f: FallbackHosts, url: str, headers: Vec<Header>) -> bool {
+    let agent = user_agent(headers)
+    f.contains(url) && is_browser_user_agent(agent)
+}
+
+/// "Key: Value", blanks dropped.
+pub fn to_header_lines(headers: Vec<Header>) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in headers {
+        let name: str = h.name.trim().clone()
+        let value: str = h.value.trim().clone()
+        if !name.is_empty() && !value.is_empty() { out.push("$name: $value") }
+    }
+    out
+}
+
+pub fn from_header_lines(lines: Vec<str>) -> Vec<Header> {
+    let out: Vec<Header> = []
+    for line in lines {
+        let separator: u64 = 0
+        let found = false
+        for i in 0..line.len() {
+            if line.byte(i) == ':' {
+                separator = i
+                found = true
+                break
+            }
+        }
+        if !found || separator == 0 { continue }
+        let key: str = line[0..separator].trim().clone()
+        let value: str = line[separator + 1..line.len()].trim().clone()
+        out.retain({ h => h.name != key })
+        out.push(Header.of(key, value))
+    }
+    out
+}

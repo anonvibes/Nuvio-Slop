@@ -1,0 +1,157 @@
+namespace nuvio.native
+
+// Port of native/errors_tests.rs (MpvErrorLogTest and NativePlayerErrorsTest).
+
+const ERR: i32 = 20
+const WRN: i32 = 30
+const INF: i32 = 40
+const BLOCKED: str = "The stream source is blocked or restricted. Try a different source."
+
+fn direct(re: ErrorRegex, file: str, log: Option<str>, status: str) -> str {
+    mpv_direct_error_message(re, .Some(file.clone()), log, "Playback error", "", status)
+}
+
+fn kept(log: MpvErrorLog) -> str {
+    match log.line {
+        .Some(l) => l.clone(),
+        .None => "",
+    }
+}
+
+test "hotlink block shows the http status and reason" {
+    let re = ErrorRegex.new() catch { _ => { assert false
+        return } }
+    let log = MpvErrorLog.new()
+    log.on_log(re, "ffmpeg", WRN, "https: HTTP error 403 Forbidden")
+    log.on_log(re, "cplayer", ERR, "Failed to open https://pixeldrain.dev/api/file/x?download.")
+    log.on_log(re, "ytdl_hook", ERR, "Subprocess failed: init")
+    log.on_log(re, "ytdl_hook", ERR, "youtube-dl failed: not found or not enough permissions")
+    assert mpv_http_status_code(re, .Some(kept(log))) == .Some(403i32)
+    assert mpv_end_file_error_message(re, -13, .Some(kept(log))) == "$BLOCKED\n\nHTTP 403 Forbidden [loading failed]"
+}
+
+test "log gate keeps causes and drops noise" {
+    let re = ErrorRegex.new() catch { _ => { assert false
+        return } }
+    let log = MpvErrorLog.new()
+    log.on_log(re, "cplayer", WRN, "Timestamp discontinuity")
+    log.on_log(re, "cplayer", INF, "fps 23.976")
+    log.on_log(re, "cplayer", 50i32, "verbose detail")
+    assert log.line.is_none()
+    log.on_log(re, "vd", WRN, "Hardware decoding of hevc is not supported")
+    log.on_log(re, "cplayer", INF, "VO: [gpu] 1920x1080 yuv420p")
+    assert kept(log) == "[vd] Hardware decoding of hevc is not supported\n[cplayer] VO: [gpu] 1920x1080 yuv420p"
+}
+
+test "direct error shows http cause without url" {
+    let re = ErrorRegex.new() catch { _ => { assert false
+        return } }
+    let message = mpv_direct_error_message(re,
+        .Some("loading failed"),
+        .Some("[ffmpeg] https: HTTP error 428 \n[stream] Failed to open https://example.com/video.mp4?psig=secret\n[ytdl_hook] Subprocess failed: init"),
+        "Playback error",
+        "\n\n$BLOCKED",
+        "",
+    )
+    assert message == "$BLOCKED\n\nHTTP 428 [loading failed]"
+}
+
+test "direct error keeps decoder detail" {
+    let re = ErrorRegex.new() catch { _ => { assert false
+        return } }
+    assert direct(re,
+        "video output initialization failed",
+        .Some("[vd] Could not open codec.\n[cplayer] Could not initialize video chain.\n[vo/gpu/libplacebo] Failed (re)creating swapchain!\n[ffmpeg] hevc @ 0x55aa: No decoder available for hardware decoding\n[ytdl_hook] Subprocess failed: init"),
+        "",
+    ) == "video output initialization failed\nCould not open codec.\nFailed (re)creating swapchain!\nhevc: No decoder available for hardware decoding"
+    let status = "This stream uses a format your device may not support. Try a different source. [video output initialization failed]"
+    assert direct(re,
+        "video output initialization failed",
+        .Some("[vd] Could not open codec.\n[ffmpeg] hevc: No decoder available for hardware decoding\nmp4, video hevc, 1920x1080, yuv420p10, hwdec mediacodec"),
+        status,
+    ) == "$status\n\nvideo output initialization failed\nCould not open codec.\nhevc: No decoder available for hardware decoding\nmp4, video hevc, 1920x1080, yuv420p10, hwdec mediacodec"
+}
+
+test "direct error shows open and format causes" {
+    let re = ErrorRegex.new() catch { _ => { assert false
+        return } }
+    assert direct(re, "loading failed", .Some("[cplayer] VO: [gpu] 1920x1080 yuv420p\n[vd] Using hardware decoding (mediacodec)."), "")
+        == "loading failed\nVO: [gpu] 1920x1080 yuv420p\nUsing hardware decoding (mediacodec)."
+    assert direct(re, "loading failed", .Some("[stream] Failed to open\n[ffmpeg] Connection refused"), "") == "loading failed\nConnection refused"
+    assert direct(re, "unrecognized file format", .Some("[lavf] Invalid data found when processing input"), "")
+        == "unrecognized file format\nInvalid data found when processing input"
+    assert direct(re, "audio output initialization failed", .Some("[ao] Failed to initialize audio driver 'audiotrack'\n[cplayer] Could not open/initialize audio device -> no sound."), "")
+        == "audio output initialization failed\nFailed to initialize audio driver 'audiotrack'"
+}
+
+test "file errors stay under the explanation" {
+    let re = ErrorRegex.new() catch { _ => { assert false
+        return } }
+    for file in ["loading failed", "audio output initialization failed", "video output initialization failed",
+        "unrecognized file format", "no audio or video data played", "not supported", "something happened"] {
+        assert direct(re, file, .None, "Existing explanation").starts_with("Existing explanation\n\n$file")
+    }
+    assert direct(re, "audio output initialization failed", .None, "") == "audio output initialization failed"
+}
+
+test "warn lines keep codec reasons" {
+    let re = ErrorRegex.new() catch { _ => { assert false
+        return } }
+    assert warn_line_is_useful(re, "vd", "Hardware decoding of hevc is not supported")
+    assert warn_line_is_useful(re, "ffmpeg/video", "h264_mediacodec: Failed to initialize decoder")
+    assert warn_line_is_useful(re, "vo/gpu/libplacebo", "Failed (re)creating swapchain!")
+    assert warn_line_is_useful(re, "cplayer", "Could not initialize video chain.")
+    assert warn_line_is_useful(re, "vd", "Error while decoding frame!")
+    assert warn_line_is_useful(re, "mkv", "EBML header parsing failed")
+    assert warn_line_is_useful(re, "ffmpeg", "certificate verify failed")
+    assert warn_line_is_useful(re, "autoconvert", "can't find video conversion for yuv420p10")
+    assert !warn_line_is_useful(re, "cplayer", "Timestamp discontinuity")
+    assert !warn_line_is_useful(re, "ffmpeg", "Queue overflow")
+    assert !warn_line_is_useful(re, "stream", "Failed to open")
+    assert !warn_line_is_useful(re, "ytdl_hook", "codec not supported")
+    assert info_line_is_useful(re, "VO: [gpu] 1920x1080 yuv420p")
+    assert info_line_is_useful(re, "Using hardware decoding (mediacodec).")
+    assert !info_line_is_useful(re, "fps 23.976")
+}
+
+test "remembered log keeps the cause" {
+    let re = ErrorRegex.new() catch { _ => { assert false
+        return } }
+    let remembered: str = "[ffmpeg] Connection refused"
+    for index in 0..8 { remembered = remember_mpv_error_log(re, remembered, "[cplayer] packet $index") }
+    assert direct(re, "loading failed", .Some(remembered.clone()), "").contains("Connection refused")
+
+    let http = remember_mpv_error_log(re, "", "[ffmpeg] https: HTTP error 428")
+    for line in ["[stream] Failed to open", "[ytdl_hook] Subprocess failed: init",
+        "[ytdl_hook] youtube-dl failed: not found or not enough permissions", "[cplayer] loading failed"] {
+        http = remember_mpv_error_log(re, http, line)
+    }
+    assert direct(re, "loading failed", .Some(http.clone()), "") == "HTTP 428 [loading failed]"
+}
+
+test "error codes and diagnostic lines" {
+    let re = ErrorRegex.new() catch { _ => { assert false
+        return } }
+    assert mpv_error_text(-13) == "loading failed"
+    assert mpv_error_text(-99) == "mpv error -99"
+    assert mpv_diagnostic_log_line(re, "ffmpeg", 20i32, "https: HTTP error 502 Bad Gateway https://cdn.example.com/v.mkv?psig=secret\n")
+        == .Some("mpv_log level=20 prefix=ffmpeg message=https: HTTP error 502 Bad Gateway <url>")
+    assert mpv_diagnostic_log_line(re, "cplayer", 40i32, "VO: [gpu-next] 3840x2160 yuv420p10\n").is_none()
+    assert mpv_diagnostic_log_line(re, "stream", 30i32, "\n").is_none()
+}
+
+test "end file error ignores deprecation and ytdl lines" {
+    let re = ErrorRegex.new() catch { _ => { assert false
+        return } }
+    let log = MpvErrorLog.new()
+    log.on_log(re, "cplayer", 30i32, "Warning: option --vd-lavc-software-fallback was replaced with --hwdec-software-fallback and might be removed in the future.\n")
+    log.on_log(re, "ffmpeg", 30i32, "https: HTTP error 502 Bad Gateway\n")
+    log.on_log(re, "stream", 20i32, "Failed to open https://pengu.example/direct/abc.\n")
+    log.on_log(re, "ytdl_hook", 20i32, "ERROR: [generic] Unable to download webpage: HTTP Error 502: Bad Gateway (caused by <HTTPError 502: Bad Gateway>)\n")
+    log.on_log(re, "ytdl_hook", 20i32, "youtube-dl failed: unexpected error occurred\n")
+    let message = mpv_end_file_error_message(re, -13, .Some(kept(log)))
+    assert message.contains("HTTP 502 Bad Gateway [loading failed]")
+    assert !message.contains("software-fallback")
+    assert !std.text.ascii_lower_str(message).contains("ytdl")
+    assert !message.contains("pengu.example")
+}

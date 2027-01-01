@@ -1,0 +1,410 @@
+namespace nuvio.native
+
+// Port of native/errors.rs (NativePlayerErrors.kt and the desktop half of MpvErrorLog.kt).
+
+const MPV_ERROR_LOG_LINES: u64 = 6
+const MPV_LOG_LEVEL_ERROR: i32 = 20
+const MPV_LOG_LEVEL_WARN: i32 = 30
+const MPV_LOG_LEVEL_INFO: i32 = 40
+
+/// English fallback for Res.string.player_unable_to_play_stream.
+pub const UNABLE_TO_PLAY_STREAM: str = "Unable to play this stream."
+
+const HTTP_ERROR: str = r"(?i)HTTP error (\d{3})(?:\s+(.+))?"
+const URL_PATTERN: str = r"https?://\S+"
+const DEPRECATION: str = r"(?i)was replaced with|is deprecated"
+const FFMPEG_ADDR: str = r"\s*@\s*0x[0-9a-fA-F]+"
+const BRACKET_PREFIX: str = r"^\[[^\]]+\]\s*"
+const DIAGNOSTIC: str = r"(?i)codec|decoder|hwdec|mediacodec|hwaccel|profile|pix_fmt|pixel format|unsupported|not supported"
+const INFO_CAUSE: str = r"(?i)^VO:|^AO:|selected video codec|selected audio codec|using hardware decoding|falling back to software"
+const OUTPUT_CAUSE: str = r"(?i)video chain|audio chain|swapchain|cannot convert|could not initialize|failed to initialize|failed \(re\)creating|hw format|no video|no sound|no audio|connection refused|timed out|timeout|handshake|invalid data|unknown format|recognize file format|protocol not found|i/o error|input/output error|decoding frame|certificate|moov atom|ebml|avformat_open_input|initcheck|name resolution|unreachable|permission denied|video conversion"
+
+/// The patterns, compiled once and passed around. They are constants, so none is refused.
+pub struct ErrorRegex {
+    http: regex.Matcher,
+    url: regex.Matcher,
+    deprecation: regex.Matcher,
+    address: regex.Matcher,
+    bracket: regex.Matcher,
+    diagnostic: regex.Matcher,
+    info: regex.Matcher,
+    output: regex.Matcher,
+}
+
+fn compiled(pattern: str) -> regex.Matcher fails { regex.Refused } {
+    regex.Matcher.compile(pattern, .{})?
+}
+
+pub fn ErrorRegex.new() -> ErrorRegex fails { regex.Refused } {
+    ErrorRegex {
+        http: compiled(HTTP_ERROR)?,
+        url: compiled(URL_PATTERN)?,
+        deprecation: compiled(DEPRECATION)?,
+        address: compiled(FFMPEG_ADDR)?,
+        bracket: compiled(BRACKET_PREFIX)?,
+        diagnostic: compiled(DIAGNOSTIC)?,
+        info: compiled(INFO_CAUSE)?,
+        output: compiled(OUTPUT_CAUSE)?,
+    }
+}
+
+fn found(m: regex.Matcher, text: str) -> bool { m.captures(text).is_some() }
+
+/// Every match replaced. `anchored` patterns match at the start only.
+fn without(m: regex.Matcher, text: str, replacement: str, anchored: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let bytes = std.bytes.of_str(text)
+    let done: u64 = 0
+    let from: u64 = 0
+    while from <= bytes.len() {
+        let .Some(span) = m.find_bytes_at(bytes.view_of(), from) else { break }
+        out.push_bytes(bytes.view_of()[done..span.lo])
+        out.push_str(replacement)
+        done = span.hi
+        from = if span.hi > span.lo { span.hi } else { span.hi + 1 }
+        if anchored { break }
+    }
+    out.push_bytes(bytes.view_of()[done..bytes.len()])
+    out.to_str() catch { _ => text.clone() }
+}
+
+/// Lines as Rust's `str::lines`, trimmed, empty ones dropped.
+fn log_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        let clean: str = line.trim().clone()
+        if !clean.is_empty() { out.push(clean) }
+    }
+    out
+}
+
+/// The first `count` characters.
+fn first_chars(text: str, count: u64) -> str {
+    let seen: u64 = 0
+    for i in 0..text.len() {
+        if text.is_char_boundary(i) {
+            if seen == count { return text[0..i].clone() }
+            seen += 1
+        }
+    }
+    text.clone()
+}
+
+fn trim_punctuation(text: str) -> str {
+    let out: str = text.clone()
+    while out.ends_with("?") || out.ends_with(":") || out.ends_with("-") {
+        out = out[0..out.len() - 1].clone()
+    }
+    out
+}
+
+pub fn mpv_error_text(code: i32) -> str {
+    if code == -13 { return "loading failed" }
+    if code == -14 { return "audio output initialization failed" }
+    if code == -15 { return "video output initialization failed" }
+    if code == -16 { return "no audio or video data played" }
+    if code == -17 { return "unrecognized file format" }
+    if code == -18 { return "not supported" }
+    if code == -19 { return "operation not implemented" }
+    if code == -20 { return "something happened" }
+    "mpv error $code"
+}
+
+/// The mpv log lines behind a failed load (MpvErrorLog).
+pub struct MpvErrorLog {
+    pub line: Option<str>
+}
+
+pub fn MpvErrorLog.new() -> MpvErrorLog { MpvErrorLog { line: .None } }
+
+pub fn MpvErrorLog.on_log(mut log: MpvErrorLog, re: ErrorRegex, prefix: str, level: i32, text: str) {
+    if level > MPV_LOG_LEVEL_INFO || found(re.deprecation, text) { return }
+    let is_http = found(re.http, text)
+    let is_info = level > MPV_LOG_LEVEL_WARN
+    if is_info && !info_line_is_useful(re, text) { return }
+    if !is_info && level > MPV_LOG_LEVEL_ERROR && !is_http && !warn_line_is_useful(re, prefix, text) { return }
+    let stripped = without(re.url, text, "", false)
+    let body = first_chars(stripped.trim(), 300u64)
+    if body.is_empty() { return }
+    let tag: str = prefix.trim().clone()
+    let line: str = if tag.is_empty() { body } else { "[$tag] $body" }
+    let current: str = match log.line {
+        .Some(c) => c.clone(),
+        .None => "",
+    }
+    log.line = .Some(remember_mpv_error_log(re, current, line))
+}
+
+fn http_match(re: ErrorRegex, line: str) -> Option<(i32, str)> {
+    let .Some(captures) = re.http.captures(line) else { return .None }
+    let .Some(digits) = captures.text(line, 1u64) else { return .None }
+    let code: u64 = std.num.parse_u64(digits) ?? 0u64
+    let reason: str = match captures.text(line, 2u64) {
+        .Some(r) => r.clone(),
+        .None => "",
+    }
+    .Some((code.to_i32(), reason))
+}
+
+/// The status of the first "HTTP error" in the log, when it is a real one.
+pub fn mpv_http_status_code(re: ErrorRegex, log_line: Option<str>) -> Option<i32> {
+    let .Some(text) = log_line else { return .None }
+    for line in text.split("\n") {
+        if http_match(re, line) is .Some((code, _)) {
+            return if code >= 100 && code <= 599 { .Some(code) } else { .None }
+        }
+    }
+    .None
+}
+
+fn warn_line_is_useful(re: ErrorRegex, prefix: str, text: str) -> bool {
+    !std.text.ascii_lower_str(prefix).contains("ytdl_hook") && log_text_is_cause(re, text)
+}
+
+fn log_text_is_cause(re: ErrorRegex, text: str) -> bool {
+    found(re.diagnostic, text) || found(re.output, text) || info_line_is_useful(re, text)
+}
+
+fn info_line_is_useful(re: ErrorRegex, text: str) -> bool { found(re.info, text.trim()) }
+
+fn is_hook(line: str) -> bool { std.text.ascii_lower_str(line).contains("ytdl_hook") }
+
+/// Adds `line` to the kept lines: the HTTP error first, then the causes, then the latest other lines.
+pub fn remember_mpv_error_log(re: ErrorRegex, current: str, line: str) -> str {
+    let lines = log_lines(current)
+    let has_player_http = false
+    for l in lines {
+        if found(re.http, l) && !is_hook(l) { has_player_http = true }
+    }
+    if is_hook(line) && has_player_http { return current.clone() }
+    if found(re.http, line) {
+        let without_http: Vec<str> = []
+        for l in lines {
+            if !found(re.http, l) { without_http.push(l.clone()) }
+        }
+        lines = move without_http
+        let reordered: Vec<str> = [line.clone()]
+        for l in lines { reordered.push(l.clone()) }
+        lines = move reordered
+    } else {
+        let have = false
+        for l in lines {
+            if std.text.eq_ignore_ascii_case(l, line) { have = true }
+        }
+        if !have { lines.push(line.clone()) }
+    }
+    let http: Vec<str> = []
+    let pinned: Vec<str> = []
+    let other: Vec<str> = []
+    let hook: Vec<str> = []
+    for l in lines {
+        if found(re.http, l) {
+            http.push(l.clone())
+            if is_hook(l) { hook.push(l.clone()) }
+        } else {
+            let cause = log_text_is_cause(re, l)
+            if cause && pinned.len() < MPV_ERROR_LOG_LINES { pinned.push(l.clone()) }
+            if !cause && !is_hook(l) { other.push(l.clone()) }
+            if is_hook(l) { hook.push(l.clone()) }
+        }
+    }
+    let out: Vec<str> = []
+    for l in http { out.push(l.clone()) }
+    if !http.is_empty() || !pinned.is_empty() || !other.is_empty() {
+        let room = if pinned.len() >= MPV_ERROR_LOG_LINES { 0u64 } else { MPV_ERROR_LOG_LINES - pinned.len() }
+        for l in pinned { out.push(l.clone()) }
+        let skip = if other.len() > room { other.len() - room } else { 0u64 }
+        for i in skip..other.len() { out.push(other[i].clone()) }
+    } else {
+        let skip = if hook.len() > MPV_ERROR_LOG_LINES { hook.len() - MPV_ERROR_LOG_LINES } else { 0u64 }
+        for i in skip..hook.len() { out.push(hook[i].clone()) }
+    }
+    std.text.join(out, "\n")
+}
+
+fn display_detail(re: ErrorRegex, line: str) -> Option<str> {
+    if found(re.http, line) || is_hook(line) { return .None }
+    let no_url = without(re.url, line, "", false)
+    let no_prefix = without(re.bracket, no_url, "", true)
+    let no_address = without(re.address, no_prefix, "", false)
+    let trimmed = trim_punctuation(no_address.trim())
+    let result: str = trimmed.trim().clone()
+    if result.is_empty() || result.contains("://") { return .None }
+    .Some(result)
+}
+
+fn detail_is_generic(detail: str) -> bool {
+    std.text.eq_ignore_ascii_case(detail, "Failed to open") || std.text.eq_ignore_ascii_case(detail, "loading failed")
+}
+
+fn detail_is_wrapper(detail: str) -> bool {
+    if detail_is_generic(detail) { return true }
+    for w in ["Could not initialize video chain.", "Could not initialize video chain", "Video: no video",
+        "Could not open/initialize audio device -> no sound.", "Could not open/initialize audio device -> no sound"] {
+        if std.text.eq_ignore_ascii_case(detail, w) { return true }
+    }
+    false
+}
+
+fn file_error_heads_cause(file_error: str) -> bool {
+    for w in ["loading failed", "audio output initialization failed", "video output initialization failed",
+        "unrecognized file format", "no audio or video data played", "not supported", "something happened"] {
+        if std.text.eq_ignore_ascii_case(file_error, w) { return true }
+    }
+    false
+}
+
+fn distinct_ci(items: Vec<str>) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for item in items {
+        if seen.insert(std.text.lower(item)) { out.push(item.clone()) }
+    }
+    out
+}
+
+fn contains_ci(haystack: str, needle: str) -> bool { std.text.lower(haystack).contains(std.text.lower(needle)) }
+
+/// mpvDirectErrorMessage.
+pub fn mpv_direct_error_message(
+    re: ErrorRegex,
+    file_error: Option<str>,
+    log_line: Option<str>,
+    fallback: str,
+    http_explanation: str,
+    status_explanation: str,
+) -> str {
+    let lines: Vec<str> = match log_line {
+        .Some(l) => log_lines(l),
+        .None => [],
+    }
+    let has_http = false
+    let code: i32 = 0i32
+    let raw_reason: str = ""
+    let details: Vec<str> = []
+    for l in lines {
+        if !has_http && http_match(re, l) is .Some((c, r)) {
+            has_http = true
+            code = c
+            raw_reason = r.clone()
+        }
+        if display_detail(re, l) is .Some(d) { details.push(d.clone()) }
+    }
+    let file: str = match file_error {
+        .Some(f) => f.trim().clone(),
+        .None => "",
+    }
+    if has_http {
+        let cleaned = without(re.url, raw_reason, "", false)
+        let reason = trim_punctuation(cleaned.trim())
+        let specific: Vec<str> = []
+        for d in details {
+            if !detail_is_generic(d) { specific.push(d.clone()) }
+        }
+        specific = distinct_ci(specific)
+        let out = std.bytes.Bytes.new()
+        let explanation: str = http_explanation.trim().clone()
+        if !explanation.is_empty() {
+            out.push_str(explanation)
+            out.push_str("\n\n")
+        }
+        // `\d{3}` keeps leading zeros; the code is printed from the digits.
+        out.push_str("HTTP $code")
+        if !reason.is_empty() && !reason.contains("://") {
+            out.push_str(" ")
+            out.push_str(reason)
+        }
+        if !file.is_empty() { out.push_str(" [$file]") }
+        for i in 0..specific.len() {
+            if i >= MPV_ERROR_LOG_LINES { break }
+            if !file.is_empty() && (contains_ci(specific[i], file) || contains_ci(file, specific[i])) { continue }
+            out.push_str("\n")
+            out.push_str(specific[i])
+        }
+        return out.to_str() catch { _ => "" }
+    }
+    let unique = distinct_ci(details)
+    let chosen: Vec<str> = []
+    for d in unique {
+        if !detail_is_wrapper(d) { chosen.push(d.clone()) }
+    }
+    if chosen.is_empty() {
+        for d in unique {
+            if !detail_is_generic(d) { chosen.push(d.clone()) }
+        }
+    }
+    if chosen.is_empty() {
+        for d in unique { chosen.push(d.clone()) }
+    }
+    chosen.truncate(MPV_ERROR_LOG_LINES)
+    if chosen.is_empty() {
+        let technical: str = if file.is_empty() { fallback.clone() } else { file.clone() }
+        return prepend_status_explanation(status_explanation, technical, fallback)
+    }
+    if !file.is_empty() {
+        let mentioned = false
+        for c in chosen {
+            if std.text.eq_ignore_ascii_case(c, file) || contains_ci(c, file) { mentioned = true }
+        }
+        if !mentioned {
+            let first: Vec<str> = []
+            if file_error_heads_cause(file) {
+                first.push(file.clone())
+                for c in chosen { first.push(c.clone()) }
+            } else {
+                let head: str = chosen[0].clone()
+                first.push("$head [$file]")
+                for i in 1..chosen.len() { first.push(chosen[i].clone()) }
+            }
+            chosen = move first
+        }
+    }
+    let joined = std.text.join(chosen, "\n")
+    prepend_status_explanation(status_explanation, joined, fallback)
+}
+
+fn prepend_status_explanation(status_explanation: str, technical: str, fallback: str) -> str {
+    let explanation: str = status_explanation.trim().clone()
+    let detail: str = technical.trim().clone()
+    if explanation.is_empty() { return detail }
+    if detail.is_empty() || std.text.eq_ignore_ascii_case(detail, fallback) { return explanation }
+    "$explanation\n\n$detail"
+}
+
+/// mpvEndFileErrorMessage: the reason for the HTTP status or for the failure kind, above mpv's text.
+pub fn mpv_end_file_error_message(re: ErrorRegex, error_code: i32, log_line: Option<str>) -> str {
+    let file_error = mpv_error_text(error_code)
+    let http: str = ""
+    let status: str = ""
+    match mpv_http_status_code(re, log_line) {
+        .Some(code) => {
+            if nuvio.player_settings.http_status_explanation(code) is .Some(text) { http = text.clone() }
+        },
+        .None => status = nuvio.player_settings.mpv_error_message(.Some(file_error.clone()), log_line),
+    }
+    mpv_direct_error_message(re, .Some(file_error), log_line, UNABLE_TO_PLAY_STREAM, http, status)
+}
+
+fn sanitize(re: ErrorRegex, text: str) -> Option<str> {
+    let hidden = without(re.url, text, "<url>", false)
+    let flat: str = hidden.replace("\n", " ").replace("\r", " ")
+    let cleaned = first_chars(flat.trim(), 300u64)
+    if cleaned.is_empty() { return .None }
+    .Some(cleaned)
+}
+
+/// Warnings and errors for the log, URLs hidden.
+pub fn mpv_diagnostic_log_line(re: ErrorRegex, prefix: str, level: i32, text: str) -> Option<str> {
+    if level > MPV_LOG_LEVEL_WARN { return .None }
+    let .Some(message) = sanitize(re, text) else { return .None }
+    let tag: str = prefix.trim().clone()
+    .Some("mpv_log level=$level prefix=$tag message=$message")
+}
+
+/// The same, keeping info lines.
+pub fn mpv_persisted_log_line(re: ErrorRegex, prefix: str, level: i32, text: str) -> Option<str> {
+    if level > MPV_LOG_LEVEL_INFO { return .None }
+    let .Some(message) = sanitize(re, text) else { return .None }
+    let tag: str = prefix.trim().clone()
+    .Some("level=$level prefix=$tag message=$message")
+}
