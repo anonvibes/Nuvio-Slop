@@ -25,7 +25,6 @@ pub fn lossy(raw: [u8]) -> str {
     if checked is .Some(text) { return text.clone() }
     let out = ""
     let at: u64 = 0
-    let good: u64 = 0
     while at < raw.len() {
         let first = raw[at]
         let width: u64 = if first < 0x80u8 { 1u64 } else if first >= 0xC2u8 && first < 0xE0u8 { 2u64 }

@@ -1,0 +1,84 @@
+namespace player_bridge
+
+// The parts of the player that need no window and no mpv.
+
+fn track(title: str, codec: str, channels: str, count: i64) -> Track {
+    Track { id: 1i64, title: title.clone(), language: "eng", codec: codec.clone(), decoder: "",
+        channels: channels.clone(), channel_count: count, selected: true, forced: false }
+}
+
+test "track names add the layout and codec unless already there" {
+    assert(track_label("audio", 0u64, track("", "eac3", "unknown6", 6i64)) == "eng (5.1, E-AC-3)")
+    assert(track_label("audio", 0u64, track("DTS-HD MA 5.1", "dts", "5.1(side)", 6i64)) == "DTS-HD MA 5.1 (5.1(side))")
+    assert(track_label("sub", 1u64, track("Signs", "ass", "", 0i64)) == "Signs")
+}
+
+test "the track list is the same JSON" {
+    let one: Vec<Track> = [track("a\"b", "aac", "stereo", 2i64)]
+    assert(tracks_json("audio", one) == "[{\"index\":0,\"id\":\"1\",\"label\":\"a\\\"b (Stereo, AAC)\",\"language\":\"eng\",\"codec\":\"aac\",\"selected\":true,\"forced\":false}]")
+    let none: Vec<Track> = []
+    assert(tracks_json("sub", none) == "[]")
+}
+
+test "messages from the controls page are read like the C++ reads them" {
+    let message = "{\"type\":\"scrubFinish\",\"value\":-12.5e1}"
+    assert(json_string(message, "type") == "scrubFinish")
+    assert(json_number(message, "value", 0.0) == -125.0)
+    assert(json_number("{\"type\":\"x\"}", "value", 3.0) == 3.0)
+    assert(json_string("{\"type\":\"a\\\"b\\n\"}", "type") == "a\"b\n")
+    assert(js_string_literal("a\"\\\n\u{1}") == "\"a\\\"\\\\\\n\\u0001\"")
+}
+
+test "seconds are written as printf writes them" {
+    assert(seconds_text(12345i64, 3u64) == "12.345")
+    assert(seconds_text(-5000i64, 6u64) == "-5.000000")
+    assert(seconds_text(7i64, 3u64) == "0.007")
+}
+
+test "ASS subtitles are scaled, forced or left alone" {
+    assert(ass_plan("ass", 72.0, true, false, 90i64).override_mode == "scale")
+    assert(ass_plan("ass", 72.0, true, false, 90i64).position == 100i64)
+    assert(ass_plan("SSA", 72.0, false, true, 90i64).style_override == "Bold=1")
+    assert(ass_plan("ass", 54.0, true, false, 90i64).override_mode == "no")
+    assert(ass_plan("subrip", 72.0, false, true, 90i64).override_mode == "no")
+}
+
+test "the buffered position counts from where playback will start" {
+    assert(cache_ahead(0.0, 100.0, 130.0, 5.0) == 30.0)
+    assert(cache_ahead(50.0, 0.0, 60.0, 5.0) == 10.0)
+    assert(cache_ahead(50.0, 0.0, 0.0, 5.0) == 5.0)
+    assert(cache_ahead(50.0, 0.0, 0.0, 0.0) == 0.0)
+}
+
+test "a dragged picture-in-picture edge keeps the video shape" {
+    // Right edge dragged out: width leads. Bottom edge: height leads. Never under 320 wide.
+    let (_, _, right, bottom) = sized(2u64, 0i32, 0i32, 640i32, 100i32, 16.0 / 9.0)
+    assert(right == 640i32)
+    assert(bottom == 360i32)
+    let (left, top, _, _) = sized(4u64, 900i32, 900i32, 1000i32, 1000i32, 2.0)
+    assert(left == 640i32)
+    assert(top == 820i32)
+    assert(hit_test(1i32, 1i32, 0i32, 0i32, 100i32, 100i32) == 13i64)
+    assert(hit_test(50i32, 50i32, 0i32, 0i32, 100i32, 100i32) == 1i64)
+}
+
+test "an unusable picture-in-picture shape becomes 16 by 9" {
+    assert(safe_ratio(0.0f32) == 16.0f32 / 9.0f32)
+    assert(safe_ratio(2.0f32) == 2.0f32)
+}
+
+test "numbers are clamped as the C++ clamps them" {
+    assert(clamp_number(9.0, 0.25, 4.0) == 4.0)
+    assert(clamp_number(-1.0, 0.0, 200.0) == 0.0)
+    assert(millis(1.2345) == 1235i64)
+    assert(millis(-1.0) == -1000i64)
+}
+
+test "bytes that are not text are replaced, not lost" {
+    let raw: Vec<u8> = ['a', 0xFFu8, 'b']
+    assert(lossy(raw.view_of()) == "a\u{FFFD}b")
+}
+
+test "a window error code is written in hex" {
+    assert(hresult_message("X", -2147024770i32) == "X failed: 0x8007007e")
+}

@@ -1,0 +1,108 @@
+namespace player_bridge
+
+// The Blood player must hand mpv exactly what the C++ one does. These read the C++ sources and compare.
+
+fn source(name: str) -> str needs { std.sys.Fs } {
+    let paths: Vec<str> = ["../player/native/windows/$name", "player/native/windows/$name", "../../player/native/windows/$name"]
+    for i in 0..paths.len() {
+        if std.sys.Fs.exists(paths[i]) ?? false {
+            return std.sys.Fs.read_text(paths[i]) ?? ""
+        }
+    }
+    ""
+}
+
+/// The text between the quotes that start at `from`, and where the closing quote is.
+fn quoted(line: str, from: u64) -> Option<(str, u64)> {
+    let open = from
+    while open < line.len() && line.byte(open) != '"' { open += 1 }
+    let close = open + 1
+    while close < line.len() && line.byte(close) != '"' { close += 1 }
+    if close >= line.len() { return .None }
+    .Some((line[open + 1..close].clone(), close))
+}
+
+/// `name=value` for the first two quoted strings after `marker` on a line, when both are literals.
+fn literal_pair(line: str, marker: str) -> Option<str> {
+    if !line.contains(marker) { return .None }
+    let at: u64 = line.find(marker) ?? 0u64
+    let .Some((name, end)) = quoted(line, at + marker.len() - 1) else { return .None }
+    // Only `"name", "value"`: anything else is a computed value.
+    let rest = line[end + 1..line.len()].trim()
+    if !rest.starts_with(", \"") { return .None }
+    let .Some((value, _)) = quoted(line, end + 1) else { return .None }
+    .Some("$name=$value")
+}
+
+fn cpp_pairs(text: str, marker: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        if literal_pair(lines[i], marker) is .Some(pair) { out.push(pair.clone()) }
+    }
+    out
+}
+
+fn blood_pairs() -> Vec<str> {
+    let out: Vec<str> = []
+    let variants: Vec<(i32, bool, bool)> = [(0i32, false, false), (1i32, true, true), (2i32, false, false)]
+    for v in 0..variants.len() {
+        let (priority, fast, disabled) = variants[v]
+        let options = player_options(StartOptions { decoder_priority: priority, fast_profile: fast,
+            source_url: "https://example.com/a.mkv", audio_languages: "", subtitle_languages: "",
+            subtitles_disabled: disabled, shader_cache_dir: "" })
+        for i in 0..options.len() {
+            let pair = "${options[i].name}=${options[i].value}"
+            if !out.contains(pair) { out.push(pair) }
+        }
+    }
+    out
+}
+
+test "every fixed player option in the C++ is set by the Blood player, and no other" {
+    let cpp = cpp_pairs(provide { std.sys.Host } { source("player_bridge.cpp") }, "setMpvOptionStringLocked(\"")
+    assert(cpp.len() > 20)
+    let mine = blood_pairs()
+    for i in 0..cpp.len() {
+        if !mine.contains(cpp[i]) { assert(false) }
+    }
+    for i in 0..mine.len() {
+        // stream-lavf-o is written on its own lines in the C++ and checked below.
+        if !mine[i].starts_with("stream-lavf-o=") && !cpp.contains(mine[i]) {
+            assert(false)
+        }
+    }
+}
+
+test "the reconnect options are the C++ ones" {
+    let cpp = provide { std.sys.Host } { source("player_bridge.cpp") }
+    assert(cpp.contains("\"$STREAM_LAVF_O\""))
+}
+
+test "the order of the colour and decoder options is the C++ one" {
+    let options = player_options(StartOptions { decoder_priority: 1i32, fast_profile: false,
+        source_url: "https://example.com/a.mkv", audio_languages: "eng", subtitle_languages: "fre",
+        subtitles_disabled: false, shader_cache_dir: "C:/cache" })
+    let names = ""
+    for i in 0..options.len() { names.push("${options[i].name} ") }
+    assert(names == "config osc input-default-bindings input-vo-keyboard keep-open sub-ass-override stop-playback-on-init-failure volume-max vo gpu-api hwdec hwdec-codecs target-colorspace-hint vd-lavc-software-fallback vd-lavc-threads tone-mapping dither-depth deband scale cscale demuxer-max-bytes demuxer-max-back-bytes demuxer-seekable-cache stream-lavf-o alang slang gpu-shader-cache-dir ")
+}
+
+test "the thumbnail options are the C++ ones, in order" {
+    let cpp = cpp_pairs(provide { std.sys.Host } { source("seek_thumbnailer.h") }, "{\"")
+    let mine = thumbnail_options()
+    assert(cpp.len() == mine.len())
+    for i in 0..mine.len() { assert(cpp[i] == "${mine[i].name}=${mine[i].value}") }
+}
+
+test "a YouTube playlist is recognised and gets no reconnect options" {
+    assert(is_youtube_hls("https://manifest.googlevideo.com/api/x.m3u8"))
+    assert(is_youtube_hls("https://MANIFEST.googlevideo.com:443/x"))
+    assert(is_youtube_hls("C:\\temp\\nuvio-youtube-hls-ab.m3u8"))
+    assert(!is_youtube_hls("https://example.com/manifest.googlevideo.com.m3u8"))
+    assert(!is_youtube_hls("C:/videos/a.mkv"))
+}
+
+test "header lines escape commas and backslashes" {
+    assert(header_fields(["A: 1,2", "B: c\\d"]) == "A: 1\\,2,B: c\\\\d")
+}
