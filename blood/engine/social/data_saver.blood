@@ -1,0 +1,182 @@
+namespace nuvio.social
+
+// Port of data_saver.rs: the playback targets, their stored form and the stream ranking.
+// The repositories and their storage wait for core/ (see blood/status/social.md).
+
+pub const DATA_SAVER_STORE: str = "nuvio_data_saver_settings"
+pub const DATA_SAVER_CONFIG_KEY: str = "data_saver_config"
+pub const DATA_SAVER_PLAYBACK_KEY: str = "data_saver_playback"
+
+/// How far over its resolution's target a file can be and still show in the Data Saver list.
+pub const DATA_SAVER_LIST_HEADROOM: f64 = 1.5
+
+/// Netflix's average for 1080p.
+pub const BALANCED_TARGET_BITRATE_KBPS: i32 = 6000
+pub const BALANCED_UHD_TARGET_KBPS: i32 = 25000
+pub const BALANCED_HD_TARGET_KBPS: i32 = 3000
+pub const BALANCED_SD_TARGET_KBPS: i32 = 1500
+pub const MIN_TARGET_BITRATE_KBPS: i32 = 500
+pub const MAX_TARGET_BITRATE_KBPS: i32 = 40000
+
+// Kotlin defaults: DEFAULT_DATA_USE (LOW, x0.67) applied to the balanced targets, to 100 kbps.
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct DataSaverPlaybackConfig {
+    pub enabled: bool = false,
+    /// The 1080p target (named before there was one per resolution, kept so saved values load).
+    pub target_bitrate_kbps: i32 = 4000,
+    pub uhd_target_kbps: i32 = 16800,
+    pub hd_target_kbps: i32 = 2000,
+    pub sd_target_kbps: i32 = 1000,
+    pub data_use: nuvio.library.DataUsePreset = .LOW,
+}
+
+/// The Balanced target for `tier`, which every level scales from.
+pub fn balanced_target_for(tier: nuvio.library.StreamResolutionTier) -> i32 {
+    match tier {
+        .UHD_4K => BALANCED_UHD_TARGET_KBPS,
+        .HD_720 => BALANCED_HD_TARGET_KBPS,
+        .SD => BALANCED_SD_TARGET_KBPS,
+        .FHD_1080 | .UNKNOWN => BALANCED_TARGET_BITRATE_KBPS,
+    }
+}
+
+pub fn DataSaverPlaybackConfig.target_for(c: DataSaverPlaybackConfig, tier: nuvio.library.StreamResolutionTier) -> i32 {
+    match tier {
+        .UHD_4K => c.uhd_target_kbps,
+        .HD_720 => c.hd_target_kbps,
+        .SD => c.sd_target_kbps,
+        .FHD_1080 | .UNKNOWN => c.target_bitrate_kbps,
+    }
+}
+
+pub fn DataSaverPlaybackConfig.with_target(
+    c: DataSaverPlaybackConfig,
+    tier: nuvio.library.StreamResolutionTier,
+    kbps: i32,
+) -> DataSaverPlaybackConfig {
+    let next = c.clone()
+    match tier {
+        .UHD_4K => { next.uhd_target_kbps = kbps },
+        .HD_720 => { next.hd_target_kbps = kbps },
+        .SD => { next.sd_target_kbps = kbps },
+        .FHD_1080 | .UNKNOWN => { next.target_bitrate_kbps = kbps },
+    }
+    next
+}
+
+/// The level the current targets match; Custom when they were set per resolution.
+pub fn DataSaverPlaybackConfig.data_use_preset(c: DataSaverPlaybackConfig) -> nuvio.library.DataUsePreset {
+    nuvio.library.effective_preset(c.data_use, { t => c.target_for(t) }, { t => balanced_target_for(t) })
+}
+
+priv fn with_preset_targets(c: DataSaverPlaybackConfig, preset: nuvio.library.DataUsePreset) -> DataSaverPlaybackConfig {
+    let next = c.clone()
+    next.data_use = preset
+    for tier in nuvio.library.preset_tiers() {
+        next = next.with_target(tier, preset.scale(balanced_target_for(tier)))
+    }
+    next
+}
+
+/// Every resolution's target set to `preset`'s level. Custom starts from the Balanced targets,
+/// unless the targets are already Custom, which are kept.
+pub fn DataSaverPlaybackConfig.with_data_use(
+    c: DataSaverPlaybackConfig,
+    preset: nuvio.library.DataUsePreset,
+) -> DataSaverPlaybackConfig {
+    if preset != .CUSTOM { return with_preset_targets(c, preset) }
+    let start = if c.data_use_preset() == preset { c.clone() } else { with_preset_targets(c, .BALANCED) }
+    start.data_use = preset
+    start
+}
+
+/// Kotlin `DataSaverPlaybackConfig.listFilter(base)` (DataSaverListFilter.kt).
+pub fn DataSaverPlaybackConfig.list_filter(
+    c: DataSaverPlaybackConfig,
+    base: nuvio.library.DownloadFilterConfig,
+) -> nuvio.library.DownloadFilterConfig {
+    let next = base.clone()
+    next.bitrate_limit_enabled = true
+    next.max_bitrate_kbps = list_limit(c, .FHD_1080)
+    next.bitrate_overrides_kbps = nuvio.library.BitrateOverrides {
+        SD: .Some(list_limit(c, .SD)),
+        HD_720: .Some(list_limit(c, .HD_720)),
+        UHD_4K: .Some(list_limit(c, .UHD_4K)),
+    }
+    next
+}
+
+priv fn list_limit(c: DataSaverPlaybackConfig, tier: nuvio.library.StreamResolutionTier) -> i32 {
+    (c.target_for(tier).to_f64() * DATA_SAVER_LIST_HEADROOM).to_i32()
+}
+
+/// The stored targets; `.None` when the text cannot be read.
+pub fn parse_playback_config(payload: str) -> Option<DataSaverPlaybackConfig> {
+    let read: Option<DataSaverPlaybackConfig> = try std.json.decode<DataSaverPlaybackConfig>(payload)
+    let .Some(config) = read else { return .None }
+    // High went from 1.4x to 2x: targets saved at the old High move up to the new one.
+    let old_high = nuvio.library.is_legacy_high(
+        config.data_use,
+        { t => config.target_for(t) },
+        { t => balanced_target_for(t) },
+    )
+    if old_high { return .Some(config.with_data_use(.HIGH)) }
+    .Some(config.clone())
+}
+
+// ---- ranking (`data_saver_stream_ranking`) ----
+
+priv struct RankedStream {
+    rank: i32,
+    no_size: bool,
+    distance: f64,
+    size: i64,
+    at: u64,
+}
+
+priv fn compare_ranked(a: RankedStream, b: RankedStream) -> std.Ordering {
+    if a.rank != b.rank { return b.rank.cmp(a.rank) }
+    if a.no_size != b.no_size { return if a.no_size { .Greater } else { .Less } }
+    if a.distance < b.distance { return .Less }
+    if a.distance > b.distance { return .Greater }
+    if a.size != b.size { return a.size.cmp(b.size) }
+    // Equal entries keep their original order.
+    a.at.cmp(b.at)
+}
+
+/// Streams at or under `max_resolution`, best resolution first, closest to its target first.
+pub fn rank_data_saver_streams(
+    streams: [nuvio.streams.StreamItem],
+    config: DataSaverPlaybackConfig,
+    runtime_seconds: Option<i64>,
+    max_resolution: nuvio.library.StreamResolutionTier,
+) -> Vec<nuvio.streams.StreamItem> {
+    let out: Vec<nuvio.streams.StreamItem> = []
+    let built = try nuvio.library.QualityClassifier.new()
+    let .Ok(classifier) = move built else { return out }
+    let runtime: i64 = nuvio.library.ASSUMED_RUNTIME_SECONDS
+    if runtime_seconds is .Some(r) {
+        if r > 0 { runtime = r }
+    }
+    let ranked: Vec<RankedStream> = []
+    for i in 0..streams.len() {
+        let quality = nuvio.streams.quality_stream_of(streams[i])
+        let tier = classifier.resolution_of_text(quality.haystack)
+        if tier == .UNKNOWN || tier.rank() > max_resolution.rank() { continue }
+        let size = classifier.size_of(quality)
+        let distance: f64 = 0.0
+        if size is .Some(bytes) {
+            let kbps = nuvio.library.stream_bitrate_kbps(bytes, runtime)
+            let codec_target = config.target_for(tier).to_f64() * classifier.codec_of_text(quality.haystack).bitrate_factor()
+            let off = kbps - codec_target
+            distance = if off < 0.0 { -off } else { off }
+        }
+        ranked.push(RankedStream { rank: tier.rank(), no_size: size.is_none(), distance, size: size ?? 0, at: i })
+    }
+    ranked.sort_by { a, b => compare_ranked(a, b) }
+    for entry in ranked {
+        out.push(streams[entry.at].clone())
+    }
+    out
+}

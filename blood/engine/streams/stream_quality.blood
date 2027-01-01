@@ -1,0 +1,21 @@
+namespace nuvio.streams
+
+// A stream as the library area's QualityClassifier reads it (`stream_quality_classifier` in
+// download_filter_models.rs takes the StreamItem itself).
+
+pub fn quality_stream_of(stream: StreamItem) -> nuvio.library.QualityStream {
+    let size = stream.behavior_hints.video_size
+    if stream.client_resolve is .Some(resolve) {
+        if resolve.stream is .Some(inner) {
+            if inner.raw is .Some(raw) {
+                if size.is_none() { size = raw.size }
+                if size.is_none() { size = raw.folder_size }
+            }
+        }
+    }
+    if size.is_none() {
+        if stream.debrid_cache_status is .Some(status) { size = status.cached_size }
+    }
+    let candidates = badge_match_candidates(stream)
+    nuvio.library.QualityStream { haystack: std.text.lower(std.text.join(candidates, " ")), known_size: size }
+}

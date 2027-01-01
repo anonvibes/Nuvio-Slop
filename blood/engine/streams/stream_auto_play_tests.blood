@@ -1,0 +1,157 @@
+namespace nuvio.streams
+
+fn play_names(values: Vec<str>) -> Set<str> {
+    let out: Set<str> = []
+    for v in values {
+        let _ = out.insert(v.clone())
+    }
+    out
+}
+
+fn play_stream(addon: str, url: Option<str>, group: Option<str>) -> StreamItem {
+    StreamItem {
+        url: url.clone(), name: .Some("1080p"), addon_name: addon.clone(), addon_id: "addon:$addon",
+        behavior_hints: StreamBehaviorHints { binge_group: group.clone() },
+    }
+}
+
+fn play_debrid(addon: str, service: str) -> StreamItem {
+    StreamItem {
+        name: .Some("TB Instant"), addon_name: addon.clone(), addon_id: "addon:$addon",
+        client_resolve: .Some(StreamClientResolve {
+            type_: .Some("debrid"), service: .Some(service.clone()), is_cached: .Some(true), info_hash: .Some("hash"),
+        }),
+    }
+}
+
+fn play_checking() -> StreamItem {
+    StreamItem {
+        name: .Some("The Show 1080p"), info_hash: .Some("hash-pending"), addon_name: "Torrentio", addon_id: "addon:Torrentio",
+        debrid_cache_status: .Some(StreamDebridCacheStatus { provider_id: "premiumize", provider_name: "Premiumize", state: .Checking }),
+    }
+}
+
+fn play_select(
+    streams: Vec<StreamItem>,
+    mode: StreamAutoPlayMode,
+    pattern: str,
+    source: StreamAutoPlaySource,
+    installed: Vec<str>,
+    plugins: Vec<str>,
+    group: Option<str>,
+) -> Option<StreamItem> {
+    select_auto_play_stream(streams, StreamAutoPlayRequest {
+        mode, regex_pattern: pattern.clone(), source,
+        installed_addon_names: play_names(installed.clone()), selected_plugins: play_names(plugins.clone()),
+        preferred_binge_group: group.clone(), prefer_binge_group_in_selection: group.is_some(), debrid_enabled: true,
+    })
+}
+
+fn play_evaluate(streams: Vec<StreamItem>, mode: StreamAutoPlayMode, pattern: str, installed: Vec<str>) -> StreamAutoPlayEvaluation {
+    evaluate_auto_play_stream(streams, StreamAutoPlayRequest {
+        mode, regex_pattern: pattern.clone(), installed_addon_names: play_names(installed.clone()),
+        debrid_enabled: true, active_resolver_provider_id: .Some("premiumize"),
+    })
+}
+
+fn picked_is(found: Option<StreamItem>, want: StreamItem) -> bool {
+    match found {
+        .Some(s) => s == want,
+        .None => false,
+    }
+}
+
+fn pattern_hit(pattern: str, ignore_case: bool, text: str) -> bool {
+    match PatternRegex.new(pattern, ignore_case) {
+        .Some(p) => p.is_match(text),
+        .None => false,
+    }
+}
+
+test "java only syntax still matches" {
+    assert pattern_hit(r"(?<!WEB[ .])DL", true, "movie dl")
+    assert !pattern_hit(r"(?<!WEB[ .])DL", true, "movie web dl")
+    assert pattern_hit(r"(?i)^(?!.*cam).*(?=.*2160p)", false, "Movie 2160P")
+    assert !pattern_hit(r"(?i)^(?!.*cam).*(?=.*2160p)", false, "Movie CAM 2160p")
+    assert pattern_hit(r"(a)\1", false, "aa")
+    assert PatternRegex.new(r"(?<=x", false).is_none()
+    assert is_regex_selection_configured(" 1080p ")
+    assert !is_regex_selection_configured(".*")
+    assert !is_regex_selection_configured("(")
+}
+
+test "a matching binge group comes first otherwise the mode decides" {
+    let first = play_stream("AddonA", .Some("https://example.invalid/first.m3u8"), .Some("group-a"))
+    let second: StreamItem = play_stream("AddonB", .Some("https://example.invalid/second.m3u8"), .Some("group-b"))
+    let both: Vec<StreamItem> = [first.clone(), second.clone()]
+    let installed: Vec<str> = ["AddonA", "AddonB"]
+    assert picked_is(play_select(both, .FIRST_STREAM, "", .ALL_SOURCES, installed, [], .Some("group-b")), second)
+    assert picked_is(play_select(both, .FIRST_STREAM, "", .ALL_SOURCES, installed, [], .Some("missing-group")), first)
+    assert picked_is(play_select(both, .FIRST_STREAM, "", .ALL_SOURCES, installed, [], .Some("   ")), first)
+    assert play_select(both, .MANUAL, "", .ALL_SOURCES, installed, [], .Some("group-a")).is_none()
+
+    let filtered = play_stream("AddonFilteredOut", .Some("https://example.invalid/a.m3u8"), .Some("same"))
+    let plugin: StreamItem = play_stream("PluginAllowed", .Some("https://example.invalid/p.m3u8"), .Some("same"))
+    let mixed: Vec<StreamItem> = [filtered, plugin.clone()]
+    assert picked_is(play_select(mixed, .FIRST_STREAM, "", .ENABLED_PLUGINS_ONLY, ["AddonFilteredOut"], ["PluginAllowed"], .Some("same")), plugin)
+}
+
+test "browser links are skipped and unresolved debrid is allowed" {
+    let instant: StreamItem = play_debrid("Torbox Instant", "torbox")
+    let only: Vec<StreamItem> = [instant.clone()]
+    assert picked_is(play_select(only, .FIRST_STREAM, "", .ALL_SOURCES, [], [], .None), instant)
+    let external = StreamItem { external_url: .Some("https://example.invalid/watch"), addon_name: "External Addon", addon_id: "addon:ext" }
+    let list: Vec<StreamItem> = [external]
+    assert play_select(list, .FIRST_STREAM, "", .ALL_SOURCES, ["External Addon"], [], .None).is_none()
+}
+
+test "a pending debrid check keeps the search open only without a direct link" {
+    let alone: Vec<StreamItem> = [play_checking()]
+    let waiting = play_evaluate(alone, .REGEX_MATCH, "1080p", ["Torrentio"])
+    assert waiting.stream.is_none()
+    assert waiting.has_pending_debrid_candidate
+
+    let direct: StreamItem = play_stream("Direct Addon", .Some("https://example.invalid/video.mp4"), .None)
+    let both: Vec<StreamItem> = [play_checking(), direct.clone()]
+    let found = play_evaluate(both, .REGEX_MATCH, "1080p", ["Torrentio", "Direct Addon"])
+    assert picked_is(found.stream.clone(), direct)
+    assert !found.has_pending_debrid_candidate
+
+    let other: Vec<StreamItem> = [play_debrid("Comet", "torbox")]
+    let other_service = play_evaluate(other, .FIRST_STREAM, "", ["Comet"])
+    assert other_service.stream.is_none()
+    assert !other_service.has_pending_debrid_candidate
+}
+
+test "nested exclusions still select" {
+    let web = play_stream("Direct Addon", .Some("https://example.invalid/video.mp4"), .None)
+    web.name = .Some("Movie 1080p WEB")
+    let list: Vec<StreamItem> = [web.clone()]
+    let pattern = r"^(?!.*\b(CAM(?!RIP)|TS)\b).*1080p"
+    assert picked_is(play_select(list, .REGEX_MATCH, pattern, .ALL_SOURCES, ["Direct Addon"], [], .None), web)
+}
+
+// The tests below cover behaviour the Rust file has no test of its own for.
+
+fn play_group(name: str, id: str, loading: bool) -> AddonStreamGroup {
+    let streams: Vec<StreamItem> = []
+    AddonStreamGroup { addon_name: name.clone(), addon_id: id.clone(), streams, is_loading: loading }
+}
+
+test "groups go debrid first then installed order then the rest" {
+    let groups: Vec<AddonStreamGroup> = [
+        play_group("Plugin", "p", false), play_group("B", "addon:b", true),
+        play_group("Deb", "debrid:x", false), play_group("A", "addon:a", false),
+    ]
+    let order: Vec<str> = ["A", "B"]
+    let none: Set<str> = []
+    let sorted = order_addon_streams(groups, order, none)
+    assert sorted.len() == 4 && sorted[0].addon_name == "Deb" && sorted[1].addon_name == "A"
+    assert sorted[2].addon_name == "B" && sorted[3].addon_name == "Plugin"
+    let preferred = order_addon_streams(groups, order, play_names(["p"]))
+    assert preferred[0].addon_name == "Plugin" && preferred[1].addon_name == "Deb"
+    let installed = play_names(["addon:a"])
+    assert !are_auto_play_sources_loaded(groups, .ALL_SOURCES, installed)
+    assert are_auto_play_sources_loaded(groups, .INSTALLED_ADDONS_ONLY, installed)
+    assert !are_auto_play_sources_loaded(groups, .ENABLED_PLUGINS_ONLY, installed)
+}

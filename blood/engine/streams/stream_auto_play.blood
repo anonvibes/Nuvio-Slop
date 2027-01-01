@@ -1,0 +1,335 @@
+namespace nuvio.streams
+
+// Port of stream_auto_play.rs (StreamAutoPlayModels, Policy, Selector, LoadingPolicy).
+
+@derive(Copy, std.Eq, std.Json)
+pub enum StreamAutoPlayMode { MANUAL, FIRST_STREAM, REGEX_MATCH }
+
+@derive(Copy, std.Eq, std.Json)
+pub enum StreamAutoPlaySource { ALL_SOURCES, INSTALLED_ADDONS_ONLY, ENABLED_PLUGINS_ONLY }
+
+pub struct StreamAutoPlayEvaluation {
+    pub stream: Option<StreamItem> = .None,
+    pub ready_streams: Vec<StreamItem> = [],
+    pub has_pending_debrid_candidate: bool = false,
+}
+
+/// Kotlin `StreamAutoPlayPolicy.isRegexSelectionConfigured`.
+pub fn is_regex_selection_configured(regex_pattern: str) -> bool {
+    let pattern = nuvio.content.uni_trim(regex_pattern)
+    let meaningful = false
+    for c in pattern.chars() {
+        if std.text.is_alphanumeric(c) { meaningful = true }
+    }
+    if !meaningful { return false }
+    PatternRegex.new(pattern, true).is_some()
+}
+
+/// Kotlin `List<AddonStreamGroup>.areAutoPlaySourcesLoaded(...)`.
+pub fn are_auto_play_sources_loaded(
+    groups: [AddonStreamGroup],
+    source: StreamAutoPlaySource,
+    installed_addon_ids: Set<str>,
+) -> bool {
+    for i in 0..groups.len() {
+        if !groups[i].is_loading { continue }
+        let waits = match source {
+            .ALL_SOURCES => true,
+            .INSTALLED_ADDONS_ONLY => installed_addon_ids.contains(groups[i].addon_id),
+            .ENABLED_PLUGINS_ONLY => !installed_addon_ids.contains(groups[i].addon_id),
+        }
+        if waits { return false }
+    }
+    true
+}
+
+priv fn matches_resolver(value: Option<str>, active: Option<str>) -> bool {
+    let wanted: str = active.clone() ?? ""
+    let trimmed = nuvio.content.uni_trim(wanted)
+    if trimmed.is_empty() { return true }
+    match value {
+        .Some(v) => std.text.lower(v) == std.text.lower(trimmed),
+        .None => true,
+    }
+}
+
+priv fn provider_of(stream: StreamItem) -> Option<str> {
+    match stream.debrid_cache_status {
+        .Some(s) => .Some(s.provider_id.clone()),
+        .None => .None,
+    }
+}
+
+priv fn is_ready_debrid(stream: StreamItem, active: Option<str>) -> bool {
+    if stream.is_direct_debrid_stream() {
+        let service: Option<str> = match stream.client_resolve {
+            .Some(c) => c.service.clone(),
+            .None => .None,
+        }
+        return matches_resolver(service, active)
+    }
+    if stream.is_cached_debrid_torrent_stream() { return matches_resolver(provider_of(stream), active) }
+    false
+}
+
+priv fn is_auto_playable(stream: StreamItem, debrid_enabled: bool, active: Option<str>) -> bool {
+    stream.playable_direct_url().is_some()
+        || stream.server_target.is_some()
+        || (debrid_enabled && stream.is_addon_debrid_candidate() && is_ready_debrid(stream, active))
+}
+
+priv fn is_pending_debrid(stream: StreamItem, debrid_enabled: bool, active: Option<str>) -> bool {
+    if !debrid_enabled || !stream.is_installed_addon_stream() || !stream.needs_local_debrid_resolve() { return false }
+    if !matches_resolver(provider_of(stream), active) { return false }
+    match stream.debrid_cache_status {
+        .Some(s) => s.state == .Checking,
+        .None => true,
+    }
+}
+
+priv fn any_pending_debrid(streams: [StreamItem], debrid_enabled: bool, active: Option<str>) -> bool {
+    for i in 0..streams.len() {
+        if is_pending_debrid(streams[i], debrid_enabled, active) { return true }
+    }
+    false
+}
+
+/// Kotlin `StreamAutoPlaySelector.orderAddonStreams`: preferred groups, then debrid, then add-ons
+/// in installed order, then plugins.
+pub fn order_addon_streams(
+    groups: [AddonStreamGroup],
+    installed_order: [str],
+    preferred_group_ids: Set<str>,
+) -> Vec<AddonStreamGroup> {
+    let out: Vec<AddonStreamGroup> = []
+    if groups.len() == 0 { return out }
+    if preferred_group_ids.len() > 0 {
+        let rest: Vec<AddonStreamGroup> = []
+        for i in 0..groups.len() {
+            if preferred_group_ids.contains(groups[i].addon_id) {
+                out.push(groups[i].clone())
+            } else {
+                rest.push(groups[i].clone())
+            }
+        }
+        let none: Set<str> = []
+        for g in order_addon_streams(rest, installed_order, none) {
+            out.push(g.clone())
+        }
+        return out
+    }
+    let direct: Vec<u64> = []
+    let remaining: Vec<u64> = []
+    for i in 0..groups.len() {
+        let is_direct = groups[i].addon_id.starts_with("debrid:")
+        for s in groups[i].streams {
+            if s.is_addon_debrid_candidate() && s.is_direct_debrid_stream() { is_direct = true }
+        }
+        if is_direct { direct.push(i) } else { remaining.push(i) }
+    }
+    for i in direct {
+        out.push(groups[i].clone())
+    }
+    // Add-ons in the order installed (first mention of a name decides), then everything else.
+    let seen: Set<str> = []
+    for n in 0..installed_order.len() {
+        if !seen.insert(installed_order[n].clone()) { continue }
+        for i in remaining {
+            if groups[i].addon_name == installed_order[n] { out.push(groups[i].clone()) }
+        }
+    }
+    for i in remaining {
+        if !seen.contains(groups[i].addon_name) { out.push(groups[i].clone()) }
+    }
+    out
+}
+
+/// The Rust function's parameters, as one value. `data_saver_targets` carries Data Saver's maximum
+/// resolution with it: `data_saver_max_resolution`.
+pub struct StreamAutoPlayRequest {
+    pub mode: StreamAutoPlayMode,
+    pub regex_pattern: str = "",
+    pub source: StreamAutoPlaySource = .ALL_SOURCES,
+    pub installed_addon_names: Set<str> = [],
+    pub selected_addons: Set<str> = [],
+    pub selected_plugins: Set<str> = [],
+    pub preferred_binge_group: Option<str> = .None,
+    pub prefer_binge_group_in_selection: bool = false,
+    pub binge_group_only: bool = false,
+    pub debrid_enabled: bool = false,
+    pub active_resolver_provider_id: Option<str> = .None,
+    pub content_title: Option<str> = .None,
+    pub prefer_matching_release_titles: bool = false,
+    pub data_saver_targets: Option<nuvio.social.DataSaverPlaybackConfig> = .None,
+    pub runtime_seconds: Option<i64> = .None,
+    pub data_saver_max_resolution: nuvio.library.StreamResolutionTier = .FHD_1080,
+}
+
+priv fn is_candidate(s: StreamItem, request: StreamAutoPlayRequest) -> bool {
+    let installed = request.installed_addon_names.contains(s.addon_name)
+    let from_source = match request.source {
+        .ALL_SOURCES => true,
+        .INSTALLED_ADDONS_ONLY => s.server_target.is_some() || installed,
+        .ENABLED_PLUGINS_ONLY => !installed,
+    }
+    if !from_source { return false }
+    if s.server_target.is_some() { return true }
+    if installed {
+        request.selected_addons.len() == 0 || request.selected_addons.contains(s.addon_name)
+    } else {
+        request.selected_plugins.len() == 0 || request.selected_plugins.contains(s.addon_name)
+    }
+}
+
+/// The words of `(?!...(a|b))` look-aheads, which must also be absent from the whole text.
+priv fn exclusion_words(pattern: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let found = try unicode_regex(r"\(\?![^)]*?\(([^)]+)\)")
+    let .Ok(finder) = move found else { return out }
+    let all = finder.captures_all(pattern)
+    for i in 0..all.len() {
+        let .Some(group) = all[i].text(pattern, 1) else { continue }
+        for word in group.split("|") {
+            let w = nuvio.content.uni_trim(word)
+            if !w.is_empty() { out.push(w.clone()) }
+        }
+    }
+    out
+}
+
+priv fn escape_pattern(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let u: u32 = c
+        if u == '\\' || u == '.' || u == '+' || u == '*' || u == '?' || u == '(' || u == ')' || u == '|'
+            || u == '[' || u == ']' || u == '{' || u == '}' || u == '^' || u == 36 || u == 35 || u == '&'
+            || u == '-' || u == '~'
+        {
+            out.push("\\")
+        }
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+
+priv fn regex_matches(candidates: [StreamItem], regex_pattern: str) -> Option<Vec<StreamItem>> {
+    let pattern = nuvio.content.uni_trim(regex_pattern)
+    let found = PatternRegex.new(pattern, true)
+    let .Some(user) = move found else { return .None }
+    let words = exclusion_words(pattern)
+    let exclude: Option<PatternRegex> = .None
+    if !words.is_empty() {
+        let escaped: Vec<str> = []
+        for w in words {
+            escaped.push(escape_pattern(w))
+        }
+        exclude = PatternRegex.new("\\b(${std.text.join(escaped, "|")})\\b", true)
+    }
+    let out: Vec<StreamItem> = []
+    for i in 0..candidates.len() {
+        let name: str = candidates[i].name.clone() ?? ""
+        let description: str = candidates[i].description.clone() ?? ""
+        let url: str = candidates[i].playable_direct_url() ?? ""
+        let text = "${candidates[i].addon_name} $name ${candidates[i].stream_label()} $description $url"
+        if !user.is_match(text) { continue }
+        if exclude is .Some(e) {
+            if e.is_match(text) { continue }
+        }
+        out.push(candidates[i].clone())
+    }
+    .Some(out)
+}
+
+/// Kotlin `evaluateAutoPlayStream`.
+pub fn evaluate_auto_play_stream(streams: [StreamItem], request: StreamAutoPlayRequest) -> StreamAutoPlayEvaluation {
+    let debrid = request.debrid_enabled
+    if streams.len() == 0 { return StreamAutoPlayEvaluation {} }
+    let candidates: Vec<StreamItem> = []
+    for i in 0..streams.len() {
+        if is_candidate(streams[i], request) { candidates.push(streams[i].clone()) }
+    }
+    if candidates.is_empty() { return StreamAutoPlayEvaluation {} }
+    if request.mode == .MANUAL && !request.binge_group_only { return StreamAutoPlayEvaluation {} }
+
+    let wanted: str = request.preferred_binge_group.clone() ?? ""
+    let target = nuvio.content.uni_trim(wanted)
+    let binge: Vec<StreamItem> = []
+    if request.prefer_binge_group_in_selection && !target.is_empty() {
+        for c in candidates {
+            if c.behavior_hints.binge_group is .Some(group) && group == target { binge.push(c.clone()) }
+        }
+    }
+    let playable: Vec<StreamItem> = []
+    for c in candidates {
+        if is_auto_playable(c, debrid, request.active_resolver_provider_id) { playable.push(c.clone()) }
+    }
+
+    if request.binge_group_only {
+        let ready: Option<StreamItem> = .None
+        for s in binge {
+            if is_auto_playable(s, debrid, request.active_resolver_provider_id)
+                && !is_title_deprioritized(s, playable, request.content_title, request.prefer_matching_release_titles)
+            {
+                ready = .Some(s.clone())
+                break
+            }
+        }
+        let pending = ready.is_none() && any_pending_debrid(binge, debrid, request.active_resolver_provider_id)
+        let ready_streams: Vec<StreamItem> = []
+        if ready is .Some(s) { ready_streams.push(s.clone()) }
+        return StreamAutoPlayEvaluation { stream: ready, ready_streams, has_pending_debrid_candidate: pending }
+    }
+
+    let preferred: Option<StreamItem> = .None
+    for s in binge {
+        if is_auto_playable(s, debrid, request.active_resolver_provider_id) {
+            preferred = .Some(s.clone())
+            break
+        }
+    }
+    let matching: Vec<StreamItem> = []
+    match request.mode {
+        .MANUAL => {},
+        .FIRST_STREAM => { matching = copy_streams(candidates) },
+        .REGEX_MATCH => {
+            let found = regex_matches(candidates, request.regex_pattern)
+            let .Some(list) = move found else { return StreamAutoPlayEvaluation {} }
+            matching = copy_streams(list)
+        },
+    }
+    if matching.is_empty() && preferred.is_none() { return StreamAutoPlayEvaluation {} }
+
+    let list: Vec<StreamItem> = []
+    if preferred is .Some(p) { list.push(p.clone()) }
+    for s in matching {
+        if !is_auto_playable(s, debrid, request.active_resolver_provider_id) { continue }
+        if preferred is .Some(p) && p == s { continue }
+        list.push(s.clone())
+    }
+    let ready = order_by_title(list, request.content_title, request.prefer_matching_release_titles)
+    if request.data_saver_targets is .Some(targets) {
+        // The binge group's stream stays first if Data Saver allows it, so a series keeps its source.
+        let ranked = nuvio.social.rank_data_saver_streams(ready, targets, request.runtime_seconds, request.data_saver_max_resolution)
+        let kept: Vec<StreamItem> = []
+        if preferred is .Some(p) {
+            for s in ranked {
+                if p == s { kept.push(s.clone()) }
+            }
+            for s in ranked {
+                if p != s { kept.push(s.clone()) }
+            }
+            ready = kept
+        } else {
+            ready = copy_streams(ranked)
+        }
+    }
+    let pending = ready.is_empty() && any_pending_debrid(matching, debrid, request.active_resolver_provider_id)
+    let first: Option<StreamItem> = .None
+    if !ready.is_empty() { first = .Some(ready[0].clone()) }
+    StreamAutoPlayEvaluation { stream: first, ready_streams: ready, has_pending_debrid_candidate: pending }
+}
+
+/// Kotlin `selectAutoPlayStream`: no title preference and no Data Saver.
+pub fn select_auto_play_stream(streams: [StreamItem], request: StreamAutoPlayRequest) -> Option<StreamItem> {
+    evaluate_auto_play_stream(streams, request).stream.clone()
+}

@@ -1,0 +1,149 @@
+namespace nuvio.social
+
+fn saver_balanced() -> DataSaverPlaybackConfig {
+    DataSaverPlaybackConfig { enabled: true }.with_data_use(.BALANCED)
+}
+
+/// A stream whose file averages `mbps` over an hour (the Rust tests build it through PartyStream).
+fn saver_stream(title: str, mbps: f64) -> nuvio.streams.StreamItem {
+    let size = (mbps * 1000000.0 / 8.0 * 3600.0).to_i64()
+    nuvio.streams.StreamItem {
+        name: .Some(title.clone()), url: .Some("https://example.com/$title.mkv"), addon_name: "Test", addon_id: "test",
+        behavior_hints: nuvio.streams.StreamBehaviorHints { video_size: .Some(size) },
+    }
+}
+
+fn ranked_names(streams: Vec<nuvio.streams.StreamItem>, max: nuvio.library.StreamResolutionTier) -> str {
+    let names: Vec<str> = []
+    for s in rank_data_saver_streams(streams, saver_balanced(), .Some(3600), max) {
+        names.push(s.name.clone() ?? "")
+    }
+    std.text.join(names, " ")
+}
+
+test "a level scales every resolution and is recognised again" {
+    let defaults = DataSaverPlaybackConfig {}
+    assert defaults.data_use_preset() == .LOW
+    assert defaults.with_data_use(.LOW) == defaults
+    assert defaults.target_for(.FHD_1080) == 4000
+    assert defaults.target_for(.HD_720) == 2000
+    let edited = defaults.with_target(.HD_720, 4000)
+    assert edited.data_use_preset() == .CUSTOM
+    assert edited.with_data_use(.CUSTOM).target_for(.HD_720) == 4000
+    let custom = defaults.with_data_use(.CUSTOM)
+    assert custom.target_for(.FHD_1080) == 6000
+    assert custom.target_for(.HD_720) == 3000
+    // The 480p value has no setting, so it never makes a level Custom.
+    assert saver_balanced().with_target(.SD, 4000).data_use_preset() == .BALANCED
+}
+
+test "the list hides files well over their target" {
+    let base = nuvio.library.default_filter_config()
+    base.bitrate_limit_enabled = false
+    let rules = saver_balanced().list_filter(base)
+    assert rules.bitrate_limit_enabled
+    assert rules.tier_bitrate_kbps(.FHD_1080) == 9000
+    assert rules.tier_bitrate_kbps(.HD_720) == 4500
+}
+
+test "picks the file closest to the target" {
+    let remux = saver_stream("Movie.1080p.BluRay.REMUX.x264", 30.0)
+    let near = saver_stream("Movie.1080p.WEB-DL.x264", 6.5)
+    let small = saver_stream("Movie.1080p.WEB-DL.x264.Small", 2.0)
+    assert ranked_names([remux, near, small], .FHD_1080)
+        == "Movie.1080p.WEB-DL.x264 Movie.1080p.WEB-DL.x264.Small Movie.1080p.BluRay.REMUX.x264"
+    // HEVC is held to a lower target than H.264.
+    let hevc = saver_stream("Movie.1080p.WEB-DL.x265", 3.6)
+    let hevc_big = saver_stream("Movie.1080p.WEB-DL.x265.Big", 6.0)
+    assert ranked_names([hevc_big, hevc], .FHD_1080) == "Movie.1080p.WEB-DL.x265 Movie.1080p.WEB-DL.x265.Big"
+}
+
+test "prefers the maximum resolution and leaves out higher and untagged files" {
+    let uhd = saver_stream("Movie.2160p.WEB-DL.x265", 6.0)
+    let untagged = saver_stream("Movie.WEB-DL.x264", 6.0)
+    let sd = saver_stream("Movie.480p.WEB-DL.x264", 2.0)
+    let hd = saver_stream("Movie.720p.WEB-DL.x264", 6.0)
+    let fhd = saver_stream("Movie.1080p.WEB-DL.x264", 12.0)
+    let all: Vec<nuvio.streams.StreamItem> = [uhd, untagged, sd, hd, fhd]
+    assert ranked_names(nuvio.streams.copy_streams(all), .FHD_1080)
+        == "Movie.1080p.WEB-DL.x264 Movie.720p.WEB-DL.x264 Movie.480p.WEB-DL.x264"
+    assert ranked_names(all, .HD_720) == "Movie.720p.WEB-DL.x264 Movie.480p.WEB-DL.x264"
+}
+
+test "files without a size come after sized ones" {
+    let unsized_stream = saver_stream("Movie.1080p.WEB-DL", 1.0)
+    unsized_stream.behavior_hints.video_size = .None
+    let sized = saver_stream("Movie.1080p.WEB-DL.x264", 20.0)
+    assert ranked_names([unsized_stream, sized], .FHD_1080) == "Movie.1080p.WEB-DL.x264 Movie.1080p.WEB-DL"
+}
+
+test "when every copy is above the target the leanest one wins" {
+    let atv = saver_stream("Movie.1080p.ATVP.WEB-DL.x264", 18.0)
+    let bigger = saver_stream("Movie.1080p.ATVP.WEB-DL.x264.Bigger", 24.0)
+    assert ranked_names([bigger, atv], .FHD_1080).starts_with("Movie.1080p.ATVP.WEB-DL.x264 ")
+}
+
+test "when every copy is below the target the best looking one wins" {
+    let tiny = saver_stream("Old.Movie.1080p.WEB-DL.x264", 1.5)
+    let better = saver_stream("Old.Movie.1080p.BluRay.x264", 3.5)
+    assert ranked_names([tiny, better], .FHD_1080).starts_with("Old.Movie.1080p.BluRay.x264")
+}
+
+test "a lower resolution is judged against its own target" {
+    // No 1080p copy: 720p is held to its 3 Mbps target, not the 6 Mbps 1080p one.
+    let bloated = saver_stream("Movie.720p.BluRay.x264", 6.0)
+    let lean = saver_stream("Movie.720p.WEB-DL.x264", 3.2)
+    assert ranked_names([bloated, lean], .FHD_1080).starts_with("Movie.720p.WEB-DL.x264")
+}
+
+fn auto_pick(targets: Option<DataSaverPlaybackConfig>) -> str {
+    let streams: Vec<nuvio.streams.StreamItem> = [
+        saver_stream("Movie.1080p.BluRay.REMUX.x264", 30.0), saver_stream("Movie.1080p.WEB-DL.x264", 6.5),
+    ]
+    let installed: Set<str> = []
+    let _ = installed.insert("Test")
+    let request = nuvio.streams.StreamAutoPlayRequest {
+        mode: .FIRST_STREAM, installed_addon_names: installed, data_saver_targets: targets.clone(), runtime_seconds: .Some(3600),
+    }
+    match nuvio.streams.select_auto_play_stream(streams, request) {
+        .Some(s) => s.name.clone() ?? "",
+        .None => "",
+    }
+}
+
+test "auto pick follows the target only when data saver is on" {
+    assert auto_pick(.Some(saver_balanced())) == "Movie.1080p.WEB-DL.x264"
+    assert auto_pick(.None) == "Movie.1080p.BluRay.REMUX.x264"
+}
+
+test "data saver defaults to low and the download filter to balanced" {
+    assert DataSaverPlaybackConfig {}.data_use_preset() == .LOW
+    assert nuvio.library.default_filter_config().data_use_preset() == .BALANCED
+}
+
+test "custom starts from the balanced values on both pages" {
+    let levels = nuvio.library.data_use_levels()
+    for level in levels {
+        let targets = DataSaverPlaybackConfig {}.with_data_use(level).with_data_use(.CUSTOM)
+        assert targets.target_for(.FHD_1080) == 6000
+        assert targets.target_for(.HD_720) == 3000
+        assert targets.data_use_preset() == .CUSTOM
+
+        let limits = nuvio.library.default_filter_config().with_data_use(level).with_data_use(.CUSTOM)
+        assert limits.tier_bitrate_kbps(.FHD_1080) == 6000
+        assert limits.tier_bitrate_kbps(.UHD_4K) == 27000
+        assert limits.data_use_preset() == .CUSTOM
+    }
+}
+
+test "stored targets are read and an old high level moves up" {
+    let read = parse_playback_config(r#"{"enabled":true,"targetBitrateKbps":8400,"uhdTargetKbps":35000,"hdTargetKbps":4200,"dataUse":"HIGH","old":1}"#)
+    let .Some(config) = read else {
+        assert false
+        return
+    }
+    assert config.enabled && config.target_bitrate_kbps == 12000 && config.data_use == .HIGH
+    assert std.json.encode(DataSaverPlaybackConfig {})
+        == r#"{"enabled":false,"targetBitrateKbps":4000,"uhdTargetKbps":16800,"hdTargetKbps":2000,"sdTargetKbps":1000,"dataUse":"LOW"}"#
+    assert parse_playback_config("nope").is_none()
+}
