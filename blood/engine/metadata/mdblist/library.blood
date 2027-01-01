@@ -1,0 +1,540 @@
+namespace nuvio.metadata.mdblist
+
+// MdbListLibraryModels and MdbListLibraryDecoder. The projection, writer, sorter and service
+// wait on the library area and core (see blood/status/metadata.md).
+
+pub const WATCHLIST_KEY: str = "mdblist:watchlist"
+
+fn supported_content_types(media_type: Option<MdbListItemType>) -> Vec<str> {
+    let movie: Vec<str> = ["movie"]
+    let show: Vec<str> = ["series", "show", "tv", "anime"]
+    let both: Vec<str> = ["movie", "series", "show", "tv", "anime"]
+    match media_type {
+        .Some(kind) => match kind {
+            .Movie => movie,
+            .Show => show,
+            .Season | .Episode => both,
+        },
+        .None => both,
+    }
+}
+
+fn tab(
+    key: str,
+    title: str,
+    kind: nuvio.tracking.TrackingLibraryTabKind,
+    media_type: Option<MdbListItemType>,
+) -> nuvio.tracking.TrackingLibraryTab {
+    nuvio.tracking.TrackingLibraryTab {
+        key: key.clone(),
+        title: title.clone(),
+        provider_id: .Some(nuvio.tracking.TrackingProviderId.Mdblist),
+        kind: kind,
+        supported_content_types: .Some(supported_content_types(media_type)),
+        is_membership_destination: true,
+    }
+}
+
+// The tab of a list whose items cannot be added or removed.
+fn read_only_tab(key: str, title: str, description: Option<str>, media_type: Option<MdbListItemType>) -> nuvio.tracking.TrackingLibraryTab {
+    let out = tab(key, title, nuvio.tracking.TrackingLibraryTabKind.External, media_type)
+    out.description = if description is .Some(d) { .Some(d.clone()) } else { .None }
+    out.is_membership_destination = false
+    out
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListLibraryList {
+    pub id: i64
+    pub name: str
+    pub private: bool
+    pub description: Option<str> = .None
+    pub media_type: Option<MdbListItemType> = .None
+    pub updated_at: Option<str> = .None
+}
+
+pub fn MdbListLibraryList.key(l: MdbListLibraryList) -> str { "mdblist:list:${l.id}" }
+
+pub fn MdbListLibraryList.tab(l: MdbListLibraryList) -> nuvio.tracking.TrackingLibraryTab {
+    let out = tab(l.key(), l.name, nuvio.tracking.TrackingLibraryTabKind.Personal, l.media_type)
+    out.privacy = if l.private {
+        .Some(nuvio.tracking.LibraryListPrivacy.Private)
+    } else {
+        .Some(nuvio.tracking.LibraryListPrivacy.Public)
+    }
+    out.description = if l.description is .Some(d) { .Some(d.clone()) } else { .None }
+    out
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListDynamicList {
+    pub id: i64
+    pub name: str
+    pub description: Option<str> = .None
+    pub media_type: Option<MdbListItemType> = .None
+    pub updated_at: Option<str> = .None
+}
+
+pub fn MdbListDynamicList.key(l: MdbListDynamicList) -> str { "mdblist:dynamic:${l.id}" }
+
+pub fn MdbListDynamicList.tab(l: MdbListDynamicList) -> nuvio.tracking.TrackingLibraryTab {
+    read_only_tab(l.key(), l.name, l.description, l.media_type)
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListExternalList {
+    pub id: i64
+    pub name: str
+    pub source: Option<str> = .None
+    pub media_type: Option<MdbListItemType> = .None
+    pub updated_at: Option<str> = .None
+}
+
+pub fn MdbListExternalList.key(l: MdbListExternalList) -> str { "mdblist:external:${l.id}" }
+
+pub fn MdbListExternalList.tab(l: MdbListExternalList) -> nuvio.tracking.TrackingLibraryTab {
+    read_only_tab(l.key(), l.name, l.source, l.media_type)
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListLikedList {
+    pub id: i64
+    pub name: str
+    pub description: Option<str> = .None
+    pub media_type: Option<MdbListItemType> = .None
+    pub updated_at: Option<str> = .None
+}
+
+pub fn MdbListLikedList.key(l: MdbListLikedList) -> str { "mdblist:liked:${l.id}" }
+
+pub fn MdbListLikedList.tab(l: MdbListLikedList) -> nuvio.tracking.TrackingLibraryTab {
+    read_only_tab(l.key(), l.name, l.description, l.media_type)
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListLibraryItem {
+    @std.Json(rename: "type")
+    pub r#type: MdbListItemType
+    pub media: MdbListMedia
+    pub description: Option<str> = .None
+    pub genres: Vec<str> = []
+    pub listed_at: i64 = 0
+    pub rank: Option<i32> = .None
+    pub release_date: Option<str> = .None
+}
+
+pub fn MdbListLibraryItem.key(i: MdbListLibraryItem) -> str {
+    let kind = i.r#type.name()
+    let id = i.media.ids.key()
+    "$kind:$id"
+}
+
+pub fn MdbListLibraryItem.matches(i: MdbListLibraryItem, other: MdbListLibraryItem) -> bool {
+    i.r#type == other.r#type && i.media.ids.matches(other.media.ids)
+}
+
+@derive(std.Json)
+pub struct MdbListLibraryOrderItem {
+    @std.Json(rename: "type")
+    pub r#type: MdbListItemType
+    pub ids: MdbListIds
+}
+
+pub struct MdbListLibraryListOption {
+    pub key: str
+    pub name: str
+    pub visible: bool
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListLibrarySnapshot {
+    pub lists: Vec<MdbListLibraryList> = []
+    pub items_by_list: std.OrderedMap<str, Vec<MdbListLibraryItem>> = std.OrderedMap.new()
+    pub checked_at_epoch_ms: Option<i64> = .None
+    pub invalidated: bool = false
+    pub added_orders: std.OrderedMap<str, std.BTreeMap<str, Vec<MdbListLibraryOrderItem>>> = std.OrderedMap.new()
+    pub external_lists: Vec<MdbListExternalList> = []
+    // A sorted set in Rust.
+    pub hidden_list_keys: Vec<str> = []
+    pub items_order: i32 = 0
+    pub dynamic_lists: Vec<MdbListDynamicList> = []
+    pub liked_lists: Vec<MdbListLikedList> = []
+}
+
+pub fn MdbListLibrarySnapshot.tabs(s: MdbListLibrarySnapshot) -> Vec<nuvio.tracking.TrackingLibraryTab> {
+    let out: Vec<nuvio.tracking.TrackingLibraryTab> = []
+    out.push(tab(WATCHLIST_KEY, "Watchlist", nuvio.tracking.TrackingLibraryTabKind.Watchlist, .None))
+    for list in s.lists {
+        out.push(list.tab())
+    }
+    for list in s.dynamic_lists {
+        out.push(list.tab())
+    }
+    for list in s.external_lists {
+        out.push(list.tab())
+    }
+    for list in s.liked_lists {
+        out.push(list.tab())
+    }
+    out
+}
+
+// Tabs shown in Nuvio: lists the user hid in MDBList settings are left out.
+pub fn MdbListLibrarySnapshot.visible_tabs(s: MdbListLibrarySnapshot) -> Vec<nuvio.tracking.TrackingLibraryTab> {
+    let out: Vec<nuvio.tracking.TrackingLibraryTab> = []
+    for found in s.tabs() {
+        if !s.hidden_list_keys.contains(found.key) { out.push(found.clone()) }
+    }
+    out
+}
+
+// Items of the visible lists only.
+pub fn MdbListLibrarySnapshot.visible(move s: MdbListLibrarySnapshot) -> MdbListLibrarySnapshot {
+    for key in s.hidden_list_keys {
+        let _ = s.items_by_list.remove(key)
+    }
+    s
+}
+
+// Every list except the Watchlist can be hidden.
+pub fn MdbListLibrarySnapshot.list_options(s: MdbListLibrarySnapshot) -> Vec<MdbListLibraryListOption> {
+    let out: Vec<MdbListLibraryListOption> = []
+    for found in s.tabs() {
+        if found.kind != nuvio.tracking.TrackingLibraryTabKind.Watchlist {
+            out.push(MdbListLibraryListOption {
+                key: found.key.clone(),
+                name: found.title.clone(),
+                visible: !s.hidden_list_keys.contains(found.key),
+            })
+        }
+    }
+    out
+}
+
+// ---- MdbListLibraryDecoder.kt ----
+
+pub fn library_type(value: str) -> Option<MdbListItemType> {
+    match std.text.lower(value) {
+        "movie" => .Some(MdbListItemType.Movie),
+        "show" | "series" | "tv" | "anime" => .Some(MdbListItemType.Show),
+        _ => .None,
+    }
+}
+
+fn updated_at(row: std.json.Value) -> Option<str> {
+    text(row, ["last_updated_at", "updated_at", "updated"])
+}
+
+fn require_unique(ids: [i64]) fails { MdbListDecodingError } {
+    let seen: Set<i64> = Set.new()
+    for id in ids {
+        if !seen.insert(id) { fail MdbListDecodingError {} }
+    }
+}
+
+fn positive_id(row: std.json.Value) -> i64 fails { MdbListDecodingError } {
+    let id = number(row, ["id"]) ?? 0
+    if id <= 0 { fail MdbListDecodingError {} }
+    id
+}
+
+fn user_list_id(row: std.json.Value) -> i64 fails { MdbListDecodingError } {
+    let found = number(row, ["id"])
+    if found.is_none() {
+        let only = array(row, "ids")?
+        if only.len() == 1 {
+            if nuvio.content.content(only[0]) is .Some(value) {
+                found = parse_whole(value)
+            }
+        }
+    }
+    let id = found ?? 0
+    if id <= 0 { fail MdbListDecodingError {} }
+    id
+}
+
+struct ListMediaType {
+    media_type: Option<MdbListItemType>
+}
+
+// Nothing when the row names a media type Nuvio does not show, so it is skipped.
+fn list_media_type(row: std.json.Value) -> Option<ListMediaType> {
+    let .Some(value) = text(row, ["mediatype"]) else { return .Some(ListMediaType { media_type: .None }) }
+    let .Some(kind) = library_type(value) else { return .None }
+    .Some(ListMediaType { media_type: .Some(kind) })
+}
+
+fn required_name(row: std.json.Value) -> str fails { MdbListDecodingError } {
+    let .Some(name) = text(row, ["name"]) else { fail MdbListDecodingError {} }
+    name.clone()
+}
+
+fn rows_of(body: str) -> Vec<std.json.Value> fails { MdbListDecodingError } {
+    let root = response_element(body)?
+    let .List { items } = root else { fail MdbListDecodingError {} }
+    let out: Vec<std.json.Value> = []
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        out.push(item.clone())
+    }
+    out
+}
+
+fn is_dynamic(row: std.json.Value) -> bool {
+    (flag(row, "dynamic") ?? false) || (text(row, ["type"]) ?? "") == "dynamic"
+}
+
+fn owned_by_another(row: std.json.Value, account_id: i64) -> bool {
+    match number(row, ["user_id"]) {
+        .Some(user) => user != account_id,
+        .None => false,
+    }
+}
+
+pub fn decode_library_lists(body: str, account_id: i64) -> Vec<MdbListLibraryList> fails { MdbListDecodingError } {
+    let out: Vec<MdbListLibraryList> = []
+    let ids: Vec<i64> = []
+    for element in rows_of(body)? {
+        let row = object(element)?
+        if (text(row, ["type"]) ?? "") != "static" || (flag(row, "dynamic") ?? false) || owned_by_another(row, account_id) {
+            continue
+        }
+        let .Some(shown) = list_media_type(row) else { continue }
+        let id = user_list_id(row)?
+        let name = required_name(row)?
+        let .Some(private) = flag(row, "private") else { fail MdbListDecodingError {} }
+        ids.push(id)
+        out.push(MdbListLibraryList {
+            id: id,
+            name: move name,
+            private: private,
+            description: text(row, ["description"]),
+            media_type: shown.media_type,
+            updated_at: updated_at(row),
+        })
+    }
+    require_unique(ids.view_of())?
+    out
+}
+
+// Owned lists filled by MDBList filters, read from the same response as the static lists.
+pub fn decode_dynamic_lists(body: str, account_id: i64) -> Vec<MdbListDynamicList> fails { MdbListDecodingError } {
+    let out: Vec<MdbListDynamicList> = []
+    let ids: Vec<i64> = []
+    for element in rows_of(body)? {
+        let row = object(element)?
+        if !is_dynamic(row) || owned_by_another(row, account_id) { continue }
+        let .Some(shown) = list_media_type(row) else { continue }
+        let id = user_list_id(row)?
+        ids.push(id)
+        out.push(MdbListDynamicList {
+            id: id,
+            name: required_name(row)?,
+            description: text(row, ["description"]),
+            media_type: shown.media_type,
+            updated_at: updated_at(row),
+        })
+    }
+    require_unique(ids.view_of())?
+    out
+}
+
+// Lists of other users the account liked; the account's own lists already come from /lists/user.
+pub fn decode_liked_lists(body: str, account_id: i64) -> MdbListPage<MdbListLikedList> fails { MdbListDecodingError } {
+    let root = response_element(body)?
+    let value = object(root)?
+    let .Some(lists) = value.get_view("lists") else { fail MdbListDecodingError {} }
+    if !lists.is_array() { fail MdbListDecodingError {} }
+    let out: Vec<MdbListLikedList> = []
+    for element in array(value, "lists")? {
+        let row = object(element)?
+        if (number(row, ["user_id"]) ?? account_id) == account_id && number(row, ["user_id"]).is_some() { continue }
+        let .Some(shown) = list_media_type(row) else { continue }
+        out.push(MdbListLikedList {
+            id: positive_id(row)?,
+            name: required_name(row)?,
+            description: text(row, ["description"]),
+            media_type: shown.media_type,
+            updated_at: updated_at(row),
+        })
+    }
+    page(value, move out)?
+}
+
+pub fn decode_external_lists(body: str) -> Vec<MdbListExternalList> fails { MdbListDecodingError } {
+    let out: Vec<MdbListExternalList> = []
+    let ids: Vec<i64> = []
+    for element in rows_of(body)? {
+        let row = object(element)?
+        let .Some(shown) = list_media_type(row) else { continue }
+        let id = positive_id(row)?
+        ids.push(id)
+        out.push(MdbListExternalList {
+            id: id,
+            name: required_name(row)?,
+            source: text(row, ["source"]),
+            media_type: shown.media_type,
+            updated_at: updated_at(row),
+        })
+    }
+    require_unique(ids.view_of())?
+    out
+}
+
+fn collect_items(rows: [std.json.Value], bucket: Option<MdbListItemType>, mut items: Vec<MdbListLibraryItem>) fails { MdbListDecodingError } {
+    for i in 0..rows.len() {
+        let row = rows[i].clone()
+        if decode_library_item(object(row)?, bucket)? is .Some(item) {
+            items.push(item.clone())
+        }
+    }
+}
+
+pub fn decode_library_page(body: str) -> MdbListPage<MdbListLibraryItem> fails { MdbListDecodingError } {
+    let root = response_element(body)?
+    let items: Vec<MdbListLibraryItem> = []
+    if root is .List { items: rows } {
+        for i in 0..rows.len() {
+            let row = rows[i].clone()
+            if decode_library_item(object(row)?, .None)? is .Some(item) {
+                items.push(item.clone())
+            }
+        }
+        return MdbListPage { items: move items }
+    }
+    let value = object(root)?
+    let listed = match value.get_view("items") {
+        .Some(found) => found.is_array(),
+        .None => false,
+    }
+    if listed {
+        collect_items(array(value, "items")?.view_of(), .None, mut items)?
+    } else {
+        if !has_key(value, "movies") && !has_key(value, "shows") && !has_key(value, "seasons") && !has_key(value, "episodes") {
+            fail MdbListDecodingError {}
+        }
+        collect_items(array(value, "movies")?.view_of(), .Some(MdbListItemType.Movie), mut items)?
+        collect_items(array(value, "shows")?.view_of(), .Some(MdbListItemType.Show), mut items)?
+    }
+    page(value, move items)?
+}
+
+// Only used to sort by recently added, so an unusual date must not discard the whole list.
+fn listed_at(value: str) -> i64 {
+    let whole: Option<i64> = try timestamp_ms(value)
+    if whole is .Some(ms) { return ms }
+    let date = nuvio.metadata.take_chars(value, 10)
+    timestamp_ms("${date}T00:00:00Z") ?? 0
+}
+
+// The ids of a library row as one object: the flat `id`, `imdb_id` and `tvdb_id`, overridden by
+// whatever `ids` holds.
+fn library_item_ids(row: std.json.Value) -> std.json.Value fails { MdbListDecodingError } {
+    let names: Vec<str> = []
+    let values: Vec<std.json.Value> = []
+    if number(row, ["id"]) is .Some(v) {
+        names.push("tmdb")
+        values.push(std.json.Value.from_i64(v))
+    }
+    if text(row, ["imdb_id"]) is .Some(v) {
+        names.push("imdb")
+        values.push(std.json.Value.Str { value: v.clone() })
+    }
+    if number(row, ["tvdb_id"]) is .Some(v) {
+        names.push("tvdb")
+        values.push(std.json.Value.from_i64(v))
+    }
+    if child(row, "ids")? is .Some(nested) {
+        if nested is .Object { keys, values: found } {
+            for i in 0..keys.len() {
+                if !found[i].is_null() {
+                    names.push(keys[i].clone())
+                    values.push(found[i].clone())
+                }
+            }
+        }
+    }
+    // A later entry wins when a name is repeated.
+    let merged = std.json.object()
+    for i in 0..names.len() {
+        merged.push(names[i], values[i].clone())
+    }
+    merged.finish()
+}
+
+fn genre_names(row: std.json.Value) -> Vec<str> fails { MdbListDecodingError } {
+    let genres: Vec<str> = []
+    for genre in array(row, "genres")? {
+        let name: Option<str> = if genre.is_object() { text(genre, ["name", "slug"]) } else { nuvio.content.content(genre) }
+        if name is .Some(n) {
+            if !genres.contains(n) { genres.push(n.clone()) }
+        }
+    }
+    genres
+}
+
+fn decode_library_item(row: std.json.Value, bucket: Option<MdbListItemType>) -> Option<MdbListLibraryItem> fails { MdbListDecodingError } {
+    let declared = text(row, ["mediatype", "type"])
+    let name = declared ?? ""
+    if name == "season" || name == "episode" { return .None }
+    let declared_type: Option<MdbListItemType> = if declared is .Some(d) { library_type(d) } else { .None }
+    let chosen: Option<MdbListItemType> = if declared_type.is_some() { declared_type } else { bucket }
+    let .Some(kind) = chosen else { fail MdbListDecodingError {} }
+    if declared.is_some() && declared_type.is_none() { fail MdbListDecodingError {} }
+    if bucket is .Some(b) {
+        if b != kind { fail MdbListDecodingError {} }
+    }
+    let merged = library_item_ids(row)?
+    let genres = genre_names(row)?
+    let listed: i64 = match text(row, ["listed_at", "added_at", "watchlist_at"]) {
+        .Some(v) => listed_at(v),
+        .None => 0,
+    }
+    let rank: Option<i32> = match integer(row, ["rank"]) {
+        .Some(r) => if r >= 0 { .Some(r) } else { .None },
+        .None => .None,
+    }
+    .Some(MdbListLibraryItem {
+        r#type: kind,
+        media: MdbListMedia {
+            ids: decode_ids(merged)?,
+            title: text(row, ["title", "name"]),
+            year: integer(row, ["release_year", "year"]),
+            poster: image_url(text(row, ["poster"]), "w500"),
+            backdrop: image_url(text(row, ["backdrop", "background"]), "w1280"),
+        },
+        description: text(row, ["description", "overview"]),
+        genres: move genres,
+        listed_at: listed,
+        rank: rank,
+        release_date: text(row, ["release_date", "released"]),
+    })
+}
+
+// Whether an add or remove call changed (or found already changed) exactly one entry.
+pub fn verify_membership_response(body: str, kind: MdbListItemType, adding: bool) fails { MdbListDecodingError } {
+    let root = response_element(body)?
+    let value = object(root)?
+    let bucket = if kind == MdbListItemType.Movie { "movies" } else { "shows" }
+    let .Some(changed_count) = membership_count(value, if adding { "added" } else { "removed" }, bucket) else { fail MdbListDecodingError {} }
+    let unchanged = membership_count(value, if adding { "existing" } else { "not_found" }, bucket) ?? 0
+    if changed_count < 0 || unchanged < 0 || changed_count > 1 || unchanged > 1 || changed_count + unchanged != 1 {
+        fail MdbListDecodingError {}
+    }
+    if adding && (membership_count(value, "not_found", bucket) ?? 0) != 0 { fail MdbListDecodingError {} }
+}
+
+fn membership_count(value: std.json.Value, key: str, bucket: str) -> Option<i64> {
+    if value.get_view(key) is .Some(found) {
+        if found.is_object() {
+            if number(found.to_owned(), [bucket.clone()]) is .Some(n) { return .Some(n) }
+        }
+    }
+    number(value, [key.clone()])
+}

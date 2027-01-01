@@ -1,0 +1,79 @@
+namespace nuvio.metadata.mdblist
+
+fn lists_fail(body: str) -> bool {
+    let read: Option<Vec<MdbListLibraryList>> = try decode_library_lists(body, 7)
+    read.is_none()
+}
+
+test "only owned static lists of shown types are personal lists" {
+    let body = """
+        [{"type":"static","id":1,"name":"Mine","private":true,"mediatype":"movie","user_id":7,"updated":"2026-01-01"},
+        {"type":"static","id":2,"name":"Theirs","private":false,"user_id":8},
+        {"type":"static","id":3,"name":"Filtered","private":false,"dynamic":true,"user_id":7},
+        {"type":"static","id":4,"name":"Books","private":false,"mediatype":"book"},
+        {"type":"static","ids":["5"],"name":"Any","private":false}]
+        """
+    let lists = decode_library_lists(body, 7)?
+    assert lists.len() == 2
+    assert lists[0].key() == "mdblist:list:1"
+    assert lists[1].id == 5
+    let dynamic = decode_dynamic_lists(body, 7)?
+    assert dynamic.len() == 1 && dynamic[0].id == 3
+    assert lists_fail("[{\"type\":\"static\",\"id\":1,\"name\":\"A\",\"private\":true},{\"type\":\"static\",\"id\":1,\"name\":\"B\",\"private\":true}]")
+    assert lists_fail("[{\"type\":\"static\",\"id\":1,\"name\":\"A\"}]")
+    assert lists_fail("{}")
+}
+
+test "library rows merge flat and nested ids and skip episodes" {
+    let page = decode_library_page("""
+        {"movies":[{"id":5,"imdb_id":"tt001","title":"Film","release_year":2020,"rank":-1,
+        "genres":["Drama",{"name":"Crime"},"Drama"],"ids":{"tmdb":6,"tvdb":null},"listed_at":"2026-09-01 12:00:00"}],
+        "shows":[{"mediatype":"show","id":9,"watchlist_at":"2026-09-01junk"}]}
+        """)?
+    assert page.items.len() == 2
+    let film = page.items[0].clone()
+    assert film.key() == "MOVIE:tt001"
+    assert (film.media.ids.tmdb ?? 0) == 6
+    assert std.text.join(film.genres, ",") == "Drama,Crime"
+    assert film.listed_at == 1788264000000
+    assert film.rank.is_none()
+    assert page.items[1].listed_at == 1788220800000
+    let flat = decode_library_page("[{\"type\":\"episode\"},{\"type\":\"tv\",\"id\":3}]")?
+    assert flat.items.len() == 1
+}
+
+test "tabs follow the lists and hidden ones are left out" {
+    let snapshot = std.json.decode<MdbListLibrarySnapshot>("""
+        {"lists":[{"id":1,"name":"Mine","private":true}],"externalLists":[{"id":2,"name":"Ext","source":"imdb","mediaType":"MOVIE"}],
+        "hiddenListKeys":["mdblist:external:2"],"itemsByList":{"mdblist:external:2":[],"mdblist:list:1":[]}}
+        """)?
+    assert snapshot.tabs().len() == 3
+    assert snapshot.visible_tabs().len() == 2
+    assert snapshot.list_options().len() == 2
+    let first = snapshot.list_options()[0].clone()
+    assert first.visible && first.name == "Mine"
+    assert std.json.encode(snapshot.tabs()[0].kind) == "\"WATCHLIST\""
+    let seen = snapshot.visible()
+    assert seen.items_by_list.len() == 1
+}
+
+test "a snapshot is stored under the same names" {
+    let json = std.json.encode(new_sync_snapshot(5))
+    assert json == "{\"accountId\":5,\"watched\":[],\"playback\":[],\"dropped\":[],\"activities\":null,\"watermark\":null,\"checkedAtEpochMs\":null,\"isInitialized\":false,\"invalidatedBuckets\":[],\"library\":null,\"ratings\":null}"
+    let empty = std.json.encode(std.json.decode<MdbListLibrarySnapshot>("{}")?)
+    assert empty == "{\"lists\":[],\"itemsByList\":{},\"checkedAtEpochMs\":null,\"invalidated\":false,\"addedOrders\":{},\"externalLists\":[],\"hiddenListKeys\":[],\"itemsOrder\":0,\"dynamicLists\":[],\"likedLists\":[]}"
+}
+
+fn membership_fails(body: str, adding: bool) -> bool {
+    let read: Option<()> = try verify_membership_response(body, MdbListItemType.Movie, adding)
+    read.is_none()
+}
+
+test "a membership change must touch exactly one entry" {
+    assert !membership_fails("{\"added\":{\"movies\":1}}", true)
+    assert !membership_fails("{\"existing\":{\"movies\":1},\"added\":{\"movies\":0}}", true)
+    assert !membership_fails("{\"removed\":0,\"not_found\":1}", false)
+    assert membership_fails("{\"added\":{\"movies\":1},\"not_found\":{\"movies\":1}}", true)
+    assert membership_fails("{\"added\":{\"movies\":2}}", true)
+    assert membership_fails("{}", false)
+}

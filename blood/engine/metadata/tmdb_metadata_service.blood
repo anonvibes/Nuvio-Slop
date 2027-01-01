@@ -123,13 +123,17 @@ pub fn is_talk_show_guest_appearance(genre_ids: [i32], character: Option<str>) -
 }
 
 // The first four characters, which is the year of a TMDB date.
-pub fn take4(value: Option<str>) -> Option<str> {
-    let .Some(v) = value else { return .None }
+pub fn take_chars(v: str, limit: u64) -> str {
     let end = loop (at: u64 = 0, count: u64 = 0) {
-        if at >= v.len() || count == 4 { break at }
+        if at >= v.len() || count == limit { break at }
         continue(at + std.text.decode_char(v, at).len, count + 1)
     }
-    .Some(v[0..end].clone())
+    v[0..end].clone()
+}
+
+pub fn take4(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    .Some(take_chars(v, 4))
 }
 
 // Values in their first-seen order, without repeats.

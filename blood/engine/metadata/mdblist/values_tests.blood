@@ -1,0 +1,140 @@
+namespace nuvio.metadata.mdblist
+
+test "watched episodes keep show identity and separate episode ids" {
+    let result = decode_watched("""
+        {"episodes":[{"last_watched_at":"2026-09-01T12:00:00Z","episode":{
+        "season":2,"number":3,"name":"Third","ids":{"tmdb":500,"tvdb":600},
+        "show":{"title":"Series","ids":{"imdb":"tt1234","tmdb":50,"mdblist":"abc"}}}}],
+        "pagination":{"next_cursor":"opaque+/="}}
+        """)?
+    assert result.items.len() == 1
+    let episode = result.items[0].clone()
+    assert (episode.media.ids.tmdb ?? 0) == 50
+    assert episode.media.ids.content_id() == "tt1234"
+    assert (episode.episode_tmdb_id ?? 0) == 500 && (episode.episode_tvdb_id ?? 0) == 600
+    assert (episode.season ?? 0) == 2 && (episode.episode ?? 0) == 3
+    assert (result.next_cursor ?? "") == "opaque+/="
+}
+
+test "all watched types decode without inventing history" {
+    let result = decode_watched("""
+        {"movies":[{"watched_at":"2026-09-01T12:00:00+00:00","movie":{"ids":{"tmdb":1}}}],
+        "shows":[{"watched_at":"2026-09-01T12:00:00Z","show":{"ids":{"tmdb":2},"total_aired_episodes":100},
+        "seasons":[{"number":1,"episodes":[{"number":4,"watched_at":"2026-09-01T12:00:00Z"},{"number":5}]}]}],
+        "seasons":[{"watched_at":"2026-09-01T12:00:00Z","season":{"number":2,"ids":{"tmdb":200},"show":{"ids":{"tmdb":2}}}}]}
+        """)?
+    assert result.items.len() == 4
+    let episodes: u64 = 0
+    for item in result.items {
+        if item.r#type == MdbListItemType.Episode {
+            episodes += 1
+            assert (item.episode ?? 0) == 4
+        }
+        if item.r#type == MdbListItemType.Season { assert (item.media.ids.tmdb ?? 0) == 2 }
+    }
+    assert episodes == 1
+}
+
+fn watched_fails(body: str) -> bool {
+    let read: Option<MdbListPage<MdbListWatchedRecord>> = try decode_watched(body)
+    read.is_none()
+}
+
+test "incomplete identity coordinates or dates fail" {
+    assert watched_fails("{}")
+    assert watched_fails("[]")
+    assert watched_fails("{broken}")
+    assert watched_fails("{\"movies\":[{\"watched_at\":\"today\",\"movie\":{\"ids\":{\"tmdb\":1}}}]}")
+    assert watched_fails("{\"movies\":[{\"watched_at\":\"2026-09-01T12:00:00Z\",\"movie\":{\"ids\":{\"tmdb\":0}}}]}")
+    assert watched_fails("{\"episodes\":[{\"watched_at\":\"2026-09-01T12:00:00Z\",\"episode\":{\"number\":1,\"ids\":{\"tmdb\":500},\"show\":{\"ids\":{\"tmdb\":5}}}}]}")
+}
+
+fn playback_fails(body: str) -> bool {
+    let read: Option<Vec<MdbListPlayback>> = try decode_playback(body)
+    read.is_none()
+}
+
+test "playback accepts legacy id names and rejects bad values" {
+    let result = decode_playback("""
+        [{"id":7,"type":"episode","progress":42.25,"runtime":0,"updated_at":"2026-09-01T12:00:00Z",
+        "show":{"title":"Series","ids":{"imdbid":"tt1234","tmdbid":50}},
+        "episode":{"season":0,"number":1,"title":"Special","ids":{"tmdbid":500}}}]
+        """)?
+    assert result.len() == 1
+    assert result[0].progress == 42.25
+    assert (result[0].media.ids.tmdb ?? 0) == 50
+    assert (result[0].episode_tmdb_id ?? 0) == 500
+    assert (result[0].season ?? -1) == 0
+    assert result[0].runtime_minutes.is_none()
+    let bad: Vec<str> = ["NaN", "Infinity", "-1", "101"]
+    for progress in bad {
+        let body = "[{\"id\":1,\"type\":\"movie\",\"progress\":\"$progress\",\"paused_at\":\"2026-09-01T12:00:00Z\",\"movie\":{\"ids\":{\"tmdb\":1}}}]"
+        assert playback_fails(body)
+    }
+    assert playback_fails("[{\"id\":1,\"type\":\"episode\",\"progress\":10,\"paused_at\":\"2026-09-01T12:00:00Z\",\"show\":{\"ids\":{\"tmdb\":1}},\"episode\":{\"number\":1}}]")
+}
+
+test "dropped seasons use parent ids and keep season zero" {
+    let show = decode_dropped("{\"shows\":[{\"show\":{\"ids\":{\"tmdb\":5}}}]}", false)?
+    let season = decode_dropped("{\"seasons\":[{\"season\":{\"number\":0,\"ids\":{\"tmdb\":500},\"show\":{\"ids\":{\"tmdb\":5}}}}]}", true)?
+    assert (show.items[0].ids.tmdb ?? 0) == 5 && show.items[0].season.is_none()
+    assert (season.items[0].ids.tmdb ?? 0) == 5 && (season.items[0].season ?? -1) == 0
+}
+
+fn journal_fails(body: str) -> bool {
+    let read: Option<MdbListPage<MdbListJournalRecord>> = try decode_journal(body)
+    read.is_none()
+}
+
+test "the journal separates action from watch time and ignores ratings" {
+    let result = decode_journal("""
+        {"journal":[
+        {"category":"rated"},
+        {"category":"watched","item_type":"episode","ids":{"mdblist":"abc","tmdb":5},"status":"added","action_at":"2026-09-01T12:00:00Z","value_at":"2020-01-01T00:00:00Z","season":1,"episode":3,"episode_tmdb_id":500},
+        {"category":"watched","item_type":"movie","ids":{"tmdb":6},"status":"removed","action_at":"2026-09-01T12:00:01Z","value_at":null}
+        ],"server_time":"2026-09-01T12:00:02Z","pagination":{"has_more":false}}
+        """)?
+    assert result.items.len() == 2
+    assert (result.items[0].watched_at ?? "") == "2020-01-01T00:00:00Z"
+    assert (result.items[0].ids.tmdb ?? 0) == 5
+    assert (result.items[0].episode_tmdb_id ?? 0) == 500
+    assert result.items[1].removed
+    let page = decode_journal("{\"journal\":[{\"category\":\"rated\"}],\"pagination\":{\"has_more\":true,\"next_cursor\":\"next\"}}")?
+    assert page.items.is_empty()
+    assert (page.next_cursor ?? "") == "next"
+    let expired = decode_journal("{\"requires_full_sync\":true,\"reason\":\"sync_window_expired\"}")?
+    assert expired.requires_full_sync
+    assert journal_fails("{}")
+    assert journal_fails("{\"journal\":null}")
+    assert journal_fails("{\"journal\":[],\"pagination\":{\"has_more\":true}}")
+}
+
+test "activity comparison includes removals and ignores other fields" {
+    let previous = decode_activities("{\"server_time\":\"2026-09-01T12:00:00Z\",\"watched_at\":null,\"journal_at\":null,\"paused_at\":null,\"dropped_at\":null,\"version\":2}")?
+    let next = decode_activities("{\"server_time\":\"2026-09-01T12:00:10Z\",\"watched_at\":null,\"journal_at\":\"2026-09-01T12:00:05Z\",\"paused_at\":null,\"dropped_at\":null,\"version\":3}")?
+    assert next.watched_changed(previous)
+    assert !next.playback_changed(previous)
+    assert !next.dropped_changed(previous)
+    assert !next.values.contains("version")
+}
+
+test "offset pagination continues by total and a cursor takes priority" {
+    let offset = decode_watched("{\"movies\":[],\"pagination\":{\"total\":3000,\"offset\":0,\"limit\":1000}}")?
+    let cursor = decode_watched("{\"movies\":[],\"pagination\":{\"total\":3000,\"offset\":0,\"limit\":1000,\"next_cursor\":\"next\"}}")?
+    assert (offset.next_offset ?? 0) == 1000
+    assert cursor.next_offset.is_none()
+    assert (cursor.next_cursor ?? "") == "next"
+}
+
+test "times are read with zones spaces and fractions" {
+    assert timestamp_ms("1970-01-01T00:00:00Z")? == 0
+    assert timestamp_ms("2026-09-01T12:00:00Z")? == 1788264000000
+    assert timestamp_ms("2026-09-01T14:00:00+02:00")? == 1788264000000
+    assert timestamp_ms("2026-09-01 12:00:00")? == 1788264000000
+    assert timestamp_ms("2026-09-01T12:00:00.1239Z")? == 1788264000123
+    assert timestamp_ms("1969-12-31T23:59:59Z")? == -1000
+    assert timestamp_ms("2024-02-29T00:00:00Z")? == 1709164800000
+    assert !parses("2026-02-29T00:00:00Z")
+    assert !parses("2026-09-01T12:00:00")
+    assert !parses("today")
+}

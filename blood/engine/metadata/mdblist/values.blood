@@ -1,0 +1,1106 @@
+namespace nuvio.metadata.mdblist
+
+// MdbListResponseValues, MdbListSyncModels, MdbListSyncDecoders, MdbListWatchedDecoder,
+// MdbListUserRatingDecoder, MdbListMediaIndex.
+
+// "MDBList returned an incomplete response"
+pub struct MdbListDecodingError {}
+
+// ---- MdbListResponseValues.kt ----
+
+pub fn response_element(body: str) -> std.json.Value fails { MdbListDecodingError } {
+    let parsed = try std.json.Value.parse(body)
+    match move parsed {
+        .Ok(value) => value,
+        .Err(_) => fail MdbListDecodingError {},
+    }
+}
+
+// The value itself, which must be a JSON object.
+pub fn object(value: std.json.Value) -> std.json.Value fails { MdbListDecodingError } {
+    if !value.is_object() { fail MdbListDecodingError {} }
+    value.clone()
+}
+
+fn lookup(map: std.json.Value, name: str) -> Option<std.json.Value> {
+    match map.get_view(name) {
+        .Some(v) => .Some(v.to_owned()),
+        .None => .None,
+    }
+}
+
+pub fn has_key(map: std.json.Value, name: str) -> bool { map.get_view(name).is_some() }
+
+// A nested object, or nothing when the name is absent or null.
+pub fn child(map: std.json.Value, name: str) -> Option<std.json.Value> fails { MdbListDecodingError } {
+    let .Some(value) = lookup(map, name) else { return .None }
+    if value.is_null() { return .None }
+    .Some(object(value)?)
+}
+
+// A nested list; absent and null are empty.
+pub fn array(map: std.json.Value, name: str) -> Vec<std.json.Value> fails { MdbListDecodingError } {
+    let empty: Vec<std.json.Value> = []
+    let .Some(value) = lookup(map, name) else { return move empty }
+    match value {
+        .Null => move empty,
+        .List { items } => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() {
+                let item = items[i].clone()
+                out.push(item.clone())
+            }
+            out
+        },
+        .Bool { .. } | .Number { .. } | .Str { .. } | .Object { .. } => fail MdbListDecodingError {},
+    }
+}
+
+// The first of `names` that holds a non-blank string, number or boolean.
+pub fn text(map: std.json.Value, names: [str]) -> Option<str> {
+    for name in names {
+        if lookup(map, name) is .Some(value) {
+            if nuvio.metadata.trimmed(nuvio.content.content(value)) is .Some(clean) {
+                return .Some(clean.clone())
+            }
+        }
+    }
+    .None
+}
+
+pub fn parse_whole(value: str) -> Option<i64> {
+    let parsed: Option<i64> = try std.num.parse_i64(value)
+    parsed
+}
+
+pub fn number(map: std.json.Value, names: [str]) -> Option<i64> {
+    let .Some(found) = text(map, names) else { return .None }
+    parse_whole(found)
+}
+
+pub fn integer(map: std.json.Value, names: [str]) -> Option<i32> {
+    let .Some(found) = number(map, names) else { return .None }
+    if found < -2147483648 || found > 2147483647 { return .None }
+    .Some(found.to_i32())
+}
+
+pub fn flag(map: std.json.Value, name: str) -> Option<bool> {
+    let .Some(value) = lookup(map, name) else { return .None }
+    let .Some(found) = nuvio.content.content(value) else { return .None }
+    if std.text.eq_ignore_ascii_case(found, "true") {
+        .Some(true)
+    } else if std.text.eq_ignore_ascii_case(found, "false") {
+        .Some(false)
+    } else {
+        .None
+    }
+}
+
+// The number written at `text[at..at + count]`, digits only.
+fn digits_at(value: str, at: u64, count: u64) -> Option<i64> {
+    if at + count > value.len() { return .None }
+    let out: i64 = 0
+    for i in at..at + count {
+        let b = value.byte(i)
+        if b < 48 || b > 57 { return .None }
+        out = out * 10 + (b - 48).to_i64()
+    }
+    .Some(out)
+}
+
+fn byte_is(value: str, at: u64, wanted: u8) -> bool { at < value.len() && value.byte(at) == wanted }
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 },
+    }
+}
+
+// Days since 1970-01-01 of a date in the proleptic Gregorian calendar (years 0 to 9999).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    // Shifted by 400 years (146097 days) so every value stays positive.
+    let y = if month <= 2 { year + 399 } else { year + 400 }
+    let era = y / 400
+    let of_era = y - era * 400
+    let shifted = if month > 2 { month - 3 } else { month + 9 }
+    let of_year = (153 * shifted + 2) / 5 + day - 1
+    let day_of_era = of_era * 365 + of_era / 4 - of_era / 100 + of_year
+    era * 146097 + day_of_era - 719468 - 146097
+}
+
+// `YYYY-MM-DD?HH:MM:SS[.f]` with `separator` checked by the caller; milliseconds as if UTC,
+// together with the index where the zone starts.
+fn civil_ms(value: str) -> Option<(i64, u64)> {
+    let .Some(year) = digits_at(value, 0, 4) else { return .None }
+    let .Some(month) = digits_at(value, 5, 2) else { return .None }
+    let .Some(day) = digits_at(value, 8, 2) else { return .None }
+    let .Some(hour) = digits_at(value, 11, 2) else { return .None }
+    let .Some(minute) = digits_at(value, 14, 2) else { return .None }
+    let .Some(second) = digits_at(value, 17, 2) else { return .None }
+    if !byte_is(value, 4, 45) || !byte_is(value, 7, 45) || !byte_is(value, 13, 58) || !byte_is(value, 16, 58) { return .None }
+    if month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) { return .None }
+    if hour > 23 || minute > 59 || second > 60 { return .None }
+    let at: u64 = 19
+    let millis: i64 = 0
+    if byte_is(value, at, 46) {
+        at += 1
+        let scale: i64 = 100
+        let count: u64 = 0
+        loop {
+            let .Some(digit) = digits_at(value, at, 1) else { break }
+            millis += digit * scale
+            scale /= 10
+            at += 1
+            count += 1
+        }
+        if count == 0 { return .None }
+    }
+    let seconds = days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second
+    .Some((seconds * 1000 + millis, at))
+}
+
+// An RFC 3339 time, as chrono reads it.
+fn rfc3339_ms(value: str) -> Option<i64> {
+    if value.len() < 20 { return .None }
+    if !byte_is(value, 10, 84) && !byte_is(value, 10, 116) && !byte_is(value, 10, 32) { return .None }
+    let .Some((local, at)) = civil_ms(value) else { return .None }
+    if byte_is(value, at, 90) || byte_is(value, at, 122) {
+        return if at + 1 == value.len() { .Some(local) } else { .None }
+    }
+    let east = byte_is(value, at, 43)
+    if !east && !byte_is(value, at, 45) { return .None }
+    let .Some(hours) = digits_at(value, at + 1, 2) else { return .None }
+    let .Some(minutes) = digits_at(value, at + 4, 2) else { return .None }
+    if !byte_is(value, at + 3, 58) || at + 6 != value.len() || hours > 23 || minutes > 59 { return .None }
+    let offset = (hours * 60 + minutes) * 60000
+    .Some(if east { local - offset } else { local + offset })
+}
+
+// RFC 3339, or MDBList's `YYYY-MM-DD HH:MM:SS[.f]` read as UTC.
+pub fn timestamp_ms(value: str) -> i64 fails { MdbListDecodingError } {
+    if rfc3339_ms(value) is .Some(ms) { return ms }
+    let local = nuvio.metadata.unicode_trim(value)
+    if local.len() < 19 || local.byte(10) != 32 { fail MdbListDecodingError {} }
+    let .Some((ms, at)) = civil_ms(local) else { fail MdbListDecodingError {} }
+    if at != local.len() { fail MdbListDecodingError {} }
+    ms
+}
+
+fn millis_or_zero(value: str) -> i64 { timestamp_ms(value) ?? 0 }
+
+// Kotlin `JsonObject.timestamp`: the first non-blank text, which must parse.
+pub fn timestamp(map: std.json.Value, names: [str]) -> Option<str> fails { MdbListDecodingError } {
+    let .Some(value) = text(map, names) else { return .None }
+    let _ = timestamp_ms(value)?
+    .Some(value.clone())
+}
+
+pub fn is_imdb_id(value: str) -> bool {
+    if !value.starts_with("tt") || value.len() == 2 { return false }
+    for i in 2..value.len() {
+        let b = value.byte(i)
+        if b < 48 || b > 57 { return false }
+    }
+    true
+}
+
+fn positive(value: Option<i64>) -> Option<i64> {
+    let .Some(n) = value else { return .None }
+    if n > 0 { .Some(n) } else { .None }
+}
+
+pub fn decode_ids(value: std.json.Value) -> MdbListIds fails { MdbListDecodingError } {
+    let ids = match child(value, "ids")? {
+        .Some(nested) => nested.clone(),
+        .None => value.clone(),
+    }
+    let imdb: Option<str> = match text(ids, ["imdb", "imdbid"]) {
+        .Some(v) => if is_imdb_id(v) { .Some(v.clone()) } else { .None },
+        .None => .None,
+    }
+    let out = MdbListIds {
+        imdb: move imdb,
+        tmdb: positive(number(ids, ["tmdb", "tmdbid"])),
+        tvdb: positive(number(ids, ["tvdb", "tvdbid"])),
+        trakt: positive(number(ids, ["trakt", "traktid"])),
+        mdblist: text(ids, ["mdblist"]),
+    }
+    if !out.has_any() { fail MdbListDecodingError {} }
+    out
+}
+
+pub fn decode_media(value: std.json.Value) -> MdbListMedia fails { MdbListDecodingError } {
+    let runtime: Option<i32> = match integer(value, ["runtime"]) {
+        .Some(n) => if n >= 1 { .Some(n) } else { .None },
+        .None => .None,
+    }
+    MdbListMedia {
+        ids: decode_ids(value)?,
+        title: text(value, ["title", "name"]),
+        year: integer(value, ["year"]),
+        poster: image_url(text(value, ["poster"]), "w500"),
+        backdrop: image_url(text(value, ["backdrop", "background"]), "w1280"),
+        runtime_minutes: runtime,
+    }
+}
+
+pub fn image_url(value: Option<str>, size: str) -> Option<str> {
+    let .Some(found) = value else { return .None }
+    if found.starts_with("https://") || found.starts_with("http://") {
+        .Some(found.clone())
+    } else if found.starts_with("/") && !found.starts_with("//") {
+        .Some("https://image.tmdb.org/t/p/$size$found")
+    } else {
+        .None
+    }
+}
+
+pub struct MdbListPage<T> {
+    pub items: Vec<T>
+    pub next_cursor: Option<str> = .None
+    pub next_offset: Option<i32> = .None
+    pub server_time: Option<str> = .None
+    pub requires_full_sync: bool = false
+}
+
+// True when `offset + limit < total`, without overflowing.
+fn more_than(total: i64, offset: i64, limit: i64) -> bool {
+    if offset > 0 && limit > std.i64.MAX - offset { return false }
+    if offset < 0 && limit < std.i64.MIN - offset { return total > std.i64.MIN }
+    offset + limit < total
+}
+
+pub fn page<T>(value: std.json.Value, move items: Vec<T>) -> MdbListPage<T> fails { MdbListDecodingError } {
+    let pagination = match child(value, "pagination")? {
+        .Some(nested) => nested.clone(),
+        .None => value.clone(),
+    }
+    let cursor = text(pagination, ["next_cursor"])
+    let offset = number(pagination, ["offset"])
+    let limit = number(pagination, ["limit"])
+    let total = number(pagination, ["total"])
+    let has_more = match flag(pagination, "has_more") {
+        .Some(said) => said,
+        .None => match (offset, limit, total) {
+            (.Some(o), .Some(l), .Some(t)) => more_than(t, o, l),
+            _ => false,
+        },
+    }
+    let next_offset: Option<i32> = .None
+    if has_more && cursor.is_none() {
+        let o = offset ?? -1
+        let l = limit ?? 0
+        if o < 0 || l < 1 || o > 2147483647 || l > 2147483647 || o + l > 2147483647 { fail MdbListDecodingError {} }
+        next_offset = .Some((o + l).to_i32())
+    }
+    MdbListPage {
+        items: move items,
+        next_cursor: move cursor,
+        next_offset: next_offset,
+        server_time: timestamp(value, ["server_time"])?,
+    }
+}
+
+// ---- MdbListSyncModels.kt ----
+
+@derive(std.Json)
+pub struct MdbListIds {
+    pub imdb: Option<str> = .None
+    pub tmdb: Option<i64> = .None
+    pub tvdb: Option<i64> = .None
+    pub trakt: Option<i64> = .None
+    pub mdblist: Option<str> = .None
+}
+
+pub fn MdbListIds.has_any(ids: MdbListIds) -> bool {
+    ids.imdb.is_some() || ids.tmdb.is_some() || ids.tvdb.is_some() || ids.trakt.is_some() || ids.mdblist.is_some()
+}
+
+// The IMDb id, else the first numbered id with its service's name.
+fn catalog_id(ids: MdbListIds) -> Option<str> {
+    if ids.imdb is .Some(v) { return .Some(v.clone()) }
+    if ids.tmdb is .Some(v) { return .Some("tmdb:${v}") }
+    if ids.tvdb is .Some(v) { return .Some("tvdb:${v}") }
+    if ids.trakt is .Some(v) { return .Some("trakt:${v}") }
+    .None
+}
+
+pub fn MdbListIds.key(ids: MdbListIds) -> str {
+    if ids.mdblist is .Some(v) { return "mdblist:${v}" }
+    catalog_id(ids) ?? ""
+}
+
+pub fn MdbListIds.content_id(ids: MdbListIds) -> str {
+    catalog_id(ids) ?? ids.key()
+}
+
+fn same_text(a: Option<str>, b: Option<str>) -> bool {
+    match (a, b) {
+        (.Some(x), .Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+fn same_number(a: Option<i64>, b: Option<i64>) -> bool {
+    match (a, b) {
+        (.Some(x), .Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+pub fn MdbListIds.matches(ids: MdbListIds, other: MdbListIds) -> bool {
+    same_text(ids.mdblist, other.mdblist) || same_text(ids.imdb, other.imdb) || same_number(ids.tmdb, other.tmdb)
+        || same_number(ids.tvdb, other.tvdb) || same_number(ids.trakt, other.trakt)
+}
+
+fn either_text(a: Option<str>, b: Option<str>) -> Option<str> {
+    if a is .Some(v) { return .Some(v.clone()) }
+    if b is .Some(v) { return .Some(v.clone()) }
+    .None
+}
+
+fn either_number(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    if a.is_some() { a } else { b }
+}
+
+fn either_small(a: Option<i32>, b: Option<i32>) -> Option<i32> {
+    if a.is_some() { a } else { b }
+}
+
+pub fn MdbListIds.merged(ids: MdbListIds, other: MdbListIds) -> MdbListIds {
+    MdbListIds {
+        imdb: either_text(ids.imdb, other.imdb),
+        tmdb: either_number(ids.tmdb, other.tmdb),
+        tvdb: either_number(ids.tvdb, other.tvdb),
+        trakt: either_number(ids.trakt, other.trakt),
+        mdblist: either_text(ids.mdblist, other.mdblist),
+    }
+}
+
+pub fn MdbListIds.aliases(ids: MdbListIds) -> Vec<str> {
+    let out: Vec<str> = []
+    if ids.imdb is .Some(v) {
+        out.push(v.clone())
+        out.push("imdb:${v}")
+    }
+    if ids.tmdb is .Some(v) { out.push("tmdb:${v}") }
+    if ids.tvdb is .Some(v) { out.push("tvdb:${v}") }
+    if ids.trakt is .Some(v) { out.push("trakt:${v}") }
+    if ids.mdblist is .Some(v) { out.push("mdblist:${v}") }
+    out
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListMedia {
+    pub ids: MdbListIds
+    pub title: Option<str> = .None
+    pub year: Option<i32> = .None
+    pub poster: Option<str> = .None
+    pub backdrop: Option<str> = .None
+    pub runtime_minutes: Option<i32> = .None
+}
+
+pub fn media_of(ids: MdbListIds) -> MdbListMedia { MdbListMedia { ids: ids.clone() } }
+
+pub fn MdbListMedia.merged(media: MdbListMedia, other: MdbListMedia) -> MdbListMedia {
+    MdbListMedia {
+        ids: media.ids.merged(other.ids),
+        title: either_text(media.title, other.title),
+        year: either_small(media.year, other.year),
+        poster: either_text(media.poster, other.poster),
+        backdrop: either_text(media.backdrop, other.backdrop),
+        runtime_minutes: either_small(media.runtime_minutes, other.runtime_minutes),
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum MdbListItemType {
+    @std.Json(rename: "MOVIE")
+    Movie,
+    @std.Json(rename: "SHOW")
+    Show,
+    @std.Json(rename: "SEASON")
+    Season,
+    @std.Json(rename: "EPISODE")
+    Episode,
+}
+
+pub fn item_types() -> Vec<MdbListItemType> { [.Movie, .Show, .Season, .Episode] }
+
+pub fn MdbListItemType.name(t: MdbListItemType) -> str {
+    match t {
+        .Movie => "MOVIE",
+        .Show => "SHOW",
+        .Season => "SEASON",
+        .Episode => "EPISODE",
+    }
+}
+
+pub fn MdbListItemType.lower(t: MdbListItemType) -> str {
+    match t {
+        .Movie => "movie",
+        .Show => "show",
+        .Season => "season",
+        .Episode => "episode",
+    }
+}
+
+pub fn MdbListItemType.content_type(t: MdbListItemType) -> str {
+    match t {
+        .Movie => "movie",
+        .Show | .Season | .Episode => "series",
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListWatchedRecord {
+    @std.Json(rename: "type")
+    pub r#type: MdbListItemType
+    pub media: MdbListMedia
+    pub watched_at: str
+    pub season: Option<i32> = .None
+    pub episode: Option<i32> = .None
+    pub episode_title: Option<str> = .None
+    pub episode_tmdb_id: Option<i64> = .None
+    pub episode_tvdb_id: Option<i64> = .None
+}
+
+pub fn MdbListWatchedRecord.key(r: MdbListWatchedRecord) -> str {
+    let kind = r.r#type.name()
+    let id = r.media.ids.key()
+    let season = r.season ?? -1
+    let episode = r.episode ?? -1
+    "$kind:$id:$season:$episode"
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListPlayback {
+    pub id: Option<i64>
+    @std.Json(rename: "type")
+    pub r#type: MdbListItemType
+    pub media: MdbListMedia
+    pub progress: f32
+    pub updated_at: str
+    pub season: Option<i32> = .None
+    pub episode: Option<i32> = .None
+    pub episode_title: Option<str> = .None
+    pub episode_tmdb_id: Option<i64> = .None
+    pub episode_tvdb_id: Option<i64> = .None
+    pub runtime_minutes: Option<i32> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListRatingRecord {
+    @std.Json(rename: "type")
+    pub r#type: MdbListItemType
+    pub media: MdbListMedia
+    pub rating: f64
+    pub rated_at: str
+    pub season: Option<i32> = .None
+    pub episode: Option<i32> = .None
+    pub episode_tmdb_id: Option<i64> = .None
+    pub episode_tvdb_id: Option<i64> = .None
+}
+
+@derive(std.Json)
+pub struct MdbListDroppedRecord {
+    pub ids: MdbListIds
+    pub season: Option<i32> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListActivities {
+    pub values: std.BTreeMap<str, Option<str>>
+    pub server_time: str
+}
+
+fn activity(a: MdbListActivities, key: str) -> Option<str> {
+    a.values.get_cloned(key) ?? .None
+}
+
+// Whether any of the included times differs, counting one that appeared or disappeared.
+fn changed(a: MdbListActivities, previous: MdbListActivities, includes: fn(str) -> bool) -> bool {
+    let keys: Vec<str> = a.values.keys_cloned()
+    for key in previous.values.keys_cloned() {
+        keys.push(key.clone())
+    }
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        if includes(key) {
+            let now = activity(a, key)
+            let before = activity(previous, key)
+            let same = now.is_none() && before.is_none() || same_text(now, before)
+            if !same { return true }
+        }
+    }
+    false
+}
+
+fn is_watched_key(k: str) -> bool { k.contains("watched") || k == "journal_at" }
+fn is_playback_key(k: str) -> bool { k.contains("paused") }
+fn is_dropped_key(k: str) -> bool { k.contains("dropped") }
+fn is_ratings_key(k: str) -> bool { k == "rated_at" || k == "journal_at" }
+
+pub fn MdbListActivities.watched_changed(a: MdbListActivities, previous: MdbListActivities) -> bool {
+    changed(a, previous, is_watched_key)
+}
+
+pub fn MdbListActivities.playback_changed(a: MdbListActivities, previous: MdbListActivities) -> bool {
+    changed(a, previous, is_playback_key)
+}
+
+pub fn MdbListActivities.dropped_changed(a: MdbListActivities, previous: MdbListActivities) -> bool {
+    changed(a, previous, is_dropped_key)
+}
+
+pub fn MdbListActivities.ratings_changed(a: MdbListActivities, previous: MdbListActivities) -> bool {
+    changed(a, previous, is_ratings_key)
+}
+
+pub struct MdbListJournalRecord {
+    pub r#type: MdbListItemType
+    pub ids: MdbListIds
+    pub removed: bool
+    pub action_at: str
+    pub watched_at: Option<str>
+    pub season: Option<i32>
+    pub episode: Option<i32>
+    pub episode_tmdb_id: Option<i64>
+    pub episode_tvdb_id: Option<i64>
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum MdbListSyncBucket {
+    @std.Json(rename: "WATCHED")
+    Watched,
+    @std.Json(rename: "PLAYBACK")
+    Playback,
+    @std.Json(rename: "DROPPED")
+    Dropped,
+    @std.Json(rename: "RATINGS")
+    Ratings,
+}
+
+// `invalidated_buckets` is a set in Rust, written in the enum's order: keep it through
+// `with_bucket`, which holds that order without repeats.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListSyncSnapshot {
+    pub account_id: i64
+    pub watched: Vec<MdbListWatchedRecord> = []
+    pub playback: Vec<MdbListPlayback> = []
+    pub dropped: Vec<MdbListDroppedRecord> = []
+    pub activities: Option<MdbListActivities> = .None
+    pub watermark: Option<str> = .None
+    pub checked_at_epoch_ms: Option<i64> = .None
+    pub is_initialized: bool = false
+    pub invalidated_buckets: Vec<MdbListSyncBucket> = []
+    pub library: Option<MdbListLibrarySnapshot> = .None
+    pub ratings: Option<Vec<MdbListRatingRecord>> = .None
+}
+
+pub fn new_sync_snapshot(account_id: i64) -> MdbListSyncSnapshot {
+    MdbListSyncSnapshot { account_id: account_id }
+}
+
+pub fn with_bucket(buckets: [MdbListSyncBucket], added: MdbListSyncBucket) -> Vec<MdbListSyncBucket> {
+    let all: Vec<MdbListSyncBucket> = [.Watched, .Playback, .Dropped, .Ratings]
+    let out: Vec<MdbListSyncBucket> = []
+    for bucket in all {
+        let present = bucket == added || loop (i: u64 = 0) {
+            if i >= buckets.len() { break false }
+            if buckets[i] == bucket { break true }
+            continue(i + 1)
+        }
+        if present { out.push(bucket) }
+    }
+    out
+}
+
+fn parses(value: str) -> bool {
+    let parsed: Option<i64> = try timestamp_ms(value)
+    parsed.is_some()
+}
+
+// False where Kotlin's `MdbListProgressProjection(snapshot)` would throw.
+pub fn MdbListSyncSnapshot.is_projectable(s: MdbListSyncSnapshot) -> bool {
+    for r in s.watched {
+        if !r.media.ids.has_any() || !parses(r.watched_at) { return false }
+    }
+    for r in s.playback {
+        if !r.media.ids.has_any() || !parses(r.updated_at) { return false }
+    }
+    for r in s.dropped {
+        if !r.ids.has_any() { return false }
+    }
+    true
+}
+
+// One record per watched item and per playback, each with everything known about its title;
+// the later time wins and the first position is kept.
+pub fn MdbListSyncSnapshot.normalize_media(move s: MdbListSyncSnapshot) -> MdbListSyncSnapshot {
+    let index = media_index(s)
+    let watched: Vec<MdbListWatchedRecord> = []
+    let positions: Map<str, u64> = Map.new()
+    for original in s.watched {
+        let record = original.clone()
+        record.media = index.resolve(record.r#type, record.media.ids)
+        let key = record.key()
+        match positions.lookup(key) {
+            .Some(at) => {
+                if millis_or_zero(record.watched_at) > millis_or_zero(watched[at].watched_at) {
+                    watched[at] = move record
+                }
+            },
+            .None => {
+                positions.insert(move key, watched.len())
+                watched.push(move record)
+            },
+        }
+    }
+    let playback: Vec<MdbListPlayback> = []
+    let seen: Map<str, u64> = Map.new()
+    for original in s.playback {
+        let record = original.clone()
+        record.media = index.resolve(record.r#type, record.media.ids)
+        let key = match record.id {
+            .Some(id) => "id:${id}",
+            .None => {
+                let kind = record.r#type.name()
+                let id = record.media.ids.key()
+                let season = record.season ?? -1
+                let episode = record.episode ?? -1
+                "$kind:$id:$season:$episode"
+            },
+        }
+        match seen.lookup(key) {
+            .Some(at) => {
+                if millis_or_zero(record.updated_at) > millis_or_zero(playback[at].updated_at) {
+                    playback[at] = move record
+                }
+            },
+            .None => {
+                seen.insert(move key, playback.len())
+                playback.push(move record)
+            },
+        }
+    }
+    s.watched = move watched
+    s.playback = move playback
+    s
+}
+
+// ---- MdbListMediaIndex.kt ----
+
+// Movies and everything else are told apart, since their ids overlap.
+pub struct MdbListMediaIndex {
+    by_alias: Map<str, MdbListMedia>
+}
+
+pub fn empty_media_index() -> MdbListMediaIndex { MdbListMediaIndex { by_alias: Map.new() } }
+
+pub fn media_index(snapshot: MdbListSyncSnapshot) -> MdbListMediaIndex {
+    let index = empty_media_index()
+    for r in snapshot.watched {
+        index.add(r.r#type, r.media)
+    }
+    for r in snapshot.playback {
+        index.add(r.r#type, r.media)
+    }
+    index
+}
+
+fn alias_key(kind: MdbListItemType, alias: str) -> str {
+    if kind == MdbListItemType.Movie { "m|$alias" } else { "s|$alias" }
+}
+
+pub fn MdbListMediaIndex.add(mut index: MdbListMediaIndex, kind: MdbListItemType, media: MdbListMedia) {
+    let merged = media.clone()
+    for alias in media.ids.aliases() {
+        if index.by_alias.lookup(alias_key(kind, alias)) is .Some(known) {
+            merged = merged.merged(known)
+        }
+    }
+    for alias in merged.ids.aliases() {
+        index.by_alias.insert(alias_key(kind, alias), merged.clone())
+    }
+}
+
+pub fn MdbListMediaIndex.resolve(index: MdbListMediaIndex, kind: MdbListItemType, ids: MdbListIds) -> MdbListMedia {
+    for alias in ids.aliases() {
+        if index.by_alias.lookup(alias_key(kind, alias)) is .Some(found) {
+            let out = found.clone()
+            out.ids = found.ids.merged(ids)
+            return out
+        }
+    }
+    media_of(ids)
+}
+
+// ---- MdbListSyncDecoders.kt ----
+
+pub fn decode_activities(body: str) -> MdbListActivities fails { MdbListDecodingError } {
+    let root = response_element(body)?
+    let payload = object(root)?
+    let .Some(server_time) = timestamp(payload, ["server_time"])? else { fail MdbListDecodingError {} }
+    if !has_key(payload, "watched_at") && !has_key(payload, "episode_watched_at") && !has_key(payload, "journal_at") {
+        fail MdbListDecodingError {}
+    }
+    let values: std.BTreeMap<str, Option<str>> = std.BTreeMap.new()
+    if payload is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let key = keys[i].clone()
+            if key.ends_with("_at") {
+                values.insert(key.clone(), timestamp(payload, [key.clone()])?)
+            }
+        }
+    }
+    MdbListActivities { values: move values, server_time: server_time.clone() }
+}
+
+fn episode_ids(row: Option<std.json.Value>, names: [str]) -> Option<i64> fails { MdbListDecodingError } {
+    let .Some(found) = row else { return .None }
+    let .Some(ids) = child(found, "ids")? else { return .None }
+    number(ids, names)
+}
+
+fn maybe_text(row: Option<std.json.Value>, names: [str]) -> Option<str> {
+    let .Some(found) = row else { return .None }
+    text(found, names)
+}
+
+fn maybe_integer(row: Option<std.json.Value>, names: [str]) -> Option<i32> {
+    let .Some(found) = row else { return .None }
+    integer(found, names)
+}
+
+fn parse_progress(value: Option<str>) -> Option<f32> {
+    let .Some(found) = value else { return .None }
+    let parsed: Option<f64> = try std.num.parse_f64(found)
+    let .Some(wide) = parsed else { return .None }
+    // NaN fails both comparisons; the bound is checked after narrowing, as Rust does.
+    let narrow: f32 = wide.to_f32()
+    if narrow >= 0.0 && narrow <= 100.0 { .Some(narrow) } else { .None }
+}
+
+pub fn decode_playback(body: str) -> Vec<MdbListPlayback> fails { MdbListDecodingError } {
+    let root = response_element(body)?
+    let .List { items } = root else { fail MdbListDecodingError {} }
+    let out: Vec<MdbListPlayback> = []
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        let row = object(item)?
+        let kind = match text(row, ["type"]) ?? "" {
+            "movie" => MdbListItemType.Movie,
+            "episode" => MdbListItemType.Episode,
+            _ => fail MdbListDecodingError {},
+        }
+        let episode = child(row, "episode")?
+        let parent_name = if kind == MdbListItemType.Movie { "movie" } else { "show" }
+        let parent: Option<std.json.Value> = child(row, parent_name)?
+        if parent.is_none() {
+            if episode is .Some(e) { parent = child(e, "show")? }
+        }
+        let .Some(parent_row) = parent else { fail MdbListDecodingError {} }
+        let media = decode_media(parent_row)?
+        let .Some(progress) = parse_progress(text(row, ["progress"])) else { fail MdbListDecodingError {} }
+        let .Some(updated_at) = timestamp(row, ["paused_at", "updated_at"])? else { fail MdbListDecodingError {} }
+        let season = maybe_integer(episode, ["season"])
+        let numbered = maybe_integer(episode, ["number", "episode"])
+        if kind == MdbListItemType.Episode && !((season ?? -1) >= 0 && (numbered ?? 0) >= 1) {
+            fail MdbListDecodingError {}
+        }
+        let .Some(id) = positive(number(row, ["id"])) else { fail MdbListDecodingError {} }
+        let runtime: Option<i32> = match integer(row, ["runtime"]) {
+            .Some(r) => if r > 0 { .Some(r) } else { .None },
+            .None => .None,
+        }
+        out.push(MdbListPlayback {
+            id: .Some(id),
+            r#type: kind,
+            media: move media,
+            progress: progress,
+            updated_at: updated_at.clone(),
+            season: season,
+            episode: numbered,
+            episode_title: maybe_text(episode, ["title", "name"]),
+            episode_tmdb_id: episode_ids(episode, ["tmdb", "tmdbid"])?,
+            episode_tvdb_id: episode_ids(episode, ["tvdb", "tvdbid"])?,
+            runtime_minutes: runtime,
+        })
+    }
+    out
+}
+
+pub fn decode_dropped(body: str, seasons: bool) -> MdbListPage<MdbListDroppedRecord> fails { MdbListDecodingError } {
+    let root = response_element(body)?
+    let payload = object(root)?
+    let name = if seasons { "season" } else { "show" }
+    let plural = if seasons { "seasons" } else { "shows" }
+    if !has_key(payload, plural) { fail MdbListDecodingError {} }
+    let items: Vec<MdbListDroppedRecord> = []
+    for element in array(payload, plural)? {
+        let row = object(element)?
+        let .Some(target) = child(row, name)? else { fail MdbListDecodingError {} }
+        let parent: Option<std.json.Value> = .Some(target.clone())
+        let season: Option<i32> = .None
+        if seasons {
+            parent = child(row, "show")?
+            if parent.is_none() { parent = child(target, "show")? }
+            let found = integer(target, ["number", "season"]) ?? -1
+            if found < 0 { fail MdbListDecodingError {} }
+            season = .Some(found)
+        }
+        let .Some(parent_row) = parent else { fail MdbListDecodingError {} }
+        items.push(MdbListDroppedRecord { ids: decode_ids(parent_row)?, season: season })
+    }
+    page(payload, move items)?
+}
+
+fn item_type_named(name: str) -> Option<MdbListItemType> {
+    for kind in item_types() {
+        if std.text.eq_ignore_ascii_case(kind.name(), name) { return .Some(kind) }
+    }
+    .None
+}
+
+pub fn decode_journal(body: str) -> MdbListPage<MdbListJournalRecord> fails { MdbListDecodingError } {
+    let root = response_element(body)?
+    let payload = object(root)?
+    let records: Vec<MdbListJournalRecord> = []
+    if flag(payload, "requires_full_sync") ?? false {
+        return MdbListPage {
+            items: move records,
+            server_time: timestamp(payload, ["server_time"])?,
+            requires_full_sync: true,
+        }
+    }
+    let journal = lookup(payload, "journal")
+    if journal.is_none() { fail MdbListDecodingError {} }
+    if journal is .Some(found) {
+        if found.is_null() { fail MdbListDecodingError {} }
+    }
+    for element in array(payload, "journal")? {
+        let row = object(element)?
+        match text(row, ["category"]) ?? "" {
+            "rated" => continue,
+            "watched" => {},
+            _ => fail MdbListDecodingError {},
+        }
+        let .Some(kind) = item_type_named(text(row, ["item_type"]) ?? "") else { fail MdbListDecodingError {} }
+        let season = integer(row, ["season"])
+        let episode = integer(row, ["episode"])
+        if (kind == MdbListItemType.Season || kind == MdbListItemType.Episode) && (season ?? -1) < 0 {
+            fail MdbListDecodingError {}
+        }
+        if kind == MdbListItemType.Episode && (episode ?? 0) < 1 { fail MdbListDecodingError {} }
+        let removed = match text(row, ["status"]) ?? "" {
+            "added" => false,
+            "removed" => true,
+            _ => fail MdbListDecodingError {},
+        }
+        let watched_at = timestamp(row, ["value_at"])?
+        if !removed && watched_at.is_none() { fail MdbListDecodingError {} }
+        let .Some(ids) = child(row, "ids")? else { fail MdbListDecodingError {} }
+        let decoded = decode_ids(ids)?
+        let .Some(action_at) = timestamp(row, ["action_at"])? else { fail MdbListDecodingError {} }
+        records.push(MdbListJournalRecord {
+            r#type: kind,
+            ids: move decoded,
+            removed: removed,
+            action_at: action_at.clone(),
+            watched_at: move watched_at,
+            season: season,
+            episode: episode,
+            episode_tmdb_id: number(row, ["episode_tmdb_id"]),
+            episode_tvdb_id: number(row, ["episode_tvdb_id"]),
+        })
+    }
+    page(payload, move records)?
+}
+
+fn has_bucket(payload: std.json.Value) -> bool {
+    has_key(payload, "movies") || has_key(payload, "shows") || has_key(payload, "seasons") || has_key(payload, "episodes")
+}
+
+// ---- MdbListWatchedDecoder.kt ----
+
+pub fn decode_watched(body: str) -> MdbListPage<MdbListWatchedRecord> fails { MdbListDecodingError } {
+    let root = response_element(body)?
+    let payload = object(root)?
+    if !has_bucket(payload) { fail MdbListDecodingError {} }
+    let records: Vec<MdbListWatchedRecord> = []
+    for kind in item_types() {
+        let name = kind.lower()
+        let parented = kind == MdbListItemType.Season || kind == MdbListItemType.Episode
+        for item in array(payload, "${name}s")? {
+            let row = object(item)?
+            let .Some(target) = child(row, name)? else { fail MdbListDecodingError {} }
+            let parent: Option<std.json.Value> = .Some(target.clone())
+            if parented {
+                parent = child(row, "show")?
+                if parent.is_none() { parent = child(target, "show")? }
+            }
+            let .Some(parent_row) = parent else { fail MdbListDecodingError {} }
+            let media = decode_media(parent_row)?
+            if watched_record(kind, row, target, media, .None)? is .Some(record) {
+                records.push(record.clone())
+            }
+            if kind == MdbListItemType.Show {
+                for element in array(row, "seasons")? {
+                    let season = object(element)?
+                    let .Some(numbered) = integer(season, ["number", "season"]) else { fail MdbListDecodingError {} }
+                    for episode in array(season, "episodes")? {
+                        let found = object(episode)?
+                        if watched_record(MdbListItemType.Episode, found, found, media, .Some(numbered))? is .Some(record) {
+                            records.push(record.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let seen: Set<str> = Set.new()
+    let unique: Vec<MdbListWatchedRecord> = []
+    for record in records {
+        if seen.insert(record.key()) { unique.push(record.clone()) }
+    }
+    page(payload, move unique)?
+}
+
+fn watched_record(
+    kind: MdbListItemType,
+    row: std.json.Value,
+    target: std.json.Value,
+    media: MdbListMedia,
+    season_override: Option<i32>,
+) -> Option<MdbListWatchedRecord> fails { MdbListDecodingError } {
+    let .Some(watched_at) = timestamp(row, ["last_watched_at", "watched_at"])? else { return .None }
+    let (season, episode) = season_and_episode(kind, target, season_override)?
+    let is_episode = kind == MdbListItemType.Episode
+    let ids = child(target, "ids")?
+    let title: Option<str> = if is_episode { text(target, ["title", "name"]) } else { .None }
+    let tmdb: Option<i64> = if is_episode { maybe_number(ids, ["tmdb", "tmdbid"]) } else { .None }
+    let tvdb: Option<i64> = if is_episode { maybe_number(ids, ["tvdb", "tvdbid"]) } else { .None }
+    .Some(MdbListWatchedRecord {
+        r#type: kind,
+        media: media.clone(),
+        watched_at: watched_at.clone(),
+        season: season,
+        episode: episode,
+        episode_title: move title,
+        episode_tmdb_id: tmdb,
+        episode_tvdb_id: tvdb,
+    })
+}
+
+fn maybe_number(row: Option<std.json.Value>, names: [str]) -> Option<i64> {
+    let .Some(found) = row else { return .None }
+    number(found, names)
+}
+
+// The season and episode numbers of `target`, which must be there when `kind` calls for them.
+fn season_and_episode(
+    kind: MdbListItemType,
+    target: std.json.Value,
+    season_override: Option<i32>,
+) -> (Option<i32>, Option<i32>) fails { MdbListDecodingError } {
+    let season: Option<i32> = match kind {
+        .Season => integer(target, ["number", "season"]),
+        .Episode => either_small(season_override, integer(target, ["season"])),
+        .Movie | .Show => .None,
+    }
+    let is_episode = kind == MdbListItemType.Episode
+    let episode: Option<i32> = if is_episode { integer(target, ["number", "episode"]) } else { .None }
+    if (kind == MdbListItemType.Season || is_episode) && (season ?? -1) < 0 { fail MdbListDecodingError {} }
+    if is_episode && (episode ?? 0) < 1 { fail MdbListDecodingError {} }
+    (season, episode)
+}
+
+// ---- MdbListUserRatingDecoder.kt ----
+
+// A row that cannot be read is skipped.
+pub fn decode_user_ratings(body: str) -> MdbListPage<MdbListRatingRecord> fails { MdbListDecodingError } {
+    let root = response_element(body)?
+    let payload = object(root)?
+    if !has_bucket(payload) { fail MdbListDecodingError {} }
+    let records: Vec<MdbListRatingRecord> = []
+    for kind in item_types() {
+        let name = kind.lower()
+        for element in array(payload, "${name}s")? {
+            let read: Option<MdbListRatingRecord> = try rating_record(kind, element)
+            if read is .Some(record) { records.push(record.clone()) }
+        }
+    }
+    page(payload, move records)?
+}
+
+pub fn rating_failures(body: str) -> i64 fails { MdbListDecodingError } {
+    let root = response_element(body)?
+    let payload = object(root)?
+    let total: i64 = 0
+    if lookup(payload, "not_found") is .Some(missing) {
+        if missing is .Object { values, .. } {
+            for i in 0..values.len() {
+                let value = values[i].clone()
+                match value {
+                    .List { items } => total += items.len().to_i64(),
+                    .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .Object { .. } => {
+                        if nuvio.content.content(value) is .Some(found) {
+                            if parse_whole(found) is .Some(n) {
+                                if n >= -2147483648 && n <= 2147483647 { total += n }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+    if lookup(payload, "errors") is .Some(errors) {
+        if errors is .List { items } { total += items.len().to_i64() }
+    }
+    total
+}
+
+fn parse_rating(value: Option<str>) -> Option<f64> {
+    let .Some(found) = value else { return .None }
+    let parsed: Option<f64> = try std.num.parse_f64(found)
+    let .Some(rating) = parsed else { return .None }
+    if rating > 0.0 && rating <= 10.0 { .Some(rating) } else { .None }
+}
+
+fn rating_record(kind: MdbListItemType, element: std.json.Value) -> MdbListRatingRecord fails { MdbListDecodingError } {
+    let row = object(element)?
+    let target = match child(row, kind.lower())? {
+        .Some(nested) => nested.clone(),
+        .None => row.clone(),
+    }
+    let parent: Option<std.json.Value> = .Some(target.clone())
+    if kind == MdbListItemType.Season || kind == MdbListItemType.Episode {
+        parent = child(row, "show")?
+        if parent.is_none() { parent = child(target, "show")? }
+    }
+    let .Some(parent_row) = parent else { fail MdbListDecodingError {} }
+    let .Some(rating) = parse_rating(text(row, ["rating_precise", "rating"])) else { fail MdbListDecodingError {} }
+    let (season, episode) = season_and_episode(kind, target, .None)?
+    let ids: Option<std.json.Value> = if kind == MdbListItemType.Episode { child(target, "ids")? } else { .None }
+    let media = decode_media(parent_row)?
+    let .Some(rated_at) = timestamp(row, ["rated_at"])? else { fail MdbListDecodingError {} }
+    MdbListRatingRecord {
+        r#type: kind,
+        media: move media,
+        rating: rating,
+        rated_at: rated_at.clone(),
+        season: season,
+        episode: episode,
+        episode_tmdb_id: maybe_number(ids, ["tmdb", "tmdbid"]),
+        episode_tvdb_id: maybe_number(ids, ["tvdb", "tvdbid"]),
+    }
+}
