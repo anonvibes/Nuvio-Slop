@@ -1,0 +1,614 @@
+namespace player_bridge
+
+// One playing video: its own UI thread, a container window inside the host's window (mpv draws into
+// it), the mpv event thread, and teardown.
+
+const TIMER_SYNC: u64 = 0x4E50u64
+const TIMER_FOCUS: u64 = 0x4E51u64
+const TASK_TIMEOUT_MS: u32 = 2000u32
+const JOIN_TIMEOUT_MS: u32 = 3000u32
+
+const MESSAGE_CLASS: str = "NuvioPlayerBridgeMessageWindow"
+const CONTAINER_CLASS: str = "NuvioPlayerBridgeContainerWindow"
+pub const PIP_CLASS: str = "NuvioPlayerBridgePipWindow"
+
+/// The DLL's own module, which owns its window classes.
+pub fn own_module() -> u64 needs { Os, Entry } {
+    let module: u64 = 0
+    // FROM_ADDRESS | UNCHANGED_REFCOUNT
+    let _ = Os.module_from_address(6u32, Entry.message_proc().raw(), mut module)
+    module
+}
+
+fn register_class(name: str, proc: u64, style: u64, cursor: u64, brush: u64) needs { Os, std.Unsafe, Entry } {
+    let title = wide(name)
+    let memory = alloc(title.len() * 2)
+    if memory == 0u64 { return }
+    let out: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(memory)
+    for i in 0..title.len() { out.write_at(i, title[i]) }
+    // WNDCLASSEXW on 64-bit Windows as ten 8-byte words.
+    let class: Vec<u64> = [80u64 | (style << 32u64), proc, 0u64, own_module(), 0u64, cursor, brush, 0u64, memory, 0u64]
+    let _ = Os.register_class(class)
+    release(memory)
+}
+
+pub fn register_window_classes() needs { Os, std.Unsafe, Entry } {
+    let black = Os.stock_object(BLACK_BRUSH)
+    register_class(MESSAGE_CLASS, Entry.message_proc().raw(), 0u64, 0u64, 0u64)
+    // CS_DBLCLKS
+    register_class(CONTAINER_CLASS, Entry.container_proc().raw(), 8u64, 0u64, black)
+    // A real top-level window for picture-in-picture, so Windows runs its move and size loop.
+    register_class(PIP_CLASS, Os.get_proc(Os.load_library(wide("user32.dll")), c_bytes("DefWindowProcW")), 0u64,
+        Os.load_cursor(0u64, 32512u64), black)
+}
+
+fn is_window(hwnd: u64) -> bool needs { Os } { hwnd != 0u64 && Os.is_window(hwnd) != 0i32 }
+
+pub fn client_size(hwnd: u64) -> (i32, i32) needs { Os } {
+    let rect: Vec<i32> = [0i32, 0i32, 0i32, 0i32]
+    let _ = Os.client_rect(hwnd, mut rect)
+    (rect[2] - rect[0], rect[3] - rect[1])
+}
+
+fn at_least_one(value: i32) -> i32 { if value > 1i32 { value } else { 1i32 } }
+
+// ---- creating ----------------------------------------------------------------------------------
+
+/// Starts a player inside `host`. The handle is what every other call takes.
+pub fn create_player(host: u64, move start: StartRequest, on_event: u64, on_log: u64, user: u64) -> Result<u64, str>
+    needs { Os, Ind, Entry, std.Unsafe } {
+    if !is_window(host) { return .Err("Unable to resolve the AWT host HWND for native playback.") }
+    let player = Player { start: move start, on_event: on_event, on_log: on_log, user: user, host: host,
+        core: no_core(), subtitles: SubtitleState {} }
+    let handle = std.hot.box_new_shared(move player)
+    let thread_id: u32 = 0u32
+    let thread = Os.create_thread(0u64, 0u64, Entry.ui_thread(), handle, 0u32, mut thread_id)
+    if thread == 0u64 {
+        let _ = std.hot.try_box_drop<Player>(handle)
+        return .Err("Native player failed to start.")
+    }
+    let _ = edit<bool>(handle) { mut p =>
+        p.ui_thread = thread
+        true
+    }
+    loop (turn: u64 = 0) {
+        let done = edit<bool>(handle) { mut p => p.init_done } ?? true
+        if done { break }
+        // The thread ended without reporting.
+        if Os.wait(thread, 1u32) == 0u32 { break }
+        continue(turn + 1)
+    }
+    let outcome = edit<(bool, str)>(handle) { mut p => (p.init_done, p.init_failure.clone()) }
+    let failure = match outcome {
+        .Some((done, why)) => if done { why.clone() } else { "Native player failed to start." },
+        .None => "Native player failed to start.",
+    }
+    if failure.is_empty() { return .Ok(handle) }
+    dispose_player(handle)
+    .Err(failure)
+}
+
+/// The player's own thread: make everything, report, then pump messages until told to quit.
+pub fn run_ui_thread(handle: u64) needs { Os, Ind, Entry, std.Unsafe } {
+    let failure = match initialize_on_ui_thread(handle) {
+        .Ok(_) => "",
+        .Err(why) => why.clone(),
+    }
+    if !failure.is_empty() { cleanup_ui(handle) }
+    let _ = edit<bool>(handle) { mut p =>
+        p.init_failure = failure.clone()
+        p.init_done = true
+        true
+    }
+    if !failure.is_empty() { return }
+    let message: Vec<u64> = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    loop {
+        if Os.get_message(mut message, 0u64, 0u32, 0u32) <= 0i32 { break }
+        let _ = Os.translate_message(message)
+        let _ = Os.dispatch_message(message)
+    }
+}
+
+fn initialize_on_ui_thread(handle: u64) -> Result<bool, str> needs { Os, Ind, Entry, std.Unsafe } {
+    register_window_classes()
+    let host = edit<u64>(handle) { mut p =>
+        p.ui_thread_id = 0u32
+        p.host
+    } ?? 0u64
+    let thread_id = Os.current_thread_id()
+    let _ = edit<bool>(handle) { mut p =>
+        p.ui_thread_id = thread_id
+        true
+    }
+    // Child windows and WebView2 must agree with the owning shell's DPI mode.
+    let _ = Os.set_thread_dpi_context(Os.window_dpi_context(host))
+    let ole = Os.ole_initialize(0u64)
+    if ole < 0i32 { return .Err(hresult_message("OleInitialize", ole)) }
+    let _ = edit<bool>(handle) { mut p =>
+        p.did_ole = true
+        true
+    }
+    let module = own_module()
+    let message = Os.create_window(0u32, wide(MESSAGE_CLASS), wide(""), 0u32, 0i32, 0i32, 0i32, 0i32,
+        HWND_MESSAGE, 0u64, module, handle)
+    if message == 0u64 { return .Err("Unable to create Windows player message window.") }
+    let _ = edit<bool>(handle) { mut p =>
+        p.message = message
+        true
+    }
+    let (host_width, host_height) = client_size(host)
+    // Keep parent repaints from drawing over the native player child surface.
+    let host_style = Os.get_window_long(host, GWL_STYLE)
+    if (host_style & WS_CLIPCHILDREN) == 0u64 {
+        let _ = Os.set_window_long(host, GWL_STYLE, host_style | WS_CLIPCHILDREN)
+    }
+    // A top-level host: leave its loading screen exposed while the controls load.
+    let defer_show = Os.ancestor(host, GA_ROOT) == host
+    let _ = edit<bool>(handle) { mut p =>
+        p.defer_presentation = defer_show
+        true
+    }
+    let style = WS_CHILD | WS_CLIPSIBLINGS | (if defer_show { 0u64 } else { WS_VISIBLE })
+    let container = Os.create_window(0u32, wide(CONTAINER_CLASS), wide(""), style.to_u32(), 0i32, 0i32,
+        at_least_one(host_width), at_least_one(host_height), host, 0u64, module, handle)
+    if container == 0u64 { return .Err("Unable to create native player container window.") }
+    let _ = edit<bool>(handle) { mut p =>
+        p.container = container
+        true
+    }
+    start_web_view(handle)?
+    start_mpv(handle)?
+    layout_subviews(handle)
+    if Os.set_timer(message, TIMER_SYNC, 500u32, 0u64) == 0u64 { return .Err("Unable to start native player timer.") }
+    // The app can take focus back after controlsReady: check it independently.
+    if Os.set_timer(message, TIMER_FOCUS, 50u32, 0u64) == 0u64 { return .Err("Unable to start native player focus timer.") }
+    .Ok(true)
+}
+
+// ---- mpv ---------------------------------------------------------------------------------------
+
+fn unified_memory_gpu() -> bool needs { Os, Ind, std.Unsafe } {
+    let device: u64 = 0
+    // D3D_DRIVER_TYPE_HARDWARE, D3D11_SDK_VERSION 7
+    if Os.d3d11_create_device(0u64, 1i32, 0u64, 0u32, 0u64, 0u32, 7u32, mut device, 0u64, 0u64) < 0i32 || device == 0u64 {
+        return false
+    }
+    // D3D11_FEATURE_D3D11_OPTIONS2: eight 32-bit fields, UnifiedMemoryArchitecture last.
+    let options: Vec<i32> = [0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32]
+    let result = Ind.check_feature(method(device, 33u64), device, 14u32, mut options, 32u32)
+    let _ = Ind.c0(method(device, 2u64), device)
+    result >= 0i32 && options[7] != 0i32
+}
+
+/// The address of method `index` of the COM object at `object`.
+pub fn method(object: u64, index: u64) -> u64 needs { std.Unsafe } {
+    read_u64(read_u64(object) + index * 8u64)
+}
+
+fn start_mpv(handle: u64) -> Result<bool, str> needs { Os, Ind, Entry, std.Unsafe } {
+    let api = match load_mpv() {
+        .Ok(found) => found,
+        .Err(why) => return .Err(why.clone()),
+    }
+    let fast = unified_memory_gpu()
+    // libmpv requires LC_NUMERIC=C (category 4).
+    if Os.setlocale(4i32, c_bytes("C")) == 0u64 { return .Err("setlocale(LC_NUMERIC, \"C\") failed.") }
+    let mpv = Ind.create(api.create)
+    if mpv == 0u64 { return .Err("mpv_create failed.") }
+    let core = Core { api: api, handle: mpv }
+    let asked = edit<StartOptions>(handle) { mut p =>
+        p.core = core
+        p.initial_start_seconds = if p.start.position_ms > 0i64 { p.start.position_ms.to_f64() / 1000.0 } else { 0.0 }
+        StartOptions { decoder_priority: p.start.decoder_priority, fast_profile: fast,
+            source_url: p.start.source_url.clone(), audio_languages: p.start.audio_languages.clone(),
+            subtitle_languages: p.start.subtitle_languages.clone(), subtitles_disabled: p.start.subtitles_disabled,
+            shader_cache_dir: "" }
+    }
+    let .Some(wanted) = asked else { return .Err("Native player failed to start.") }
+    let _ = Ind.request_log(api.request_log_messages, mpv, c_bytes("info"))
+    wanted.shader_cache_dir = local_data_directory("Cache\\mpv-shaders") ?? ""
+    let options = player_options(wanted)
+    for i in 0..options.len() { core.option_string(options[i].name, options[i].value) }
+
+    let container = windows_of(handle).container
+    let wid = Ind.set_option(api.set_option, mpv, c_bytes("wid"), FORMAT_INT64, mut container.to_i64())
+    if wid < 0i32 { return .Err("mpv wid option failed: ${core.error_text(wid)}") }
+
+    let extra = edit<(Vec<str>, str, str, i64, bool)>(handle) { mut p =>
+        let headers: Vec<str> = []
+        for i in 0..p.start.headers.len() { headers.push(p.start.headers[i].clone()) }
+        (headers, p.start.lavf_options.clone(), p.start.source_url.clone(), p.start.position_ms, p.start.play_when_ready)
+    }
+    let .Some((headers, lavf, source, position, play)) = extra else { return .Err("Native player failed to start.") }
+    if headers.len() > 0 { core.option_string("http-header-fields", header_fields(headers)) }
+    if !lavf.is_empty() { core.option_string("demuxer-lavf-o", lavf) }
+
+    let initialized = Ind.initialize(api.initialize, mpv)
+    if initialized < 0i32 { return .Err("mpv_initialize failed: ${core.error_text(initialized)}") }
+
+    let load: Vec<str> = ["loadfile", source.clone()]
+    if position > 0i64 {
+        load.push("replace")
+        load.push("-1")
+        load.push("start=${seconds_text(position, 3u64)}")
+    }
+    let result = core.run(load)
+    if result < 0i32 { return .Err("mpv loadfile failed: ${core.error_text(result)}") }
+
+    core.set_flag("pause", !play)
+    let thread_id: u32 = 0u32
+    let thread = Os.create_thread(0u64, 0u64, Entry.event_thread(), handle, 0u32, mut thread_id)
+    let _ = edit<bool>(handle) { mut p =>
+        p.event_thread = thread
+        true
+    }
+    .Ok(true)
+}
+
+pub fn drain_events(handle: u64) needs { Os, Ind, std.Unsafe } {
+    loop {
+        let current = edit<(Core, bool)>(handle) { mut p => (p.core, p.stopping) }
+        let .Some((core, stopping)) = current else { break }
+        if stopping || core.handle == 0u64 { break }
+        let event = Ind.wait_event(core.api.wait_event, core.handle, 0.5)
+        if event == 0u64 { continue }
+        let id = read_i32(event)
+        if id == EVENT_SHUTDOWN { break }
+        let data = read_u64(event + 16u64)
+        if id == EVENT_LOG_MESSAGE && data != 0u64 {
+            send_log(handle, read_u64(data), read_i32(data + 24u64), read_u64(data + 16u64))
+        }
+        if id == EVENT_END_FILE && data != 0u64 && read_i32(data) == END_FILE_REASON_ERROR {
+            send_event(handle, "mpvEndFileError", read_i32(data + 4u64).to_f64())
+        }
+    }
+}
+
+// ---- layout and focus --------------------------------------------------------------------------
+
+/// Diagnostic packing of a window size: width * 100000 + height.
+fn packed_size(width: i32, height: i32) -> f64 { width.to_f64() * 100000.0 + height.to_f64() }
+
+pub fn layout_subviews(handle: u64) needs { Os, Ind, std.Unsafe } {
+    let w = windows_of(handle)
+    if !is_window(w.host) { return }
+    let root = Os.ancestor(w.host, GA_ROOT)
+    let bounds_owner = if is_window(root) && Os.get_prop(root, wide("NuvioPipOldProc")) != 0u64 { root } else { w.host }
+    let (raw_width, raw_height) = client_size(bounds_owner)
+    let width = at_least_one(raw_width)
+    let height = at_least_one(raw_height)
+    if bounds_owner != w.host {
+        let _ = Os.set_window_pos(w.host, 0u64, 0i32, 0i32, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS)
+    }
+    // The container can differ from what was asked for without a host resize: compare its real size too.
+    let actual_width = width
+    let actual_height = height
+    if is_window(w.container) {
+        let (aw, ah) = client_size(w.container)
+        actual_width = at_least_one(aw)
+        actual_height = at_least_one(ah)
+    }
+    let resize_container = edit<bool>(handle) { mut p =>
+        if p.container != 0u64 && (width != p.container_width || height != p.container_height
+            || width != actual_width || height != actual_height) {
+            p.container_width = width
+            p.container_height = height
+            true
+        } else { false }
+    } ?? false
+    if resize_container {
+        let show = if !w.defer_presentation || w.presented { SWP_SHOWWINDOW } else { 0u32 }
+        let _ = Os.set_window_pos(w.container, 0u64, 0i32, 0i32, width, height, show | SWP_NOACTIVATE | SWP_NOCOPYBITS)
+    }
+    let resize_web = edit<bool>(handle) { mut p =>
+        if p.controller != 0u64 && (width != p.web_width || height != p.web_height) {
+            p.web_width = width
+            p.web_height = height
+            true
+        } else { false }
+    } ?? false
+    if resize_web { set_web_bounds(w.controller, width, height, true) }
+    // mpv makes its own window inside the container and can be left small. Check it on every pass, and
+    // never wait on mpv's thread.
+    let video = Os.find_window_ex(w.container, 0u64, wide("mpv"), 0u64)
+    if video != 0u64 {
+        let origin: Vec<i32> = [0i32, 0i32]
+        let _ = Os.map_window_points(video, w.container, mut origin, 1u32)
+        let rect: Vec<i32> = [0i32, 0i32, 0i32, 0i32]
+        if Os.client_rect(video, mut rect) != 0i32
+            && (rect[2] != width || rect[3] != height || origin[0] != 0i32 || origin[1] != 0i32) {
+            send_event(handle, "bridgeControlsLayoutVideoActual", packed_size(rect[2], rect[3]))
+            send_event(handle, "bridgeControlsLayoutVideoTarget", packed_size(width, height))
+            let _ = Os.set_window_pos(video, 0u64, 0i32, 0i32, width, height,
+                SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER)
+        }
+    }
+}
+
+pub fn focus_controls(handle: u64) needs { Os, Ind, std.Unsafe } {
+    let w = windows_of(handle)
+    if w.size_move { return }
+    if w.defer_presentation && !w.presented { return }
+    // A focus request can arrive after the user has already switched to another app.
+    let root = if w.container != 0u64 { Os.ancestor(w.container, GA_ROOT) } else { 0u64 }
+    if root == 0u64 || Os.foreground_window() != root { return }
+    let foreground_thread = Os.window_thread(root, 0u64)
+    let current_thread = Os.current_thread_id()
+    let attached = foreground_thread != 0u32 && foreground_thread != current_thread && Os.active_window() != root
+        && Os.attach_thread_input(current_thread, foreground_thread, 1i32) != 0i32
+    if is_window(w.container) { let _ = Os.set_focus(w.container) }
+    // COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC
+    if w.controller != 0u64 { let _ = Ind.c1(method(w.controller, 12u64), w.controller, 0u64) }
+    if attached { let _ = Os.attach_thread_input(current_thread, foreground_thread, 0i32) }
+    if w.webview != 0u64 && w.web_ready {
+        execute_script(w.webview, "(function(){var root=document.getElementById('playerRoot');var active=document.activeElement;if(root&&(!active||active===document.body||active===document.documentElement)){root.focus({preventScroll:true});}})()")
+    }
+}
+
+fn restore_foreground_focus(handle: u64) needs { Os, Ind, std.Unsafe } {
+    let w = windows_of(handle)
+    if w.shutting_down || w.size_move || w.controller == 0u64 || !w.web_ready { return }
+    let root = if w.container != 0u64 { Os.ancestor(w.container, GA_ROOT) } else { 0u64 }
+    if root == 0u64 || Os.foreground_window() != root { return }
+    // GUITHREADINFO: cbSize, flags, then hwndActive and hwndFocus.
+    let info: Vec<u64> = [72u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    if Os.gui_thread_info(0u32, mut info) == 0i32 { return }
+    // Leave system menus and any focused control inside the player alone.
+    let flags = (info[0] >> 32u64).to_u32()
+    if (flags & (4u32 | 8u32 | 16u32)) != 0u32 { return }
+    if info[2] != 0u64 && Os.is_child(w.container, info[2]) != 0i32 { return }
+    focus_controls(handle)
+}
+
+// ---- tasks for the player's thread -------------------------------------------------------------
+
+/// Queues work for the player's thread and returns at once.
+pub fn post_task(handle: u64, move task: Task) needs { Os } {
+    let target = edit<u64>(handle) { mut p =>
+        if p.shutting_down { return 0u64 }
+        p.tasks.push(task.clone())
+        p.message
+    } ?? 0u64
+    if target != 0u64 { let _ = Os.post_message(target, WM_NUVIO_TASK, 0u64, 0i64) }
+}
+
+/// Queues work and waits (briefly) for the player's thread to do it.
+pub fn send_task(handle: u64, move task: Task) needs { Os, Ind, Entry, std.Unsafe } {
+    let w = edit<(u64, u32)>(handle) { mut p =>
+        p.tasks.push(task.clone())
+        (p.message, p.ui_thread_id)
+    }
+    let .Some((message, ui_thread)) = w else { return }
+    if Os.current_thread_id() == ui_thread || message == 0u64 {
+        run_tasks(handle)
+        return
+    }
+    // Bounded: a player thread that has stopped pumping costs a short delay, never a hang.
+    let result: u64 = 0
+    // SMTO_NORMAL | SMTO_ABORTIFHUNG
+    let _ = Os.send_message_timeout(message, WM_NUVIO_TASK, 0u64, 0i64, 2u32, TASK_TIMEOUT_MS, mut result)
+}
+
+pub fn run_tasks(handle: u64) needs { Os, Ind, Entry, std.Unsafe } {
+    loop {
+        let next = edit<Option<Task>>(handle) { mut p =>
+            if p.tasks.len() == 0 { Option<Task>.None } else { try { .Some(p.tasks.remove(0u64)?) } catch { std.NotFound { .. } => Option<Task>.None } }
+        }
+        let .Some(found) = next else { break }
+        let .Some(task) = found else { break }
+        run_task(handle, move task)
+    }
+}
+
+fn run_task(handle: u64, move task: Task) needs { Os, Ind, Entry, std.Unsafe } {
+    match task {
+        .Controls => flush_pending_controls(handle),
+        .Script { text } => {
+            let w = windows_of(handle)
+            if !w.shutting_down && w.webview != 0u64 && w.web_ready { execute_script(w.webview, text) }
+        },
+        .Focus => focus_controls(handle),
+        .Layout => layout_subviews(handle),
+        .LayoutAsync => {
+            let shutting = edit<bool>(handle) { mut p =>
+                p.layout_pending = false
+                p.shutting_down
+            } ?? true
+            if !shutting { layout_subviews(handle) }
+        },
+        .Cleanup => {
+            cleanup_ui(handle)
+            Os.post_quit(0i32)
+        },
+        .EnterPip { title, ratio } => enter_pip_on_ui(handle, title, ratio),
+        .UpdatePip { title, ratio } => update_pip_on_ui(handle, title, ratio),
+        .ClosePip => close_pip_on_ui(handle),
+        .Reparent { host } => reparent_on_ui(handle, host),
+        .ResizeStarted => {
+            let w = windows_of(handle)
+            if !w.shutting_down && w.webview != 0u64 {
+                execute_script(w.webview, "window.nuvioNativeViewportChanged ? window.nuvioNativeViewportChanged() : document.getElementById('playerRoot')?.classList.add('native-resizing');")
+            }
+        },
+        .ResizeEnded => {
+            let w = windows_of(handle)
+            if !w.shutting_down && w.webview != 0u64 {
+                execute_script(w.webview, "window.nuvioNativeResizeEnded ? window.nuvioNativeResizeEnded() : document.getElementById('playerRoot')?.classList.remove('native-resizing');")
+            }
+        },
+    }
+}
+
+// ---- teardown ----------------------------------------------------------------------------------
+
+/// Destroys the windows and the web view; runs on the player's thread.
+fn cleanup_ui(handle: u64) needs { Os, Ind, std.Unsafe } {
+    let w = windows_of(handle)
+    if w.message != 0u64 {
+        let _ = Os.kill_timer(w.message, TIMER_SYNC)
+        let _ = Os.kill_timer(w.message, TIMER_FOCUS)
+    }
+    close_web_view(handle)
+    let taken = edit<(u64, u64, u64, bool)>(handle) { mut p =>
+        let out = (p.container, p.pip, p.message, p.did_ole)
+        p.container = 0u64
+        p.pip = 0u64
+        p.message = 0u64
+        p.did_ole = false
+        out
+    }
+    let .Some((container, pip, message, ole)) = taken else { return }
+    if container != 0u64 { let _ = Os.destroy_window(container) }
+    if pip != 0u64 { let _ = Os.destroy_window(pip) }
+    if message != 0u64 { let _ = Os.destroy_window(message) }
+    if ole { Os.ole_uninitialize() }
+}
+
+pub fn dispose_player(handle: u64) needs { Os, Ind, Entry, std.Unsafe } {
+    let first = edit<(bool, u64)>(handle) { mut p =>
+        if p.shutting_down {
+            (false, 0u64)
+        } else {
+            p.shutting_down = true
+            (true, p.container)
+        }
+    }
+    let .Some((mine, container)) = first else { return }
+    if !mine { return }
+    // Hide the window at once, without waiting on the player's thread: a stuck player must not leave a
+    // child window sitting over the app swallowing input.
+    if is_window(container) {
+        let _ = Os.set_window_pos(container, 0u64, 0i32, 0i32, 0i32, 0i32,
+            SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)
+    }
+    // Stop mpv before its window goes.
+    let running = edit<(Core, u64)>(handle) { mut p =>
+        p.stopping = true
+        (p.core, p.event_thread)
+    }
+    let events_done = true
+    if running is .Some((core, event_thread)) {
+        if core.handle != 0u64 { Ind.on_mpv(core.api.wakeup, core.handle) }
+        if event_thread != 0u64 {
+            events_done = Os.wait(event_thread, JOIN_TIMEOUT_MS) == 0u32
+            let _ = Os.close_handle(event_thread)
+        }
+    }
+    // Calls still inside mpv finish first; one that never does keeps mpv alive rather than crashing it.
+    loop (waited: u32 = 0u32) {
+        let users = edit<u32>(handle) { mut p => p.users } ?? 0u32
+        if users == 0u32 || waited >= JOIN_TIMEOUT_MS { break }
+        Os.sleep(1u32)
+        continue(waited + 1u32)
+    }
+    let last = edit<Core>(handle) { mut p =>
+        if p.users != 0u32 { return no_core() }
+        let core = p.core
+        p.core = no_core()
+        core
+    }
+    if last is .Some(core) && core.handle != 0u64 && events_done { Ind.on_mpv(core.api.terminate_destroy, core.handle) }
+
+    send_task(handle, Task.Cleanup)
+
+    let ui = edit<(u64, u32, u32)>(handle) { mut p => (p.ui_thread, p.ui_thread_id, p.users) }
+    let .Some((ui_thread, ui_thread_id, users)) = ui else { return }
+    let ui_done = false
+    if ui_thread != 0u64 && Os.current_thread_id() != ui_thread_id {
+        ui_done = Os.wait(ui_thread, JOIN_TIMEOUT_MS) == 0u32
+        let _ = Os.close_handle(ui_thread)
+    }
+    // The state is only freed when nothing can still be looking at it.
+    if ui_done && events_done && users == 0u32 { let _ = std.hot.try_box_drop<Player>(handle) }
+}
+
+/// True while the handle names a player that has not been disposed.
+pub fn alive(handle: u64) -> bool needs { Os } {
+    edit<bool>(handle) { mut p => !p.shutting_down } ?? false
+}
+
+pub fn hresult_message(operation: str, result: i32) -> str {
+    let value: u64 = (result.to_i64() & 0xFFFFFFFFi64).to_u64()
+    let digits = "0123456789abcdef"
+    let text = ""
+    let rest = value
+    loop {
+        let digit = rest % 16
+        text = "${digits[digit..digit + 1]}$text"
+        rest /= 16
+        if rest == 0 { break }
+    }
+    "$operation failed: 0x$text"
+}
+
+// ---- window procedures -------------------------------------------------------------------------
+
+pub fn message_window_proc(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64
+    needs { Os, Ind, Entry, std.Unsafe } {
+    if message == WM_NCCREATE {
+        // CREATESTRUCTW starts with lpCreateParams: the player handle.
+        let _ = Os.set_window_long(hwnd, GWLP_USERDATA, read_u64(lparam.to_u64()))
+        return 1i64
+    }
+    let handle = Os.get_window_long(hwnd, GWLP_USERDATA)
+    if message == WM_NUVIO_TASK {
+        if handle != 0u64 { run_tasks(handle) }
+        return 0i64
+    }
+    if message == WM_TIMER {
+        if handle != 0u64 && wparam == TIMER_SYNC && !windows_of(handle).shutting_down {
+            layout_subviews(handle)
+            sync_controls(handle)
+        }
+        if handle != 0u64 && wparam == TIMER_FOCUS { restore_foreground_focus(handle) }
+        return 0i64
+    }
+    if message == WM_NCDESTROY {
+        let _ = Os.set_window_long(hwnd, GWLP_USERDATA, 0u64)
+        return 0i64
+    }
+    Os.def_proc(hwnd, message, wparam, lparam)
+}
+
+pub fn low_word(value: i64) -> i32 { (value & 0xFFFFi64).to_i32() }
+pub fn high_word(value: i64) -> i32 { ((value >> 16i64) & 0xFFFFi64).to_i32() }
+
+pub fn container_window_proc(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64
+    needs { Os, Ind, std.Unsafe } {
+    if message == WM_NCCREATE {
+        let _ = Os.set_window_long(hwnd, GWLP_USERDATA, read_u64(lparam.to_u64()))
+        return 1i64
+    }
+    let handle = Os.get_window_long(hwnd, GWLP_USERDATA)
+    if message == WM_KEYDOWN || message == WM_SYSKEYDOWN {
+        if wparam == VK_F11 {
+            if handle != 0u64 { send_event(handle, "toggleFullscreen", 0.0) }
+            return 0i64
+        }
+        return Os.def_proc(hwnd, message, wparam, lparam)
+    }
+    if message == WM_LBUTTONDBLCLK {
+        if handle != 0u64 { send_event(handle, "toggleFullscreen", 0.0) }
+        return 0i64
+    }
+    if message == WM_SIZE {
+        let width = low_word(lparam)
+        let height = high_word(lparam)
+        if handle != 0u64 && width > 0i32 && height > 0i32 {
+            let controller = windows_of(handle).controller
+            if controller != 0u64 { set_web_bounds(controller, width, height, false) }
+        }
+        return 0i64
+    }
+    if message == WM_ERASEBKGND {
+        let rect: Vec<i32> = [0i32, 0i32, 0i32, 0i32]
+        let _ = Os.client_rect(hwnd, mut rect)
+        let _ = Os.fill_rect(wparam, rect, Os.stock_object(BLACK_BRUSH))
+        return 1i64
+    }
+    if message == WM_NCDESTROY {
+        let _ = Os.set_window_long(hwnd, GWLP_USERDATA, 0u64)
+        return 0i64
+    }
+    Os.def_proc(hwnd, message, wparam, lparam)
+}

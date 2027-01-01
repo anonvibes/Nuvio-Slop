@@ -1,0 +1,178 @@
+namespace player_bridge
+
+// Windows declarations. Handles and pointers are u64, BOOL is i32, DWORD is u32.
+
+pub shareable extern service Os {
+    fn load_library_ex(@ptr path: [u16], reserved: u64, flags: u32) -> u64 = "LoadLibraryExW";
+    fn load_library(@ptr path: [u16]) -> u64 = "LoadLibraryW";
+    fn get_proc(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress";
+    fn env_var(@ptr name: [u16], @ptr mut out: [u16], size: u32) -> u32 = "GetEnvironmentVariableW";
+    fn module_path(module: u64, @ptr mut out: [u16], size: u32) -> u32 = "GetModuleFileNameW";
+    fn module_from_address(flags: u32, address: u64, mut module: u64) -> i32 = "GetModuleHandleExW";
+    fn last_error() -> u32 = "GetLastError";
+    fn set_last_error(code: u32) = "SetLastError";
+    fn sleep(ms: u32) = "Sleep";
+    fn tick_ms() -> u64 = "GetTickCount64";
+    fn switch_thread() -> i32 = "SwitchToThread";
+    fn current_thread_id() -> u32 = "GetCurrentThreadId";
+    fn current_process_id() -> u32 = "GetCurrentProcessId";
+    fn create_thread(attributes: u64, stack: u64, start: std.ffi.CFn<u64>, param: u64, flags: u32, mut id: u32) -> u64 = "CreateThread";
+    fn wait(handle: u64, milliseconds: u32) -> u32 = "WaitForSingleObject";
+    fn close_handle(handle: u64) -> i32 = "CloseHandle";
+    fn create_event(attributes: u64, manual_reset: i32, initial: i32, name: u64) -> u64 = "CreateEventW";
+    fn set_event(handle: u64) -> i32 = "SetEvent";
+    fn execution_state(flags: u32) -> u32 = "SetThreadExecutionState";
+    fn heap() -> u64 = "GetProcessHeap";
+    fn heap_alloc(heap: u64, flags: u32, bytes: u64) -> u64 = "HeapAlloc";
+    fn heap_free(heap: u64, flags: u32, memory: u64) -> i32 = "HeapFree";
+    fn setlocale(category: i32, @ptr locale: [u8]) -> u64 = "setlocale";
+
+    fn register_class(@ptr class: [u64]) -> u16 = "RegisterClassExW";
+    fn create_window(ex_style: u32, @ptr class_name: [u16], @ptr title: [u16], style: u32, x: i32, y: i32,
+        width: i32, height: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExW";
+    fn def_proc(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 = "DefWindowProcW";
+    fn call_window_proc(proc: u64, hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 = "CallWindowProcW";
+    fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow";
+    fn show_window(hwnd: u64, command: i32) -> i32 = "ShowWindow";
+    fn is_window(hwnd: u64) -> i32 = "IsWindow";
+    fn get_message(@ptr mut message: [u64], hwnd: u64, min: u32, max: u32) -> i32 = "GetMessageW";
+    fn peek_message(@ptr mut message: [u64], hwnd: u64, min: u32, max: u32, remove: u32) -> i32 = "PeekMessageW";
+    fn translate_message(@ptr message: [u64]) -> i32 = "TranslateMessage";
+    fn dispatch_message(@ptr message: [u64]) -> i64 = "DispatchMessageW";
+    fn post_message(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i32 = "PostMessageW";
+    fn post_thread_message(thread: u32, message: u32, wparam: u64, lparam: i64) -> i32 = "PostThreadMessageW";
+    fn send_message_timeout(hwnd: u64, message: u32, wparam: u64, lparam: i64, flags: u32, timeout: u32,
+        mut result: u64) -> i64 = "SendMessageTimeoutW";
+    fn post_quit(code: i32) = "PostQuitMessage";
+    fn set_window_long(hwnd: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW";
+    fn get_window_long(hwnd: u64, index: i32) -> u64 = "GetWindowLongPtrW";
+    fn set_class_long(hwnd: u64, index: i32, value: u64) -> u64 = "SetClassLongPtrW";
+    fn client_rect(hwnd: u64, @ptr mut rect: [i32]) -> i32 = "GetClientRect";
+    fn window_rect(hwnd: u64, @ptr mut rect: [i32]) -> i32 = "GetWindowRect";
+    fn fill_rect(dc: u64, @ptr rect: [i32], brush: u64) -> i32 = "FillRect";
+    fn load_cursor(instance: u64, name: u64) -> u64 = "LoadCursorW";
+    fn set_window_pos(hwnd: u64, after: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos";
+    fn set_parent(child: u64, parent: u64) -> u64 = "SetParent";
+    fn get_parent(hwnd: u64) -> u64 = "GetParent";
+    fn ancestor(hwnd: u64, flags: u32) -> u64 = "GetAncestor";
+    fn find_window_ex(parent: u64, after: u64, @ptr class_name: [u16], title: u64) -> u64 = "FindWindowExW";
+    fn map_window_points(from: u64, to: u64, @ptr mut points: [i32], count: u32) -> i32 = "MapWindowPoints";
+    fn foreground_window() -> u64 = "GetForegroundWindow";
+    fn set_foreground_window(hwnd: u64) -> i32 = "SetForegroundWindow";
+    fn active_window() -> u64 = "GetActiveWindow";
+    fn gui_thread_info(thread: u32, @ptr mut info: [u64]) -> i32 = "GetGUIThreadInfo";
+    fn is_child(parent: u64, child: u64) -> i32 = "IsChild";
+    fn window_thread(hwnd: u64, process: u64) -> u32 = "GetWindowThreadProcessId";
+    fn attach_thread_input(from: u32, to: u32, attach: i32) -> i32 = "AttachThreadInput";
+    fn set_focus(hwnd: u64) -> u64 = "SetFocus";
+    fn release_capture() -> i32 = "ReleaseCapture";
+    fn cursor_pos(@ptr mut point: [i32]) -> i32 = "GetCursorPos";
+    fn set_timer(hwnd: u64, id: u64, elapse: u32, proc: u64) -> u64 = "SetTimer";
+    fn kill_timer(hwnd: u64, id: u64) -> i32 = "KillTimer";
+    fn redraw_window(hwnd: u64, rect: u64, rgn: u64, flags: u32) -> i32 = "RedrawWindow";
+    fn set_prop(hwnd: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW";
+    fn get_prop(hwnd: u64, @ptr name: [u16]) -> u64 = "GetPropW";
+    fn remove_prop(hwnd: u64, @ptr name: [u16]) -> u64 = "RemovePropW";
+    fn monitor_from_window(hwnd: u64, flags: u32) -> u64 = "MonitorFromWindow";
+    fn monitor_info(monitor: u64, @ptr mut info: [i32]) -> i32 = "GetMonitorInfoW";
+    fn get_window_placement(hwnd: u64, placement: u64) -> i32 = "GetWindowPlacement";
+    fn set_window_placement(hwnd: u64, placement: u64) -> i32 = "SetWindowPlacement";
+    fn dpi_for_window(hwnd: u64) -> u32 = "GetDpiForWindow";
+    fn window_dpi_context(hwnd: u64) -> u64 = "GetWindowDpiAwarenessContext";
+    fn thread_dpi_context() -> u64 = "GetThreadDpiAwarenessContext";
+    fn set_thread_dpi_context(context: u64) -> u64 = "SetThreadDpiAwarenessContext";
+    fn awareness_from_context(context: u64) -> i32 = "GetAwarenessFromDpiAwarenessContext";
+    fn set_window_text(hwnd: u64, @ptr text: [u16]) -> i32 = "SetWindowTextW";
+    fn stock_object(index: i32) -> u64 = "GetStockObject";
+    fn dwm_attribute(hwnd: u64, attribute: u32, @ptr value: [u32], size: u32) -> i32 = "DwmSetWindowAttribute";
+    fn dwm_extend(hwnd: u64, @ptr margins: [i32]) -> i32 = "DwmExtendFrameIntoClientArea";
+    fn known_folder(@ptr id: [u64], flags: u32, token: u64, mut path: u64) -> i32 = "SHGetKnownFolderPath";
+    fn create_directory(hwnd: u64, @ptr path: [u16], attributes: u64) -> i32 = "SHCreateDirectoryExW";
+    fn task_mem_free(memory: u64) = "CoTaskMemFree";
+    fn ole_initialize(reserved: u64) -> i32 = "OleInitialize";
+    fn ole_uninitialize() = "OleUninitialize";
+    fn d3d11_create_device(adapter: u64, driver: i32, software: u64, flags: u32, levels: u64, level_count: u32,
+        sdk: u32, mut device: u64, feature_level: u64, context: u64) -> i32 = "D3D11CreateDevice";
+}
+
+/// Addresses of our own functions, for Windows and WebView2 to call.
+pub shareable extern service Entry {
+    @c_symbol("nuvio_cb_message_proc")
+    fn message_proc() -> std.ffi.CFn<u64>;
+    @c_symbol("nuvio_cb_container_proc")
+    fn container_proc() -> std.ffi.CFn<u64>;
+    @c_symbol("nuvio_cb_pip_proc")
+    fn pip_proc() -> std.ffi.CFn<u64>;
+    @c_symbol("nuvio_cb_ui_thread")
+    fn ui_thread() -> std.ffi.CFn<u64>;
+    @c_symbol("nuvio_cb_event_thread")
+    fn event_thread() -> std.ffi.CFn<u64>;
+    @c_symbol("nuvio_cb_warmup_thread")
+    fn warmup_thread() -> std.ffi.CFn<u64>;
+    @c_symbol("nuvio_cb_sleep_thread")
+    fn sleep_thread() -> std.ffi.CFn<u64>;
+    @c_symbol("nuvio_cb_com_query")
+    fn com_query() -> std.ffi.CFn<u64>;
+    @c_symbol("nuvio_cb_com_addref")
+    fn com_addref() -> std.ffi.CFn<u64>;
+    @c_symbol("nuvio_cb_com_release")
+    fn com_release() -> std.ffi.CFn<u64>;
+    @c_symbol("nuvio_cb_com_invoke")
+    fn com_invoke() -> std.ffi.CFn<u64>;
+}
+
+pub const WM_DESTROY: u32 = 0x0002u32
+pub const WM_SIZE: u32 = 0x0005u32
+pub const WM_CLOSE: u32 = 0x0010u32
+pub const WM_QUIT: u32 = 0x0012u32
+pub const WM_ERASEBKGND: u32 = 0x0014u32
+pub const WM_GETMINMAXINFO: u32 = 0x0024u32
+pub const WM_WINDOWPOSCHANGED: u32 = 0x0047u32
+pub const WM_NCCREATE: u32 = 0x0081u32
+pub const WM_NCDESTROY: u32 = 0x0082u32
+pub const WM_NCCALCSIZE: u32 = 0x0083u32
+pub const WM_NCHITTEST: u32 = 0x0084u32
+pub const WM_NCLBUTTONDOWN: u32 = 0x00A1u32
+pub const WM_KEYDOWN: u32 = 0x0100u32
+pub const WM_SYSKEYDOWN: u32 = 0x0104u32
+pub const WM_TIMER: u32 = 0x0113u32
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203u32
+pub const WM_SIZING: u32 = 0x0214u32
+pub const WM_ENTERSIZEMOVE: u32 = 0x0231u32
+pub const WM_EXITSIZEMOVE: u32 = 0x0232u32
+pub const WM_USER: u32 = 0x0400u32
+pub const WM_NUVIO_TASK: u32 = 0xCE50u32
+
+pub const SWP_NOSIZE: u32 = 0x0001u32
+pub const SWP_NOMOVE: u32 = 0x0002u32
+pub const SWP_NOZORDER: u32 = 0x0004u32
+pub const SWP_NOACTIVATE: u32 = 0x0010u32
+pub const SWP_FRAMECHANGED: u32 = 0x0020u32
+pub const SWP_SHOWWINDOW: u32 = 0x0040u32
+pub const SWP_HIDEWINDOW: u32 = 0x0080u32
+pub const SWP_NOCOPYBITS: u32 = 0x0100u32
+pub const SWP_NOOWNERZORDER: u32 = 0x0200u32
+pub const SWP_ASYNCWINDOWPOS: u32 = 0x4000u32
+
+pub const GWL_STYLE: i32 = -16i32
+pub const GWL_EXSTYLE: i32 = -20i32
+pub const GWLP_USERDATA: i32 = -21i32
+pub const GWLP_WNDPROC: i32 = -4i32
+pub const GCLP_HBRBACKGROUND: i32 = -10i32
+
+pub const WS_POPUP: u64 = 0x80000000u64
+pub const WS_CHILD: u64 = 0x40000000u64
+pub const WS_VISIBLE: u64 = 0x10000000u64
+pub const WS_CLIPSIBLINGS: u64 = 0x04000000u64
+pub const WS_CLIPCHILDREN: u64 = 0x02000000u64
+pub const WS_CAPTION: u64 = 0x00C00000u64
+pub const WS_SYSMENU: u64 = 0x00080000u64
+pub const WS_THICKFRAME: u64 = 0x00040000u64
+pub const WS_MINIMIZEBOX: u64 = 0x00020000u64
+pub const WS_MAXIMIZEBOX: u64 = 0x00010000u64
+
+pub const BLACK_BRUSH: i32 = 4i32
+pub const GA_ROOT: u32 = 2u32
+pub const HWND_MESSAGE: u64 = 0xFFFFFFFFFFFFFFFDu64
+pub const VK_F11: u64 = 0x7Au64
+pub const INFINITE: u32 = 0xFFFFFFFFu32

@@ -1,0 +1,180 @@
+namespace player_bridge
+
+// Subtitle look (applySubtitleStyle, applySubtitleAppearance, syncSubtitleTrackOverride).
+
+/// What the host asked for.
+pub struct SubtitleStyle {
+    pub text_color: str
+    pub background_color: str
+    pub outline_color: str
+    pub outline_size: f64
+    pub bold: bool
+    pub font_size: f64
+    pub sub_pos: i64
+    pub libass: bool
+    pub strip_sdh: bool
+}
+
+/// How an ASS track is treated: sub-ass-override, then scale, position and forced style.
+pub struct AssPlan {
+    pub override_mode: str
+    pub scale: f64
+    pub position: i64
+    pub style_override: str
+}
+
+pub fn ass_plan(codec: str, font_size: f64, libass: bool, bold: bool, raw_position: i64) -> AssPlan {
+    let c = lower(trim(codec))
+    let is_ass = c == "ass" || c == "ssa"
+    let scale = font_size / 54.0
+    let off = scale - 1.0
+    let mode = if !is_ass { "no" } else if !libass { "force" }
+        else if off <= 0.001 && off >= -0.001 { "no" } else { "scale" }
+    AssPlan {
+        override_mode: mode.clone(),
+        scale: if mode == "scale" { scale } else { 1.0 },
+        position: if mode == "scale" { 100i64 } else { raw_position },
+        style_override: if mode == "force" { if bold { "Bold=1" } else { "Bold=0" } } else { "" },
+    }
+}
+
+/// Runs `work` while no other thread is changing the style.
+fn locked_style(handle: u64, work: |Core| -> ()) needs { Ind, Os, std.Unsafe } {
+    loop (tries: u64 = 0) {
+        let got = edit<i32>(handle) { mut p =>
+            if p.style_busy { 0i32 } else {
+                p.style_busy = true
+                1i32
+            }
+        }
+        let .Some(state) = got else { return }
+        if state == 1i32 { break }
+        if tries > 2000 { return }
+        Os.sleep(1u32)
+        continue(tries + 1)
+    }
+    if borrow_core(handle) is .Some(core) {
+        work(core)
+        return_core(handle)
+    }
+    let _ = edit<bool>(handle) { mut p =>
+        p.style_busy = false
+        true
+    }
+}
+
+fn state_of(handle: u64) -> SubtitleState needs { Os } {
+    edit<SubtitleState>(handle) { mut p => p.subtitles.copy_of() } ?? SubtitleState {}
+}
+
+fn SubtitleState.copy_of(s: SubtitleState) -> SubtitleState {
+    SubtitleState { applied: s.applied, libass: s.libass, text_color: s.text_color.clone(),
+        background_color: s.background_color.clone(), outline_color: s.outline_color.clone(),
+        outline_size: s.outline_size, bold: s.bold, font_size: s.font_size, raw_position: s.raw_position,
+        position: s.position, scale: s.scale, ass_override: s.ass_override.clone(),
+        ass_style_override: s.ass_style_override.clone(), strip_sdh: s.strip_sdh }
+}
+
+fn store_state(handle: u64, move next: SubtitleState) needs { Os } {
+    let _ = edit<bool>(handle) { mut p =>
+        p.subtitles = next.copy_of()
+        true
+    }
+}
+
+/// Applies what the track's codec needs; true when sub-ass-override changed.
+fn sync_override(core: Core, mut s: SubtitleState, force: bool) -> bool needs { Ind, Os, std.Unsafe } {
+    let plan = ass_plan(core.text("current-tracks/sub/codec", ""), s.font_size, s.libass, s.bold, s.raw_position)
+    let override_changed = force || s.ass_override != plan.override_mode
+    let style_changed = force || override_changed || s.ass_style_override != plan.style_override
+    let scale_changed = force || s.scale != plan.scale
+    let position_changed = force || s.position != plan.position
+    if override_changed { core.set_string("sub-ass-override", plan.override_mode) }
+    if style_changed {
+        let action = if plan.style_override.is_empty() { "clr" } else { "set" }
+        let _ = core.run(["change-list", "sub-ass-style-overrides", action, plan.style_override.clone()])
+    }
+    if scale_changed { core.set_double("sub-scale", plan.scale) }
+    if position_changed { core.set_int("sub-pos", plan.position) }
+    s.ass_override = plan.override_mode.clone()
+    s.ass_style_override = plan.style_override.clone()
+    s.scale = plan.scale
+    s.position = plan.position
+    override_changed
+}
+
+fn resolved(value: str, fallback: str) -> str { if value.is_empty() { fallback.clone() } else { value.clone() } }
+
+pub fn apply_subtitle_style(handle: u64, style: SubtitleStyle) needs { Ind, Os, std.Unsafe } {
+    locked_style(handle) { core =>
+        let s = state_of(handle)
+        let size = clamp_number(style.font_size, 18.0, 120.0)
+        let position: i64 = if style.sub_pos < 0i64 { 0i64 } else if style.sub_pos > 150i64 { 150i64 } else { style.sub_pos }
+        let outline = clamp_number(style.outline_size, 0.0, 8.0)
+        let text = resolved(style.text_color, "#FFFFFFFF")
+        let background = resolved(style.background_color, "#00000000")
+        let outline_color = resolved(style.outline_color, "#FF000000")
+
+        let first = !s.applied
+        let mode_changed = first || s.libass != style.libass
+        let size_changed = first || s.font_size != size
+        let bold_changed = first || s.bold != style.bold
+        let text_changed = first || s.text_color != text
+        let background_changed = first || s.background_color != background
+        let outline_color_changed = first || s.outline_color != outline_color
+        let outline_size_changed = first || s.outline_size != outline
+        let strip_changed = first || s.strip_sdh != style.strip_sdh
+
+        s.libass = style.libass
+        s.bold = style.bold
+        s.font_size = size
+        s.raw_position = position
+        s.applied = true
+
+        let ass_changed = sync_override(core, mut s, first)
+
+        if first || size_changed || ass_changed { core.set_double("sub-font-size", size) }
+        if mode_changed || ass_changed || text_changed { core.set_string("sub-color", text) }
+        if mode_changed || ass_changed || background_changed {
+            core.set_string("sub-back-color", background)
+            core.set_string("sub-border-style", if background.starts_with("#00") { "outline-and-shadow" } else { "background-box" })
+        }
+        if mode_changed || ass_changed || outline_color_changed { core.set_string("sub-outline-color", outline_color) }
+        if mode_changed || ass_changed || bold_changed { core.set_string("sub-bold", if style.bold { "yes" } else { "no" }) }
+        if mode_changed || ass_changed || outline_size_changed { core.set_double("sub-outline-size", outline) }
+        if strip_changed {
+            let strip = if style.strip_sdh { "yes" } else { "no" }
+            core.set_string("sub-filter-sdh", strip)
+            core.set_string("sub-filter-sdh-harder", strip)
+        }
+
+        s.text_color = text.clone()
+        s.background_color = background.clone()
+        s.outline_color = outline_color.clone()
+        s.outline_size = outline
+        s.strip_sdh = style.strip_sdh
+        store_state(handle, move s)
+    }
+}
+
+/// The half-second timer's check: the selected track may now be ASS.
+pub fn sync_subtitle_track_override(handle: u64) needs { Ind, Os, std.Unsafe } {
+    locked_style(handle) { core =>
+        let s = state_of(handle)
+        if s.applied {
+            let _ = sync_override(core, mut s, false)
+            store_state(handle, move s)
+        }
+    }
+}
+
+pub fn apply_subtitle_appearance(handle: u64, font: str, fonts_dir: str, shadow_color: str, shadow_offset: f64,
+    shadow_blur: f64) needs { Ind, Os, std.Unsafe } {
+    let .Some(core) = borrow_core(handle) else { return }
+    if !fonts_dir.is_empty() { core.set_string("sub-fonts-dir", fonts_dir) }
+    core.set_string("sub-font", font)
+    core.set_string("sub-shadow-color", shadow_color)
+    core.set_double("sub-shadow-offset", shadow_offset)
+    core.set_double("sub-blur", shadow_blur)
+    return_core(handle)
+}

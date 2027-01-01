@@ -1,0 +1,184 @@
+namespace player_bridge
+
+// A player's state lives in a Blood box; the handle the host holds is the box's handle. A stale or zero
+// handle is refused by the box itself. One rule keeps this free of deadlocks: nothing inside `edit` may
+// call anything that can send a window message or run a callback.
+
+pub enum Task {
+    Controls,
+    Script { text: str },
+    Focus,
+    Layout,
+    LayoutAsync,
+    Cleanup,
+    EnterPip { title: str, ratio: f32 },
+    UpdatePip { title: str, ratio: f32 },
+    ClosePip,
+    Reparent { host: u64 },
+    ResizeStarted,
+    ResizeEnded,
+}
+
+/// What `create` was asked for, read once by the player's own thread.
+pub struct StartRequest {
+    pub source_url: str
+    pub headers: Vec<str>
+    pub audio_languages: str
+    pub subtitle_languages: str
+    pub subtitles_disabled: bool
+    pub play_when_ready: bool
+    pub position_ms: i64
+    pub controls_url: str
+    pub decoder_priority: i32
+    pub lavf_options: str
+}
+
+pub struct SubtitleState {
+    pub applied: bool = false
+    pub libass: bool = false
+    pub text_color: str = ""
+    pub background_color: str = ""
+    pub outline_color: str = ""
+    pub outline_size: f64 = 0.0
+    pub bold: bool = false
+    pub font_size: f64 = 0.0
+    pub raw_position: i64 = 90i64
+    pub position: i64 = 0i64
+    pub scale: f64 = 1.0
+    pub ass_override: str = ""
+    pub ass_style_override: str = ""
+    pub strip_sdh: bool = false
+}
+
+pub struct Player {
+    pub start: StartRequest
+    pub on_event: u64
+    pub on_log: u64
+    pub user: u64
+    pub host: u64 = 0u64
+    pub pip: u64 = 0u64
+    pub container: u64 = 0u64
+    pub message: u64 = 0u64
+    pub container_width: i32 = -1i32
+    pub container_height: i32 = -1i32
+    pub web_width: i32 = -1i32
+    pub web_height: i32 = -1i32
+    pub ui_thread: u64 = 0u64
+    pub ui_thread_id: u32 = 0u32
+    pub event_thread: u64 = 0u64
+    pub did_ole: bool = false
+    pub environment: u64 = 0u64
+    pub controller: u64 = 0u64
+    pub webview: u64 = 0u64
+    pub message_token: u64 = 0u64
+    pub accelerator_token: u64 = 0u64
+    pub navigation_token: u64 = 0u64
+    pub core: Core
+    /// mpv calls in progress on other threads; dispose waits for them before freeing mpv.
+    pub users: u32 = 0u32
+    pub stopping: bool = false
+    pub shutting_down: bool = false
+    pub size_move: bool = false
+    pub web_ready: bool = false
+    pub defer_presentation: bool = false
+    pub presented: bool = false
+    pub first_state_submitted: bool = false
+    pub layout_pending: bool = false
+    pub pending_controls: str = ""
+    pub initial_start_seconds: f64 = 0.0
+    pub tasks: Vec<Task> = []
+    pub subtitles: SubtitleState
+    /// One thread at a time changes the subtitle style.
+    pub style_busy: bool = false
+    pub init_done: bool = false
+    pub init_failure: str = ""
+    pub pip_entered: bool = false
+    pub reparented: bool = false
+}
+
+/// Runs `change` with the player to itself; `.None` for a stale or zero handle.
+pub fn edit<R>(handle: u64, change: |mut Player| -> R from { change }) -> Option<R> needs { Os } {
+    loop (tries: u64 = 0) {
+        match move std.hot.try_box_claim<Player>(handle) {
+            .Claimed { value } => {
+                let player = move value
+                let result = change(mut player)
+                std.hot.box_put(handle, move player)
+                return .Some(result)
+            },
+            .Invalid => return .None,
+            .Busy => {},
+        }
+        if tries > 1000 { Os.sleep(1u32) } else { let _ = Os.switch_thread() }
+        continue(tries + 1)
+    }
+}
+
+/// A copy of the window handles and flags, for code that then calls Windows.
+@derive(Copy)
+pub struct Windows {
+    pub host: u64
+    pub pip: u64
+    pub container: u64
+    pub message: u64
+    pub controller: u64
+    pub webview: u64
+    pub web_ready: bool
+    pub presented: bool
+    pub defer_presentation: bool
+    pub size_move: bool
+    pub shutting_down: bool
+    pub ui_thread_id: u32
+}
+
+const NO_WINDOWS: Windows = Windows { host: 0u64, pip: 0u64, container: 0u64, message: 0u64, controller: 0u64,
+    webview: 0u64, web_ready: false, presented: false, defer_presentation: false, size_move: false,
+    shutting_down: true, ui_thread_id: 0u32 }
+
+pub fn windows_of(handle: u64) -> Windows needs { Os } {
+    edit<Windows>(handle) { mut p =>
+        Windows { host: p.host, pip: p.pip, container: p.container, message: p.message, controller: p.controller,
+            webview: p.webview, web_ready: p.web_ready, presented: p.presented,
+            defer_presentation: p.defer_presentation, size_move: p.size_move, shutting_down: p.shutting_down,
+            ui_thread_id: p.ui_thread_id }
+    } ?? NO_WINDOWS
+}
+
+/// Borrows mpv for one call; `.None` when there is no player or it is closing.
+pub fn borrow_core(handle: u64) -> Option<Core> needs { Os } {
+    let taken = edit<Core>(handle) { mut p =>
+        if p.core.handle == 0u64 || p.stopping {
+            no_core()
+        } else {
+            p.users += 1u32
+            p.core
+        }
+    }
+    let .Some(core) = taken else { return .None }
+    if core.handle == 0u64 { return .None }
+    .Some(core)
+}
+
+pub fn return_core(handle: u64) needs { Os } {
+    let _ = edit<bool>(handle) { mut p =>
+        if p.users > 0u32 { p.users -= 1u32 }
+        true
+    }
+}
+
+pub fn send_event(handle: u64, kind: str, value: f64) needs { Os, Ind } {
+    let target = edit<(u64, u64)>(handle) { mut p => (p.on_event, p.user) }
+    let .Some((callback, user)) = target else { return }
+    if callback != 0u64 { Ind.host_event(callback, user, c_bytes(kind), value) }
+}
+
+pub fn send_log(handle: u64, prefix: u64, level: i32, text: u64) needs { Os, Ind, std.Unsafe } {
+    if text == 0u64 { return }
+    let target = edit<(u64, u64)>(handle) { mut p => (p.on_log, p.user) }
+    let .Some((callback, user)) = target else { return }
+    if callback == 0u64 { return }
+    let empty: u64 = 0
+    if prefix == 0u64 { empty = heap_text("") }
+    Ind.host_log(callback, user, if prefix == 0u64 { empty } else { prefix }, level, text)
+    release(empty)
+}

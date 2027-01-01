@@ -1,0 +1,67 @@
+namespace player_bridge
+
+// The two things that belong to no player: the WebView2 warm-up and the "keep the display on" thread.
+// Blood has no mutable globals, so their state is a box whose handle is kept in a process environment
+// variable named after this DLL's address.
+
+pub struct Globals {
+    pub warm_started: bool = false
+    pub warm_ready: bool = false
+    pub warm_succeeded: bool = false
+    pub warm_thread: u64 = 0u64
+    pub warm_thread_id: u32 = 0u32
+    pub warm_url: str = ""
+    pub warm_environment: u64 = 0u64
+    pub warm_controller: u64 = 0u64
+    pub warm_webview: u64 = 0u64
+    pub warm_message_token: u64 = 0u64
+    pub warm_navigation_token: u64 = 0u64
+    pub sleep_thread: u64 = 0u64
+    pub sleep_event: u64 = 0u64
+}
+
+fn set_env(name: str, value: str) -> bool needs { Os, Ind, std.Unsafe } {
+    let library = Os.load_library(wide("kernel32.dll"))
+    let set = symbol(library, "SetEnvironmentVariableW")
+    let wide_name = wide(name)
+    let wide_value = wide(value)
+    let a = alloc(wide_name.len() * 2)
+    let b = alloc(wide_value.len() * 2)
+    if set == 0u64 || a == 0u64 || b == 0u64 { return false }
+    let first: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(a)
+    let second: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(b)
+    for i in 0..wide_name.len() { first.write_at(i, wide_name[i]) }
+    for i in 0..wide_value.len() { second.write_at(i, wide_value[i]) }
+    let ok = Ind.c1(set, a, b) != 0i32
+    release(a)
+    release(b)
+    ok
+}
+
+/// The handle of the one Globals box (0 if it cannot be made).
+pub fn globals() -> u64 needs { Os, Ind, Entry, std.Unsafe } {
+    let name = "NUVIO_BLOOD_PLAYER_${Os.current_process_id()}_${own_module()}"
+    let stored: Option<u64> = try std.num.parse_u64(env_text(name))
+    if stored is .Some(handle) { return handle }
+    let made = std.hot.box_new_shared(Globals {})
+    if !set_env(name, "$made") { return made }
+    made
+}
+
+/// Runs `change` on the shared state.
+pub fn edit_globals<R>(box_handle: u64, change: |mut Globals| -> R from { change }) -> Option<R> needs { Os } {
+    loop (tries: u64 = 0) {
+        match move std.hot.try_box_claim<Globals>(box_handle) {
+            .Claimed { value } => {
+                let state = move value
+                let result = change(mut state)
+                std.hot.box_put(box_handle, move state)
+                return .Some(result)
+            },
+            .Invalid => return .None,
+            .Busy => {},
+        }
+        if tries > 1000 { Os.sleep(1u32) } else { let _ = Os.switch_thread() }
+        continue(tries + 1)
+    }
+}

@@ -1,0 +1,416 @@
+namespace player_bridge
+
+// Picture-in-picture, moving the video between windows, window colours and borderless fullscreen.
+
+const PIP_RATIO: str = "NuvioPipRatio"
+const PIP_PLAYER: str = "NuvioPipPlayer"
+const PIP_NATIVE: str = "NuvioNativePip"
+const PIP_OLD_PROC: str = "NuvioPipOldProc"
+
+// The player handle is kept as a window property, which holds a full 64-bit value.
+
+pub fn safe_ratio(ratio: f32) -> f32 {
+    if ratio > 0.05f32 && ratio < 1000000.0f32 { ratio } else { 16.0f32 / 9.0f32 }
+}
+
+fn ratio_property(ratio: f32) -> u64 { (ratio.to_f64() * 10000.0 + 0.5).to_u64() }
+
+fn whole(value: f64) -> i32 {
+    if !(value > -2.0e9 && value < 2.0e9) { return 0i32 }
+    if value < 0.0 { (value - 0.5).to_i32() } else { (value + 0.5).to_i32() }
+}
+
+fn dwm_u32(hwnd: u64, attribute: u32, value: u32) -> i32 needs { Os } {
+    Os.dwm_attribute(hwnd, attribute, [value], 4u32)
+}
+
+fn colorref(rgb: i32) -> u32 {
+    let red = (rgb >> 16i32) & 0xFFi32
+    let green = (rgb >> 8i32) & 0xFFi32
+    let blue = rgb & 0xFFi32
+    (red | (green << 8i32) | (blue << 16i32)).to_u32()
+}
+
+pub fn apply_window_chrome(hwnd: u64, dark: bool, caption: i32, border: i32, text: i32) needs { Os } {
+    if hwnd == 0u64 || Os.is_window(hwnd) == 0i32 { return }
+    let flag: u32 = if dark { 1u32 } else { 0u32 }
+    // DWMWA_USE_IMMERSIVE_DARK_MODE, and its older number.
+    if dwm_u32(hwnd, 20u32, flag) < 0i32 { let _ = dwm_u32(hwnd, 19u32, flag) }
+    let _ = dwm_u32(hwnd, 35u32, colorref(caption))
+    let _ = dwm_u32(hwnd, 34u32, colorref(border))
+    let _ = dwm_u32(hwnd, 36u32, colorref(text))
+    // Erase to black, so a lagging repaint never flashes white.
+    let _ = Os.set_class_long(hwnd, GCLP_HBRBACKGROUND, Os.stock_object(BLACK_BRUSH))
+}
+
+/// Covers the window's current monitor; the old style and placement are kept as window properties.
+pub fn set_borderless_fullscreen(window: u64, fullscreen: bool) -> bool needs { Os, std.Unsafe } {
+    if window == 0u64 || Os.is_window(window) == 0i32 { return false }
+    let style_name = wide("NuvioCapiFsStyle")
+    let ex_style_name = wide("NuvioCapiFsExStyle")
+    let placement_name = wide("NuvioCapiFsPlacement")
+    if fullscreen {
+        if Os.get_prop(window, style_name) == 0u64 {
+            let placement = alloc(44u64)
+            if placement != 0u64 {
+                write_u32(placement, 44u32)
+                let _ = Os.get_window_placement(window, placement)
+            }
+            let _ = Os.set_prop(window, placement_name, placement)
+            // Stored +1 so a zero style still reads as "saved".
+            let _ = Os.set_prop(window, style_name, Os.get_window_long(window, GWL_STYLE) + 1u64)
+            let _ = Os.set_prop(window, ex_style_name, Os.get_window_long(window, GWL_EXSTYLE))
+        }
+        // MONITORINFO: cbSize, rcMonitor, rcWork, dwFlags.
+        let info: Vec<i32> = [40i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32]
+        // MONITOR_DEFAULTTONEAREST
+        let monitor = Os.monitor_from_window(window, 2u32)
+        if monitor == 0u64 || Os.monitor_info(monitor, mut info) == 0i32 { return false }
+        let style = Os.get_window_long(window, GWL_STYLE)
+        let removed = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MAXIMIZEBOX | WS_MINIMIZEBOX
+        let next = (style & (removed ^ 0xFFFFFFFFFFFFFFFFu64)) | WS_POPUP
+        let _ = Os.set_window_long(window, GWL_STYLE, next)
+        let _ = Os.set_window_pos(window, 0u64, info[1], info[2], info[3] - info[1], info[4] - info[2],
+            SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW)
+        return true
+    }
+    let saved = Os.get_prop(window, style_name)
+    if saved == 0u64 { return true }
+    let _ = Os.set_window_long(window, GWL_STYLE, saved - 1u64)
+    let _ = Os.set_window_long(window, GWL_EXSTYLE, Os.get_prop(window, ex_style_name))
+    let placement = Os.get_prop(window, placement_name)
+    let _ = Os.remove_prop(window, style_name)
+    let _ = Os.remove_prop(window, ex_style_name)
+    let _ = Os.remove_prop(window, placement_name)
+    let _ = Os.set_window_pos(window, 0u64, 0i32, 0i32, 0i32, 0i32,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED)
+    if placement != 0u64 {
+        let _ = Os.set_window_placement(window, placement)
+        release(placement)
+    }
+    true
+}
+
+// ---- moving the video --------------------------------------------------------------------------
+
+/// Parents the player's container under `host`, on the player's thread.
+fn move_surface(handle: u64, host: u64) -> bool needs { Os, Ind, std.Unsafe } {
+    let w = windows_of(handle)
+    if w.shutting_down || Os.is_window(host) == 0i32 || w.container == 0u64 || Os.is_window(w.container) == 0i32 {
+        return false
+    }
+    let host_style = Os.get_window_long(host, GWL_STYLE)
+    let _ = Os.set_window_long(host, GWL_STYLE, host_style | WS_CLIPCHILDREN)
+    Os.set_last_error(0u32)
+    let _ = Os.set_parent(w.container, host)
+    let problem = Os.last_error()
+    if Os.get_parent(w.container) != host {
+        send_event(handle, "bridgeControlsLayoutReparentError", problem.to_f64())
+        return false
+    }
+    let style = Os.get_window_long(w.container, GWL_STYLE)
+    let _ = Os.set_window_long(w.container, GWL_STYLE, (style | WS_CHILD) & (WS_POPUP ^ 0xFFFFFFFFFFFFFFFFu64))
+    // The new host has another size: do not trust the cached one.
+    let _ = edit<bool>(handle) { mut p =>
+        p.host = host
+        p.container_width = -1i32
+        p.container_height = -1i32
+        p.web_width = -1i32
+        p.web_height = -1i32
+        true
+    }
+    layout_subviews(handle)
+    let _ = Os.show_window(w.container, 5i32)
+    focus_controls(handle)
+    Os.get_parent(w.container) == host
+}
+
+pub fn reparent_on_ui(handle: u64, host: u64) needs { Os, Ind, std.Unsafe } {
+    let ok = move_surface(handle, host)
+    let _ = edit<bool>(handle) { mut p =>
+        p.reparented = ok
+        true
+    }
+}
+
+/// True only when the container is under `host` on return.
+pub fn reparent_surface(handle: u64, host: u64) -> bool needs { Os, Ind, Entry, std.Unsafe } {
+    if !alive(handle) || host == 0u64 || Os.is_window(host) == 0i32 { return false }
+    let root = Os.ancestor(host, GA_ROOT)
+    if root != 0u64 && Os.get_prop(root, wide(PIP_OLD_PROC)) != 0u64 {
+        let _ = Os.set_prop(root, wide(PIP_PLAYER), handle)
+    }
+    let w = windows_of(handle)
+    if w.container == 0u64 || Os.is_window(w.container) == 0i32 { return false }
+    let _ = edit<bool>(handle) { mut p =>
+        p.reparented = false
+        true
+    }
+    send_task(handle, Task.Reparent { host: host })
+    edit<bool>(handle) { mut p => p.reparented } ?? false
+}
+
+// ---- picture-in-picture ------------------------------------------------------------------------
+
+fn make_resizable(window: u64) needs { Os, Ind, Entry, std.Unsafe } {
+    let style = Os.get_window_long(window, GWL_STYLE) | WS_THICKFRAME | WS_CLIPCHILDREN
+    style &= (WS_CAPTION | WS_SYSMENU | WS_MAXIMIZEBOX | WS_MINIMIZEBOX) ^ 0xFFFFFFFFFFFFFFFFu64
+    if Os.get_prop(window, wide(PIP_OLD_PROC)) == 0u64 {
+        let old = Os.set_window_long(window, GWLP_WNDPROC, Entry.pip_proc().raw())
+        if old != 0u64 { let _ = Os.set_prop(window, wide(PIP_OLD_PROC), old) }
+    }
+    let _ = Os.dwm_extend(window, [1i32, 1i32, 1i32, 1i32])
+    // Rounded corners, a grey border and a black caption.
+    let _ = dwm_u32(window, 33u32, 2u32)
+    let _ = dwm_u32(window, 34u32, 0x00414141u32)
+    let _ = dwm_u32(window, 35u32, 0u32)
+    let _ = Os.set_window_long(window, GWL_STYLE, style)
+    let _ = Os.set_window_pos(window, 0u64, 0i32, 0i32, 0i32, 0i32,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+}
+
+pub fn enter_pip_on_ui(handle: u64, title: str, ratio: f32) needs { Os, Ind, Entry, std.Unsafe } {
+    let w = windows_of(handle)
+    if w.shutting_down || w.pip != 0u64 { return }
+    // Made on this thread, in the same DPI mode as the video: Windows refuses to move it otherwise.
+    let info: Vec<i32> = [40i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32]
+    let _ = Os.monitor_info(Os.monitor_from_window(w.host, 2u32), mut info)
+    let width = whole(480.0 * Os.dpi_for_window(w.host).to_f64() / 96.0)
+    let height = whole(width.to_f64() / ratio.to_f64())
+    // WS_EX_TOPMOST | WS_EX_TOOLWINDOW; WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN
+    let style = (WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN).to_u32()
+    let window = Os.create_window(0x88u32, wide(PIP_CLASS), wide(title), style, info[7] - width - 24i32,
+        info[8] - height - 24i32, width, height, 0u64, 0u64, own_module(), 0u64)
+    if window == 0u64 { return }
+    make_resizable(window)
+    let _ = Os.set_prop(window, wide(PIP_NATIVE), 1u64)
+    let _ = Os.set_prop(window, wide(PIP_PLAYER), handle)
+    let _ = Os.set_prop(window, wide(PIP_RATIO), ratio_property(ratio))
+    if !move_surface(handle, window) {
+        let _ = Os.destroy_window(window)
+        return
+    }
+    let _ = edit<bool>(handle) { mut p =>
+        p.pip = window
+        p.pip_entered = true
+        true
+    }
+    let _ = Os.show_window(window, 5i32)
+    focus_controls(handle)
+}
+
+pub fn enter_pip(handle: u64, title: str, ratio: f32) -> bool needs { Os, Ind, Entry, std.Unsafe } {
+    if !alive(handle) { return false }
+    let _ = edit<bool>(handle) { mut p =>
+        p.pip_entered = false
+        true
+    }
+    send_task(handle, Task.EnterPip { title: title.clone(), ratio: safe_ratio(ratio) })
+    edit<bool>(handle) { mut p => p.pip_entered } ?? false
+}
+
+pub fn update_pip_on_ui(handle: u64, title: str, ratio: f32) needs { Os } {
+    let pip = windows_of(handle).pip
+    if pip == 0u64 { return }
+    let _ = Os.set_window_text(pip, wide(title))
+    let value = ratio_property(ratio)
+    if Os.get_prop(pip, wide(PIP_RATIO)) == value { return }
+    let _ = Os.set_prop(pip, wide(PIP_RATIO), value)
+    // The video size arrived after the window opened: keep its width and bottom-right corner.
+    let rect: Vec<i32> = [0i32, 0i32, 0i32, 0i32]
+    let _ = Os.window_rect(pip, mut rect)
+    let width = rect[2] - rect[0]
+    let height = whole(width.to_f64() / ratio.to_f64())
+    let _ = Os.set_window_pos(pip, 0u64, rect[0], rect[3] - height, width, height, SWP_NOZORDER | SWP_NOACTIVATE)
+}
+
+pub fn close_pip_on_ui(handle: u64) needs { Os } {
+    let w = windows_of(handle)
+    // A failed restore must leave the picture-in-picture window and its video alive.
+    if w.pip == 0u64 || w.host == w.pip { return }
+    if Os.foreground_window() == w.pip { let _ = Os.set_foreground_window(Os.ancestor(w.host, GA_ROOT)) }
+    let _ = edit<bool>(handle) { mut p =>
+        p.pip = 0u64
+        true
+    }
+    let _ = Os.destroy_window(w.pip)
+}
+
+/// The player's size following the picture-in-picture window.
+fn sync_native_bounds(handle: u64, width: i32, height: i32) needs { Os, Ind, std.Unsafe } {
+    let w = windows_of(handle)
+    if w.shutting_down || width <= 0i32 || height <= 0i32 { return }
+    if w.host != 0u64 && Os.is_window(w.host) != 0i32 && w.host != Os.ancestor(w.host, GA_ROOT) {
+        let _ = Os.set_window_pos(w.host, 0u64, 0i32, 0i32, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS)
+    }
+    if w.container != 0u64 && Os.is_window(w.container) != 0i32 {
+        let _ = Os.set_window_pos(w.container, 0u64, 0i32, 0i32, width, height,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS)
+    }
+    let post = edit<bool>(handle) { mut p =>
+        if p.layout_pending { false } else {
+            p.layout_pending = true
+            true
+        }
+    } ?? false
+    if post { post_task(handle, Task.LayoutAsync) }
+}
+
+fn follow_client(hwnd: u64, handle: u64) needs { Os, Ind, std.Unsafe } {
+    let (width, height) = client_size(hwnd)
+    if width > 0i32 && height > 0i32 { sync_native_bounds(handle, width, height) }
+}
+
+fn pip_player(hwnd: u64) -> u64 needs { Os } {
+    let handle = Os.get_prop(hwnd, wide(PIP_PLAYER))
+    if handle != 0u64 && alive(handle) { handle } else { 0u64 }
+}
+
+fn pass_on(old: u64, hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { Os } {
+    if old != 0u64 { Os.call_window_proc(old, hwnd, message, wparam, lparam) }
+    else { Os.def_proc(hwnd, message, wparam, lparam) }
+}
+
+fn signed_word(value: i64) -> i32 {
+    let word = (value & 0xFFFFi64).to_i32()
+    if word >= 32768i32 { word - 65536i32 } else { word }
+}
+
+/// Which part of a borderless window the point is on; an 8-pixel rim resizes.
+pub fn hit_test(x: i32, y: i32, left: i32, top: i32, right: i32, bottom: i32) -> i64 {
+    let border = 8i32
+    let on_left = x >= left && x < left + border
+    let on_right = x < right && x >= right - border
+    let on_top = y >= top && y < top + border
+    let on_bottom = y < bottom && y >= bottom - border
+    if on_top && on_left { return 13i64 }
+    if on_top && on_right { return 14i64 }
+    if on_bottom && on_left { return 16i64 }
+    if on_bottom && on_right { return 17i64 }
+    if on_left { return 10i64 }
+    if on_right { return 11i64 }
+    if on_top { return 12i64 }
+    if on_bottom { return 15i64 }
+    1i64
+}
+
+/// Keeps the video's shape while an edge is dragged. `edge` is WMSZ_*; the rectangle is (l, t, r, b).
+pub fn sized(edge: u64, left: i32, top: i32, right: i32, bottom: i32, ratio: f64) -> (i32, i32, i32, i32) {
+    let min_width = 320i32
+    let from_ratio = whole(min_width.to_f64() / ratio)
+    let min_height = if from_ratio > 180i32 { from_ratio } else { 180i32 }
+    let width = if right - left > 1i32 { right - left } else { 1i32 }
+    let height = if bottom - top > 1i32 { bottom - top } else { 1i32 }
+    // WMSZ_LEFT 1, RIGHT 2, TOP 3, TOPLEFT 4, TOPRIGHT 5, BOTTOM 6, BOTTOMLEFT 7, BOTTOMRIGHT 8
+    let side = edge == 1u64 || edge == 2u64
+    let flat = edge == 3u64 || edge == 6u64
+    let w = 0i32
+    let h = 0i32
+    if side || (!flat && width.to_f64() / height.to_f64() > ratio) {
+        w = if width > min_width { width } else { min_width }
+        let wanted = whole(w.to_f64() / ratio)
+        h = if wanted > min_height { wanted } else { min_height }
+    } else {
+        h = if height > min_height { height } else { min_height }
+        let wanted = whole(h.to_f64() * ratio)
+        w = if wanted > min_width { wanted } else { min_width }
+    }
+    let new_left = left
+    let new_top = top
+    let new_right = right
+    let new_bottom = bottom
+    if edge == 1u64 || edge == 4u64 || edge == 7u64 { new_left = right - w } else { new_right = left + w }
+    if edge == 1u64 || edge == 3u64 || edge == 4u64 || edge == 5u64 { new_top = bottom - h } else { new_bottom = top + h }
+    (new_left, new_top, new_right, new_bottom)
+}
+
+pub fn pip_window_proc(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64
+    needs { Os, Ind, std.Unsafe } {
+    if message == WM_CLOSE && Os.get_prop(hwnd, wide(PIP_NATIVE)) != 0u64 {
+        let handle = pip_player(hwnd)
+        if handle != 0u64 { send_event(handle, "pictureInPicture", 0.0) }
+        return 0i64
+    }
+    let old = Os.get_prop(hwnd, wide(PIP_OLD_PROC))
+    if message == WM_NCCALCSIZE { return 0i64 }
+    if message == WM_NCHITTEST {
+        let rect: Vec<i32> = [0i32, 0i32, 0i32, 0i32]
+        let _ = Os.window_rect(hwnd, mut rect)
+        return hit_test(signed_word(lparam), signed_word(lparam >> 16i64), rect[0], rect[1], rect[2], rect[3])
+    }
+    if message == WM_SIZING && wparam >= 1u64 && wparam <= 8u64 {
+        let at = lparam.to_u64()
+        let ratio = 16.0 / 9.0
+        let stored = Os.get_prop(hwnd, wide(PIP_RATIO))
+        if stored != 0u64 {
+            let value = stored.to_f64() / 10000.0
+            if value > 0.05 { ratio = value }
+        }
+        let (left, top, right, bottom) = sized(wparam, read_i32(at), read_i32(at + 4u64), read_i32(at + 8u64),
+            read_i32(at + 12u64), ratio)
+        write_i32(at, left)
+        write_i32(at + 4u64, top)
+        write_i32(at + 8u64, right)
+        write_i32(at + 12u64, bottom)
+        return 1i64
+    }
+    if message == WM_GETMINMAXINFO {
+        // MINMAXINFO.ptMinTrackSize
+        write_i32(lparam.to_u64() + 24u64, 320i32)
+        write_i32(lparam.to_u64() + 28u64, 180i32)
+        return 0i64
+    }
+    if message == WM_ERASEBKGND {
+        let rect: Vec<i32> = [0i32, 0i32, 0i32, 0i32]
+        let _ = Os.client_rect(hwnd, mut rect)
+        let _ = Os.fill_rect(wparam, rect, Os.stock_object(BLACK_BRUSH))
+        return 1i64
+    }
+    if message == WM_ENTERSIZEMOVE {
+        let handle = pip_player(hwnd)
+        if handle != 0u64 {
+            let _ = edit<bool>(handle) { mut p =>
+                p.size_move = true
+                true
+            }
+            send_event(handle, "bridgeControlsSizeMoveStarted", 0.0)
+            post_task(handle, Task.ResizeStarted)
+        }
+    }
+    if message == WM_WINDOWPOSCHANGED {
+        let result = pass_on(old, hwnd, message, wparam, lparam)
+        // WINDOWPOS: cx at 24, cy at 28, flags at 32.
+        let at = lparam.to_u64()
+        if (read_u32(at + 32u64) & SWP_NOSIZE) == 0u32 && read_i32(at + 24u64) > 0i32 && read_i32(at + 28u64) > 0i32 {
+            let handle = pip_player(hwnd)
+            if handle != 0u64 { follow_client(hwnd, handle) }
+        }
+        return result
+    }
+    if message == WM_EXITSIZEMOVE {
+        let result = pass_on(old, hwnd, message, wparam, lparam)
+        let handle = pip_player(hwnd)
+        if handle != 0u64 {
+            follow_client(hwnd, handle)
+            let _ = edit<bool>(handle) { mut p =>
+                p.size_move = false
+                true
+            }
+            send_event(handle, "bridgeControlsSizeMoveEnded", 0.0)
+            post_task(handle, Task.ResizeEnded)
+            post_task(handle, Task.Focus)
+        }
+        return result
+    }
+    if message == WM_NCDESTROY {
+        let _ = Os.remove_prop(hwnd, wide(PIP_NATIVE))
+        let _ = Os.remove_prop(hwnd, wide(PIP_RATIO))
+        let _ = Os.remove_prop(hwnd, wide(PIP_PLAYER))
+        let _ = Os.remove_prop(hwnd, wide(PIP_OLD_PROC))
+        if old != 0u64 {
+            let _ = Os.set_window_long(hwnd, GWLP_WNDPROC, old)
+            return Os.call_window_proc(old, hwnd, message, wparam, lparam)
+        }
+    }
+    pass_on(old, hwnd, message, wparam, lparam)
+}

@@ -1,0 +1,30 @@
+Package {
+    name: "player_bridge"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: [
+            // The 48 exports, our callbacks and thread entry points.
+            "nuvio_*",
+            // libmpv, WebView2 and the host's callbacks are called through their addresses.
+            "@indirect",
+            "LoadLibraryExW", "LoadLibraryW", "GetProcAddress", "GetEnvironmentVariableW", "GetModuleFileNameW",
+            "GetModuleHandleExW", "GetLastError", "SetLastError", "Sleep", "SwitchToThread", "GetCurrentThreadId", "GetCurrentProcessId", "GetTickCount64",
+            "CreateThread", "WaitForSingleObject", "CloseHandle", "CreateEventW", "SetEvent",
+            "SetThreadExecutionState", "GetProcessHeap", "HeapAlloc", "HeapFree", "setlocale",
+            "RegisterClassExW", "CreateWindowExW", "DefWindowProcW", "CallWindowProcW", "DestroyWindow",
+            "ShowWindow", "IsWindow", "GetMessageW", "PeekMessageW", "TranslateMessage", "DispatchMessageW",
+            "PostMessageW", "PostThreadMessageW", "SendMessageTimeoutW", "PostQuitMessage", "SetWindowLongPtrW",
+            "GetWindowLongPtrW", "SetClassLongPtrW", "GetClientRect", "GetWindowRect", "FillRect", "LoadCursorW",
+            "SetWindowPos", "SetParent", "GetParent", "GetAncestor", "FindWindowExW", "MapWindowPoints",
+            "GetForegroundWindow", "SetForegroundWindow", "GetActiveWindow", "GetGUIThreadInfo", "IsChild",
+            "GetWindowThreadProcessId", "AttachThreadInput", "SetFocus", "ReleaseCapture", "GetCursorPos",
+            "SetTimer", "KillTimer", "RedrawWindow", "SetPropW", "GetPropW", "RemovePropW",
+            "MonitorFromWindow", "GetMonitorInfoW", "GetWindowPlacement", "SetWindowPlacement",
+            "GetDpiForWindow", "GetWindowDpiAwarenessContext", "GetThreadDpiAwarenessContext",
+            "SetThreadDpiAwarenessContext", "GetAwarenessFromDpiAwarenessContext", "SetWindowTextW",
+            "GetStockObject", "DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea", "SHGetKnownFolderPath",
+            "SHCreateDirectoryExW", "CoTaskMemFree", "OleInitialize", "OleUninitialize", "D3D11CreateDevice",
+        ],
+        windows: Link { libs: ["user32", "gdi32", "dwmapi", "shell32", "ole32", "d3d11"] },
+    }
+}

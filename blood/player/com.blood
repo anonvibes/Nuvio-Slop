@@ -1,0 +1,83 @@
+namespace player_bridge
+
+// The little COM objects WebView2 calls back into. One heap block holds the object and its vtable:
+// [vtable address][references][player handle][kind][interface id, 2 words][QueryInterface, AddRef, Release, Invoke]
+
+pub const KIND_ENVIRONMENT: u64 = 1u64
+pub const KIND_CONTROLLER: u64 = 2u64
+pub const KIND_ACCELERATOR: u64 = 3u64
+pub const KIND_MESSAGE: u64 = 4u64
+pub const KIND_NAVIGATION: u64 = 5u64
+pub const KIND_FIRST_STATE: u64 = 6u64
+pub const KIND_WARM_ENVIRONMENT: u64 = 11u64
+pub const KIND_WARM_CONTROLLER: u64 = 12u64
+pub const KIND_WARM_MESSAGE: u64 = 14u64
+pub const KIND_WARM_NAVIGATION: u64 = 15u64
+
+fn interface_id(kind: u64) -> (u64, u64) {
+    if kind == KIND_ENVIRONMENT || kind == KIND_WARM_ENVIRONMENT { return (0x4BD2C9D84E8A3389u64, 0x4DC16CEE4F12B5B6u64) }
+    if kind == KIND_CONTROLLER || kind == KIND_WARM_CONTROLLER { return (0x4260C9B76C4819F3u64, 0x8CF6E7BDF5C92781u64) }
+    if kind == KIND_ACCELERATOR { return (0x41A8FA79B29C7E28u64, 0xB2DC761C8165448Eu64) }
+    if kind == KIND_MESSAGE || kind == KIND_WARM_MESSAGE { return (0x49FA00E657213F19u64, 0xD2CB1EA08E89078Eu64) }
+    if kind == KIND_NAVIGATION || kind == KIND_WARM_NAVIGATION { return (0x4F981C49D33A35BFu64, 0x1CFE33056E00AB93u64) }
+    (0x4BCACC6749511172u64, 0xCCC4F41271132399u64)
+}
+
+/// A new handler with one reference, owned by the caller.
+pub fn new_handler(handle: u64, kind: u64) -> u64 needs { Os, Entry, std.Unsafe } {
+    let object = alloc(80u64)
+    if object == 0u64 { return 0u64 }
+    let (low, high) = interface_id(kind)
+    write_u64(object, object + 48u64)
+    write_u64(object + 8u64, 1u64)
+    write_u64(object + 16u64, handle)
+    write_u64(object + 24u64, kind)
+    write_u64(object + 32u64, low)
+    write_u64(object + 40u64, high)
+    write_u64(object + 48u64, Entry.com_query().raw())
+    write_u64(object + 56u64, Entry.com_addref().raw())
+    write_u64(object + 64u64, Entry.com_release().raw())
+    write_u64(object + 72u64, Entry.com_invoke().raw())
+    object
+}
+
+// WebView2 calls these on the thread that owns the web view, so the count needs no atomics.
+
+pub fn com_add_reference(object: u64) -> u64 needs { std.Unsafe } {
+    let count = read_u64(object + 8u64) + 1u64
+    write_u64(object + 8u64, count)
+    count
+}
+
+pub fn com_drop_reference(object: u64) -> u64 needs { Os, std.Unsafe } {
+    let count = read_u64(object + 8u64)
+    if count <= 1u64 {
+        release(object)
+        return 0u64
+    }
+    write_u64(object + 8u64, count - 1u64)
+    count - 1u64
+}
+
+pub fn com_query_interface(object: u64, id: u64, out: u64) -> u64 needs { std.Unsafe } {
+    if out == 0u64 { return 0x80004003u64 }
+    let low = read_u64(id)
+    let high = read_u64(id + 8u64)
+    // IUnknown, or the one interface this object implements.
+    if (low == 0u64 && high == 0x46000000000000C0u64) || (low == read_u64(object + 32u64) && high == read_u64(object + 40u64)) {
+        write_u64(out, object)
+        let _ = com_add_reference(object)
+        return 0u64
+    }
+    write_u64(out, 0u64)
+    0x80004002u64
+}
+
+/// IUnknown::Release on an object WebView2 gave us.
+pub fn com_release_object(object: u64) needs { Ind, std.Unsafe } {
+    if object != 0u64 { let _ = Ind.c0(method(object, 2u64), object) }
+}
+
+pub fn com_keep(object: u64) needs { Ind, std.Unsafe } {
+    if object != 0u64 { let _ = Ind.c0(method(object, 1u64), object) }
+}

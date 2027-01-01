@@ -1,0 +1,149 @@
+namespace player_bridge
+
+// Every mpv setting the player starts with, as data, in the order player_bridge.cpp applies them.
+// The colour and HDR settings must stay identical to the C++; options_tests.blood compares them.
+
+pub struct MpvOption {
+    pub name: str
+    pub value: str
+}
+
+fn option(name: str, value: str) -> MpvOption { MpvOption { name: name.clone(), value: value.clone() } }
+
+pub const STREAM_LAVF_O: str = "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15,multiple_requests=1"
+
+pub const THUMBNAIL_STREAM_LAVF_O: str = "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15"
+
+/// True for a resolved YouTube stream's HLS playlist: one on manifest.googlevideo.com, or the app's slim
+/// local copy of it ("nuvio-youtube-hls-*.m3u8").
+pub fn is_youtube_hls(url: str) -> bool {
+    let start = url.len()
+    while start > 0 && url.byte(start - 1) != '/' && url.byte(start - 1) != '\\' { start -= 1 }
+    let name = lower(url[start..url.len()].clone())
+    if name.starts_with("nuvio-youtube-hls-") && name.ends_with(".m3u8") { return true }
+    if !url.contains("://") { return false }
+    let scheme: u64 = url.find("://") ?? 0u64
+    let from = scheme + 3
+    let to = from
+    while to < url.len() {
+        let c = url.byte(to)
+        if c == ':' || c == '/' || c == '?' || c == '#' { break }
+        to += 1
+    }
+    lower(url[from..to].clone()) == "manifest.googlevideo.com"
+}
+
+/// http-header-fields value for mpv: entries joined by commas, with backslashes and commas escaped.
+pub fn header_fields(lines: [str]) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..lines.len() {
+        if i > 0 { out.push_byte(',') }
+        let line: str = lines[i].clone()
+        for j in 0..line.len() {
+            let c = line.byte(j)
+            if c == '\\' || c == ',' { out.push_byte('\\') }
+            out.push_byte(c)
+        }
+    }
+    lossy(out.view_of())
+}
+
+pub struct StartOptions {
+    /// 0 hardware only, 2 software only, anything else hardware with software fallback.
+    pub decoder_priority: i32
+    /// A unified-memory (integrated) GPU gets mpv's fast profile.
+    pub fast_profile: bool
+    pub source_url: str
+    pub audio_languages: str
+    pub subtitle_languages: str
+    pub subtitles_disabled: bool
+    pub shader_cache_dir: str
+}
+
+/// Options set before `wid`.
+pub fn player_options(start: StartOptions) -> Vec<MpvOption> {
+    let out: Vec<MpvOption> = []
+    out.push(option("config", "no"))
+    out.push(option("osc", "no"))
+    out.push(option("input-default-bindings", "yes"))
+    out.push(option("input-vo-keyboard", "no"))
+    out.push(option("keep-open", "yes"))
+    out.push(option("sub-ass-override", "no"))
+    out.push(option("stop-playback-on-init-failure", "no"))
+    out.push(option("volume-max", "200"))
+    out.push(option("vo", "gpu-next,gpu,"))
+    out.push(option("gpu-api", "auto"))
+    out.push(option("hwdec", "auto"))
+    out.push(option("hwdec-codecs", "all"))
+
+    out.push(option("target-colorspace-hint", "yes"))
+    if start.decoder_priority == 0i32 {
+        out.push(option("vd-lavc-software-fallback", "no"))
+    } else if start.decoder_priority == 2i32 {
+        out.push(option("hwdec", "no"))
+        out.push(option("vd-lavc-software-fallback", "yes"))
+    } else {
+        out.push(option("vd-lavc-software-fallback", "yes"))
+    }
+    out.push(option("vd-lavc-threads", "4"))
+    out.push(option("tone-mapping", "bt.2390"))
+    out.push(option("dither-depth", "auto"))
+    if start.fast_profile {
+        out.push(option("profile", "fast"))
+    } else {
+        out.push(option("deband", "yes"))
+        out.push(option("scale", "spline36"))
+        out.push(option("cscale", "spline36"))
+    }
+    out.push(option("demuxer-max-bytes", "150MiB"))
+    out.push(option("demuxer-max-back-bytes", "50MiB"))
+    out.push(option("demuxer-seekable-cache", "yes"))
+    // One HTTP connection for the start-up requests. Not for a YouTube HLS playlist: mpv never starts one.
+    if !is_youtube_hls(start.source_url) { out.push(option("stream-lavf-o", STREAM_LAVF_O)) }
+    if !start.audio_languages.is_empty() { out.push(option("alang", start.audio_languages)) }
+    if start.subtitles_disabled {
+        out.push(option("sid", "no"))
+    } else if !start.subtitle_languages.is_empty() {
+        out.push(option("slang", start.subtitle_languages))
+    }
+    if !start.shader_cache_dir.is_empty() { out.push(option("gpu-shader-cache-dir", start.shader_cache_dir)) }
+    out
+}
+
+/// The seek-bar thumbnail player: no video output, no GPU.
+pub fn thumbnail_options() -> Vec<MpvOption> {
+    [
+        option("config", "no"),
+        option("terminal", "no"),
+        option("input-default-bindings", "no"),
+        option("osc", "no"),
+        option("load-scripts", "no"),
+        option("ytdl", "no"),
+        option("vo", "null"),
+        option("ao", "null"),
+        option("audio", "no"),
+        option("sid", "no"),
+        option("sub-auto", "no"),
+        option("audio-file-auto", "no"),
+        option("pause", "yes"),
+        option("idle", "yes"),
+        option("keep-open", "always"),
+        // Keyframe seeks: one packet per thumbnail instead of decoding up to the target.
+        option("hr-seek", "no"),
+        option("hwdec", "no"),
+        option("vd-lavc-threads", "2"),
+        option("vd-lavc-fast", "yes"),
+        option("vd-lavc-skiploopfilter", "all"),
+        option("sws-fast", "yes"),
+        option("vf", "scale=w=320:h=-2"),
+        option("cache", "no"),
+        option("demuxer-readahead-secs", "0"),
+        option("demuxer-max-bytes", "4MiB"),
+        option("demuxer-max-back-bytes", "0"),
+        option("screenshot-format", "jpg"),
+        option("screenshot-jpeg-quality", "75"),
+        option("screenshot-tag-colorspace", "no"),
+        option("screenshot-high-bit-depth", "no"),
+        option("network-timeout", "20"),
+    ]
+}

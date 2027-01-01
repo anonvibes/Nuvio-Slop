@@ -1,0 +1,161 @@
+namespace player_bridge
+
+// Text helpers that behave like their player_bridge.cpp counterparts. No Windows calls here.
+
+/// UTF-16 with a closing NUL.
+pub fn wide(text: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(text.replace("\0", "")) }
+
+/// UTF-16 up to the first NUL.
+pub fn narrow(units: [u16]) -> str {
+    let end: u64 = 0
+    while end < units.len() && units[end] != 0u16 { end += 1 }
+    std.utf16.utf16_to_utf8_lossy(units[0..end])
+}
+
+/// UTF-8 bytes with a closing NUL.
+pub fn c_bytes(text: str) -> Vec<u8> {
+    let out = std.bytes.of_str(text.replace("\0", ""))
+    out.push(0u8)
+    out
+}
+
+/// Bytes as text; anything that is not UTF-8 becomes the replacement character.
+pub fn lossy(raw: [u8]) -> str {
+    let checked: Option<str> = try std.text.from_utf8_slice(raw)
+    if checked is .Some(text) { return text.clone() }
+    let out = ""
+    let at: u64 = 0
+    let good: u64 = 0
+    while at < raw.len() {
+        let first = raw[at]
+        let width: u64 = if first < 0x80u8 { 1u64 } else if first >= 0xC2u8 && first < 0xE0u8 { 2u64 }
+            else if first >= 0xE0u8 && first < 0xF0u8 { 3u64 } else if first >= 0xF0u8 && first < 0xF5u8 { 4u64 } else { 0u64 }
+        let valid = false
+        if width > 0 && at + width <= raw.len() {
+            let piece: Option<str> = try std.text.from_utf8_slice(raw[at..at + width])
+            if piece is .Some(text) {
+                out.push(text)
+                valid = true
+            }
+        }
+        if valid { at += width } else {
+            out.push("\u{FFFD}")
+            at += 1
+        }
+    }
+    out
+}
+
+fn is_space(byte: u8) -> bool { byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n' }
+
+/// Trims spaces, tabs and line ends only.
+pub fn trim(value: str) -> str {
+    let start: u64 = 0
+    let end: u64 = value.len()
+    while start < end && is_space(value.byte(start)) { start += 1 }
+    while end > start && is_space(value.byte(end - 1)) { end -= 1 }
+    value[start..end].clone()
+}
+
+/// ASCII lower case, as the C locale's tolower.
+pub fn lower(value: str) -> str { std.text.ascii_lower_str(value) }
+
+pub fn contains_ci(haystack: str, needle: str) -> bool { lower(haystack).contains(lower(needle)) }
+
+fn hex_digit(value: u8) -> u8 { if value < 10u8 { '0' + value } else { 'a' + (value - 10u8) } }
+
+/// The escaping of a JSON string body.
+pub fn json_escape(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c == '\\' { out.push_str("\\\\") }
+        else if c == '"' { out.push_str("\\\"") }
+        else if c == 8u8 { out.push_str("\\b") }
+        else if c == 12u8 { out.push_str("\\f") }
+        else if c == '\n' { out.push_str("\\n") }
+        else if c == '\r' { out.push_str("\\r") }
+        else if c == '\t' { out.push_str("\\t") }
+        else if c < 0x20u8 {
+            out.push_str("\\u00")
+            out.push_byte(hex_digit(c >> 4u8))
+            out.push_byte(hex_digit(c & 15u8))
+        } else { out.push_byte(c) }
+    }
+    lossy(out.view_of())
+}
+
+pub fn js_string_literal(value: str) -> str { "\"${json_escape(value)}\"" }
+
+/// The byte after the colon that follows `"field"`, if there is one.
+fn after_colon(json: str, field: str) -> Option<u64> {
+    let key = "\"$field\""
+    if !json.contains(key) { return .None }
+    let at: u64 = json.find(key) ?? 0u64
+    let colon = at + key.len()
+    while colon < json.len() && json.byte(colon) != ':' { colon += 1 }
+    if colon >= json.len() { return .None }
+    .Some(colon + 1)
+}
+
+/// The string value of `field` in a flat message from the controls page ("" when absent).
+pub fn json_string(json: str, field: str) -> str {
+    let .Some(from) = after_colon(json, field) else { return "" }
+    let quote = from
+    while quote < json.len() && json.byte(quote) != '"' { quote += 1 }
+    if quote >= json.len() { return "" }
+    let out = std.bytes.Bytes.new()
+    let escaping = false
+    for i in quote + 1..json.len() {
+        let c = json.byte(i)
+        if escaping {
+            if c == 'b' { out.push_byte(8u8) }
+            else if c == 'f' { out.push_byte(12u8) }
+            else if c == 'n' { out.push_byte('\n') }
+            else if c == 'r' { out.push_byte('\r') }
+            else if c == 't' { out.push_byte('\t') }
+            else { out.push_byte(c) }
+            escaping = false
+        } else if c == '\\' { escaping = true }
+        else if c == '"' { break }
+        else { out.push_byte(c) }
+    }
+    lossy(out.view_of())
+}
+
+/// The number value of `field`, or `fallback`.
+pub fn json_number(json: str, field: str, fallback: f64) -> f64 {
+    let .Some(from) = after_colon(json, field) else { return fallback }
+    let start = from
+    while start < json.len() && is_space(json.byte(start)) { start += 1 }
+    let end = start
+    while end < json.len() {
+        let c = json.byte(end)
+        if !((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') { break }
+        end += 1
+    }
+    if end <= start { return fallback }
+    // std::stod accepts the longest leading number.
+    let stop = end
+    while stop > start {
+        let parsed: Option<f64> = try std.num.parse_f64(json[start..stop])
+        if parsed is .Some(number) { return number }
+        stop -= 1
+    }
+    fallback
+}
+
+fn padded(value: u64, digits: u64) -> str {
+    let out = "$value"
+    while out.len() < digits { out = "0$out" }
+    out
+}
+
+/// Milliseconds as seconds with `decimals` (3 or 6) places, as printf "%.3f" and std::to_string give.
+pub fn seconds_text(ms: i64, decimals: u64) -> str {
+    let negative = ms < 0i64
+    let size: u64 = if negative { (0i64 - ms).to_u64() } else { ms.to_u64() }
+    let sign = if negative { "-" } else { "" }
+    let zeros = if decimals > 3 { "000" } else { "" }
+    "$sign${size / 1000}.${padded(size % 1000, 3u64)}$zeros"
+}

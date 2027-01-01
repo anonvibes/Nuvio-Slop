@@ -1,0 +1,84 @@
+namespace player_bridge
+
+// Track names and the track list JSON (codecDisplayName, channelLayoutName, formatTrackTitle).
+
+pub fn codec_name(value: str) -> str {
+    let raw = trim(value)
+    if raw.is_empty() { return "" }
+    let c = lower(raw)
+    if c.contains("eac3") || c.contains("e-ac-3") || c.contains("e ac-3") {
+        return if c.contains("joc") || c.contains("atmos") { "E-AC-3-JOC" } else { "E-AC-3" }
+    }
+    if c.contains("truehd") || c.contains("true hd") { return "TrueHD" }
+    if c.contains("ac3") || c.contains("ac-3") { return "AC-3" }
+    if c.contains("dts-hd") || c.contains("dtshd") || c.contains("dts hd") { return "DTS-HD" }
+    if c.contains("dts") || c == "dca" { return "DTS" }
+    if c.contains("aac") { return "AAC" }
+    if c.contains("mp3") || c.contains("mpeg audio") { return "MP3" }
+    if c.contains("mp2") { return "MP2" }
+    if c.contains("opus") { return "Opus" }
+    if c.contains("vorbis") { return "Vorbis" }
+    if c.contains("flac") { return "FLAC" }
+    if c.contains("alac") { return "ALAC" }
+    if c.contains("pcm") || c.contains("wav") { return "WAV" }
+    raw
+}
+
+pub fn channel_name(channels: str, count: i64) -> str {
+    let normalized = trim(channels)
+    if !normalized.is_empty() && !lower(normalized).starts_with("unknown") {
+        let l = lower(normalized)
+        if l == "mono" { return "Mono" }
+        if l == "stereo" { return "Stereo" }
+        return normalized
+    }
+    if count == 1i64 { return "Mono" }
+    if count == 2i64 { return "Stereo" }
+    if count == 6i64 { return "5.1" }
+    if count == 8i64 { return "7.1" }
+    if count > 0i64 { "${count}ch" } else { "" }
+}
+
+/// One entry of mpv's track list, already trimmed.
+pub struct Track {
+    pub id: i64
+    pub title: str
+    pub language: str
+    pub codec: str
+    pub decoder: str
+    pub channels: str
+    pub channel_count: i64
+    pub selected: bool
+    pub forced: bool
+}
+
+/// `kind` is "audio" or "sub"; `index` counts from 0 within the kind.
+pub fn track_label(kind: str, index: u64, track: Track) -> str {
+    let title = trim(track.title)
+    let language = trim(track.language)
+    let base = if !title.is_empty() { title } else if !language.is_empty() { language }
+        else if kind == "sub" { "Subtitle ${index + 1}" } else { "Track ${index + 1}" }
+    let codec = if kind == "sub" { "" } else { codec_name(track.codec) }
+    if kind != "sub" && codec.is_empty() { codec = codec_name(track.decoder) }
+    let channel = if kind == "audio" { channel_name(track.channels, track.channel_count) } else { "" }
+    let suffix = ""
+    if !channel.is_empty() && !contains_ci(base, channel) { suffix = channel.clone() }
+    if !codec.is_empty() && !contains_ci(base, codec) {
+        suffix = if suffix.is_empty() { codec.clone() } else { "$suffix, $codec" }
+    }
+    if suffix.is_empty() { base.clone() } else { "$base ($suffix)" }
+}
+
+pub fn tracks_json(kind: str, tracks: [Track]) -> str {
+    let out = "["
+    for i in 0..tracks.len() {
+        if i > 0 { out.push(",") }
+        let label = track_label(kind, i, tracks[i])
+        let id = "${tracks[i].id}"
+        out.push("{\"index\":$i,\"id\":\"${json_escape(id)}\",\"label\":\"${json_escape(label)}\"")
+        out.push(",\"language\":\"${json_escape(tracks[i].language)}\",\"codec\":\"${json_escape(tracks[i].codec)}\"")
+        out.push(",\"selected\":${tracks[i].selected},\"forced\":${tracks[i].forced}}")
+    }
+    out.push("]")
+    out
+}

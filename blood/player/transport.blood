@@ -1,0 +1,218 @@
+namespace player_bridge
+
+// Playback controls, tracks and the numbers the host polls. Everything works on a borrowed mpv.
+
+pub const MAX_VOLUME_PERCENT: f64 = 200.0
+
+fn with_core<R>(handle: u64, use: |Core| -> R from { use }) -> Option<R>
+    needs { Ind, Os, std.Unsafe } {
+    let .Some(core) = borrow_core(handle) else { return .None }
+    let result = use(core)
+    return_core(handle)
+    .Some(result)
+}
+
+pub fn set_paused(handle: u64, paused: bool) needs { Ind, Os, std.Unsafe } {
+    let _ = with_core<bool>(handle) { c =>
+        c.set_flag("pause", paused)
+        true
+    }
+}
+
+pub fn is_paused(handle: u64) -> bool needs { Ind, Os, std.Unsafe } {
+    with_core<bool>(handle) { c => c.flag("pause", true) } ?? true
+}
+
+pub fn is_ended(handle: u64) -> bool needs { Ind, Os, std.Unsafe } {
+    with_core<bool>(handle) { c => c.flag("eof-reached", false) } ?? false
+}
+
+fn command(handle: u64, args: [str]) needs { Ind, Os, std.Unsafe } {
+    let _ = with_core<i32>(handle) { c => c.run(args) }
+}
+
+pub fn seek_to(handle: u64, position_ms: i64) needs { Ind, Os, std.Unsafe } {
+    command(handle, ["seek", seconds_text(position_ms, 6u64), "absolute+exact"])
+}
+
+pub fn seek_by(handle: u64, offset_ms: i64) needs { Ind, Os, std.Unsafe } {
+    command(handle, ["seek", seconds_text(offset_ms, 6u64), "relative+exact"])
+}
+
+/// Clamps the way std::max(low, std::min(high, value)) does, so a NaN becomes the high end.
+pub fn clamp_number(value: f64, low: f64, high: f64) -> f64 {
+    let top = if value < high { value } else { high }
+    if low < top { top } else { low }
+}
+
+pub fn set_speed(handle: u64, speed: f64) needs { Ind, Os, std.Unsafe } {
+    let _ = with_core<bool>(handle) { c =>
+        c.set_double("speed", clamp_number(speed, 0.25, 4.0))
+        true
+    }
+}
+
+fn number(handle: u64, name: str, fallback: f64) -> f64 needs { Ind, Os, std.Unsafe } {
+    with_core<f64>(handle) { c => c.double(name, fallback) } ?? fallback
+}
+
+pub fn speed(handle: u64) -> f64 needs { Ind, Os, std.Unsafe } { number(handle, "speed", 1.0) }
+
+pub fn set_volume(handle: u64, level: f64) needs { Ind, Os, std.Unsafe } {
+    let next = clamp_number(level * 100.0, 0.0, MAX_VOLUME_PERCENT)
+    let _ = with_core<bool>(handle) { c =>
+        c.set_double("volume", next)
+        true
+    }
+}
+
+pub fn volume(handle: u64) -> f64 needs { Ind, Os, std.Unsafe } {
+    clamp_number(number(handle, "volume", 100.0), 0.0, MAX_VOLUME_PERCENT) / 100.0
+}
+
+fn set_string(handle: u64, name: str, value: str) needs { Ind, Os, std.Unsafe } {
+    let _ = with_core<bool>(handle) { c =>
+        c.set_string(name, value)
+        true
+    }
+}
+
+pub fn set_resize_mode(handle: u64, mode: i32) needs { Ind, Os, std.Unsafe } {
+    set_string(handle, "keepaspect", if mode == 3i32 { "no" } else { "yes" })
+    set_string(handle, "panscan", if mode == 1i32 || mode == 2i32 { "1.0" } else { "0.0" })
+    set_string(handle, "video-unscaled", "no")
+}
+
+/// Seconds as whole milliseconds, rounded half away from zero. Values that are not numbers read as 0.
+pub fn millis(seconds: f64) -> i64 {
+    let scaled = seconds * 1000.0
+    if !(scaled > -9.0e18 && scaled < 9.0e18) { return 0i64 }
+    let rounded = if scaled < 0.0 { scaled - 0.5 } else { scaled + 0.5 }
+    rounded.to_i64()
+}
+
+pub fn duration_ms(handle: u64) -> i64 needs { Ind, Os, std.Unsafe } { millis(number(handle, "duration", 0.0)) }
+
+pub fn position_ms(handle: u64) -> i64 needs { Ind, Os, std.Unsafe } { millis(number(handle, "time-pos", 0.0)) }
+
+/// How far ahead of the position the cache reaches. `cache_time` is the absolute time it reaches,
+/// `cache_duration` the fallback length.
+pub fn cache_ahead(position: f64, start_seconds: f64, cache_time: f64, cache_duration: f64) -> f64 {
+    let effective = if start_seconds > 0.0 && position + 5.0 < start_seconds { start_seconds } else { position }
+    if cache_time > 0.0 && cache_time < 9.0e18 {
+        let from = if cache_time >= effective - 5.0 { effective } else { position }
+        return if cache_time - from > 0.0 { cache_time - from } else { 0.0 }
+    }
+    if cache_duration > 0.0 && cache_duration < 9.0e18 { return cache_duration }
+    0.0
+}
+
+pub fn buffered_position_ms(handle: u64) -> i64 needs { Ind, Os, std.Unsafe } {
+    let start = edit<f64>(handle) { mut p => p.initial_start_seconds } ?? 0.0
+    let raw = number(handle, "time-pos", 0.0)
+    let position = if raw > 0.0 && raw < 9.0e18 { raw } else { 0.0 }
+    let buffered = position
+        + cache_ahead(position, start, number(handle, "demuxer-cache-time", 0.0), number(handle, "demuxer-cache-duration", 0.0))
+    millis(if buffered > 0.0 { buffered } else { 0.0 })
+}
+
+pub fn is_loading(handle: u64) -> bool needs { Ind, Os, std.Unsafe } {
+    let paused = is_paused(handle)
+    let ended = is_ended(handle)
+    let idle = with_core<bool>(handle) { c => c.flag("core-idle", true) } ?? true
+    let buffering = with_core<bool>(handle) { c => c.flag("paused-for-cache", false) } ?? false
+    let ready = number(handle, "duration", 0.0) > 0.0
+        || (with_core<i64>(handle) { c => c.int("track-list/count", 0i64) } ?? 0i64) > 0i64
+    !ready || (idle && !paused && !ended) || buffering
+}
+
+pub fn string_property(handle: u64, name: str) -> str needs { Ind, Os, std.Unsafe } {
+    with_core<str>(handle) { c => c.text(name, "") } ?? ""
+}
+
+fn track_text(c: Core, index: i64, field: str) -> str needs { Ind, std.Unsafe } {
+    trim(c.text("track-list/$index/$field", ""))
+}
+
+fn read_tracks(c: Core, kind: str) -> Vec<Track> needs { Ind, std.Unsafe } {
+    let out: Vec<Track> = []
+    let count = c.int("track-list/count", 0i64)
+    let index: i64 = 0i64
+    while index < count {
+        if c.text("track-list/$index/type", "") == kind {
+            out.push(Track {
+                id: c.int("track-list/$index/id", out.len().to_i64() + 1i64),
+                title: track_text(c, index, "title"),
+                language: track_text(c, index, "lang"),
+                codec: track_text(c, index, "codec"),
+                decoder: track_text(c, index, "decoder-desc"),
+                channels: track_text(c, index, "demux-channels"),
+                channel_count: c.int("track-list/$index/demux-channel-count", 0i64),
+                selected: c.flag("track-list/$index/selected", false),
+                forced: c.flag("track-list/$index/forced", false),
+            })
+        }
+        index += 1i64
+    }
+    out
+}
+
+/// `kind` is "audio" or "sub".
+pub fn tracks_json_for(handle: u64, kind: str) -> str needs { Ind, Os, std.Unsafe } {
+    with_core<str>(handle) { c => tracks_json(kind, read_tracks(c, kind)) } ?? "[]"
+}
+
+pub fn select_audio_track(handle: u64, track: i32) needs { Ind, Os, std.Unsafe } {
+    let _ = with_core<bool>(handle) { c =>
+        c.set_int("aid", track.to_i64())
+        true
+    }
+}
+
+pub fn set_audio_languages(handle: u64, languages: str) needs { Ind, Os, std.Unsafe } {
+    set_string(handle, "alang", languages)
+    set_string(handle, "aid", "auto")
+}
+
+pub fn select_subtitle_track(handle: u64, track: i32) needs { Ind, Os, std.Unsafe } {
+    if track < 0i32 {
+        set_string(handle, "sid", "no")
+        return
+    }
+    let _ = with_core<bool>(handle) { c =>
+        c.set_int("sid", track.to_i64())
+        true
+    }
+}
+
+pub fn add_subtitle_url(handle: u64, url: str) needs { Ind, Os, std.Unsafe } {
+    if url.is_empty() { return }
+    command(handle, ["sub-add", url.clone(), "select"])
+}
+
+pub fn remove_external_subtitles_and_select(handle: u64, track: i32) needs { Ind, Os, std.Unsafe } {
+    let _ = with_core<bool>(handle) { c =>
+        let index = c.int("track-list/count", 0i64) - 1i64
+        while index >= 0i64 {
+            if c.text("track-list/$index/type", "") == "sub" && c.flag("track-list/$index/external", false) {
+                let id = c.int("track-list/$index/id", -1i64)
+                if id >= 0i64 { let _ = c.run(["sub-remove", "$id"]) }
+            }
+            index -= 1i64
+        }
+        true
+    }
+    select_subtitle_track(handle, track)
+}
+
+pub fn set_subtitle_visible(handle: u64, visible: bool) needs { Ind, Os, std.Unsafe } {
+    set_string(handle, "sub-visibility", if visible { "yes" } else { "no" })
+}
+
+pub fn set_subtitle_delay_ms(handle: u64, delay: i32) needs { Ind, Os, std.Unsafe } {
+    let clamped = if delay > 60000i32 { 60000i32 } else if delay < -60000i32 { -60000i32 } else { delay }
+    let _ = with_core<bool>(handle) { c =>
+        c.set_double("sub-delay", clamped.to_f64() / 1000.0)
+        true
+    }
+}

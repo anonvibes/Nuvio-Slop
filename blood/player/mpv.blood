@@ -1,0 +1,221 @@
+namespace player_bridge
+
+// libmpv, loaded at run time from next to this DLL (or NUVIO_LIBMPV_PATH) and called through addresses.
+
+/// Everything called through an address: libmpv, WebView2, and the host's callbacks.
+pub shareable extern service Ind {
+    @indirect fn create(fp: u64) -> u64;
+    @indirect fn on_mpv(fp: u64, mpv: u64);
+    @indirect fn initialize(fp: u64, mpv: u64) -> i32;
+    @indirect fn set_option(fp: u64, mpv: u64, @ptr name: [u8], format: i32, mut value: i64) -> i32;
+    @indirect fn set_option_string(fp: u64, mpv: u64, @ptr name: [u8], @ptr value: [u8]) -> i32;
+    @indirect fn set_flag(fp: u64, mpv: u64, @ptr name: [u8], format: i32, mut value: i32) -> i32;
+    @indirect fn set_int(fp: u64, mpv: u64, @ptr name: [u8], format: i32, mut value: i64) -> i32;
+    @indirect fn set_double(fp: u64, mpv: u64, @ptr name: [u8], format: i32, mut value: f64) -> i32;
+    @indirect fn set_property_string(fp: u64, mpv: u64, @ptr name: [u8], @ptr value: [u8]) -> i32;
+    @indirect fn get_flag(fp: u64, mpv: u64, @ptr name: [u8], format: i32, mut value: i32) -> i32;
+    @indirect fn get_int(fp: u64, mpv: u64, @ptr name: [u8], format: i32, mut value: i64) -> i32;
+    @indirect fn get_double(fp: u64, mpv: u64, @ptr name: [u8], format: i32, mut value: f64) -> i32;
+    @indirect fn get_text(fp: u64, mpv: u64, @ptr name: [u8], format: i32, mut value: u64) -> i32;
+    @indirect fn command(fp: u64, mpv: u64, @ptr args: [u64]) -> i32;
+    @indirect fn error_string(fp: u64, code: i32) -> u64;
+    @indirect fn free(fp: u64, value: u64);
+    @indirect fn wait_event(fp: u64, mpv: u64, timeout: f64) -> u64;
+    @indirect fn request_log(fp: u64, mpv: u64, @ptr level: [u8]) -> i32;
+
+    // The host's callbacks.
+    @indirect fn host_event(fp: u64, user: u64, @ptr kind: [u8], value: f64);
+    @indirect fn host_log(fp: u64, user: u64, prefix: u64, level: i32, text: u64);
+
+    // COM and WebView2. `c1` is a method with one argument besides `this`, and so on.
+    @indirect fn c0(fp: u64, this: u64) -> i32;
+    @indirect fn c1(fp: u64, this: u64, a: u64) -> i32;
+    @indirect fn c2(fp: u64, this: u64, a: u64, b: u64) -> i32;
+    @indirect fn c_out(fp: u64, this: u64, mut out: u64) -> i32;
+    @indirect fn c_out32(fp: u64, this: u64, mut out: u32) -> i32;
+    @indirect fn c_guid(fp: u64, this: u64, @ptr guid: [u64], mut out: u64) -> i32;
+    @indirect fn c_add(fp: u64, this: u64, handler: u64, mut token: u64) -> i32;
+    @indirect fn c_text(fp: u64, this: u64, @ptr text: [u16]) -> i32;
+    @indirect fn c_script(fp: u64, this: u64, @ptr text: [u16], handler: u64) -> i32;
+    @indirect fn c_rect(fp: u64, this: u64, @ptr rect: [i32]) -> i32;
+    @indirect fn create_environment(fp: u64, browser: u64, @ptr user_data: [u16], options: u64, handler: u64) -> i32;
+    @indirect fn check_feature(fp: u64, device: u64, feature: u32, @ptr mut data: [i32], size: u32) -> i32;
+}
+
+pub const FORMAT_STRING: i32 = 1i32
+pub const FORMAT_FLAG: i32 = 3i32
+pub const FORMAT_INT64: i32 = 4i32
+pub const FORMAT_DOUBLE: i32 = 5i32
+
+pub const EVENT_NONE: i32 = 0i32
+pub const EVENT_SHUTDOWN: i32 = 1i32
+pub const EVENT_LOG_MESSAGE: i32 = 2i32
+pub const EVENT_END_FILE: i32 = 7i32
+pub const EVENT_PLAYBACK_RESTART: i32 = 21i32
+pub const END_FILE_REASON_ERROR: i32 = 4i32
+
+@derive(Copy)
+pub struct Mpv {
+    pub create: u64
+    pub initialize: u64
+    pub terminate_destroy: u64
+    pub set_option: u64
+    pub set_option_string: u64
+    pub set_property: u64
+    pub set_property_string: u64
+    pub get_property: u64
+    pub command: u64
+    pub error_string: u64
+    pub free: u64
+    pub wait_event: u64
+    pub wakeup: u64
+    pub request_log_messages: u64
+}
+
+const NO_MPV: Mpv = Mpv { create: 0u64, initialize: 0u64, terminate_destroy: 0u64, set_option: 0u64,
+    set_option_string: 0u64, set_property: 0u64, set_property_string: 0u64, get_property: 0u64, command: 0u64,
+    error_string: 0u64, free: 0u64, wait_event: 0u64, wakeup: 0u64, request_log_messages: 0u64 }
+
+/// The folder this DLL was loaded from ("" if Windows will not say).
+pub fn module_directory() -> str needs { Os, Entry } {
+    let path = module_file(own_module())
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) != '\\' && path.byte(end - 1) != '/' { end -= 1 }
+    if end == 0 { return "" }
+    path[0..end - 1].clone()
+}
+
+fn module_file(module: u64) -> str needs { Os } {
+    let buffer: Vec<u16> = Vec.filled(1024u64, 0u16)
+    let length = Os.module_path(module, mut buffer, 1024u32).to_u64()
+    if length == 0 || length >= 1024 { return "" }
+    narrow(buffer[0..length])
+}
+
+pub fn env_text(name: str) -> str needs { Os } {
+    let buffer: Vec<u16> = Vec.filled(32768u64, 0u16)
+    let length = Os.env_var(wide(name), mut buffer, 32768u32).to_u64()
+    if length == 0 || length >= 32768 { return "" }
+    narrow(buffer[0..length])
+}
+
+pub fn symbol(module: u64, name: str) -> u64 needs { Os } { Os.get_proc(module, c_bytes(name)) }
+
+/// The libmpv entry points, or why they are not available.
+pub fn load_mpv() -> Result<Mpv, str> needs { Os, Entry } {
+    let candidates: Vec<str> = []
+    let from_env = env_text("NUVIO_LIBMPV_PATH")
+    if !from_env.is_empty() { candidates.push(from_env) }
+    let directory = module_directory()
+    if !directory.is_empty() { candidates.push("$directory\\libmpv-2.dll") }
+    candidates.push("libmpv-2.dll")
+    let library: u64 = 0
+    for i in 0..candidates.len() {
+        let path: str = candidates[i].clone()
+        library = if path.contains("\\") || path.contains("/") { Os.load_library_ex(wide(path), 0u64, 8u32) }
+            else { Os.load_library(wide(path)) }
+        if library != 0u64 { break }
+    }
+    if library == 0u64 {
+        return .Err("Unable to load libmpv-2.dll. Bundle it under native/windows or set NUVIO_LIBMPV_PATH.")
+    }
+    let api = NO_MPV
+    let missing = ""
+    api.create = need(library, "mpv_create", mut missing)
+    api.initialize = need(library, "mpv_initialize", mut missing)
+    api.terminate_destroy = need(library, "mpv_terminate_destroy", mut missing)
+    api.set_option = need(library, "mpv_set_option", mut missing)
+    api.set_option_string = need(library, "mpv_set_option_string", mut missing)
+    api.set_property = need(library, "mpv_set_property", mut missing)
+    api.set_property_string = need(library, "mpv_set_property_string", mut missing)
+    api.get_property = need(library, "mpv_get_property", mut missing)
+    api.command = need(library, "mpv_command", mut missing)
+    api.error_string = need(library, "mpv_error_string", mut missing)
+    api.free = need(library, "mpv_free", mut missing)
+    api.wait_event = need(library, "mpv_wait_event", mut missing)
+    api.wakeup = need(library, "mpv_wakeup", mut missing)
+    api.request_log_messages = need(library, "mpv_request_log_messages", mut missing)
+    if !missing.is_empty() { return .Err("libmpv-2.dll is missing export $missing.") }
+    .Ok(api)
+}
+
+fn need(module: u64, name: str, mut missing: str) -> u64 needs { Os } {
+    let address = symbol(module, name)
+    if address == 0u64 && missing.is_empty() { missing = name.clone() }
+    address
+}
+
+/// One libmpv player and its entry points.
+@derive(Copy)
+pub struct Core {
+    pub api: Mpv
+    pub handle: u64
+}
+
+pub fn no_core() -> Core { Core { api: NO_MPV, handle: 0u64 } }
+
+pub fn Core.option_string(c: Core, name: str, value: str) needs { Ind } {
+    let _ = Ind.set_option_string(c.api.set_option_string, c.handle, c_bytes(name), c_bytes(value))
+}
+
+pub fn Core.set_string(c: Core, name: str, value: str) needs { Ind } {
+    let _ = Ind.set_property_string(c.api.set_property_string, c.handle, c_bytes(name), c_bytes(value))
+}
+
+pub fn Core.set_flag(c: Core, name: str, value: bool) needs { Ind } {
+    let flag: i32 = if value { 1i32 } else { 0i32 }
+    let _ = Ind.set_flag(c.api.set_property, c.handle, c_bytes(name), FORMAT_FLAG, mut flag)
+}
+
+pub fn Core.set_int(c: Core, name: str, value: i64) needs { Ind } {
+    let number = value
+    let _ = Ind.set_int(c.api.set_property, c.handle, c_bytes(name), FORMAT_INT64, mut number)
+}
+
+pub fn Core.set_double(c: Core, name: str, value: f64) needs { Ind } {
+    let number = value
+    let _ = Ind.set_double(c.api.set_property, c.handle, c_bytes(name), FORMAT_DOUBLE, mut number)
+}
+
+pub fn Core.flag(c: Core, name: str, fallback: bool) -> bool needs { Ind } {
+    let flag: i32 = if fallback { 1i32 } else { 0i32 }
+    if Ind.get_flag(c.api.get_property, c.handle, c_bytes(name), FORMAT_FLAG, mut flag) < 0i32 { return fallback }
+    flag != 0i32
+}
+
+pub fn Core.int(c: Core, name: str, fallback: i64) -> i64 needs { Ind } {
+    let number = fallback
+    if Ind.get_int(c.api.get_property, c.handle, c_bytes(name), FORMAT_INT64, mut number) < 0i32 { return fallback }
+    number
+}
+
+pub fn Core.double(c: Core, name: str, fallback: f64) -> f64 needs { Ind } {
+    let number = fallback
+    if Ind.get_double(c.api.get_property, c.handle, c_bytes(name), FORMAT_DOUBLE, mut number) < 0i32 { return fallback }
+    number
+}
+
+pub fn Core.text(c: Core, name: str, fallback: str) -> str needs { Ind, std.Unsafe } {
+    let value: u64 = 0
+    if Ind.get_text(c.api.get_property, c.handle, c_bytes(name), FORMAT_STRING, mut value) < 0i32 || value == 0u64 {
+        return fallback.clone()
+    }
+    let out = read_c_string(value)
+    Ind.free(c.api.free, value)
+    out
+}
+
+/// Runs an mpv command; negative is an error code.
+pub fn Core.run(c: Core, args: [str]) -> i32 needs { std.Unsafe, Os, Ind } {
+    let pointers: Vec<u64> = []
+    for i in 0..args.len() { pointers.push(heap_text(args[i])) }
+    pointers.push(0u64)
+    let result = Ind.command(c.api.command, c.handle, pointers)
+    for i in 0..args.len() { release(pointers[i]) }
+    result
+}
+
+pub fn Core.error_text(c: Core, code: i32) -> str needs { Ind, std.Unsafe } {
+    let text = read_c_string(Ind.error_string(c.api.error_string, code))
+    if text.is_empty() { "unknown" } else { text }
+}

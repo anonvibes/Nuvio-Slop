@@ -1,0 +1,242 @@
+namespace player_bridge
+
+// Loads the controls page once, off screen, so the first video's controls appear quickly; and keeps
+// the display awake while asked to.
+
+const HWND_MESSAGE_PARENT: u64 = 0xFFFFFFFFFFFFFFFDu64
+
+fn warm_done(state: u64, succeeded: bool) needs { Os } {
+    let _ = edit_globals<bool>(state) { mut g =>
+        if !g.warm_ready {
+            g.warm_ready = true
+            g.warm_succeeded = succeeded
+        }
+        true
+    }
+}
+
+fn warm_give_up(state: u64) needs { Os } {
+    warm_done(state, false)
+    Os.post_quit(0i32)
+}
+
+pub fn run_warmup(state: u64) needs { Os, Ind, Entry, std.Unsafe } {
+    let thread_id = Os.current_thread_id()
+    let url = edit_globals<str>(state) { mut g =>
+        g.warm_thread_id = thread_id
+        g.warm_url.clone()
+    } ?? ""
+    let message: Vec<u64> = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    // Makes the thread's message queue.
+    let _ = Os.peek_message(mut message, 0u64, WM_USER, WM_USER, 0u32)
+    if Os.ole_initialize(0u64) < 0i32 {
+        warm_done(state, false)
+        return
+    }
+    let handler = new_handler(state, KIND_WARM_ENVIRONMENT)
+    let directory = local_data_directory("WebView2\\controls-dpi-${Os.awareness_from_context(Os.thread_dpi_context())}") ?? ""
+    let result = warm_environment_call(directory, handler)
+    if handler != 0u64 { let _ = com_drop_reference(handler) }
+    if url.is_empty() || result < 0i32 {
+        warm_done(state, false)
+    } else {
+        loop {
+            if Os.get_message(mut message, 0u64, 0u32, 0u32) <= 0i32 { break }
+            let _ = Os.translate_message(message)
+            let _ = Os.dispatch_message(message)
+        }
+    }
+    let taken = edit_globals<(u64, u64, u64, u64, u64)>(state) { mut g =>
+        let out = (g.warm_webview, g.warm_controller, g.warm_environment, g.warm_message_token, g.warm_navigation_token)
+        g.warm_webview = 0u64
+        g.warm_controller = 0u64
+        g.warm_environment = 0u64
+        g.warm_message_token = 0u64
+        g.warm_navigation_token = 0u64
+        out
+    }
+    if taken is .Some((webview, controller, environment, message_token, navigation_token)) {
+        if webview != 0u64 && message_token != 0u64 { let _ = Ind.c1(method(webview, 35u64), webview, message_token) }
+        if webview != 0u64 && navigation_token != 0u64 { let _ = Ind.c1(method(webview, 16u64), webview, navigation_token) }
+        if controller != 0u64 { let _ = Ind.c0(method(controller, 24u64), controller) }
+        com_release_object(controller)
+        com_release_object(webview)
+        com_release_object(environment)
+    }
+    Os.ole_uninitialize()
+}
+
+pub fn warm_environment_ready(state: u64, result: i32, environment: u64) needs { Os, Ind, Entry, std.Unsafe } {
+    if result < 0i32 || environment == 0u64 {
+        warm_give_up(state)
+        return
+    }
+    com_keep(environment)
+    let _ = edit_globals<bool>(state) { mut g =>
+        g.warm_environment = environment
+        true
+    }
+    let handler = new_handler(state, KIND_WARM_CONTROLLER)
+    let created = Ind.c2(method(environment, 3u64), environment, HWND_MESSAGE_PARENT, handler)
+    if handler != 0u64 { let _ = com_drop_reference(handler) }
+    if created < 0i32 { warm_give_up(state) }
+}
+
+pub fn warm_controller_ready(state: u64, result: i32, controller: u64) needs { Os, Ind, Entry, std.Unsafe } {
+    if result < 0i32 || controller == 0u64 {
+        warm_give_up(state)
+        return
+    }
+    com_keep(controller)
+    // put_IsVisible(FALSE)
+    let _ = Ind.c1(method(controller, 4u64), controller, 0u64)
+    let webview: u64 = 0
+    let _ = Ind.c_out(method(controller, 25u64), controller, mut webview)
+    let url = edit_globals<str>(state) { mut g =>
+        g.warm_controller = controller
+        g.warm_webview = webview
+        g.warm_url.clone()
+    } ?? ""
+    if webview == 0u64 {
+        warm_give_up(state)
+        return
+    }
+    let message = warm_subscribe(webview, 34u64, new_handler(state, KIND_WARM_MESSAGE))
+    let navigation = warm_subscribe(webview, 15u64, new_handler(state, KIND_WARM_NAVIGATION))
+    let _ = edit_globals<bool>(state) { mut g =>
+        g.warm_message_token = message
+        g.warm_navigation_token = navigation
+        true
+    }
+    if Ind.c_text(method(webview, 5u64), webview, wide(url)) < 0i32 { warm_give_up(state) }
+}
+
+fn warm_subscribe(object: u64, index: u64, handler: u64) -> u64 needs { Os, Ind, std.Unsafe } {
+    if handler == 0u64 { return 0u64 }
+    let token: u64 = 0
+    let _ = Ind.c_add(method(object, index), object, handler, mut token)
+    let _ = com_drop_reference(handler)
+    token
+}
+
+pub fn warm_message(state: u64, args: u64) needs { Os, Ind, std.Unsafe } {
+    if args == 0u64 { return }
+    let text: u64 = 0
+    if Ind.c_out(method(args, 4u64), args, mut text) < 0i32 || text == 0u64 { return }
+    let message = read_wide(text)
+    Os.task_mem_free(text)
+    if message.contains("controlsReady") { warm_done(state, true) }
+}
+
+pub fn warm_navigation(state: u64, args: u64) needs { Os, Ind, std.Unsafe } {
+    let success: u32 = 0
+    if args != 0u64 { let _ = Ind.c_out32(method(args, 3u64), args, mut success) }
+    warm_done(state, success != 0u32)
+}
+
+pub fn start_warmup(url: str) -> bool needs { Os, Ind, Entry, std.Unsafe } {
+    let state = globals()
+    let start = edit_globals<bool>(state) { mut g =>
+        if g.warm_started { false } else {
+            g.warm_started = true
+            g.warm_ready = false
+            g.warm_succeeded = false
+            g.warm_url = url.clone()
+            true
+        }
+    } ?? false
+    if start {
+        let thread_id: u32 = 0u32
+        let thread = Os.create_thread(0u64, 0u64, Entry.warmup_thread(), state, 0u32, mut thread_id)
+        let _ = edit_globals<bool>(state) { mut g =>
+            g.warm_thread = thread
+            true
+        }
+        if thread == 0u64 { warm_done(state, false) }
+    }
+    loop (waited: u32 = 0u32) {
+        let seen = edit_globals<(bool, bool)>(state) { mut g => (g.warm_ready, g.warm_succeeded) }
+        let .Some((ready, succeeded)) = seen else { return false }
+        if ready { return succeeded }
+        if waited >= 5000u32 { return false }
+        Os.sleep(5u32)
+        continue(waited + 5u32)
+    }
+}
+
+pub fn stop_warmup() needs { Os, Ind, Entry, std.Unsafe } {
+    let state = globals()
+    loop (waited: u32 = 0u32) {
+        let seen = edit_globals<(bool, u32)>(state) { mut g => (g.warm_started, g.warm_thread_id) }
+        let .Some((started, thread_id)) = seen else { return }
+        if !started { return }
+        if thread_id != 0u32 {
+            let _ = Os.post_thread_message(thread_id, WM_QUIT, 0u64, 0i64)
+            break
+        }
+        if waited >= 1000u32 { break }
+        Os.sleep(5u32)
+        continue(waited + 5u32)
+    }
+    let thread = edit_globals<u64>(state) { mut g =>
+        let t = g.warm_thread
+        g.warm_thread = 0u64
+        t
+    } ?? 0u64
+    if thread != 0u64 {
+        let _ = Os.wait(thread, INFINITE)
+        let _ = Os.close_handle(thread)
+    }
+    let _ = edit_globals<bool>(state) { mut g =>
+        g.warm_started = false
+        g.warm_ready = false
+        g.warm_succeeded = false
+        g.warm_thread_id = 0u32
+        true
+    }
+}
+
+// ---- display sleep ------------------------------------------------------------------------------
+
+const ES_CONTINUOUS: u32 = 0x80000000u32
+
+pub fn run_sleep_inhibitor(stop_event: u64) needs { Os } {
+    // ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED
+    let _ = Os.execution_state(ES_CONTINUOUS | 2u32 | 1u32)
+    let _ = Os.wait(stop_event, INFINITE)
+    let _ = Os.execution_state(ES_CONTINUOUS)
+}
+
+pub fn set_display_sleep_inhibited(inhibited: bool) -> bool needs { Os, Ind, Entry, std.Unsafe } {
+    let state = globals()
+    if inhibited {
+        // Made under the lock so two callers cannot start two threads; CreateThread runs no callback.
+        return edit_globals<bool>(state) { mut g =>
+            if g.sleep_thread != 0u64 { return true }
+            let event = Os.create_event(0u64, 1i32, 0i32, 0u64)
+            if event == 0u64 { return false }
+            let thread_id: u32 = 0u32
+            let thread = Os.create_thread(0u64, 0u64, Entry.sleep_thread(), event, 0u32, mut thread_id)
+            if thread == 0u64 {
+                let _ = Os.close_handle(event)
+                return false
+            }
+            g.sleep_thread = thread
+            g.sleep_event = event
+            true
+        } ?? false
+    }
+    let taken = edit_globals<(u64, u64)>(state) { mut g =>
+        let out = (g.sleep_thread, g.sleep_event)
+        g.sleep_thread = 0u64
+        g.sleep_event = 0u64
+        out
+    }
+    if taken is .Some((thread, event)) && thread != 0u64 {
+        let _ = Os.set_event(event)
+        let _ = Os.wait(thread, INFINITE)
+        let _ = Os.close_handle(thread)
+        let _ = Os.close_handle(event)
+    }
+    true
+}

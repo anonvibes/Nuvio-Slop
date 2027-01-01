@@ -1,0 +1,91 @@
+namespace player_bridge
+
+// Raw memory: C strings in and out, and reading what C returns.
+
+/// Zeroed memory from the process heap (0 when there is none).
+pub fn alloc(bytes: u64) -> u64 needs { Os } { Os.heap_alloc(Os.heap(), 8u32, bytes) }
+
+pub fn release(memory: u64) needs { Os } {
+    if memory != 0u64 { let _ = Os.heap_free(Os.heap(), 0u32, memory) }
+}
+
+pub fn read_u32(address: u64) -> u32 needs { std.Unsafe } {
+    let at: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(address)
+    at.read_at(0u64)
+}
+
+pub fn read_u64(address: u64) -> u64 needs { std.Unsafe } {
+    let at: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(address)
+    at.read_at(0u64)
+}
+
+pub fn write_u32(address: u64, value: u32) needs { std.Unsafe } {
+    let at: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(address)
+    at.write_at(0u64, value)
+}
+
+pub fn write_u64(address: u64, value: u64) needs { std.Unsafe } {
+    let at: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(address)
+    at.write_at(0u64, value)
+}
+
+pub fn read_i32(address: u64) -> i32 needs { std.Unsafe } {
+    let at: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(address)
+    at.read_at(0u64)
+}
+
+pub fn write_i32(address: u64, value: i32) needs { std.Unsafe } {
+    let at: std.ffi.MutPtr<i32> = std.ffi.MutPtr.from_raw(address)
+    at.write_at(0u64, value)
+}
+
+/// A NUL-terminated UTF-8 string at `address` ("" for null).
+pub fn read_c_string(address: u64) -> str needs { std.Unsafe } {
+    if address == 0u64 { return "" }
+    let out = std.bytes.Bytes.new()
+    let at: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(address)
+    loop (i: u64 = 0) {
+        let b = at.read_at(i)
+        if b == 0u8 { break }
+        out.push_byte(b)
+        continue(i + 1)
+    }
+    lossy(out.view_of())
+}
+
+/// A NUL-terminated UTF-16 string at `address` ("" for null).
+pub fn read_wide(address: u64) -> str needs { std.Unsafe } {
+    if address == 0u64 { return "" }
+    let out: Vec<u16> = []
+    let at: std.ffi.Ptr<u16> = std.ffi.Ptr.from_raw(address)
+    loop (i: u64 = 0) {
+        let unit = at.read_at(i)
+        if unit == 0u16 { break }
+        out.push(unit)
+        continue(i + 1)
+    }
+    std.utf16.utf16_to_utf8_lossy(out.view_of())
+}
+
+/// A heap copy of `text` with a closing NUL. The caller releases it.
+pub fn heap_text(text: str) -> u64 needs { std.Unsafe, Os } {
+    let memory = alloc(text.len() + 1)
+    if memory == 0u64 { return 0u64 }
+    let at: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(memory)
+    for i in 0..text.len() { at.write_at(i, text.byte(i)) }
+    at.write_at(text.len(), 0u8)
+    memory
+}
+
+/// `count` C strings at `array`; empty entries are dropped.
+pub fn read_string_array(array: u64, count: i32) -> Vec<str> needs { std.Unsafe } {
+    let out: Vec<str> = []
+    if array == 0u64 || count <= 0i32 { return out }
+    for i in 0..count.to_u64() {
+        let address = read_u64(array + i * 8)
+        if address == 0u64 { continue }
+        let text = read_c_string(address)
+        if !text.is_empty() { out.push(text) }
+    }
+    out
+}

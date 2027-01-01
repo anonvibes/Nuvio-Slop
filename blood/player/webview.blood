@@ -1,0 +1,377 @@
+namespace player_bridge
+
+// The on-screen controls: a transparent WebView2 laid over the video, and its messages.
+// Method numbers are positions in the interface's vtable in WebView2.h.
+
+/// `%LOCALAPPDATA%\Nuvio\<name>`, made if needed. NUVIO_PLAYER_DATA_DIR replaces the Nuvio folder (tests).
+pub fn local_data_directory(name: str) -> Option<str> needs { Os, std.Unsafe } {
+    let base = env_text("NUVIO_PLAYER_DATA_DIR")
+    if base.is_empty() {
+        // FOLDERID_LocalAppData, KF_FLAG_CREATE
+        let path: u64 = 0
+        let result = Os.known_folder([0x4FCF6FBAF1B32785u64, 0x9170157F8E7B559Du64], 0x8000u32, 0u64, mut path)
+        if result >= 0i32 && path != 0u64 { base = "${read_wide(path)}\\Nuvio" }
+        if path != 0u64 { Os.task_mem_free(path) }
+    }
+    if base.is_empty() { return .None }
+    let directory = "$base\\$name"
+    let made = Os.create_directory(0u64, wide(directory), 0u64)
+    if made != 0i32 && made != 183i32 && made != 80i32 { return .None }
+    .Some(directory)
+}
+
+/// WebView2 cannot share a browser process across DPI awareness modes, so each mode has its own folder.
+fn web_data_directory(host: u64) -> str needs { Os, std.Unsafe } {
+    let context = if host != 0u64 { Os.window_dpi_context(host) } else { Os.thread_dpi_context() }
+    local_data_directory("WebView2\\controls-dpi-${Os.awareness_from_context(context)}") ?? ""
+}
+
+/// CreateCoreWebView2EnvironmentWithOptions from WebView2Loader.dll beside this DLL.
+fn create_environment(user_data: str, handler: u64) -> i32 needs { Os, Ind, Entry, std.Unsafe } {
+    let directory = module_directory()
+    let library = Os.load_library_ex(wide("$directory\\WebView2Loader.dll"), 0u64, 8u32)
+    if library == 0u64 { library = Os.load_library(wide("WebView2Loader.dll")) }
+    // E_MOD_NOT_FOUND
+    if library == 0u64 { return -2147024770i32 }
+    let create = symbol(library, "CreateCoreWebView2EnvironmentWithOptions")
+    if create == 0u64 { return -2147024769i32 }
+    Ind.create_environment(create, 0u64, wide(user_data), 0u64, handler)
+}
+
+/// The same call for the warm-up thread.
+pub fn warm_environment_call(user_data: str, handler: u64) -> i32 needs { Os, Ind, Entry, std.Unsafe } {
+    if user_data.is_empty() { return E_UNEXPECTED }
+    create_environment(user_data, handler)
+}
+
+pub fn execute_script(webview: u64, script: str) needs { Ind, std.Unsafe } {
+    let _ = Ind.c_script(method(webview, 29u64), webview, wide(script), 0u64)
+}
+
+pub fn set_web_bounds(controller: u64, width: i32, height: i32, show: bool) needs { Ind, std.Unsafe } {
+    let _ = Ind.c_rect(method(controller, 6u64), controller, [0i32, 0i32, width, height])
+    if show { let _ = Ind.c1(method(controller, 4u64), controller, 1u64) }
+}
+
+fn navigate(webview: u64, url: str) -> i32 needs { Ind, std.Unsafe } {
+    Ind.c_text(method(webview, 5u64), webview, wide(url))
+}
+
+/// Registers `handler` with the add_ method at `index`; returns the token that removes it.
+fn subscribe(object: u64, index: u64, handler: u64) -> u64 needs { Os, Ind, std.Unsafe } {
+    if handler == 0u64 { return 0u64 }
+    let token: u64 = 0
+    let _ = Ind.c_add(method(object, index), object, handler, mut token)
+    let _ = com_drop_reference(handler)
+    token
+}
+
+fn unsubscribe(object: u64, index: u64, token: u64) needs { Ind, std.Unsafe } {
+    if object != 0u64 && token != 0u64 { let _ = Ind.c1(method(object, index), object, token) }
+}
+
+fn failed(result: i32) -> bool { result < 0i32 }
+
+const E_UNEXPECTED: i32 = -2147418113i32
+
+fn fail_controls(handle: u64, result: i32) needs { Os, Ind, std.Unsafe } {
+    // The engine owns cleanup: stop the sound while it unwinds the failed start.
+    set_paused(handle, true)
+    send_event(handle, "nativeControlsFailed", result.to_f64())
+}
+
+pub fn start_web_view(handle: u64) -> Result<bool, str> needs { Os, Ind, Entry, std.Unsafe } {
+    let container = windows_of(handle).container
+    send_event(handle, "bridgeControlsDpiAwareness", Os.awareness_from_context(Os.window_dpi_context(container)).to_f64())
+    let directory = web_data_directory(container)
+    if directory.is_empty() { return .Err("Failed to create Nuvio local data directory") }
+    let handler = new_handler(handle, KIND_ENVIRONMENT)
+    let result = create_environment(directory, handler)
+    if handler != 0u64 { let _ = com_drop_reference(handler) }
+    if failed(result) { return .Err(hresult_message("CreateCoreWebView2EnvironmentWithOptions", result)) }
+    .Ok(true)
+}
+
+pub fn environment_ready(handle: u64, result: i32, environment: u64) needs { Os, Ind, Entry, std.Unsafe } {
+    if !alive(handle) { return }
+    send_event(handle, "bridgeControlsEnvironment", result.to_f64())
+    if failed(result) || environment == 0u64 {
+        fail_controls(handle, if failed(result) { result } else { E_UNEXPECTED })
+        return
+    }
+    com_keep(environment)
+    let container = edit<u64>(handle) { mut p =>
+        p.environment = environment
+        p.container
+    } ?? 0u64
+    let handler = new_handler(handle, KIND_CONTROLLER)
+    let created = Ind.c2(method(environment, 3u64), environment, container, handler)
+    if handler != 0u64 { let _ = com_drop_reference(handler) }
+    if failed(created) { fail_controls(handle, created) }
+}
+
+pub fn controller_ready(handle: u64, result: i32, controller: u64) needs { Os, Ind, Entry, std.Unsafe } {
+    if !alive(handle) { return }
+    send_event(handle, "bridgeControlsController", result.to_f64())
+    if failed(result) || controller == 0u64 {
+        fail_controls(handle, if failed(result) { result } else { E_UNEXPECTED })
+        return
+    }
+    com_keep(controller)
+    let webview: u64 = 0
+    let _ = Ind.c_out(method(controller, 25u64), controller, mut webview)
+    let _ = edit<bool>(handle) { mut p =>
+        p.controller = controller
+        p.webview = webview
+        true
+    }
+    if webview == 0u64 {
+        fail_controls(handle, E_UNEXPECTED)
+        return
+    }
+    // Transparent background (ICoreWebView2Controller2).
+    let second: u64 = 0
+    let _ = Ind.c_guid(method(controller, 0u64), controller, [0x4228D4CAC979903Eu64, 0xAB6EA93FEE47EB92u64], mut second)
+    if second != 0u64 {
+        let _ = Ind.c1(method(second, 27u64), second, 0u64)
+        com_release_object(second)
+    }
+    let settings: u64 = 0
+    let _ = Ind.c_out(method(webview, 3u64), webview, mut settings)
+    if settings != 0u64 {
+        let _ = Ind.c1(method(settings, 14u64), settings, 0u64)
+        let _ = Ind.c1(method(settings, 10u64), settings, 0u64)
+        com_release_object(settings)
+    }
+    let accelerator = subscribe(controller, 19u64, new_handler(handle, KIND_ACCELERATOR))
+    let message = subscribe(webview, 34u64, new_handler(handle, KIND_MESSAGE))
+    layout_subviews(handle)
+    let navigation = subscribe(webview, 15u64, new_handler(handle, KIND_NAVIGATION))
+    let url = edit<str>(handle) { mut p =>
+        p.accelerator_token = accelerator
+        p.message_token = message
+        p.navigation_token = navigation
+        p.start.controls_url.clone()
+    } ?? ""
+    let _ = navigate(webview, url)
+    focus_controls(handle)
+}
+
+pub fn accelerator_pressed(handle: u64, args: u64) needs { Os, Ind, std.Unsafe } {
+    if !alive(handle) || args == 0u64 { return }
+    let kind: u32 = 0
+    let key: u32 = 0
+    let _ = Ind.c_out32(method(args, 3u64), args, mut kind)
+    let _ = Ind.c_out32(method(args, 4u64), args, mut key)
+    // F11, key down or system key down.
+    if key == 0x7Au32 && (kind == 0u32 || kind == 2u32) {
+        let _ = Ind.c1(method(args, 8u64), args, 1u64)
+        send_event(handle, "toggleFullscreen", 0.0)
+    }
+}
+
+/// get_WebMessageAsJson as text.
+fn message_text(args: u64) -> Option<str> needs { Os, Ind, std.Unsafe } {
+    if args == 0u64 { return .None }
+    let text: u64 = 0
+    if Ind.c_out(method(args, 4u64), args, mut text) < 0i32 || text == 0u64 { return .None }
+    let out = read_wide(text)
+    Os.task_mem_free(text)
+    .Some(out)
+}
+
+pub fn web_message(handle: u64, args: u64) needs { Os, Ind, Entry, std.Unsafe } {
+    if !alive(handle) { return }
+    if message_text(args) is .Some(text) { handle_web_message(handle, text) }
+}
+
+/// (success, web error status)
+fn navigation_result(args: u64) -> (bool, u32) needs { Ind, std.Unsafe } {
+    let success: u32 = 0
+    let status: u32 = 0
+    let _ = Ind.c_out32(method(args, 3u64), args, mut success)
+    let _ = Ind.c_out32(method(args, 4u64), args, mut status)
+    (success != 0u32, status)
+}
+
+pub fn navigation_completed(handle: u64, args: u64) needs { Os, Ind, std.Unsafe } {
+    if !alive(handle) || args == 0u64 { return }
+    let (success, status) = navigation_result(args)
+    send_event(handle, "bridgeControlsNavigation", if success { 0.0 } else { status.to_f64() })
+}
+
+pub fn first_state_applied(handle: u64, result: i32, json: u64) needs { Os, Ind, std.Unsafe } {
+    if !alive(handle) { return }
+    let applied = json != 0u64 && read_wide(json) == "\"applied\""
+    send_event(handle, "bridgeControlsInitialStateResult",
+        if failed(result) { result.to_f64() } else if applied { 1.0 } else { 0.0 })
+}
+
+pub fn close_web_view(handle: u64) needs { Os, Ind, std.Unsafe } {
+    let taken = edit<(u64, u64, u64, u64, u64, u64)>(handle) { mut p =>
+        let out = (p.webview, p.controller, p.environment, p.message_token, p.navigation_token, p.accelerator_token)
+        p.webview = 0u64
+        p.controller = 0u64
+        p.environment = 0u64
+        p.message_token = 0u64
+        p.navigation_token = 0u64
+        p.accelerator_token = 0u64
+        out
+    }
+    let .Some((webview, controller, environment, message, navigation, accelerator)) = taken else { return }
+    unsubscribe(webview, 35u64, message)
+    unsubscribe(webview, 16u64, navigation)
+    unsubscribe(controller, 20u64, accelerator)
+    if controller != 0u64 { let _ = Ind.c0(method(controller, 24u64), controller) }
+    com_release_object(webview)
+    com_release_object(controller)
+    com_release_object(environment)
+}
+
+// ---- the page ----------------------------------------------------------------------------------
+
+pub fn update_controls(handle: u64, json: str) needs { Os } {
+    if json.is_empty() { return }
+    let stored = edit<bool>(handle) { mut p =>
+        p.pending_controls = json.clone()
+        true
+    }
+    if stored is .Some(_) { post_task(handle, Task.Controls) }
+}
+
+/// The page script that hands the latest state to `window.playerControls`.
+pub fn controls_script(json: str) -> str {
+    "(function(){if(!window.playerControls)return 'missing';window.playerControls(JSON.parse(${js_string_literal(json)}));return 'applied';})()"
+}
+
+pub fn flush_pending_controls(handle: u64) needs { Os, Ind, Entry, std.Unsafe } {
+    let taken = edit<(u64, str, bool)>(handle) { mut p =>
+        if p.webview == 0u64 || !p.web_ready || p.pending_controls.is_empty() { return (0u64, "", false) }
+        let json = p.pending_controls.clone()
+        p.pending_controls = ""
+        let first = !p.first_state_submitted
+        p.first_state_submitted = true
+        (p.webview, json, first)
+    }
+    let .Some((webview, json, first)) = taken else { return }
+    if webview == 0u64 { return }
+    let script = controls_script(json)
+    if !first {
+        execute_script(webview, script)
+        return
+    }
+    send_event(handle, "bridgeControlsInitialStateSubmitted", 0.0)
+    let handler = new_handler(handle, KIND_FIRST_STATE)
+    let _ = Ind.c_script(method(webview, 29u64), webview, wide(script), handler)
+    if handler != 0u64 { let _ = com_drop_reference(handler) }
+}
+
+/// The half-second state push that drives the controls.
+pub fn sync_controls(handle: u64) needs { Os, Ind, std.Unsafe } {
+    let webview = windows_of(handle).webview
+    if webview == 0u64 { return }
+    let duration = read_seconds(handle, "duration")
+    let position = read_seconds(handle, "time-pos")
+    let buffered = buffered_position_ms(handle) / 1000i64
+    let level = volume(handle)
+    let paused = is_paused(handle)
+    let loading = is_loading(handle)
+    sync_subtitle_track_override(handle)
+    let audio = tracks_json_for(handle, "audio")
+    let subtitle = tracks_json_for(handle, "sub")
+    // The integer division above matches the C++: whole seconds.
+    let script = "window.playerUpdate({duration:$duration,position:$position,bufferedPosition:$buffered,volumeLevel:$level,paused:$paused,loading:$loading,audioTracks:$audio,subtitleTracks:$subtitle})"
+    // Property reads above can outlast a dispose that started meanwhile.
+    if windows_of(handle).webview == webview { execute_script(webview, script) }
+}
+
+fn read_seconds(handle: u64, name: str) -> f64 needs { Os, Ind, std.Unsafe } {
+    let .Some(core) = borrow_core(handle) else { return 0.0 }
+    let value = core.double(name, 0.0)
+    return_core(handle)
+    value
+}
+
+fn begin_window_resize(handle: u64, hit_test: u64) needs { Os } {
+    let container = windows_of(handle).container
+    if container == 0u64 { return }
+    let root = Os.ancestor(container, GA_ROOT)
+    if root == 0u64 || Os.is_window(root) == 0i32 { return }
+    let _ = Os.release_capture()
+    let point: Vec<i32> = [0i32, 0i32]
+    let _ = Os.cursor_pos(mut point)
+    let x = point[0].to_i64() & 0xFFFFi64
+    let y = point[1].to_i64() & 0xFFFFi64
+    let _ = Os.post_message(root, WM_NCLBUTTONDOWN, hit_test, x | (y << 16i64))
+}
+
+fn presented_by_controls(handle: u64) needs { Os, Ind, std.Unsafe } {
+    let first = edit<bool>(handle) { mut p =>
+        if p.presented || !p.web_ready { false } else {
+            p.presented = true
+            true
+        }
+    } ?? false
+    if !first { return }
+    let w = windows_of(handle)
+    if w.defer_presentation {
+        let _ = Os.set_window_pos(w.container, 0u64, 0i32, 0i32, 0i32, 0i32,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
+        // RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW
+        let _ = Os.redraw_window(w.container, 0u64, 0u64, 0x181u32)
+        // It was sized while hidden: size it again now that it shows.
+        let _ = edit<bool>(handle) { mut p =>
+            p.container_width = -1i32
+            p.container_height = -1i32
+            p.web_width = -1i32
+            p.web_height = -1i32
+            true
+        }
+        layout_subviews(handle)
+    }
+    focus_controls(handle)
+    send_event(handle, "nativeControlsPresented", 0.0)
+}
+
+pub fn handle_web_message(handle: u64, message: str) needs { Os, Ind, Entry, std.Unsafe } {
+    let kind = json_string(message, "type")
+    if kind.is_empty() { return }
+    let value = json_number(message, "value", 0.0)
+    if kind.starts_with("bridgeControls") {
+        send_event(handle, kind, value)
+        return
+    }
+    if kind == "controlsPresented" {
+        presented_by_controls(handle)
+        return
+    }
+    if kind == "controlsReady" {
+        let _ = edit<bool>(handle) { mut p =>
+            p.web_ready = true
+            true
+        }
+        flush_pending_controls(handle)
+        sync_controls(handle)
+        // Navigation resets page focus: restore it once the key handlers are ready.
+        focus_controls(handle)
+        send_event(handle, "nativeControlsReady", 0.0)
+        return
+    }
+    if kind == "setPlaybackState" || kind == "setPlaybackStateQuiet" {
+        let play = value >= 0.5
+        if play && is_ended(handle) { seek_to(handle, 0i64) }
+        set_paused(handle, !play)
+        send_event(handle, kind, value)
+        return
+    }
+    if kind == "dragWindow" {
+        begin_window_resize(handle, 2u64)
+        return
+    }
+    if kind == "resizeWindow" {
+        let hit = millis(value / 1000.0)
+        if hit >= 10i64 && hit <= 17i64 { begin_window_resize(handle, hit.to_u64()) }
+        return
+    }
+    send_event(handle, kind, value)
+}

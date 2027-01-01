@@ -1,0 +1,403 @@
+namespace player_bridge
+
+// The plain C interface (player_bridge_capi.inc) and the functions Windows and WebView2 call back.
+// Handles are `long long` to the host and the same 64 bits here. A stale or zero handle is a no-op.
+
+fn address(text: Option<std.ffi.Ptr<u8>>) -> u64 {
+    match text {
+        .Some(found) => found.raw(),
+        .None => 0u64,
+    }
+}
+
+fn array_address(list: Option<std.ffi.Ptr<u64>>) -> u64 {
+    match list {
+        .Some(found) => found.raw(),
+        .None => 0u64,
+    }
+}
+
+fn arg(text: Option<std.ffi.Ptr<u8>>) -> str needs { std.Unsafe } { read_c_string(address(text)) }
+
+fn flag_of(value: bool) -> i32 { if value { 1i32 } else { 0i32 } }
+
+fn write_error(buffer: u64, length: i32, message: str) needs { std.Unsafe } {
+    if buffer == 0u64 || length <= 0i32 { return }
+    let room = length.to_u64() - 1
+    let size = if message.len() < room { message.len() } else { room }
+    let out: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(buffer)
+    for i in 0..size { out.write_at(i, message.byte(i)) }
+    out.write_at(size, 0u8)
+}
+
+// ---- callbacks ---------------------------------------------------------------------------------
+
+@c_fn("nuvio_cb_message_proc")
+priv fn cb_message_proc(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 {
+    provide { std.Unsafe, Os, Ind, Entry } { message_window_proc(hwnd, message, wparam, lparam) }
+}
+
+@c_fn("nuvio_cb_container_proc")
+priv fn cb_container_proc(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 {
+    provide { std.Unsafe, Os, Ind, Entry } { container_window_proc(hwnd, message, wparam, lparam) }
+}
+
+@c_fn("nuvio_cb_pip_proc")
+priv fn cb_pip_proc(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 {
+    provide { std.Unsafe, Os, Ind, Entry } { pip_window_proc(hwnd, message, wparam, lparam) }
+}
+
+@c_fn("nuvio_cb_ui_thread")
+priv fn cb_ui_thread(handle: u64) -> u32 {
+    provide { std.Unsafe, Os, Ind, Entry } { run_ui_thread(handle) }
+    0u32
+}
+
+@c_fn("nuvio_cb_event_thread")
+priv fn cb_event_thread(handle: u64) -> u32 {
+    provide { std.Unsafe, Os, Ind, Entry } { drain_events(handle) }
+    0u32
+}
+
+@c_fn("nuvio_cb_warmup_thread")
+priv fn cb_warmup_thread(state: u64) -> u32 {
+    provide { std.Unsafe, Os, Ind, Entry } { run_warmup(state) }
+    0u32
+}
+
+@c_fn("nuvio_cb_sleep_thread")
+priv fn cb_sleep_thread(stop_event: u64) -> u32 {
+    provide { Os } { run_sleep_inhibitor(stop_event) }
+    0u32
+}
+
+@c_fn("nuvio_cb_com_query")
+priv fn cb_com_query(object: u64, id: u64, out: u64) -> u64 {
+    provide { std.Unsafe } { com_query_interface(object, id, out) }
+}
+
+@c_fn("nuvio_cb_com_addref")
+priv fn cb_com_addref(object: u64) -> u64 {
+    provide { std.Unsafe } { com_add_reference(object) }
+}
+
+@c_fn("nuvio_cb_com_release")
+priv fn cb_com_release(object: u64) -> u64 {
+    provide { std.Unsafe, Os } { com_drop_reference(object) }
+}
+
+/// An HRESULT argument: only the low 32 bits of the register are set.
+fn hresult_of(register: u64) -> i32 {
+    let low = register & 0xFFFFFFFFu64
+    if low >= 0x80000000u64 { (low.to_i64() - 0x100000000i64).to_i32() } else { low.to_i32() }
+}
+
+// Completion handlers get (HRESULT, result); event handlers get (sender, args).
+fn invoke(object: u64, first: u64, second: u64) needs { Os, Ind, Entry, std.Unsafe } {
+    let handle = read_u64(object + 16u64)
+    let kind = read_u64(object + 24u64)
+    if kind == KIND_ENVIRONMENT { environment_ready(handle, hresult_of(first), second) }
+    else if kind == KIND_CONTROLLER { controller_ready(handle, hresult_of(first), second) }
+    else if kind == KIND_ACCELERATOR { accelerator_pressed(handle, second) }
+    else if kind == KIND_MESSAGE { web_message(handle, second) }
+    else if kind == KIND_NAVIGATION { navigation_completed(handle, second) }
+    else if kind == KIND_FIRST_STATE { first_state_applied(handle, hresult_of(first), second) }
+    else if kind == KIND_WARM_ENVIRONMENT { warm_environment_ready(handle, hresult_of(first), second) }
+    else if kind == KIND_WARM_CONTROLLER { warm_controller_ready(handle, hresult_of(first), second) }
+    else if kind == KIND_WARM_MESSAGE { warm_message(handle, second) }
+    else if kind == KIND_WARM_NAVIGATION { warm_navigation(handle, second) }
+}
+
+@c_fn("nuvio_cb_com_invoke")
+priv fn cb_com_invoke(object: u64, first: u64, second: u64) -> u64 {
+    provide { std.Unsafe, Os, Ind, Entry } { invoke(object, first, second) }
+    0u64
+}
+
+// ---- exports -----------------------------------------------------------------------------------
+
+/// Version of this C interface. Bump when a signature changes.
+@export("nuvio_player_capi_version")
+pub fn nuvio_player_capi_version() -> i32 { 2i32 }
+
+@export("nuvio_player_free_string")
+pub fn nuvio_player_free_string(value: u64) {
+    provide { Os } { release(value) }
+}
+
+/// Returns 0 on failure and writes the reason into `error_buffer` (UTF-8, NUL-terminated).
+@export("nuvio_player_create")
+pub fn nuvio_player_create(host: u64, source_url: Option<std.ffi.Ptr<u8>>, header_lines: Option<std.ffi.Ptr<u64>>,
+    header_count: i32, lavf_options: Option<std.ffi.Ptr<u8>>, audio_languages: Option<std.ffi.Ptr<u8>>,
+    subtitle_languages: Option<std.ffi.Ptr<u8>>, subtitles_disabled: i32, play_when_ready: i32,
+    initial_position_ms: i64, controls_url: Option<std.ffi.Ptr<u8>>, decoder_priority: i32, on_event: u64,
+    on_log: u64, user: u64, error_buffer: Option<std.ffi.MutPtr<u8>>, error_length: i32) -> u64 {
+    provide { std.Unsafe, Os, Ind, Entry } {
+        let request = StartRequest {
+            source_url: arg(source_url),
+            headers: read_string_array(array_address(header_lines), header_count),
+            audio_languages: arg(audio_languages),
+            subtitle_languages: arg(subtitle_languages),
+            subtitles_disabled: subtitles_disabled != 0i32,
+            play_when_ready: play_when_ready != 0i32,
+            position_ms: initial_position_ms,
+            controls_url: arg(controls_url),
+            decoder_priority: decoder_priority,
+            lavf_options: arg(lavf_options),
+        }
+        match create_player(host, move request, on_event, on_log, user) {
+            .Ok(handle) => handle,
+            .Err(why) => {
+                let buffer: u64 = match error_buffer {
+                    .Some(found) => found.raw(),
+                    .None => 0u64,
+                }
+                write_error(buffer, error_length, why)
+                0u64
+            },
+        }
+    }
+}
+
+@export("nuvio_player_dispose")
+pub fn nuvio_player_dispose(handle: u64) {
+    provide { std.Unsafe, Os, Ind, Entry } { dispose_player(handle) }
+}
+
+@export("nuvio_player_update_controls")
+pub fn nuvio_player_update_controls(handle: u64, controls_json: Option<std.ffi.Ptr<u8>>) {
+    provide { std.Unsafe, Os } { if alive(handle) { update_controls(handle, arg(controls_json)) } }
+}
+
+@export("nuvio_player_refresh_layout")
+pub fn nuvio_player_refresh_layout(handle: u64) {
+    provide { Os } { if alive(handle) { post_task(handle, Task.Layout) } }
+}
+
+@export("nuvio_player_evaluate_controls_script")
+pub fn nuvio_player_evaluate_controls_script(handle: u64, script: Option<std.ffi.Ptr<u8>>) {
+    provide { std.Unsafe, Os } {
+        let text = arg(script)
+        if !text.is_empty() && alive(handle) { post_task(handle, Task.Script { text: text }) }
+    }
+}
+
+@export("nuvio_player_seek_thumbnailer_create")
+pub fn nuvio_player_seek_thumbnailer_create(url: Option<std.ffi.Ptr<u8>>, header_lines: Option<std.ffi.Ptr<u64>>,
+    header_count: i32) -> u64 {
+    provide { std.Unsafe, Os, Ind, Entry } {
+        thumbnailer_create(arg(url), read_string_array(array_address(header_lines), header_count))
+    }
+}
+
+@export("nuvio_player_seek_thumbnailer_frame")
+pub fn nuvio_player_seek_thumbnailer_frame(handle: u64, position_ms: i64, output_path: Option<std.ffi.Ptr<u8>>,
+    timeout_ms: i64) -> i64 {
+    provide { std.Unsafe, Os, Ind } { thumbnailer_frame(handle, position_ms, arg(output_path), timeout_ms) }
+}
+
+@export("nuvio_player_seek_thumbnailer_destroy")
+pub fn nuvio_player_seek_thumbnailer_destroy(handle: u64) {
+    provide { std.Unsafe, Os, Ind } { thumbnailer_destroy(handle) }
+}
+
+@export("nuvio_player_request_focus")
+pub fn nuvio_player_request_focus(handle: u64) {
+    provide { Os } { if alive(handle) { post_task(handle, Task.Focus) } }
+}
+
+@export("nuvio_player_enter_picture_in_picture")
+pub fn nuvio_player_enter_picture_in_picture(handle: u64, title: Option<std.ffi.Ptr<u8>>, ratio: f32) -> i32 {
+    provide { std.Unsafe, Os, Ind, Entry } { flag_of(enter_pip(handle, arg(title), ratio)) }
+}
+
+@export("nuvio_player_update_picture_in_picture")
+pub fn nuvio_player_update_picture_in_picture(handle: u64, title: Option<std.ffi.Ptr<u8>>, ratio: f32) {
+    provide { std.Unsafe, Os } {
+        if alive(handle) { post_task(handle, Task.UpdatePip { title: arg(title), ratio: safe_ratio(ratio) }) }
+    }
+}
+
+@export("nuvio_player_close_picture_in_picture")
+pub fn nuvio_player_close_picture_in_picture(handle: u64) {
+    provide { std.Unsafe, Os, Ind, Entry } { if alive(handle) { send_task(handle, Task.ClosePip) } }
+}
+
+@export("nuvio_player_reparent_surface")
+pub fn nuvio_player_reparent_surface(handle: u64, host: u64) -> i32 {
+    provide { std.Unsafe, Os, Ind, Entry } { flag_of(reparent_surface(handle, host)) }
+}
+
+@export("nuvio_player_set_paused")
+pub fn nuvio_player_set_paused(handle: u64, paused: i32) {
+    provide { std.Unsafe, Os, Ind } { set_paused(handle, paused != 0i32) }
+}
+
+@export("nuvio_player_seek_to")
+pub fn nuvio_player_seek_to(handle: u64, position_ms: i64) {
+    provide { std.Unsafe, Os, Ind } { seek_to(handle, position_ms) }
+}
+
+@export("nuvio_player_seek_by")
+pub fn nuvio_player_seek_by(handle: u64, offset_ms: i64) {
+    provide { std.Unsafe, Os, Ind } { seek_by(handle, offset_ms) }
+}
+
+@export("nuvio_player_set_speed")
+pub fn nuvio_player_set_speed(handle: u64, speed_value: f32) {
+    provide { std.Unsafe, Os, Ind } { set_speed(handle, speed_value.to_f64()) }
+}
+
+@export("nuvio_player_set_volume")
+pub fn nuvio_player_set_volume(handle: u64, level: f32) {
+    provide { std.Unsafe, Os, Ind } { set_volume(handle, level.to_f64()) }
+}
+
+@export("nuvio_player_set_resize_mode")
+pub fn nuvio_player_set_resize_mode(handle: u64, mode: i32) {
+    provide { std.Unsafe, Os, Ind } { set_resize_mode(handle, mode) }
+}
+
+@export("nuvio_player_duration_ms")
+pub fn nuvio_player_duration_ms(handle: u64) -> i64 {
+    provide { std.Unsafe, Os, Ind } { duration_ms(handle) }
+}
+
+@export("nuvio_player_position_ms")
+pub fn nuvio_player_position_ms(handle: u64) -> i64 {
+    provide { std.Unsafe, Os, Ind } { position_ms(handle) }
+}
+
+@export("nuvio_player_buffered_position_ms")
+pub fn nuvio_player_buffered_position_ms(handle: u64) -> i64 {
+    provide { std.Unsafe, Os, Ind } { if alive(handle) { buffered_position_ms(handle) } else { 0i64 } }
+}
+
+@export("nuvio_player_is_loading")
+pub fn nuvio_player_is_loading(handle: u64) -> i32 {
+    provide { std.Unsafe, Os, Ind } { flag_of(alive(handle) && is_loading(handle)) }
+}
+
+@export("nuvio_player_is_ended")
+pub fn nuvio_player_is_ended(handle: u64) -> i32 {
+    provide { std.Unsafe, Os, Ind } { flag_of(is_ended(handle)) }
+}
+
+/// A missing player reads as paused.
+@export("nuvio_player_is_paused")
+pub fn nuvio_player_is_paused(handle: u64) -> i32 {
+    provide { std.Unsafe, Os, Ind } { flag_of(is_paused(handle)) }
+}
+
+@export("nuvio_player_speed")
+pub fn nuvio_player_speed(handle: u64) -> f32 {
+    provide { std.Unsafe, Os, Ind } { speed(handle).to_f32() }
+}
+
+@export("nuvio_player_audio_tracks_json")
+pub fn nuvio_player_audio_tracks_json(handle: u64) -> u64 {
+    provide { std.Unsafe, Os, Ind } { heap_text(tracks_json_for(handle, "audio")) }
+}
+
+@export("nuvio_player_subtitle_tracks_json")
+pub fn nuvio_player_subtitle_tracks_json(handle: u64) -> u64 {
+    provide { std.Unsafe, Os, Ind } { heap_text(tracks_json_for(handle, "sub")) }
+}
+
+@export("nuvio_player_string_property")
+pub fn nuvio_player_string_property(handle: u64, name: Option<std.ffi.Ptr<u8>>) -> u64 {
+    provide { std.Unsafe, Os, Ind } { heap_text(string_property(handle, arg(name))) }
+}
+
+@export("nuvio_player_select_audio_track")
+pub fn nuvio_player_select_audio_track(handle: u64, track: i32) {
+    provide { std.Unsafe, Os, Ind } { select_audio_track(handle, track) }
+}
+
+@export("nuvio_player_set_audio_languages")
+pub fn nuvio_player_set_audio_languages(handle: u64, languages: Option<std.ffi.Ptr<u8>>) {
+    provide { std.Unsafe, Os, Ind } { set_audio_languages(handle, arg(languages)) }
+}
+
+@export("nuvio_player_select_subtitle_track")
+pub fn nuvio_player_select_subtitle_track(handle: u64, track: i32) {
+    provide { std.Unsafe, Os, Ind } { select_subtitle_track(handle, track) }
+}
+
+@export("nuvio_player_add_subtitle_url")
+pub fn nuvio_player_add_subtitle_url(handle: u64, url: Option<std.ffi.Ptr<u8>>) {
+    provide { std.Unsafe, Os, Ind } { add_subtitle_url(handle, arg(url)) }
+}
+
+@export("nuvio_player_clear_external_subtitles")
+pub fn nuvio_player_clear_external_subtitles(handle: u64) {
+    provide { std.Unsafe, Os, Ind } { remove_external_subtitles_and_select(handle, -1i32) }
+}
+
+@export("nuvio_player_clear_external_subtitles_and_select")
+pub fn nuvio_player_clear_external_subtitles_and_select(handle: u64, track: i32) {
+    provide { std.Unsafe, Os, Ind } { remove_external_subtitles_and_select(handle, track) }
+}
+
+@export("nuvio_player_apply_window_chrome")
+pub fn nuvio_player_apply_window_chrome(window: u64, dark: i32, caption_rgb: i32, border_rgb: i32, text_rgb: i32) {
+    provide { Os } { apply_window_chrome(window, dark != 0i32, caption_rgb, border_rgb, text_rgb) }
+}
+
+@export("nuvio_player_set_window_borderless_fullscreen")
+pub fn nuvio_player_set_window_borderless_fullscreen(window: u64, fullscreen: i32) -> i32 {
+    provide { std.Unsafe, Os } { flag_of(set_borderless_fullscreen(window, fullscreen != 0i32)) }
+}
+
+@export("nuvio_player_set_subtitle_visible")
+pub fn nuvio_player_set_subtitle_visible(handle: u64, visible: i32) {
+    provide { std.Unsafe, Os, Ind } { set_subtitle_visible(handle, visible != 0i32) }
+}
+
+@export("nuvio_player_set_subtitle_delay_ms")
+pub fn nuvio_player_set_subtitle_delay_ms(handle: u64, delay_ms: i32) {
+    provide { std.Unsafe, Os, Ind } { set_subtitle_delay_ms(handle, delay_ms) }
+}
+
+@export("nuvio_player_apply_subtitle_style")
+pub fn nuvio_player_apply_subtitle_style(handle: u64, text_color: Option<std.ffi.Ptr<u8>>,
+    background_color: Option<std.ffi.Ptr<u8>>, outline_color: Option<std.ffi.Ptr<u8>>, outline_size: f32, bold: i32,
+    font_size: f32, sub_pos: i32, use_libass: i32, strip_sdh: i32) {
+    provide { std.Unsafe, Os, Ind } {
+        apply_subtitle_style(handle, SubtitleStyle {
+            text_color: arg(text_color),
+            background_color: arg(background_color),
+            outline_color: arg(outline_color),
+            outline_size: outline_size.to_f64(),
+            bold: bold != 0i32,
+            font_size: font_size.to_f64(),
+            sub_pos: sub_pos.to_i64(),
+            libass: use_libass != 0i32,
+            strip_sdh: strip_sdh != 0i32,
+        })
+    }
+}
+
+@export("nuvio_player_set_subtitle_appearance")
+pub fn nuvio_player_set_subtitle_appearance(handle: u64, font: Option<std.ffi.Ptr<u8>>,
+    fonts_dir: Option<std.ffi.Ptr<u8>>, shadow_color: Option<std.ffi.Ptr<u8>>, shadow_offset: f32, shadow_blur: f32) {
+    provide { std.Unsafe, Os, Ind } {
+        apply_subtitle_appearance(handle, arg(font), arg(fonts_dir), arg(shadow_color), shadow_offset.to_f64(),
+            shadow_blur.to_f64())
+    }
+}
+
+@export("nuvio_player_warmup_webview2")
+pub fn nuvio_player_warmup_webview2(controls_url: Option<std.ffi.Ptr<u8>>) -> i32 {
+    provide { std.Unsafe, Os, Ind, Entry } { flag_of(start_warmup(arg(controls_url))) }
+}
+
+@export("nuvio_player_shutdown_webview2_warmup")
+pub fn nuvio_player_shutdown_webview2_warmup() {
+    provide { std.Unsafe, Os, Ind, Entry } { stop_warmup() }
+}
+
+@export("nuvio_player_set_windows_display_sleep_inhibited")
+pub fn nuvio_player_set_windows_display_sleep_inhibited(inhibited: i32) -> i32 {
+    provide { std.Unsafe, Os, Ind, Entry } { flag_of(set_display_sleep_inhibited(inhibited != 0i32)) }
+}
