@@ -15,3 +15,4 @@ search, library, title page (with cast), settings (add-ons on/off).
 ## Not checked
 - The tests cover reading the engine's answers and state changes, not drawing or networking.
 - Only tried with test data from Cinemeta, at 1280x800 and one high-resolution screen.
+- In the real window only one click was tried (profile to home). Typing, scrolling and the other buttons are untried there.
