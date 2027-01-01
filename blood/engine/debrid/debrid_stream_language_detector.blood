@@ -1,0 +1,296 @@
+namespace nuvio.debrid
+
+// Port of debrid_stream_language_detector.rs. Words that collide with titles or other tags only
+// count in uppercase, a language next to a subtitle marker is a subtitle language, and a bare
+// "Dub" is an English dub.
+
+@derive(std.Eq)
+pub struct DebridLanguageDetection {
+    pub audio: Vec<DebridStreamLanguage>,
+    pub untagged_is_foreign: bool,
+}
+
+priv enum Token {
+    Language(DebridStreamLanguage),
+    Subtitle,
+    Dub,
+    Multi,
+    Unlisted,
+    Word(str),
+    Break,
+}
+
+priv fn marker(word: str) -> Option<Token> {
+    match word {
+        "sub" | "subs" | "subbed" | "subtitle" | "subtitles" | "subtitled" | "hardsub" | "hardsubs" | "softsub" | "softsubs" => .Some(.Subtitle),
+        "dub" | "dubs" | "dubbed" | "dubbing" => .Some(.Dub),
+        "multi" | "dual" | "multiaudio" | "dualaudio" | "multilang" => .Some(.Multi),
+        "bulgarian" | "serbian" | "croatian" | "slovenian" | "slovak" | "estonian" | "latvian" | "lithuanian"
+            | "persian" | "farsi" | "urdu" | "bengali" | "punjabi" | "marathi" | "gujarati" | "malay" | "filipino" | "tagalog" => .Some(.Unlisted),
+        _ => .None,
+    }
+}
+
+priv fn add_language(mut audio: Vec<DebridStreamLanguage>, language: DebridStreamLanguage) {
+    if !audio.contains(language) { audio.push(language) }
+}
+
+priv fn is_language_token(tokens: [Token], at: u64) -> bool {
+    match tokens[at] {
+        .Language(_) => true,
+        _ => false,
+    }
+}
+
+priv fn is_subtitle_token(tokens: [Token], at: u64) -> bool {
+    match tokens[at] {
+        .Subtitle => true,
+        _ => false,
+    }
+}
+
+priv fn is_multi_token(tokens: [Token], at: u64) -> bool {
+    match tokens[at] {
+        .Multi => true,
+        _ => false,
+    }
+}
+
+pub fn detect_languages(sources: [str], parsed_languages: [str]) -> DebridLanguageDetection {
+    let audio: Vec<DebridStreamLanguage> = []
+    for i in 0..parsed_languages.len() {
+        if language_for(parsed_languages[i]) is .Some(language) { add_language(mut audio, language) }
+    }
+
+    let tokens = tokenize(sources)
+    let bare_subtitles = false
+    let unlisted = false
+    for index in 0..tokens.len() {
+        let has_previous = index > 0
+        let has_next = index + 1 < tokens.len()
+        let previous_subtitle = has_previous && is_subtitle_token(tokens, index - 1)
+        let next_subtitle = has_next && is_subtitle_token(tokens, index + 1)
+        let beside_subtitle = previous_subtitle || next_subtitle
+        let previous_language = has_previous && is_language_token(tokens, index - 1)
+        let next_language = has_next && is_language_token(tokens, index + 1)
+        match tokens[index] {
+            .Language(language) => {
+                if !beside_subtitle { add_language(mut audio, language) }
+            },
+            .Multi => {
+                if !next_subtitle { add_language(mut audio, .MULTI) }
+            },
+            .Dub => {
+                if !previous_language && !next_language { add_language(mut audio, .EN) }
+            },
+            .Subtitle => {
+                let previous_multi = has_previous && is_multi_token(tokens, index - 1)
+                if !previous_language && !previous_multi && !next_language { bare_subtitles = true }
+            },
+            .Unlisted => {
+                if !beside_subtitle { unlisted = true }
+            },
+            .Word(_) | .Break => {},
+        }
+    }
+    let known: Vec<DebridStreamLanguage> = []
+    for language in audio {
+        if language != .UNKNOWN { known.push(language) }
+    }
+    DebridLanguageDetection { audio: known, untagged_is_foreign: bare_subtitles || unlisted }
+}
+
+/// Maps a parser-supplied value ("en", "Hungarian", "dual audio") to a language.
+pub fn language_for(value: str) -> Option<DebridStreamLanguage> {
+    let normalized = std.text.lower(nuvio.content.uni_trim(value))
+    if normalized == "multi" || normalized == "multi audio" || normalized == "dual audio" { return .Some(.MULTI) }
+    for language in all_debrid_stream_language() {
+        if normalized == language.code() || normalized == std.text.lower(language.label()) { return .Some(language) }
+    }
+    match language_alias(normalized) {
+        .Some(a) => if a.uppercase_only { .None } else { .Some(a.language) },
+        .None => .None,
+    }
+}
+
+priv fn flush_word(mut word: str, mut tokens: Vec<Token>) {
+    if word.is_empty() { return }
+    push_word_tokens(word, mut tokens)
+    word = ""
+}
+
+priv fn tokenize(sources: [str]) -> Vec<Token> {
+    let tokens: Vec<Token> = []
+    let word = ""
+    for i in 0..sources.len() {
+        tokens.push(.Break)
+        let chars = code_points(sources[i])
+        let index: u64 = 0
+        while index < chars.len() {
+            let c = chars[index]
+            if is_word_char(c) {
+                word.push_char(c)
+                index += 1
+                continue
+            }
+            flush_word(mut word, mut tokens)
+            let length = push_emoji_at(chars, index, mut tokens)
+            index += if length == 0 { 1 } else { length }
+        }
+        flush_word(mut word, mut tokens)
+    }
+    tokens
+}
+
+priv fn code_points(text: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for c in text.chars() {
+        out.push(c)
+    }
+    out
+}
+
+priv fn is_word_char(c: std.text.Char) -> bool { std.text.is_alphanumeric(c) }
+
+priv fn is_number_char(c: std.text.Char) -> bool { std.text.is_alphanumeric(c) && !std.text.is_alphabetic(c) }
+
+priv fn is_lowercase_char(c: std.text.Char) -> bool {
+    let code: u32 = c
+    let upper: u32 = std.text.upper_char(c)
+    std.text.is_alphabetic(c) && code != upper
+}
+
+priv fn is_uppercase_char(c: std.text.Char) -> bool {
+    let code: u32 = c
+    let lower: u32 = std.text.lower_char(c)
+    std.text.is_alphabetic(c) && code != lower
+}
+
+priv fn push_word_tokens(word: str, mut tokens: Vec<Token>) {
+    let previous: str = ""
+    if tokens.len() > 0 {
+        if tokens[tokens.len() - 1] is .Word(text) { previous = text.clone() }
+    }
+    if classify(word, previous, true) is .Some(token) {
+        tokens.push(move token)
+        return
+    }
+    if push_compound(word, mut tokens) { return }
+    // "SubsPlease", "ITAEng": only trust the longer pieces of a camel-cased word.
+    let parts = camel_parts(word)
+    if parts.len() > 1 {
+        let any = false
+        for part in parts {
+            if classify(part, "", false).is_some() { any = true }
+        }
+        if any {
+            for part in parts {
+                let classified = classify(part, "", false)
+                match move classified {
+                    .Some(token) => tokens.push(move token),
+                    .None => tokens.push(.Word(part.clone())),
+                }
+            }
+            return
+        }
+    }
+    tokens.push(.Word(word.clone()))
+}
+
+/// `previous` is the plain word before this one, or "".
+priv fn classify(word: str, previous: str, allow_short_codes: bool) -> Option<Token> {
+    let lower = std.text.lower(word)
+    if marker(lower) is .Some(token) { return .Some(token.clone()) }
+    let .Some(found) = language_alias(lower) else { return .None }
+    if found.uppercase_only && word != std.text.upper(word) { return .None }
+    if code_points(lower).len() <= 2 && !allow_short_codes { return .None }
+    // "14.4 GB" is a size, "DTS-ES" an audio format.
+    if lower == "gb" && !previous.is_empty() && all_numeric(previous) { return .None }
+    if lower == "es" && std.text.eq_ignore_ascii_case(previous, "dts") { return .None }
+    .Some(.Language(found.language))
+}
+
+priv fn all_numeric(text: str) -> bool {
+    for c in text.chars() {
+        if !is_number_char(c) { return false }
+    }
+    true
+}
+
+/// "HebDub", "ESub", "PLDUB", "MultiSubs": a language glued to a dub/sub marker.
+priv fn push_compound(word: str, mut tokens: Vec<Token>) -> bool {
+    let lower = std.text.lower(word)
+    // Longest first, so "subbed" wins over "sub".
+    let suffixes: Vec<str> = ["subbed", "dubbed", "subs", "sub", "dub"]
+    let suffix = ""
+    for s in suffixes {
+        if lower.len() > s.len() && lower.ends_with(s) {
+            suffix = s.clone()
+            break
+        }
+    }
+    if suffix.is_empty() { return false }
+    let prefix: str = lower[0..lower.len() - suffix.len()].clone()
+    let head: Token = if prefix == "e" {
+        .Language(.EN)
+    } else if prefix == "multi" || prefix == "dual" || prefix == "multiaudio" || prefix == "dualaudio" || prefix == "multilang" {
+        .Multi
+    } else {
+        let .Some(found) = language_alias(prefix) else { return false }
+        .Language(found.language)
+    }
+    let .Some(tail) = marker(suffix) else { return false }
+    tokens.push(move head)
+    tokens.push(tail.clone())
+    true
+}
+
+priv fn camel_parts(word: str) -> Vec<str> {
+    let chars = code_points(word)
+    let parts: Vec<str> = []
+    let part = ""
+    for index in 0..chars.len() {
+        let current = chars[index]
+        if index > 0 {
+            let previous = chars[index - 1]
+            let next_lower = index + 1 < chars.len() && is_lowercase_char(chars[index + 1])
+            let boundary = (is_lowercase_char(previous) && is_uppercase_char(current))
+                || (is_uppercase_char(previous) && is_uppercase_char(current) && next_lower)
+                || is_number_char(previous) != is_number_char(current)
+            if boundary {
+                parts.push(part.clone())
+                part = ""
+            }
+        }
+        part.push_char(current)
+    }
+    parts.push(part.clone())
+    parts
+}
+
+priv fn regional_letter(c: std.text.Char) -> Option<u8> {
+    let code: u32 = c
+    if code < 0x1F1E6 || code > 0x1F1FF { return .None }
+    .Some('A' + (code - 0x1F1E6).to_u8())
+}
+
+/// Flag emoji are two regional indicators; globes mark multi-audio. Returns the code points used.
+priv fn push_emoji_at(chars: [std.text.Char], index: u64, mut tokens: Vec<Token>) -> u64 {
+    let code: u32 = chars[index]
+    if code >= 0x1F30D && code <= 0x1F310 {
+        tokens.push(.Multi)
+        return 1
+    }
+    let .Some(first) = regional_letter(chars[index]) else { return 0 }
+    if index + 1 >= chars.len() { return 0 }
+    let .Some(second) = regional_letter(chars[index + 1]) else { return 0 }
+    let letters = std.bytes.Bytes.new()
+    letters.push_byte(first)
+    letters.push_byte(second)
+    let country = letters.to_str() ?? ""
+    match flag_language(country) {
+        .Some(language) => tokens.push(.Language(language)),
+        .None => tokens.push(.Unlisted),
+    }
+    2
+}

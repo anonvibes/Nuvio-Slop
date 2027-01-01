@@ -1,0 +1,79 @@
+namespace nuvio.debrid
+
+fn audio_of(sources: [str]) -> Vec<DebridStreamLanguage> {
+    let none: Vec<str> = []
+    let found = detect_languages(sources, none)
+    let out: Vec<DebridStreamLanguage> = []
+    for i in 0..found.audio.len() {
+        out.push(found.audio[i])
+    }
+    out
+}
+
+fn detected(sources: [str], parsed: [str]) -> DebridLanguageDetection { detect_languages(sources, parsed) }
+
+fn languages(list: [DebridStreamLanguage]) -> Vec<DebridStreamLanguage> {
+    let out: Vec<DebridStreamLanguage> = []
+    for i in 0..list.len() {
+        out.push(list[i])
+    }
+    out
+}
+
+test "untagged_and_title_words_are_not_languages" {
+    let none: Vec<str> = []
+    let plain = detected(
+        [
+            "72.Hours.2026.2160p.NF.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-FLUX.mkv",
+            "hevc • DV • HDR | Atmos • Dolby Digital Plus • 5.1\n\u{1F4BE} 14.4 GB \u{1F50E} Comet|StremThru",
+        ],
+        none,
+    )
+    assert plain.audio.is_empty() && !plain.untagged_is_foreign
+    for name in [
+        "It.2017.1080p.BluRay.x264-GRP.mkv",
+        "La.La.Land.2016.2160p.UHD.BluRay.x265-GRP.mkv",
+        "La.Casa.de.Papel.S01E01.1080p.WEB.x264",
+        "The.Chi.S01E01.1080p.WEB.h264",
+        "Movie.1080p.BluRay.DTS-ES.6.1.x264",
+    ] {
+        assert audio_of([name.clone()]).is_empty()
+    }
+    assert audio_of(["\u{1F4BE} 2.35 GB", "SIZE 2.2 GB"]).is_empty()
+}
+
+test "dub_tags_scene_tags_and_flags_are_read" {
+    assert audio_of(["Avatar.The.Last.Airbender.S03E07.720p.WEB-DL.h264-HebDub-TZIPORA.mkv"]) == languages([.HE])
+    assert audio_of(["72.HOURS.2026.2160p.NF.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265.HUN-GS88.mkv"]) == languages([.HU])
+    assert audio_of(["Movie.2024.1080p.WEB-DL.iTA.ENG.AC3-GRP.mkv"]) == languages([.IT, .EN])
+    assert audio_of(["Movie.2024.TRUEFRENCH.1080p.WEB.x264-GRP"]) == languages([.FR])
+    assert audio_of(["Movie.2024.PLDUB.1080p.WEB-DL.x264"]) == languages([.PL])
+    assert audio_of(["Movie 2024 1080p [EN]"]) == languages([.EN])
+    assert audio_of(["\u{1F7E3} GB"]) == languages([.EN])
+    assert audio_of(["\u{1F1EC}\u{1F1E7} / \u{1F1EE}\u{1F1F9}"]) == languages([.EN, .IT])
+    assert audio_of(["\u{1F30D} Multi"]) == languages([.MULTI])
+    let none: Vec<str> = []
+    let unlisted = detected(["\u{1F1E7}\u{1F1EC}"], none)
+    assert unlisted.audio.is_empty() && unlisted.untagged_is_foreign
+}
+
+test "subtitles_are_not_audio_and_dual_means_multi" {
+    assert audio_of(["Drama.S01E01.Korean.1080p.WEB.ENG.SUB"]) == languages([.KO])
+    let dual: Vec<DebridStreamLanguage> = []
+    for l in audio_of(["Movie.2023.1080p.WEB-DL.Dual.Audio.Hindi.English.ESub.mkv"]) {
+        if l != .MULTI { dual.push(l) }
+    }
+    assert dual == languages([.HI, .EN])
+    let none: Vec<str> = []
+    let subs = detected(["Movie.2024.1080p.BluRay.x264.Multi-Subs"], none)
+    assert subs.audio.is_empty() && !subs.untagged_is_foreign
+    let anime = detected(["[SubsPlease] Frieren - 01 (1080p) [ABC123].mkv"], none)
+    assert anime.audio.is_empty() && anime.untagged_is_foreign
+    assert audio_of(["[Group] Frieren S01 1080p Dual Audio"]) == languages([.MULTI])
+    assert audio_of(["Movie.2024.MULTi.1080p.WEB"]) == languages([.MULTI])
+    assert audio_of(["Frieren S01E01 English Dub 1080p"]) == languages([.EN])
+    assert audio_of(["Frieren S01E01 Dubbed 1080p"]) == languages([.EN])
+    assert detected(none, ["hu"]).audio == languages([.HU])
+    assert detected(none, ["dual audio"]).audio == languages([.MULTI])
+    assert detected(none, ["multi subs"]).audio.is_empty()
+}
