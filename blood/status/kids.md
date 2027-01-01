@@ -32,7 +32,7 @@ are shown; a title it refused, did not answer about, or could not be asked about
 | Downloads list | filtered | downloads show and change only allowed titles |
 | Pause, resume, retry, remove a download | refused unless allowed | same |
 | Watched, collections, folders, catalog, discover | filtered (most of these screens are not served yet) | every other list sent to the screens... |
-| Calendar | filtered (not served yet) | same |
+| Calendar | filtered | same |
 | Search history | emptied | cloud files and search history are emptied |
 | Cloud library | emptied | same |
 | Media servers | refused, shown as none | media servers are refused and shown as none |
