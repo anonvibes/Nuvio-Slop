@@ -1,0 +1,446 @@
+namespace nuvio.debrid
+
+// Port of debrid_stream_template_engine.rs. Every delimiter is ASCII, so the template is read
+// byte by byte.
+
+/// Kotlin `Any?` template values (`DebridTemplateBytes` = `Bytes`).
+@derive(std.Eq)
+pub enum TemplateValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Text(str),
+    List(Vec<TemplateValue>),
+    Bytes(i64),
+}
+
+pub struct TemplateValues {
+    pub entries: std.Map<str, TemplateValue> = std.Map.new(),
+}
+
+fn TemplateValues.value_of(v: TemplateValues, field: str) -> TemplateValue {
+    v.entries.get_cloned(field) ?? .Null
+}
+
+pub fn render_template(template: str, values: TemplateValues) -> str {
+    let out = ""
+    let index: u64 = 0
+    while index < template.len() {
+        let start = index
+        while start < template.len() && template.byte(start) != '{' { start += 1 }
+        out.push(template[index..start])
+        if start >= template.len() { break }
+        let after: str = template[start + 1..template.len()].clone()
+        let .Some(found) = find_placeholder_end(after) else {
+            out.push(template[start..template.len()])
+            break
+        }
+        let expression: str = after[0..found].clone()
+        out.push(render_expression(expression, values))
+        index = start + 1 + found + 1
+    }
+    out
+}
+
+priv fn render_expression(expression: str, values: TemplateValues) -> str {
+    if find_top_level_byte(expression, '[') is .Some(bracket) && expression.ends_with("]") {
+        let condition: str = expression[0..bracket].clone()
+        let branches: str = expression[bracket + 1..expression.len() - 1].clone()
+        let (yes, no) = parse_branches(branches)
+        let selected: str = if evaluate_condition(condition, values) { yes.clone() } else { no.clone() }
+        return render_template(selected, values)
+    }
+    let tokens = split_ops(expression)
+    if tokens.is_empty() { return "" }
+    let value = values.value_of(tokens[0])
+    for i in 1..tokens.len() {
+        value = apply_transform(move value, tokens[i])
+    }
+    value_to_text(value)
+}
+
+priv fn evaluate_condition(expression: str, values: TemplateValues) -> bool {
+    let tokens = split_ops(expression)
+    if tokens.is_empty() { return false }
+    let any_group = false
+    let count: u64 = 0
+    let all = true
+    let index: u64 = 0
+    while index < tokens.len() {
+        let field: str = tokens[index].clone()
+        index += 1
+        if field == "or" {
+            if count > 0 && all { any_group = true }
+            count = 0
+            all = true
+        } else if field != "and" {
+            let ops: Vec<str> = []
+            while index < tokens.len() && tokens[index] != "and" && tokens[index] != "or" && !is_field_path(tokens[index]) {
+                ops.push(tokens[index].clone())
+                index += 1
+            }
+            if !evaluate_single_condition(values.value_of(field), ops) { all = false }
+            count += 1
+        }
+    }
+    any_group || (count > 0 && all)
+}
+
+priv fn rest_of(op: str, from: u64) -> str { op[from..op.len()].clone() }
+
+priv fn evaluate_single_condition(value: TemplateValue, ops: [str]) -> bool {
+    if ops.is_empty() { return is_truthy(value) }
+    let result = false
+    let has_result = false
+    for i in 0..ops.len() {
+        let op: str = ops[i].clone()
+        if op == "exists" {
+            result = value_exists(value)
+        } else if op == "istrue" {
+            if !has_result { result = as_boolean(value) == .Some(true) }
+        } else if op == "isfalse" {
+            result = if has_result { !result } else { as_boolean(value) == .Some(false) }
+        } else if op.starts_with("~=") {
+            result = contains_value(value, nuvio.content.uni_trim(rest_of(op, 2)))
+        } else if op.starts_with("~") {
+            result = contains_value(value, nuvio.content.uni_trim(rest_of(op, 1)))
+        } else if op.starts_with("=") {
+            result = equals_value(value, nuvio.content.uni_trim(rest_of(op, 1)))
+        } else if op.starts_with(">=") {
+            result = compare_number(value, rest_of(op, 2), .AtLeast)
+        } else if op.starts_with("<=") {
+            result = compare_number(value, rest_of(op, 2), .AtMost)
+        } else if op.starts_with(">") {
+            result = compare_number(value, rest_of(op, 1), .Above)
+        } else if op.starts_with("<") {
+            result = compare_number(value, rest_of(op, 1), .Below)
+        } else {
+            continue
+        }
+        has_result = true
+    }
+    result
+}
+
+priv fn apply_transform(move value: TemplateValue, op: str) -> TemplateValue {
+    if op == "title" {
+        .Text(title_cased(value_to_text(value)))
+    } else if op == "lower" {
+        .Text(std.text.lower(value_to_text(value)))
+    } else if op == "upper" {
+        .Text(std.text.upper(value_to_text(value)))
+    } else if op == "bytes" {
+        match as_number(value) {
+            .Some(n) => .Text(format_bytes(n)),
+            .None => .Text(""),
+        }
+    } else if op == "time" {
+        match as_number(value) {
+            .Some(n) => .Text(format_time(n)),
+            .None => .Text(""),
+        }
+    } else if op.starts_with("join(") {
+        let args = parse_args(op)
+        let separator: str = if args.is_empty() { ", " } else { args[0].clone() }
+        match value {
+            .List(items) => .Text(join_non_blank(items, separator)),
+            _ => .Text(value_to_text(value)),
+        }
+    } else if op.starts_with("replace(") {
+        let args = parse_args(op)
+        if args.len() < 2 {
+            .Text(value_to_text(value))
+        } else {
+            .Text(value_to_text(value).replace(args[0], args[1]))
+        }
+    } else {
+        value
+    }
+}
+
+priv fn find_placeholder_end(text: str) -> Option<u64> { scan(text, .CloseBrace) }
+
+priv fn find_top_level_byte(text: str, target: u8) -> Option<u64> { scan(text, .TopLevel(target)) }
+
+priv enum Stop {
+    CloseBrace,
+    TopLevel(u8),
+    BranchBar,
+}
+
+/// The first position outside quotes where `stop` holds.
+priv fn scan(text: str, stop: Stop) -> Option<u64> {
+    let quote: u8 = 0
+    let depth: u64 = 0
+    for index in 0..text.len() {
+        let c = text.byte(index)
+        if quote != 0 {
+            if c == quote && (index == 0 || text.byte(index - 1) != '\\') { quote = 0 }
+            continue
+        }
+        if c == '\'' || c == '"' {
+            quote = c
+            continue
+        }
+        if c == '(' {
+            depth += 1
+        } else if c == ')' && depth > 0 {
+            depth -= 1
+        }
+        let found = match stop {
+            .CloseBrace => c == '}',
+            .TopLevel(target) => c == target && c != '(' && c != ')' && depth == 0,
+            .BranchBar => c == '|' && index + 1 < text.len() && text.byte(index + 1) == '|',
+        }
+        if found { return .Some(index) }
+    }
+    .None
+}
+
+priv fn push_token(mut tokens: Vec<str>, text: str) {
+    let token = nuvio.content.uni_trim(text)
+    if !token.is_empty() { tokens.push(token.clone()) }
+}
+
+/// Splits on `::` outside quotes and parentheses.
+priv fn split_ops(text: str) -> Vec<str> {
+    let tokens: Vec<str> = []
+    let start: u64 = 0
+    let quote: u8 = 0
+    let depth: u64 = 0
+    for index in 0..text.len() {
+        let c = text.byte(index)
+        if quote != 0 {
+            if c == quote && (index == 0 || text.byte(index - 1) != '\\') { quote = 0 }
+            continue
+        }
+        if c == '\'' || c == '"' {
+            quote = c
+        } else if c == '(' {
+            depth += 1
+        } else if c == ')' {
+            if depth > 0 { depth -= 1 }
+        } else if c == ':' && index >= start && depth == 0 && index + 1 < text.len() && text.byte(index + 1) == ':' {
+            let part: str = text[start..index].clone()
+            push_token(mut tokens, part)
+            start = index + 2
+        }
+    }
+    let last: str = text[start..text.len()].clone()
+    push_token(mut tokens, last)
+    tokens
+}
+
+priv fn parse_branches(text: str) -> (str, str) {
+    match scan(text, .BranchBar) {
+        .Some(index) => {
+            let yes: str = text[0..index].clone()
+            let no: str = text[index + 2..text.len()].clone()
+            (parse_quoted(yes), parse_quoted(no))
+        },
+        .None => (parse_quoted(text), ""),
+    }
+}
+
+priv fn parse_args(op: str) -> Vec<str> {
+    let args: Vec<str> = []
+    let open: Option<u64> = try op.find("(")
+    let close: Option<u64> = try std.text.rfind(op, ")")
+    let .Some(start) = open else { return args }
+    let .Some(end) = close else { return args }
+    if end <= start { return args }
+    let body: str = op[start + 1..end].clone()
+    let arg_start: u64 = 0
+    let quote: u8 = 0
+    for index in 0..body.len() {
+        let c = body.byte(index)
+        if quote != 0 {
+            if c == quote && (index == 0 || body.byte(index - 1) != '\\') { quote = 0 }
+            continue
+        }
+        if c == '\'' || c == '"' {
+            quote = c
+        } else if c == ',' {
+            let part: str = body[arg_start..index].clone()
+            args.push(parse_quoted(part))
+            arg_start = index + 1
+        }
+    }
+    let last: str = body[arg_start..body.len()].clone()
+    args.push(parse_quoted(last))
+    args
+}
+
+priv fn parse_quoted(raw: str) -> str {
+    let trimmed = nuvio.content.uni_trim(raw)
+    let quoted = trimmed.len() >= 2
+        && ((trimmed.starts_with("\"") && trimmed.ends_with("\"")) || (trimmed.starts_with("'") && trimmed.ends_with("'")))
+    let unquoted: str = if quoted { trimmed[1..trimmed.len() - 1].clone() } else { trimmed.clone() }
+    unquoted.replace("\\n", "\n").replace("\\\"", "\"").replace("\\'", "'").replace("\\\\", "\\")
+}
+
+priv fn is_field_path(value: str) -> bool {
+    value.starts_with("stream.") || value.starts_with("service.") || value.starts_with("addon.")
+}
+
+priv fn value_exists(value: TemplateValue) -> bool {
+    match value {
+        .Null => false,
+        .Text(text) => !nuvio.content.is_blank(text),
+        .List(items) => !items.is_empty(),
+        .Bool(_) | .Int(_) | .Bytes(_) => true,
+    }
+}
+
+priv fn is_truthy(value: TemplateValue) -> bool {
+    match value {
+        .Bool(v) => v,
+        .Bytes(v) => v != 0,
+        .Int(v) => v != 0,
+        .Null | .Text(_) | .List(_) => value_exists(value),
+    }
+}
+
+priv fn as_boolean(value: TemplateValue) -> Option<bool> {
+    match value {
+        .Bool(v) => .Some(v),
+        .Text(v) => if v == "true" { .Some(true) } else if v == "false" { .Some(false) } else { .None },
+        .Null | .Int(_) | .Bytes(_) | .List(_) => .None,
+    }
+}
+
+priv fn parse_number(text: str) -> Option<f64> {
+    let parsed: Option<f64> = try std.num.parse_f64(nuvio.content.uni_trim(text))
+    parsed
+}
+
+priv fn as_number(value: TemplateValue) -> Option<f64> {
+    match value {
+        .Int(v) => .Some(v.to_f64()),
+        .Bytes(v) => .Some(v.to_f64()),
+        .Text(v) => parse_number(v),
+        .Null | .Bool(_) | .List(_) => .None,
+    }
+}
+
+priv enum Comparison { AtLeast, AtMost, Above, Below }
+
+priv fn compare_number(value: TemplateValue, raw_target: str, how: Comparison) -> bool {
+    let .Some(left) = as_number(value) else { return false }
+    let .Some(right) = parse_number(raw_target) else { return false }
+    match how {
+        .AtLeast => left >= right,
+        .AtMost => left <= right,
+        .Above => left > right,
+        .Below => left < right,
+    }
+}
+
+priv fn equals_value(value: TemplateValue, target: str) -> bool {
+    let wanted = std.text.lower(target)
+    match value {
+        .List(items) => {
+            for i in 0..items.len() {
+                if std.text.lower(nuvio.content.uni_trim(value_to_text(items[i]))) == wanted { return true }
+            }
+            false
+        },
+        _ => std.text.lower(nuvio.content.uni_trim(value_to_text(value))) == wanted,
+    }
+}
+
+priv fn contains_value(value: TemplateValue, target: str) -> bool {
+    let wanted = std.text.lower(target)
+    match value {
+        .List(items) => {
+            for i in 0..items.len() {
+                if std.text.lower(value_to_text(items[i])).contains(wanted) { return true }
+            }
+            false
+        },
+        _ => std.text.lower(value_to_text(value)).contains(wanted),
+    }
+}
+
+priv fn join_non_blank(items: [TemplateValue], separator: str) -> str {
+    let parts: Vec<str> = []
+    for i in 0..items.len() {
+        let text = value_to_text(items[i])
+        if !nuvio.content.is_blank(text) { parts.push(text.clone()) }
+    }
+    std.text.join(parts, separator)
+}
+
+priv fn value_to_text(value: TemplateValue) -> str {
+    match value {
+        .Null => "",
+        .List(items) => join_non_blank(items, ", "),
+        .Bytes(v) => format_bytes(v.to_f64()),
+        .Bool(v) => if v { "true" } else { "false" },
+        .Int(v) => "$v",
+        .Text(v) => v.clone(),
+    }
+}
+
+priv fn title_cased(value: str) -> str {
+    let spaced = value.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    let words: Vec<str> = []
+    let first = true
+    let pieces = spaced.split(" ")
+    // A run of white space counts as one separator; the ends keep their empty piece.
+    for i in 0..pieces.len() {
+        if pieces[i].is_empty() && i > 0 && i + 1 < pieces.len() { continue }
+        words.push(capitalized(std.text.lower(pieces[i])))
+    }
+    std.text.join(words, " ")
+}
+
+/// Rust `value as i64`: saturating, and 0 for a value that is not a number.
+priv fn whole(value: f64) -> i64 {
+    if !(value == value) { return 0 }
+    if value >= 9223372036854775807.0 { return std.i64.MAX }
+    if value <= -9223372036854775808.0 { return std.i64.MIN }
+    value.to_i64()
+}
+
+priv fn format_bytes(value: f64) -> str {
+    let bytes = if value < 0.0 { 0.0 - value } else { value }
+    if bytes < 1024.0 {
+        let n = whole(value)
+        return "$n B"
+    }
+    let units: Vec<str> = ["KB", "MB", "GB", "TB"]
+    let current = bytes / 1024.0
+    let unit: u64 = 0
+    while current >= 1024.0 && unit < 3 {
+        current = current / 1024.0
+        unit += 1
+    }
+    let signed = if value < 0.0 { 0.0 - current } else { current }
+    let name: str = units[unit].clone()
+    if signed >= 10.0 || signed == whole(signed).to_f64() {
+        let n = whole(signed)
+        "$n $name"
+    } else {
+        // Round half away from zero.
+        let scaled = signed * 10.0
+        let tenths = if scaled < 0.0 { whole(scaled - 0.5) } else { whole(scaled + 0.5) }
+        let head = tenths / 10
+        let tail = if tenths % 10 < 0 { 0 - tenths % 10 } else { tenths % 10 }
+        "$head.$tail $name"
+    }
+}
+
+priv fn format_time(value: f64) -> str {
+    let seconds = whole(value)
+    let hours = seconds / 3600
+    let minutes = (seconds % 3600) / 60
+    let remaining = seconds % 60
+    if hours > 0 {
+        "${hours}h ${minutes}m"
+    } else if minutes > 0 {
+        "${minutes}m ${remaining}s"
+    } else {
+        "${remaining}s"
+    }
+}

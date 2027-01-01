@@ -1,0 +1,32 @@
+namespace nuvio.debrid
+
+fn sample_values() -> TemplateValues {
+    let v = TemplateValues {}
+    v.entries.insert("stream.title", .Text("the big  SHOW"))
+    v.entries.insert("stream.size", .Bytes(1610612736))
+    v.entries.insert("stream.duration", .Int(3725))
+    v.entries.insert("stream.tags", .List([.Text("HDR"), .Text(" "), .Text("DV")]))
+    v.entries.insert("service.cached", .Bool(true))
+    v
+}
+
+test "template_fields_and_transforms" {
+    let v = sample_values()
+    assert render_template("{stream.title::title}", v) == "The Big Show"
+    assert render_template("{stream.title::upper}|{missing}", v) == "THE BIG  SHOW|"
+    assert render_template("{stream.size} {stream.size::bytes}", v) == "1.5 GB 1.5 GB"
+    assert render_template("{stream.duration::time}", v) == "1h 2m"
+    assert render_template("{stream.tags} / {stream.tags::join(' | ')}", v) == "HDR, DV / HDR | DV"
+    assert render_template("{stream.title::replace(\"big\", \"small\")}", v) == "the small  SHOW"
+    assert render_template("open {stream.title", v) == "open {stream.title"
+}
+
+test "template_conditions_pick_a_branch" {
+    let v = sample_values()
+    assert render_template("{service.cached::istrue[\"Ready\"||\"Not Ready\"]}", v) == "Ready"
+    assert render_template("{service.cached::isfalse[\"a\"||\"b\"]}", v) == "b"
+    assert render_template("{stream.size::>0[\"{stream.size::bytes} \"||\"\"]}", v) == "1.5 GB "
+    assert render_template("{stream.tags::exists::and::stream.missing::exists[\"y\"||\"n\"]}", v) == "n"
+    assert render_template("{stream.missing::exists::or::stream.tags::~dv[\"y\"||\"n\"]}", v) == "y"
+    assert render_template("{stream.tags::=hdr[\"y\\n\"]}", v) == "y\n"
+}
