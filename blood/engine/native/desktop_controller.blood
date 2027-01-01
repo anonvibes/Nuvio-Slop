@@ -1,0 +1,296 @@
+namespace nuvio.native
+
+// The `PlayerEngineController` side of the session (native/desktop_controller.rs): the layer behind the
+// player runtime's `Player` service, over a `PlayerSession`.
+//
+// The session has one owner at a time. It is parked in a shared slot: the program takes it to `pump`,
+// the layer takes it for each call, and both put it back.
+
+/// `SubtitleStyleState` as it is handed to mpv. The custom-font lookup of the Rust settings is not
+/// ported, so a custom font falls back to sans-serif.
+pub fn mpv_subtitle_style(style: nuvio.player_settings.SubtitleStyleState) -> MpvSubtitleStyle {
+    let shadow = subtitle_shadow(
+        style.outline_enabled,
+        style.outline_width,
+        style.outline_color.to_storage_hex_string(),
+        style.appearance.shadow_enabled,
+        // Only "fully transparent or not" matters.
+        (style.background_color.argb >> 24u32).to_f32() / 255.0f32,
+        style.appearance.shadow_opacity,
+        style.appearance.shadow_size,
+    )
+    let id: str = style.appearance.font_id.clone()
+    let font: str = match id {
+        "serif" => "serif",
+        "mono" => "monospace",
+        _ => "sans-serif",
+    }
+    MpvSubtitleStyle {
+        text_color: style.text_color.to_storage_hex_string(),
+        background_color: style.background_color.to_storage_hex_string(),
+        outline_color: shadow.outline_color.clone(),
+        outline_size: shadow.outline_size,
+        bold: style.bold,
+        font_size: subtitle_font_size(style.font_size_sp.to_f32()),
+        sub_pos: subtitle_position(style.bottom_offset),
+        use_libass: !style.appearance.customize_ass,
+        strip_sdh: style.strip_sdh,
+        font: font,
+        fonts_dir: "",
+        shadow_color: shadow.color.clone(),
+        shadow_offset: shadow.offset,
+        shadow_blur: shadow.blur,
+    }
+}
+
+/// The session and what the controller needs beside it.
+pub struct Desktop {
+    pub session: PlayerSession
+    /// Where downloaded subtitles are kept.
+    pub cache_directory: str = ""
+    /// Request headers for add-on and stream subtitles of the playing source.
+    pub subtitle_headers: Vec<Header> = []
+}
+
+struct DesktopSlot {
+    held: Vec<Desktop>
+}
+
+pub fn share_desktop(move desktop: Desktop) -> u64 {
+    let held: Vec<Desktop> = []
+    held.push(move desktop)
+    std.hot.box_new_shared(DesktopSlot { held: held })
+}
+
+/// None while someone else holds it.
+pub fn take_desktop(slot: u64) -> Option<Desktop> {
+    let taken = std.hot.try_with_box_mut<DesktopSlot, Option<Desktop>>(slot) { mut s =>
+        let last: Option<Desktop> = try s.held.pop()
+        last
+    }
+    match taken {
+        .Some(found) => found,
+        .None => .None,
+    }
+}
+
+pub fn put_desktop(slot: u64, move desktop: Desktop) {
+    let carried: Vec<Desktop> = []
+    carried.push(move desktop)
+    let _ = std.hot.try_with_box_mut<DesktopSlot, ()>(slot) { mut s =>
+        let last: Option<Desktop> = try carried.pop()
+        if last is .Some(back) { s.held.push(back) }
+    }
+}
+
+fn is_local_path(value: str) -> bool {
+    let lower = std.text.ascii_lower_str(value)
+    !lower.starts_with("http://") && !lower.starts_with("https://")
+}
+
+fn audio_track(t: Track) -> nuvio.player_settings.AudioTrack {
+    nuvio.player_settings.AudioTrack {
+        index: t.index,
+        id: t.id.clone(),
+        label: t.label.clone(),
+        language: match t.language { .Some(l) => .Some(l.clone()), .None => .None },
+        is_selected: t.is_selected,
+    }
+}
+
+fn subtitle_track(t: Track) -> nuvio.player_settings.SubtitleTrack {
+    let language: Option<str> = match t.language { .Some(l) => .Some(l.clone()), .None => .None }
+    let forced = t.is_forced || nuvio.player_settings.infer_forced_subtitle_track(
+        .Some(t.label.clone()), language, .Some(t.id.clone()), false)
+    nuvio.player_settings.SubtitleTrack {
+        index: t.index,
+        id: t.id.clone(),
+        label: t.label.clone(),
+        language: match t.language { .Some(l) => .Some(l.clone()), .None => .None },
+        is_selected: t.is_selected,
+        is_forced: forced,
+        format_badge: nuvio.player_settings.subtitle_format_badge_for_codec(.Some(t.codec.clone())),
+    }
+}
+
+fn Desktop.audio(d: Desktop) -> Vec<nuvio.player_settings.AudioTrack> needs { Calls, std.Unsafe } {
+    let found = d.session.audio_tracks()
+    let out: Vec<nuvio.player_settings.AudioTrack> = []
+    for i in 0..found.len() { out.push(audio_track(found[i])) }
+    out
+}
+
+fn Desktop.subtitles(d: Desktop) -> Vec<nuvio.player_settings.SubtitleTrack> needs { Calls, std.Unsafe } {
+    let found = d.session.subtitle_tracks()
+    let out: Vec<nuvio.player_settings.SubtitleTrack> = []
+    for i in 0..found.len() { out.push(subtitle_track(found[i])) }
+    out
+}
+
+/// mpv would block playback while fetching a remote file, so it only ever gets a local one (or the
+/// address itself when the download fails). The download happens before this returns.
+fn Desktop.set_subtitle_uri(mut d: Desktop, url: str)
+    needs { Calls, std.Unsafe, http.Client, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let request = d.session.begin_subtitle_request()
+    if is_local_path(url) {
+        d.session.apply_external_subtitle(request, resolve_file_url(url))
+        return
+    }
+    let headers: Vec<(str, str)> = []
+    for i in 0..d.subtitle_headers.len() {
+        headers.push((d.subtitle_headers[i].name.clone(), d.subtitle_headers[i].value.clone()))
+    }
+    let path: str = match nuvio.player_settings.resolve_subtitle_file(d.cache_directory, url, headers.view_of()) {
+        .Some(file) => file,
+        .None => url.clone(),
+    }
+    d.session.apply_external_subtitle(request, path)
+}
+
+/// Plain subtitle loading stands in for the auto-sync calls: the auto-sync wrapper around this
+/// controller is not ported in this area.
+pub layer PlayerNative(slot: u64): nuvio.player_runtime.Player
+    needs { Calls, std.Unsafe, http.Client, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    fn audio_tracks() -> Vec<nuvio.player_settings.AudioTrack> {
+        let .Some(d) = take_desktop(slot) else { return [] }
+        let out = d.audio()
+        put_desktop(slot, move d)
+        out
+    }
+    fn subtitle_tracks() -> Vec<nuvio.player_settings.SubtitleTrack> {
+        let .Some(d) = take_desktop(slot) else { return [] }
+        let out = d.subtitles()
+        put_desktop(slot, move d)
+        out
+    }
+    fn apply_audio_language_preferences(languages: [str]) {
+        let .Some(found) = take_desktop(slot) else { return }
+        let d = found
+        d.session.apply_audio_language_preferences(languages)
+        let tracks = d.audio()
+        let index = nuvio.player_settings.find_preferred_audio_track_index(tracks.view_of(), languages)
+        if index >= 0i32 { d.session.select_audio_track(index) }
+        put_desktop(slot, move d)
+    }
+    fn select_audio_track(index: i32) {
+        let .Some(found) = take_desktop(slot) else { return }
+        let d = found
+        d.session.select_audio_track(index)
+        put_desktop(slot, move d)
+    }
+    fn select_subtitle_track(index: i32) {
+        let .Some(found) = take_desktop(slot) else { return }
+        let d = found
+        d.session.select_subtitle_track(index)
+        put_desktop(slot, move d)
+    }
+    fn clear_external_subtitle_and_select(index: i32) {
+        let .Some(found) = take_desktop(slot) else { return }
+        let d = found
+        d.session.clear_external_subtitle_and_select(index)
+        put_desktop(slot, move d)
+    }
+    fn set_subtitle_uri(url: str) {
+        let .Some(found) = take_desktop(slot) else { return }
+        let d = found
+        d.set_subtitle_uri(url)
+        put_desktop(slot, move d)
+    }
+    fn set_subtitle_uri_with_auto_sync(url: str) {
+        let .Some(found) = take_desktop(slot) else { return }
+        let d = found
+        d.set_subtitle_uri(url)
+        put_desktop(slot, move d)
+    }
+    fn set_subtitle_uri_with_restored_auto_sync(url: str) {
+        let .Some(found) = take_desktop(slot) else { return }
+        let d = found
+        d.set_subtitle_uri(url)
+        put_desktop(slot, move d)
+    }
+    fn set_subtitle_uri_with_selected_auto_sync(url: str) {
+        let .Some(found) = take_desktop(slot) else { return }
+        let d = found
+        d.set_subtitle_uri(url)
+        put_desktop(slot, move d)
+    }
+    fn set_subtitle_visible(visible: bool) {
+        let .Some(d) = take_desktop(slot) else { return }
+        d.session.set_subtitle_visible(visible)
+        put_desktop(slot, move d)
+    }
+    fn set_subtitle_delay_ms(delay_ms: i32) {
+        let .Some(found) = take_desktop(slot) else { return }
+        let d = found
+        d.session.set_subtitle_delay_ms(delay_ms)
+        put_desktop(slot, move d)
+    }
+    /// Nothing to cancel without the auto-sync wrapper.
+    fn cancel_for_manual_subtitle_delay() {}
+    fn apply_subtitle_style(style: nuvio.player_settings.SubtitleStyleState) {
+        let .Some(found) = take_desktop(slot) else { return }
+        let d = found
+        d.session.apply_subtitle_style(mpv_subtitle_style(style))
+        put_desktop(slot, move d)
+    }
+    fn renders_ass_natively() -> bool { true }
+    fn supports_ass_style_customization() -> bool { true }
+    fn play() {
+        let .Some(found) = take_desktop(slot) else { return }
+        let d = found
+        d.session.play()
+        put_desktop(slot, move d)
+    }
+    fn pause() {
+        let .Some(found) = take_desktop(slot) else { return }
+        let d = found
+        d.session.pause()
+        put_desktop(slot, move d)
+    }
+    fn seek_to(position_ms: i64) {
+        let .Some(d) = take_desktop(slot) else { return }
+        d.session.seek_to(position_ms)
+        put_desktop(slot, move d)
+    }
+    fn seek_by(offset_ms: i64) {
+        let .Some(d) = take_desktop(slot) else { return }
+        d.session.seek_by(offset_ms)
+        put_desktop(slot, move d)
+    }
+    fn set_playback_speed(speed: f32) {
+        let .Some(d) = take_desktop(slot) else { return }
+        d.session.set_playback_speed(speed)
+        put_desktop(slot, move d)
+    }
+    fn volume() -> f32 {
+        let .Some(d) = take_desktop(slot) else { return 1.0f32 }
+        let level = d.session.volume()
+        put_desktop(slot, move d)
+        level
+    }
+    fn is_picture_in_picture_active() -> bool {
+        let .Some(d) = take_desktop(slot) else { return false }
+        let active = d.session.is_picture_in_picture_active()
+        put_desktop(slot, move d)
+        active
+    }
+    fn update_controls(payload: str) {
+        let .Some(d) = take_desktop(slot) else { return }
+        d.session.update_controls(payload)
+        put_desktop(slot, move d)
+    }
+}
+
+/// Media info and live stats read mpv properties ("" counts as unset).
+pub fn PlayerSession.property_or_none(s: PlayerSession, name: str) -> Option<str> needs { Calls, std.Unsafe } {
+    let value = s.string_property(name)
+    if value.trim().is_empty() { .None } else { .Some(value) }
+}
+
+pub fn PlayerSession.media_info(s: PlayerSession) -> nuvio.player_settings.PlayerMediaInfo needs { Calls, std.Unsafe } {
+    nuvio.player_settings.mpv_media_info({ name => s.property_or_none(name) })
+}
+
+pub fn PlayerSession.live_stats(s: PlayerSession) -> nuvio.player_settings.PlayerLiveStats needs { Calls, std.Unsafe } {
+    nuvio.player_settings.mpv_live_stats({ name => s.property_or_none(name) })
+}

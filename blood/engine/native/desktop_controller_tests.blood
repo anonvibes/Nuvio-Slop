@@ -1,0 +1,40 @@
+namespace nuvio.native
+
+fn ask_player() -> (u64, f32, bool) needs { nuvio.player_runtime.Player } {
+    nuvio.player_runtime.Player.play()
+    nuvio.player_runtime.Player.set_subtitle_uri("file:///C:/subs/a.srt")
+    nuvio.player_runtime.Player.apply_subtitle_style(nuvio.player_settings.SubtitleStyleState {})
+    (nuvio.player_runtime.Player.audio_tracks().len(), nuvio.player_runtime.Player.volume(),
+        nuvio.player_runtime.Player.is_picture_in_picture_active())
+}
+
+test "the player service reaches the parked session and parks it again" {
+    provide { std.Unsafe, Calls, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let hosts = FallbackHosts.new()
+        let errors = try ErrorRegex.new()
+        let .Ok(patterns) = move errors else {
+            hosts.close()
+            assert false
+            return
+        }
+        let session = PlayerSession.idle(NO_FNS, 1i64, "file:///c.html",
+            AttachRequest { source_url: "https://cdn.example/a.mkv" }, 0.5f32, ResizeMode.Fit, hosts, move patterns)
+        let slot = share_desktop(Desktop { session: session })
+        let (tracks, volume, pip) = provide { PlayerNative(slot) } { ask_player() }
+        assert tracks == 0
+        assert volume == 0.5f32
+        assert !pip
+        assert take_desktop(slot).is_some()
+        assert take_desktop(slot).is_none()
+        hosts.close()
+    }
+}
+
+test "subtitle style turns into mpv values" {
+    let style = mpv_subtitle_style(nuvio.player_settings.SubtitleStyleState {})
+    assert style.text_color == "#FFFFFFFF"
+    assert style.font == "sans-serif"
+    assert style.font_size == 54.0f32
+    assert style.sub_pos == 90i32
+    assert style.use_libass
+}
