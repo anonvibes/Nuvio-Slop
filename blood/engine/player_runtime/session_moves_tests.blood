@@ -1,0 +1,172 @@
+namespace nuvio.player_runtime
+
+// Switching, refreshing and falling back between sources, over the fake player window (driver_tests).
+
+fn moves_stream(url: str) -> nuvio.streams.StreamItem {
+    nuvio.streams.StreamItem { url: .Some(url.clone()), addon_name: "A", addon_id: "addon:a" }
+}
+
+fn moves_debrid_stream(hash: str) -> nuvio.streams.StreamItem {
+    nuvio.streams.StreamItem {
+        name: .Some(hash.clone()), addon_name: "A", addon_id: "addon:a",
+        client_resolve: .Some(nuvio.streams.StreamClientResolve { type_: .Some("debrid"), info_hash: .Some(hash.clone()),
+            service: .Some("torbox"), is_cached: .Some(true) }),
+    }
+}
+
+/// Starts `video_id` on a made-up link and hands back the running session.
+fn moves_begin(app: nuvio.App, mut driver: Driver, move meta: nuvio.content.MetaDetails, video_id: str)
+    needs { PlayerHost, std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
+    let kind: str = meta.type_.clone()
+    let parent: str = meta.id.clone()
+    let id = app.player.register_stream(moves_stream("https://cdn.example/film.mkv"), .Some(move meta),
+        .Some(video_id.clone()), kind, parent)
+    let params = "{\"streamId\":${json_text(id)}}"
+    let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
+    let call = nuvio.bridge.Call { id: "1", method: "playback.start", epoch: app.bridge.epoch(), params: move value }
+    let .Player { plan } = prepare_start(app, call)? else { assert false; return }
+    app.player.send(Command.Start { ticket: 1u64, generation: app.bridge.playback_generation(), plan: move plan })
+    driver.run_commands(app, 1000i64)
+    while app.player.take_job(false).is_some() {}
+    while app.player.take_job(true).is_some() {}
+}
+
+fn moves_film() -> nuvio.content.MetaDetails { nuvio.content.MetaDetails { id: "tt1", type_: "movie", name: "Film" } }
+
+fn moves_show() -> nuvio.content.MetaDetails {
+    let videos = std.json.decode<Vec<nuvio.content.MetaVideo>>(
+        "[{\"id\":\"tt2:1:1\",\"title\":\"One\",\"season\":1,\"episode\":1},{\"id\":\"tt2:1:2\",\"title\":\"Two\",\"season\":1,\"episode\":2}]") catch { _ => [] }
+    nuvio.content.MetaDetails { id: "tt2", type_: "series", name: "Show", videos: move videos }
+}
+
+fn moves_enable_debrid(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    let profile = nuvio.watch.active_profile_id(app)
+    let _ = app.tracking.debrid.set_provider_api_key(app.core.storage, profile, "torbox", "test-key")
+    let _ = app.tracking.debrid.set_enabled(app.core.storage, profile, true)
+}
+
+/// Gives the panel's search its answer.
+fn moves_found(app: nuvio.App, panel: PanelKind, streams: [nuvio.streams.StreamItem]) {
+    let found: Vec<nuvio.streams.StreamItem> = []
+    for i in 0..streams.len() { found.push(streams[i].clone()) }
+    app.player.shared.with { mut s =>
+        let group = nuvio.streams.AddonStreamGroup { addon_id: "addon:a", addon_name: "A", streams: found.clone() }
+        match panel {
+            .Sources => {
+                s.sources.state.groups = [group.clone()]
+                s.sources.state.is_any_loading = false
+            },
+            .EpisodeStreams => {
+                s.episode_streams.state.groups = [group.clone()]
+                s.episode_streams.state.is_any_loading = false
+            },
+        }
+    }
+}
+
+struct AskedResolve {
+    ticket: u64
+    url: Option<str>
+    debrid_resolved: bool
+    force_refresh: bool
+    hash: str
+}
+
+/// The next debrid lookup asked for, dropping the other jobs.
+fn moves_asked(app: nuvio.App) -> Option<AskedResolve> {
+    while app.player.take_job(false) is .Some(job) {
+        match job {
+            .Resolve { generation: _, ticket, stream, season: _, episode: _, force_refresh } => {
+                return .Some(AskedResolve { ticket: ticket, url: stream.url.clone(),
+                    debrid_resolved: stream.debrid_resolved, force_refresh: force_refresh,
+                    hash: stream.p2p_info_hash() ?? "" })
+            },
+            _ => {},
+        }
+    }
+    .None
+}
+
+/// The film's link counts as a saved one, then fails; the search finds it again as a debrid link.
+fn moves_expire(app: nuvio.App, mut session: Session)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    moves_enable_debrid(app)
+    let url: str = session.active.url.clone()
+    session.fallback.link_cache_url = .Some(url.clone())
+    session.on_playback_error(app, "boom", 1000i64)
+    assert session.fallback.refresh_running
+    let again = moves_debrid_stream("aaaa")
+    again.url = .Some(url.clone())
+    again.debrid_resolved = true
+    moves_found(app, .Sources, [again.clone()])
+    session.tick_moves(app, 2000i64)
+}
+
+/// The film was picked by auto source selection and fails, so a search for the next source runs.
+fn moves_fall_back(app: nuvio.App, mut session: Session)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    session.settings.stream_auto_play_mode = .FIRST_STREAM
+    session.settings.stream_auto_play_fallback_on_failure = true
+    session.settings.stream_auto_play_fallback_max_sources = 3i32
+    session.fallback.auto_selected_url = .Some(session.active.url.clone())
+    session.on_playback_error(app, "boom", 1000i64)
+    assert session.fallback.fallback_running
+}
+
+test "picking another source while a fallback searches ends the fallback" {
+    let h = new_host()
+    let p = new_recorder()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let driver = Driver.new()
+        moves_begin(app, mut driver, moves_film(), "tt1")?
+        let found = std.mem.replace(mut driver.session, .None)
+        let session = found.get()?
+        moves_fall_back(app, mut session)
+        session.fallback.refresh_running = true
+        session.pick_stream(app, moves_stream("https://cdn.example/other.mkv"), .Source, 1100i64)
+        assert session.active.url == "https://cdn.example/other.mkv"
+        assert !session.fallback.fallback_running && !session.fallback.refresh_running
+    }
+}
+
+test "a picked source that cannot be had leaves the fallback searching" {
+    let h = new_host()
+    let p = new_recorder()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let driver = Driver.new()
+        moves_begin(app, mut driver, moves_film(), "tt1")?
+        let found = std.mem.replace(mut driver.session, .None)
+        let session = found.get()?
+        moves_enable_debrid(app)
+        moves_fall_back(app, mut session)
+        moves_found(app, .Sources, [moves_debrid_stream("aaaa")])
+        session.tick_moves(app, 2000i64)
+        let _ = moves_asked(app).get()?
+        // The user's own pick takes the lookup's place and fails.
+        session.pick_stream(app, moves_debrid_stream("bbbb"), .Source, 2100i64)
+        let mine = moves_asked(app).get()?
+        session.resolved(app, mine.ticket, .NotCached, 2200i64)
+        for i in 0..4 { session.tick_moves(app, 3000i64 + 1000i64 * i.to_i64()) }
+        assert !session.fallback.fallback_running
+        assert (session.state.error_message.clone() ?? "") == "boom"
+    }
+}
+
+/// The next episode is picked automatically and counted down over `streams`.
+fn moves_next_episode(app: nuvio.App, mut session: Session, streams: [nuvio.streams.StreamItem])
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    session.settings.stream_auto_play_mode = .FIRST_STREAM
+    session.settings.stream_auto_play_fallback_on_failure = true
+    session.settings.stream_auto_play_fallback_max_sources = 3i32
+    let video = copy_video(session.videos[1])
+    session.begin_episode_pick(app, move video, false, true, 1000i64)
+    moves_found(app, .EpisodeStreams, streams)
+    for i in 0..6 { session.tick_moves(app, 2000i64 + 1100i64 * i.to_i64()) }
+}

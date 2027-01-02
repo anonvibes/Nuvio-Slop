@@ -271,6 +271,7 @@ fn Session.run_episode_effect(mut s: Session, app: nuvio.App, effect: EpisodeEff
 /// Resolves the stream when it needs debrid or is a YouTube link, then plays it.
 fn Session.pick_stream(mut s: Session, app: nuvio.App, move stream: nuvio.streams.StreamItem, move kind: PickKind,
     now_ms: i64) needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    s.keep_search()
     if stream.needs_server_preparation() {
         s.prepare_picked(app, move stream, move kind)
         return
@@ -290,6 +291,13 @@ fn Session.pick_stream(mut s: Session, app: nuvio.App, move stream: nuvio.stream
     app.player.queue(Job.Resolve { generation: s.generation, ticket: ticket, stream: stream.clone(),
         season: season, episode: episode, force_refresh: false })
     s.pick = .Some(PendingPick { ticket: ticket, stream: move stream, kind: move kind })
+}
+
+/// A new pick takes the place of a replacement still being looked up; its search goes on if the pick fails.
+fn Session.keep_search(mut s: Session) {
+    let .Some(found) = std.mem.replace(mut s.pick, .None) else { return }
+    let PendingPick { ticket: _, stream: _, kind } = move found
+    if move kind is .Replacement { search } { s.search = .Some(move search) }
 }
 
 /// A media server makes the link on a job thread; `prepared` takes it from there.
@@ -431,8 +439,6 @@ fn Session.play_picked(mut s: Session, app: nuvio.App, move stream: nuvio.stream
             .Replacement { search } => {
                 s.play_replacement(app, stream, url, now_ms)
                 if search.resume_playback { s.state.set_playing_intent(true) }
-                s.fallback.fallback_running = false
-                s.fallback.refresh_running = false
             },
             .Episode { video, automatic } => s.play_episode(app, move video, stream, url, automatic, now_ms),
         },
@@ -525,6 +531,9 @@ fn Session.restart_player(mut s: Session, app: nuvio.App, now_ms: i64)
     s.state.reset_playback_flags(s.active)
     let (request, hold) = s.attach_request(app)
     s.state.startup_hold = hold
+    // Whatever was looking for another source of the old one ends here.
+    s.fallback.fallback_running = false
+    s.fallback.refresh_running = false
     s.search = .None
     s.episode_pick = .None
     s.pick = .None
