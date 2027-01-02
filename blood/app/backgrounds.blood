@@ -1,0 +1,110 @@
+namespace nuvioapp
+
+// Profile backgrounds: choosing one in the profile editor, and showing the current profile's behind
+// "Who's watching?". After desktop-ui ProfileEditorPage and ProfileChooser.
+
+const TILE_W: f32 = 176.0
+const TILE_H: f32 = 99.0
+const TILES_PER_ROW: u64 = 3
+
+/// The address of a catalogue background, "" when the list is not here or does not have it.
+fn background_address(s: State, id: str) -> str {
+    if id.is_empty() { return "" }
+    for b in jlist(s.topic("profiles"), "backgrounds") { if json_str(b, "id") == id { return json_str(b, "url") } }
+    ""
+}
+
+/// The background of the profile last in use (else the first one), "" for the plain page.
+pub fn chooser_background(s: State) -> str {
+    let list = s.topic("profiles")
+    let items = jlist(list, "items")
+    if items.is_empty() { return "" }
+    let active = json_u64(list, "activeProfile")
+    let at = 0u64
+    for i in 0..items.len() { if json_u64(items[i], "id") == active { at = i } }
+    let own = json_str(items[at], "backgroundUrl")
+    if own.is_empty() { background_address(s, json_str(items[at], "backgroundId")) } else { own }
+}
+
+/// The window size rounded, so that resizing does not fetch the picture again for every point.
+fn backdrop_size(w: f32, h: f32) -> (f32, f32) {
+    (((w + 32.0) / 64.0).to_u64().to_f32() * 64.0, ((h + 32.0) / 64.0).to_u64().to_f32() * 64.0)
+}
+
+pub fn background_pictures(s: State, mut jobs: Vec<PictureJob>, width: f32, height: f32) {
+    if s.screen == .Profiles {
+        let (w, h) = backdrop_size(width, height)
+        want(mut jobs, chooser_background(s), w, h, 0.0, .Cover)
+    } else if s.screen == .Editor {
+        for b in jlist(s.topic("profiles"), "backgrounds") { want(mut jobs, json_str(b, "url"), TILE_W, TILE_H, 10.0, .Cover) }
+    }
+}
+
+/// The picture behind the profile chooser, dimmed so the names stay readable.
+pub fn draw_chooser_background(mut v: ui.View<Msg>, s: State) {
+    let url = chooser_background(s)
+    if url.is_empty() { return }
+    let (w, h) = backdrop_size(v.vp().w, v.vp().h)
+    v.col("backdrop", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => let _ = picture(mut v, s, "p", url, w, h, .Cover) }
+    let shade = fill_style(mut v, rgba(0x000000u32, 0.28), 0.0)
+    v.col("dim", ui.Box { h: .Fill, style: shade }) { mut v => gap(mut v, "d", 0.0) }
+}
+
+fn tile(mut v: ui.View<Msg>, s: State, ix: u64, name: str, url: str, on: bool, move act: Act) {
+    v.col_at("background", ix, ui.Box { w: .Fixed { pt: TILE_W }, gap: 6.0, align: .Center }) { mut v =>
+        let frame = v.style(ui.Style {
+            bg: .Some(rgb(s.look.surface)), radius: 12.0, border_w: 3.0, hover_opacity: .Some(0.8),
+            border: .Some(if on { rgb(TEXT) } else { rgba(0x000000u32, 0.0) }),
+        })
+        v.col("art", ui.Box { w: .Fixed { pt: TILE_W }, h: .Fixed { pt: TILE_H }, align: .Center, justify: .Center, style: frame }) { mut v =>
+            v.on_click(Msg.Extra(ExtraMsg.Do(act.clone())))
+            let _ = picture(mut v, s, "p", url, TILE_W, TILE_H, .Cover)
+        }
+        let words = type_style(mut v, 13.0, FACE_TEXT, SUBTLE)
+        v.text("name", shorten(name, 22u64), words)
+    }
+}
+
+/// The catalogue and a link field; nothing when the account has no backgrounds to offer.
+pub fn draw_background_choices(mut v: ui.View<Msg>, s: State) {
+    let list = jlist(s.topic("profiles"), "backgrounds")
+    if list.is_empty() { return }
+    let link = s.draft("background:url").trim().clone()
+    let chosen = s.draft("background:id")
+    v.col("backgrounds", ui.Box { w: .Fixed { pt: 560.0 }, gap: 12.0, align: .Center }) { mut v =>
+        let head = type_style(mut v, 18.0, FACE_STRONG, TEXT)
+        v.text("h", "Profile background", head)
+        // The first tile is "none", then the catalogue.
+        let count = list.len() + 1u64
+        for r in 0..(count + TILES_PER_ROW - 1u64) / TILES_PER_ROW {
+            v.row_at("line", r, ui.Box { w: .Hug, gap: 12.0 }) { mut v =>
+                for i in (r * TILES_PER_ROW)..std.num.min(count, (r + 1u64) * TILES_PER_ROW) {
+                    if i == 0u64 {
+                        tile(mut v, s, i, "Use theme background", "", chosen.is_empty() && link.is_empty(), Act.Local { key: "background:id", value: "" })
+                    } else {
+                        let id = json_str(list[i - 1u64], "id")
+                        tile(mut v, s, i, json_str(list[i - 1u64], "name"), json_str(list[i - 1u64], "url"), link.is_empty() && id == chosen,
+                            Act.Local { key: "background:id", value: id })
+                    }
+                }
+            }
+        }
+        draw_rows(mut v, s, background_rows(), 560.0)
+    }
+}
+
+fn background_rows() -> Vec<Row> {
+    let rows: Vec<Row> = []
+    input(mut rows, "Custom background image URL", "Used instead of the pictures above.", "background:url", "https://example.com/background.jpg", "", Act.Nothing)
+    rows
+}
+
+/// The background part of the save request, with a comma in front. A new profile without one says nothing.
+pub fn State.background_params(s: State) -> str {
+    let creating = s.mine.edit_id == 0u64
+    if !creating && s.draft("avatar:loaded").is_empty() { return "" }
+    let link = s.draft("background:url").trim().clone()
+    let id = s.draft("background:id")
+    if creating && link.is_empty() && id.is_empty() { return "" }
+    ",\"backgroundId\":${if id.is_empty() || !link.is_empty() { "null" } else { quoted(id) }},\"backgroundUrl\":${if link.is_empty() { "null" } else { quoted(link) }}"
+}

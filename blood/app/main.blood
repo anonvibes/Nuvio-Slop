@@ -106,6 +106,7 @@ fn send(mut s: State, pipes: Pipes, mut desk: PictureDesk, width: f32, height: f
     let waiting = std.mem.take(mut s.outbox)
     for request in move waiting { let _ = pipes.requests.send(move request) }
     let jobs = wanted_pictures(s, width - side_w(s), height)
+    background_pictures(s, mut jobs, width, height)
     let now = std.sys.Clock.now()
     for job in move jobs { if desk.wanted(job.key, now) { let _ = pipes.pictures.send(move job) } }
 }
