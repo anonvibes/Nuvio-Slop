@@ -41,3 +41,9 @@ test "a big interface size leaves room for the page" {
     assert(settings_side_width(640.0) == 68.0)
     assert(hero_height(640.0, 400.0) == 400.0)
 }
+
+// The window itself is driven by the kit's `zoomstart` run; this holds the rule it relies on.
+test "a saved size waits until the new window has said how big it is" {
+    assert(!size_known(0u64) && !size_known(1u64))
+    assert(size_known(2u64))
+}

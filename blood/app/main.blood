@@ -198,6 +198,8 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
     let hero_since = 0u64
     let step = 0u64
     let opened = false
+    // Turns of the window since it opened.
+    let turns = 0u64
     let last_poll = std.sys.Clock.now()
     let last_change = std.sys.Clock.now()
     let started = last_change
@@ -271,7 +273,19 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
             last_poll = std.sys.Clock.now()
             let _ = s.poll_trackers()
         }
-        if s.x.zoom_changed && opened {
+        if !s.x.clip.is_empty() {
+            let text = std.mem.take(mut s.x.clip)
+            let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => { let _ = sh.clipboard_write(text) } }
+        }
+        if r.window(ui.app.MAIN) is .Some(info) {
+            if info.w > 0.0 { width = info.w; height = info.h }
+            // Coming back to the app is when the engine looks at the network again.
+            if opened && !shooting && info.focused != in_front {
+                in_front = info.focused
+                if in_front { desk.failed = Map.new(); let _ = s.call("app.visibility", "{\"visible\":true}") }
+            }
+        }
+        if s.x.zoom_changed && size_known(turns) {
             s.x.zoom_changed = false
             let milli = s.x.zoom * 10u64
             let (was_w, was_h, before, after) = (width, height, drawn_zoom, s.x.zoom)
@@ -292,18 +306,6 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
             drawn_zoom = s.x.zoom
             if !shooting { save_zoom(options.data, s.x.zoom) }
             r.invalidate_all()
-        }
-        if !s.x.clip.is_empty() {
-            let text = std.mem.take(mut s.x.clip)
-            let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => { let _ = sh.clipboard_write(text) } }
-        }
-        if r.window(ui.app.MAIN) is .Some(info) {
-            if info.w > 0.0 { width = info.w; height = info.h }
-            // Coming back to the app is when the engine looks at the network again.
-            if opened && !shooting && info.focused != in_front {
-                in_front = info.focused
-                if in_front { desk.failed = Map.new(); let _ = s.call("app.visibility", "{\"visible\":true}") }
-            }
         }
         s.per_row = std.num.max(((width - side_w(s) - PAGE_PAD) / (s.look.poster_w + POSTER_GAP)).to_u64(), 1u64)
         if s.mine.scroll != 0i32 {
@@ -359,6 +361,7 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
             if s.x.zoom != 100u64 { s.x.zoom_changed = true }
             r.invalidate_all()
         }
+        turns += 1u64
         if !more { break }
         if shooting {
             let now = std.sys.Clock.now()

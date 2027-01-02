@@ -50,6 +50,11 @@ pub fn zoom_min_size(percent: u64) -> (f32, f32) {
     (900.0 / by, 600.0 / by)
 }
 
+/// Whether the window has said how big it really is. A new one still has the size it was asked for: the
+/// one that fits it to the screen is read in the turn after it opens. Changing the interface size before
+/// that would resize from the wrong size and could push the window off the screen.
+pub fn size_known(turns: u64) -> bool { turns >= 2u64 }
+
 pub fn zoom_row(mut rows: Vec<Row>, current: u64) {
     let choices: Vec<Choice> = []
     for step in ZOOM_STEPS { choice(mut choices, "$step%", step == current, Act.Zoom(step)) }

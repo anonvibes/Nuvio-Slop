@@ -464,6 +464,17 @@ test "the community page fetches its lists as it opens and shows the names" {
     assert !p.s.asking("contributors")
 }
 
+test "a build without contributors asks only for supporters and says nothing about them" {
+    let s = State.new()
+    s.screen = .Settings
+    s.apply_event("{\"topic\":\"about\",\"epoch\":0,\"data\":{\"membership\":{},\"community\":{\"contributorsConfigured\":false}}}")
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Page("community"))))
+    assert calls_to(s, "about.refreshCommunity") == 1u64
+    assert !s.asking("contributors") && s.asking("supporters")
+    // Opened before the About answer arrived, the refusal is still not an error on screen.
+    assert quiet_topic("contributors")
+}
+
 test "each section's tab group row is named after the section, not numbered" {
     let s = State.new()
     s.screen = .Settings

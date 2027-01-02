@@ -417,7 +417,9 @@ fn State.change(mut s: State, method: str, params: str) {
 
 /// Both lists of the Community page, fetched as it opens.
 fn State.ask_community(mut s: State) {
+    let none = no_contributors(s.topic("about"))
     for kind in ["contributors", "supporters"] {
+        if none && kind == "contributors" { continue }
         let _ = s.x.data.remove(kind)
         s.act(Act.Fetch { method: "about.refreshCommunity", params: obj("kind", quoted(kind)), into: kind.clone() })
     }

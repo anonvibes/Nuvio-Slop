@@ -189,7 +189,7 @@ pub fn State.take_watching(mut s: State, topic: str, v: std.json.Value) -> bool 
 }
 
 /// Calls whose failure is not worth a message: the row or the ticks simply stay as they were.
-pub fn quiet_topic(topic: str) -> bool { topic == "homeWatched" || topic == "debridPoll" || topic == "copyAddons" || topic == "profiles" || topic == "party" || topic == "resumePrompt" || topic == "playbackSettings" || topic == "autoplay" || topic.starts_with("shuffle:") || topic.starts_with("poster:") || topic == "homeExtras" || topic == "collections" || topic == "appearance" || topic == "advanced" || topic.starts_with("titleWatched:") || (topic.starts_with("rating:")) }
+pub fn quiet_topic(topic: str) -> bool { topic == "homeWatched" || topic == "debridPoll" || topic == "contributors" || topic == "copyAddons" || topic == "profiles" || topic == "party" || topic == "resumePrompt" || topic == "playbackSettings" || topic == "autoplay" || topic.starts_with("shuffle:") || topic.starts_with("poster:") || topic == "homeExtras" || topic == "collections" || topic == "appearance" || topic == "advanced" || topic.starts_with("titleWatched:") || (topic.starts_with("rating:")) }
 
 pub fn State.ask(mut s: State, method: str, params: str, into: str) {
     let id = s.call(method, params)

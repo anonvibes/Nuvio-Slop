@@ -171,7 +171,7 @@ pub fn rows_community(s: State) -> Vec<Row> {
     }
     head(mut rows, "COMMUNITY")
     // A build without a contributors address has only supporters to show.
-    let none = community.get_view("contributorsConfigured") is .Some(flag) && flag.as_bool() == .Some(false)
+    let none = no_contributors(s.topic("about"))
     for kind in ["contributors", "supporters"] {
         if none && kind == "contributors" { continue }
         let answer = s.topic(kind)
@@ -190,6 +190,11 @@ pub fn rows_community(s: State) -> Vec<Row> {
         }
     }
     rows
+}
+
+/// True when the About answer says this build has no contributors address.
+pub fn no_contributors(about: std.json.Value) -> bool {
+    jsub(about, "community").get_view("contributorsConfigured") is .Some(flag) && flag.as_bool() == .Some(false)
 }
 
 pub fn rows_licenses() -> Vec<Row> {
