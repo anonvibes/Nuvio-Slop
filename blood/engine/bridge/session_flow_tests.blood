@@ -176,7 +176,7 @@ test "session flow: an expired-login error signs out only when renewing is refus
                 defer nuvio.App.close(move app)
                 let sync = open_saved_session(app, .Some(path.clone()))
                 nuvio.account.on_auth_state(app)
-                nuvio.account.report_session_error(app, nuvio.core.SupabaseError.Http {
+                nuvio.account.report_session_error(app, app.account.login_count(), nuvio.core.SupabaseError.Http {
                     status: 401u16, code: .Some("PGRST303"), message: "JWT expired", body: "" }, "Profile pull")
                 turn(app, mut sync)
                 assert (signed_in_as(app) == "me") == (kind == 0)
@@ -270,6 +270,73 @@ test "session flow: the other app renewing the same account first does not sign 
             nuvio.account.sign_out(app)
             turn(app, mut sync)
             assert registry(path).load() is .None
+        }
+    }
+}
+
+test "session flow: switching server after the other app signed in keeps the data folder" {
+    if std.os.target() is .Windows {
+        // 0: nothing saved for the new server. 1: a third account is.
+        for kind in 0..2u64 {
+            provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks, http.Client.Stub(answers(renewed(), said(200u16, "{}"))) } {
+                let path = "Software\\NuvioBloodTest_flow_switch_other"
+                let _ = nuvio.core.delete_registry_tree(path)
+                defer { let _ = nuvio.core.delete_registry_tree(path) }
+                let second = nuvio.core.RegistrySessionStore { path: path.clone(), name: nuvio.core.session_key("https://second.example") }
+                if kind == 1 { assert second.save(saved_as("there", "second", LATER)) }
+                assert registry(path).save(saved_as("me", "old", LATER))
+                let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+                defer nuvio.App.close(move app)
+                let sync = open_saved_session(app, .Some(path.clone()))
+                nuvio.account.on_auth_state(app)
+                app.core.storage.put_string("nuvio_other", "kept", .Some("yes"))
+                assert registry(path).save(saved_as("them", "theirs", LATER))
+                sync.pull(app.core.supabase)
+                assert nuvio.account.prepare_for_server_switch(app)
+                app.core.supabase.reset(.Some(nuvio.core.ServerEndpoint.of("https://second.example", "k")), .None)?
+                nuvio.account.initialize_auth(app)
+                nuvio.account.on_auth_state(app)
+                assert signed_in_as(app) == ""
+                turn(app, mut sync)
+                assert signed_in_as(app) == if kind == 1 { "there" } else { "" }
+                assert (app.core.storage.get_string("nuvio_other", "kept") ?? "") == "yes"
+                assert !nuvio.account.session_json(app).contains("You have been signed out of Nuvio")
+                assert (registry(path).load() ?? "").contains("a-theirs")
+                if kind == 1 { assert (second.load() ?? "").contains("a-second") }
+            }
+        }
+    }
+}
+
+test "session flow: a late failure of the account before does not sign out the next one" {
+    if std.os.target() is .Windows {
+        provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks, http.Client.Stub(answers(renewed(), said(200u16, "{}"))) } {
+            let path = "Software\\NuvioBloodTest_flow_late"
+            let _ = nuvio.core.delete_registry_tree(path)
+            defer { let _ = nuvio.core.delete_registry_tree(path) }
+            assert registry(path).save(saved_as("me", "old", LATER))
+            let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+            defer nuvio.App.close(move app)
+            let sync = open_saved_session(app, .Some(path.clone()))
+            nuvio.account.on_auth_state(app)
+            let asked_by = app.account.login_count()
+            // Renewing the same sign-in does not count as another one.
+            app.core.supabase.import_session(nuvio.core.Session { json: saved_as("me", "again", LATER) })
+            turn(app, mut sync)
+            assert app.account.login_count() == asked_by
+            nuvio.account.sign_out(app)
+            turn(app, mut sync)
+            app.core.supabase.import_session(nuvio.core.Session { json: saved_as("next", "next", LATER) })
+            turn(app, mut sync)
+            assert signed_in_as(app) == "next"
+            nuvio.account.report_session_error(app, asked_by, nuvio.core.SupabaseError.Http {
+                status: 403u16, code: .Some("user_not_found"), message: "User from sub claim in JWT does not exist", body: "" }, "The check")
+            turn(app, mut sync)
+            assert signed_in_as(app) == "next"
+            nuvio.account.report_session_error(app, app.account.login_count(), nuvio.core.SupabaseError.Http {
+                status: 403u16, code: .Some("user_not_found"), message: "User from sub claim in JWT does not exist", body: "" }, "The check")
+            turn(app, mut sync)
+            assert signed_in_as(app) == ""
         }
     }
 }

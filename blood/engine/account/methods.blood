@@ -166,6 +166,7 @@ fn push_profiles(app: nuvio.App, payloads: Vec<ProfilePushPayload>) -> bool
         return true
     }
     let client = current_client_id(app.core) ?? ""
+    let login = app.account.login_count()
     let sent = try app.core.supabase.rpc("sync_push_profiles", push_profiles_params(payloads, client))
     match move sent {
         .Ok(_) => {
@@ -173,7 +174,7 @@ fn push_profiles(app: nuvio.App, payloads: Vec<ProfilePushPayload>) -> bool
             true
         },
         .Err(error) => {
-            report_session_error(app, error, "Profile push")
+            report_session_error(app, login, error, "Profile push")
             app.bridge.log("ProfileRepository", "Failed to push profiles: ${error.message()}")
             false
         },
@@ -464,6 +465,7 @@ fn delete_profile(app: nuvio.App, call: nuvio.bridge.Call) -> str
         let out = std.bytes.Bytes.new()
         put_i32(mut out, "p_profile_id", index)
         put_str(mut out, ORIGIN_CLIENT_ID_PARAM, current_client_id(app.core) ?? "")
+        let login = app.account.login_count()
         let sent = try app.core.supabase.rpc("sync_delete_profile_data", finish_object(move out))
         match move sent {
             .Ok(_) => {
@@ -473,7 +475,7 @@ fn delete_profile(app: nuvio.App, call: nuvio.bridge.Call) -> str
                 let _ = pull_account_profiles(app)
             },
             .Err(error) => {
-                report_session_error(app, error, "Profile delete")
+                report_session_error(app, login, error, "Profile delete")
                 app.bridge.log("ProfileRepository", "Failed to delete profile $index: ${error.message()}")
             },
         }

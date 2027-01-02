@@ -125,8 +125,8 @@ pub fn Supabase.close(move s: Supabase) {
 
 // ---- server address ----------------------------------------------------------------------
 
-/// Point at another server. Same gate as `new`.
-pub fn Supabase.set_endpoint(s: Supabase, endpoint: Option<ServerEndpoint>) fails { SupabaseError } {
+/// The address and key of `endpoint`, through the same gate as `new`.
+fn Supabase.allowed_address(s: Supabase, endpoint: Option<ServerEndpoint>) -> (str, str) fails { SupabaseError } {
     let url: str = ""
     let key: str = ""
     if endpoint is .Some(e) {
@@ -134,6 +134,12 @@ pub fn Supabase.set_endpoint(s: Supabase, endpoint: Option<ServerEndpoint>) fail
         url = e.url.clone()
         key = e.key.clone()
     }
+    (move url, move key)
+}
+
+/// Point at another server. Same gate as `new`.
+pub fn Supabase.set_endpoint(s: Supabase, endpoint: Option<ServerEndpoint>) fails { SupabaseError } {
+    let (url, key) = s.allowed_address(endpoint)?
     let fallback = fallback_of(s.official_url, s.official_fallback, url)
     s.state.with(|mut st| {
         st.url = url.clone()
@@ -143,16 +149,22 @@ pub fn Supabase.set_endpoint(s: Supabase, endpoint: Option<ServerEndpoint>) fail
 }
 
 /// After the server changed: forget the cooldown, point at `endpoint` and load the session saved in
-/// `session_file` (None: memory only).
+/// `session_file` (None: memory only, and the saved copy held there was the old server's, so it goes).
 pub fn Supabase.reset(s: Supabase, endpoint: Option<ServerEndpoint>, session_file: Option<str>) needs { std.sys.Fs } fails { SupabaseError } {
-    s.set_endpoint(endpoint)?
+    let (url, key) = s.allowed_address(endpoint)?
+    let fallback = fallback_of(s.official_url, s.official_fallback, url)
     let file: str = session_file.clone() ?? ""
     let saved: str = ""
     if !file.is_empty() && Session.from_json(read_saved(file)) is .Some(found) { saved = found.json.clone() }
+    // In one step: the server loop must not see the new address before the old sign-in is gone.
     s.state.with(|mut st| {
+        st.url = url.clone()
+        st.key = key.clone()
+        st.fallback = fallback.clone()
         st.cooldown_until = 0i64
         st.file = file.clone()
-        st.session = if file.is_empty() { st.memory.clone() } else { saved.clone() }
+        st.memory = ""
+        st.session = saved.clone()
         st.generation += 1
     })
 }

@@ -89,7 +89,14 @@ fn server_url(app: nuvio.App) -> str {
 }
 
 fn set_auth(app: nuvio.App, move next: AuthState) {
-    app.account.state.with { mut st => st.auth = copy_auth(next) }
+    app.account.state.with { mut st =>
+        let before = match st.auth {
+            .Authenticated { user_id, .. } => user_id.clone(),
+            _ => "",
+        }
+        if next is .Authenticated { user_id, .. } && user_id != before { st.logins += 1 }
+        st.auth = copy_auth(next)
+    }
 }
 
 fn set_auth_error(app: nuvio.App, error: Option<str>) {
@@ -361,12 +368,13 @@ pub fn pull_account_profiles(app: nuvio.App) -> bool
         app.account.state.with { mut st => st.repo.state.is_loaded = true }
         return true
     }
+    let login = app.account.login_count()
     let fetched: Result<Vec<NuvioProfile>, nuvio.core.SupabaseError> = try fetch_server_profiles(app.core.supabase)
     if app.account.auth_state() != auth { return false }
     let profiles = match move fetched {
         .Ok(list) => list,
         .Err(error) => {
-            report_session_error(app, error, "Profile pull")
+            report_session_error(app, login, error, "Profile pull")
             app.bridge.log("ProfileRepository", "Failed to pull profiles: ${error.message()}")
             app.account.state.with { mut st => st.repo.state.is_loaded = true }
             return false
@@ -444,6 +452,7 @@ pub fn load_profile_data(app: nuvio.App)
     if app.account.user_id() is .None { return }
     let profile = app.account.active_profile_id()
     let epoch = app.bridge.epoch()
+    let login = app.account.login_count()
     // Saved settings and provider keys are an account's; a guest has none.
     let account_id: Option<str> = match app.account.auth_state() {
         .Authenticated { user_id, is_anonymous, session_pending, .. } =>
@@ -454,7 +463,7 @@ pub fn load_profile_data(app: nuvio.App)
         sync_settings(app.core, profile, user_id, { => app.bridge.epoch() == epoch })
         if overtaken(app, epoch) { return }
         if sync_provider_keys(app.core, profile, user_id, { => app.bridge.epoch() == epoch }) is .Some(error) {
-            report_session_error(app, error, "Provider credential sync")
+            report_session_error(app, login, error, "Provider credential sync")
         }
         if overtaken(app, epoch) { return }
         app.player_settings.repository.clear_local_state()

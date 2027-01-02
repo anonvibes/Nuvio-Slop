@@ -9,6 +9,8 @@ namespace nuvio.account
 
 /// A failed call that may mean the sign-in is no longer valid.
 pub struct SessionProblem {
+    /// `login_count` when the failed call was made: a later sign-in is not blamed for it.
+    pub login: u64
     /// The server said the login has run out: it is signed out only if renewing it is refused too.
     pub expired: bool
     pub source: str
@@ -27,16 +29,16 @@ priv fn said_by(error: nuvio.core.SupabaseError) -> str {
 }
 
 /// Rust `sign_out_if_session_invalid`, first half: safe from any thread.
-pub fn report_session_error(app: nuvio.App, error: nuvio.core.SupabaseError, source: str) {
+pub fn report_session_error(app: nuvio.App, login: u64, error: nuvio.core.SupabaseError, source: str) {
     let expired = is_jwt_expired_error(said_by(error))
     if !expired && !is_deleted_account_error(said_by(error)) { return }
-    app.account.note_session_problem(SessionProblem { expired, source: source.clone(), detail: error.message() })
+    app.account.note_session_problem(SessionProblem { login, expired, source: source.clone(), detail: error.message() })
 }
 
 /// The second half. Runs in turn with the screens' calls, so it cannot overtake a sign-in or sign-out.
 pub fn act_on_session_problem(app: nuvio.App, problem: SessionProblem)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
-    if !app.account.has_account() { return }
+    if !app.account.has_account() || problem.login != app.account.login_count() { return }
     if problem.expired && !refresh_rejected(app) { return }
     app.bridge.log("Auth", "${problem.source} failed because the account/session is no longer valid; clearing local auth: ${problem.detail}")
     drop_invalid_session(app)
@@ -63,6 +65,7 @@ pub fn validate_remote_session(app: nuvio.App)
     if is_anonymous || id.trim().is_empty() { return }
     if (app.account.state.with { mut st => st.validated_user == .Some(id.clone()) }) { return }
     note_shared_sign_in(app)
+    let login = app.account.login_count()
     let token: Result<Option<str>, nuvio.core.SupabaseError> = try app.core.supabase.access_token()
     let failed: Option<nuvio.core.SupabaseError> = match move token {
         .Ok(_) => {
@@ -80,7 +83,7 @@ pub fn validate_remote_session(app: nuvio.App)
     }
     let expired = is_jwt_expired_error(said_by(error))
     if expired || is_invalid_session_error(error.status(), said_by(error)) {
-        app.account.note_session_problem(SessionProblem { expired, source: "The check of the saved sign-in", detail: error.message() })
+        app.account.note_session_problem(SessionProblem { login, expired, source: "The check of the saved sign-in", detail: error.message() })
     } else {
         app.bridge.log("Auth", "Unable to validate stored session; keeping cached auth state: ${error.message()}")
     }

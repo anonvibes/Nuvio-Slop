@@ -25,6 +25,8 @@ pub struct AccountState {
     pub shared_by_other: bool
     /// The account the server has confirmed in this run.
     pub validated_user: Option<str>
+    /// Grows each time someone signs in; a renewal of the same sign-in leaves it.
+    pub logins: u64
     /// The sign-in that `on_auth_state` last acted on.
     pub observed_auth: Option<AuthState>
     // The session fields of the runtime.
@@ -73,6 +75,7 @@ pub fn Service.new() -> Service {
             detached: false,
             shared_by_other: false,
             validated_user: .None,
+            logins: 0u64,
             observed_auth: .None,
             status: "loading",
             profiles_ready: false,
@@ -156,6 +159,9 @@ pub fn Service.take_session_problem(s: Service) -> Option<SessionProblem> {
 }
 
 pub fn Service.auth_state(s: Service) -> AuthState { s.state.with { mut st => copy_auth(st.auth) } }
+
+/// Compare it around a server call to tell whether the same sign-in is still there.
+pub fn Service.login_count(s: Service) -> u64 { s.state.with { mut st => st.logins } }
 
 pub fn Service.user_id(s: Service) -> Option<str> {
     s.state.with { mut st =>
