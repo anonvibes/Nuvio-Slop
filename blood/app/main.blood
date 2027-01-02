@@ -351,6 +351,15 @@ pub fn main() -> u8
     }
 }
 
+/// Ends the program when a slow download or the engine still holds it well after the window closed.
+fn close_guard(closed_at: std.sync.Atomic<i64>, finished: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Process } {
+    while !finished.load(.SeqCst) {
+        let at = closed_at.load(.SeqCst)
+        if at > 0i64 && std.time.wall_ns() / 1000000i64 - at > 8000i64 { std.sys.Process.exit(0u8) }
+        std.time.sleep(std.time.millis(50))
+    }
+}
+
 fn run(options: Options, port: u16, token: str, move child: std.sys.IoChild) -> u8
     needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.TlsRoots,
         std.sys.Process, http.Client, std.tasks.Tasks, ui.WindowHost, AppWindow, XInput } {
@@ -361,20 +370,26 @@ fn run(options: Options, port: u16, token: str, move child: std.sys.IoChild) -> 
     }
     let status = 0u8
     let engine = move child
+    let closed_at: std.sync.Atomic<i64> = std.sync.Atomic.new(0i64)
+    let finished: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     scope {
+        let guard = fork { close_guard(closed_at, finished) }
         let events = fork { events_worker(port, token, pipes.inbox) }
         let callers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         for i in 0..3u64 { callers.push_linear(fork { rpc_worker(port, token, pipes.requests, pipes.inbox) }) }
         for i in 0..3u64 { callers.push_linear(fork { picture_worker(pipes.pictures, pipes.inbox) }) }
         status = window_loop(options, pipes, mut engine)
+        closed_at.store(std.time.wall_ns() / 1000000i64, .SeqCst)
         // Closing the engine ends the event stream and the output pipe.
         let _ = pipes.requests.send(Request { id: "bye", method: "app.shutdown", params: "{}", epoch: 0u64 })
         std.sync.Channel.close(pipes.requests)
         std.sync.Channel.close(pipes.pictures)
         callers.drain_with { move t => std.tasks.Task.join_ok(move t) }
         std.tasks.Task.join_ok(move events)
+        let _ = try engine.close_exit()
+        finished.store(true, .SeqCst)
+        std.tasks.Task.join_ok(move guard)
     }
-    let _ = try engine.close_exit()
     let Pipes { inbox, requests, pictures } = move pipes
     std.sync.Channel.release(move inbox)
     std.sync.Channel.release(move requests)

@@ -113,6 +113,9 @@ pub fn wanted_pictures(s: State, width: f32, height: f32) -> Vec<PictureJob> {
         if s.details.media is .Some(m) {
             want(mut jobs, m.background, width, height, 0.0, backdrop_kind(s))
             want(mut jobs, m.logo, LOGO_W, LOGO_H, 0.0, .Fit)
+        } else if s.x.related.known is .Some(m) {
+            want(mut jobs, m.background, width, height, 0.0, backdrop_kind(s))
+            want(mut jobs, m.logo, LOGO_W, LOGO_H, 0.0, .Fit)
         }
         episode_pictures(s, mut jobs, width)
     }

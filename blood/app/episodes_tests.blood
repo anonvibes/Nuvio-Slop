@@ -53,3 +53,13 @@ test "sections of one group share a place" {
     assert tab_members(list, "EPISODES") == ["EPISODES"]
     assert words_on(list).contains("Teaser")
 }
+
+test "a title shows its name while it loads, and every season has a button" {
+    let s = State.new()
+    s.apply_event("{\"topic\":\"home\",\"epoch\":0,\"data\":{\"loading\":false,\"shelves\":[{\"key\":\"a\",\"title\":\"First\",\"items\":[{\"id\":\"tt9\",\"type\":\"series\",\"name\":\"Long Show\"}]}]}}")
+    s.open_details("series", "tt9")
+    assert words_on(s).contains("Long Show")
+    let page = series_page("list", "")
+    for n in 2..30u64 { page.details.episodes.push(Episode { id: "x$n", title: "P", season: n, episode: 1u64, thumbnail: "", overview: "" }) }
+    assert words_on(page).contains("S29")
+}

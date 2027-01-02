@@ -26,13 +26,15 @@ pub struct Related {
     order: Vec<str>
     /// The tab group of each section that is in one.
     groups: Map<str, i64>
+    /// The title as its card showed it, until the engine answers.
+    known: Option<Media>
     videos: Map<str, EpisodeFacts>
     /// Today, counted in days from 1970; 0 until the window knows.
     today: i64
 }
 
 pub fn Related.new() -> Related {
-    Related { age: "", release: "", scores: [], facts: [], series: false, set_name: "", set_items: [], similar: [], similar_from: "", trail: [], order: [], groups: Map.new(), videos: Map.new(), today: 0i64 }
+    Related { age: "", release: "", scores: [], facts: [], series: false, set_name: "", set_items: [], similar: [], similar_from: "", trail: [], order: [], groups: Map.new(), videos: Map.new(), today: 0i64, known: .None }
 }
 
 pub const SECTIONS: [str; 7] = ["EPISODES", "PRODUCTION", "CAST", "TRAILERS", "DETAILS", "COLLECTION", "MORE_LIKE_THIS"]

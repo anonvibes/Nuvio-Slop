@@ -147,7 +147,9 @@ fn quoted(text: str) -> str {
 
 fn State.open_details(mut s: State, kind: str, id: str) {
     s.end_trailer()
+    let known = s.known_media(kind, id)
     s.clear_related()
+    s.x.related.known = move known
     s.remember_page()
     if s.screen != .Details { s.back = s.screen }
     s.screen = .Details

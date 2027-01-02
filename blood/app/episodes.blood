@@ -143,18 +143,40 @@ fn episode_words(mut v: ui.View<Msg>, s: State, i: u64, row: bool) {
 
 fn season_buttons(mut v: ui.View<Msg>, s: State) {
     let numbers = seasons(s.details.episodes)
-    v.row("seasons", ui.Box { gap: 8.0 }) { mut v =>
-        for i in 0..std.num.min(numbers.len(), 16u64) {
-            let n = numbers[i]
-            let on = n == s.season
-            let style = v.style(ui.Style {
-                font: ui.Font.aligned(14.0, FACE_STRONG, .Center), color: .Some(rgb(if on { s.look.on_accent } else { TEXT })),
-                bg: .Some(if on { rgb(s.look.accent) } else { rgba(0x333333u32, 0.8) }), corners: .Capsule,
-            })
-            let label = if n == 0u64 { "Extras" } else { "S$n" }
-            v.button_box("s$n", label, .Fixed { pt: if n == 0u64 { 74.0 } else { 56.0 } }, .Fixed { pt: 36.0 }, style, Msg.PickSeason(n))
+    let across = std.num.max(((page_w(mut v, s) - 84.0) / 64.0).to_u64(), 1u64)
+    v.col("seasons", ui.Box { gap: 8.0 }) { mut v =>
+        for line in 0..(numbers.len() + across - 1u64) / across {
+            v.row_at("line", line, ui.Box { gap: 8.0 }) { mut v =>
+                for i in line * across..std.num.min(numbers.len(), (line + 1u64) * across) {
+                    let n = numbers[i]
+                    let on = n == s.season
+                    let style = v.style(ui.Style {
+                        font: ui.Font.aligned(14.0, FACE_STRONG, .Center), color: .Some(rgb(if on { s.look.on_accent } else { TEXT })),
+                        bg: .Some(if on { rgb(s.look.accent) } else { rgba(0x333333u32, 0.8) }), corners: .Capsule,
+                    })
+                    let label = if n == 0u64 { "Extras" } else { "S$n" }
+                    v.button_box("s$n", label, .Fixed { pt: if n == 0u64 { 74.0 } else { 56.0 } }, .Fixed { pt: 36.0 }, style, Msg.PickSeason(n))
+                }
+            }
         }
     }
+}
+
+/// What a card already told about the title being opened, shown until the engine answers.
+fn State.known_media(s: State, kind: str, id: str) -> Option<Media> {
+    if is_in(s.hero, kind, id) is .Some(m) { return .Some(move m) }
+    if is_in(s.library, kind, id) is .Some(m) { return .Some(move m) }
+    if is_in(s.x.catalog_items, kind, id) is .Some(m) { return .Some(move m) }
+    if is_in(s.x.related.similar, kind, id) is .Some(m) { return .Some(move m) }
+    if is_in(s.x.related.set_items, kind, id) is .Some(m) { return .Some(move m) }
+    for i in 0..s.shelves.len() { if is_in(s.shelves[i].items, kind, id) is .Some(m) { return .Some(move m) } }
+    for i in 0..s.results.len() { if is_in(s.results[i].items, kind, id) is .Some(m) { return .Some(move m) } }
+    .None
+}
+
+fn is_in(list: Vec<Media>, kind: str, id: str) -> Option<Media> {
+    for i in 0..list.len() { if list[i].id == id && list[i].kind == kind { return .Some(media_copy(list[i])) } }
+    .None
 }
 
 fn episode_list(mut v: ui.View<Msg>, s: State) {

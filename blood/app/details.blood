@@ -95,6 +95,8 @@ pub fn draw_details(mut v: ui.View<Msg>, s: State) {
         let plain = json_str(s.topic("metadataSettings"), "backgroundMode") == "normal"
         if s.details.media is .Some(m) && !plain {
             let _ = picture(mut v, s, "backdrop", m.background, size.w, size.h, backdrop_kind(s))
+        } else if s.x.related.known is .Some(m) && !plain {
+            let _ = picture(mut v, s, "backdrop", m.background, size.w, size.h, backdrop_kind(s))
         }
         v.scroll("page", ui.Box { h: .Fill }) { mut v =>
             v.col("body", ui.Box { gap: 20.0, pad: ui.Insets { left: 33.0, top: 150.0, right: 33.0, bottom: 60.0 } }) { mut v =>
@@ -104,6 +106,12 @@ pub fn draw_details(mut v: ui.View<Msg>, s: State) {
                         let words = if s.details.loading { "Loading…" }
                             else if s.details.error.is_empty() { "This title could not be loaded." }
                             else { s.details.error.clone() }
+                        if s.x.related.known is .Some(m) {
+                            let big = type_style(mut v, 44.0, FACE_HEAVY, TEXT)
+                            v.col("title", ui.Box { h: .Fixed { pt: 190.0 }, justify: .End }) { mut v =>
+                                if !picture(mut v, s, "logo", m.logo, LOGO_W, LOGO_H, .Fit) { v.text("name", m.name, big) }
+                            }
+                        }
                         v.text("wait", words, muted)
                     },
                     .Some(m) => {

@@ -42,19 +42,24 @@ fn run(token: str, move app: App) -> u8
         std.sys.TlsRoots, http.HostLookup, tls.Tls, nuvio.core.Windows, std.Unsafe,
         nuvio.native.Kernel, nuvio.native.Calls, nuvio.native.Callbacks, nuvio.native.Win32, nuvio.native.Threads,
         nuvio.native.HostEntry, nuvio.player_runtime.PlayerHost, nuvio.player_runtime.Player,
-        nuvio.player_runtime.ExternalLink } {
+        nuvio.player_runtime.ExternalLink, std.sys.Process } {
     let status: u8 = 0u8
     App.initialize(app)
-    try {
-        let (listener, port) = nuvio.bridge.listen()?
-        if announce(port, token) {
-            nuvio.bridge.serve(app, token, move listener)?
-        } else {
-            std.sys.Net.close_quiet(move listener)
-            status = start_failed("could not write the ready line")
+    scope {
+        let guard = fork { nuvio.bridge.close_guard(app.bridge) }
+        try {
+            let (listener, port) = nuvio.bridge.listen()?
+            if announce(port, token) {
+                nuvio.bridge.serve(app, token, move listener)?
+            } else {
+                std.sys.Net.close_quiet(move listener)
+                status = start_failed("could not write the ready line")
+            }
+        } catch {
+            std.sys.IoError { .. } => status = start_failed("the local server stopped")
         }
-    } catch {
-        std.sys.IoError { .. } => status = start_failed("the local server stopped")
+        app.bridge.finish()
+        std.tasks.Task.join_ok(move guard)
     }
     App.close(move app)
     status

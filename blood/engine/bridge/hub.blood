@@ -22,6 +22,7 @@ pub struct Hub {
     priv current: std.sync.Atomic<u64>
     priv revisions: std.sync.Atomic<u64>
     priv stopping: std.sync.Atomic<bool>
+    priv finished: std.sync.Atomic<bool>
     priv listeners: std.sync.Atomic<u64>
     priv playback: std.sync.Atomic<u64>
     priv outbox: std.sync.Mutex<Outbox>
@@ -35,6 +36,7 @@ pub fn Hub.new() -> Hub {
         current: std.sync.Atomic.new(1u64),
         revisions: std.sync.Atomic.new(0u64),
         stopping: std.sync.Atomic.new(false),
+        finished: std.sync.Atomic.new(false),
         listeners: std.sync.Atomic.new(0u64),
         playback: std.sync.Atomic.new(0u64),
         outbox: std.sync.Mutex.new(Outbox { events: move events, logs: move logs, versions: move versions }),
@@ -42,7 +44,7 @@ pub fn Hub.new() -> Hub {
 }
 
 pub fn Hub.close(move hub: Hub) {
-    let Hub { current, revisions, stopping, listeners, playback, outbox } = move hub
+    let Hub { current, revisions, stopping, finished, listeners, playback, outbox } = move hub
     let _ = std.sync.Mutex.into_inner(move outbox)
 }
 
@@ -117,6 +119,23 @@ pub fn Hub.drop_listener(h: Hub) { let _ = h.listeners.fetch_sub(1u64, .SeqCst) 
 pub fn Hub.request_shutdown(h: Hub) { h.stopping.store(true, .SeqCst) }
 
 pub fn Hub.shutdown_requested(h: Hub) -> bool { h.stopping.load(.SeqCst) }
+
+/// Every thread has ended.
+pub fn Hub.finish(h: Hub) { h.finished.store(true, .SeqCst) }
+
+/// A slow server must not keep the program alive after the window closed: the threads get this long to end.
+const CLOSING_MS: i64 = 5000i64
+
+pub fn close_guard(h: Hub) needs { std.sys.Clock, std.sys.Process } {
+    let asked_at = 0i64
+    while !h.finished.load(.SeqCst) {
+        if h.shutdown_requested() {
+            if asked_at == 0i64 { asked_at = nuvio.core.now_millis() }
+            if nuvio.core.now_millis() - asked_at > CLOSING_MS { std.sys.Process.exit(0u8) }
+        }
+        std.time.sleep(std.time.millis(50))
+    }
+}
 
 /// Grows with every playback.start, playback.stop and app.shutdown.
 pub fn Hub.next_playback(h: Hub) -> u64 { h.playback.fetch_add(1u64, .SeqCst) + 1 }
