@@ -493,3 +493,9 @@ test "a tab group that already holds three sections is not offered to a fourth" 
         }
     }
 }
+
+test "a click on the name under a profile picture chooses it too" {
+    let p = chooser()
+    assert click_on(mut p, "Sam")
+    assert !p.s.mine.entering_request.is_empty()
+}

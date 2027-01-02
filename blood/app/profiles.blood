@@ -101,6 +101,8 @@ fn avatar(mut v: ui.View<Msg>, s: State, ix: u64) {
     let note = type_style(mut v, 13.0, FACE_TEXT, MUTED)
     v.col_at("profile", ix, ui.Box { w: .Fixed { pt: 140.0 }, gap: 16.0, align: .Center }) { mut v =>
         let id = s.profiles[ix].id
+        // The whole card is the button, name and "Edit" included.
+        v.on_click(Msg.Flow(FlowMsg.ChooseProfile(id)))
         let letter = if s.profiles[ix].name.is_empty() { "?" } else { first_letter(s.profiles[ix].name) }
         avatar_circle(mut v, s, "circle", profile_picture(s, id), letter, s.profiles[ix].color, AVATAR, Msg.Flow(FlowMsg.ChooseProfile(id)))
         v.text("name", shorten(s.profiles[ix].name, 14u64), name)
