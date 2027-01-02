@@ -144,6 +144,7 @@ fn detach(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
     // Without the record, the next start keeps the folder for whoever is signed in then. Saved before the
     // freeze, so that it is.
     app.core.storage.remove(AUTH_STORE, KEY_LAST_ACCOUNT_USER_ID)
+    app.core.storage.freeze()
     app.account.state.with { mut st =>
         st.detached = true
         st.validated_user = .None

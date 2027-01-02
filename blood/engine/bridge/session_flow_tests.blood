@@ -1,0 +1,245 @@
+namespace nuvio.bridge
+
+// The real app's sign-in from start to sign-out, against a stand-in server and a throwaway registry key
+// (never the real one). The steps are the ones `run` and the server loop take.
+
+priv const URL: str = "https://nuvio.example"
+priv const LATER: str = "2099-01-01T00:00:00Z"
+priv const PAST: str = "1960-01-01T00:00:00Z"
+
+priv fn saved_as(user: str, refresh: str, expires: str) -> str {
+    "{\"access_token\":\"a-$refresh\",\"refresh_token\":\"$refresh\",\"expires_in\":3600,\"expiresAt\":\"$expires\",\"user\":{\"id\":\"$user\",\"email\":\"$user@example.invalid\"}}"
+}
+
+priv fn registry(path: str) -> nuvio.core.RegistrySessionStore {
+    nuvio.core.RegistrySessionStore { path: path.clone(), name: nuvio.core.session_key(URL) }
+}
+
+priv fn answers(move renew: http.StubReply, move user: http.StubReply) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.any(.Prefix { prefix: "/auth/v1/token" }, move renew))
+        .with_route(http.StubRoute.any(.Prefix { prefix: "/auth/v1/user" }, move user))
+        .with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str("null") })
+}
+
+priv fn said(status: u16, body: str) -> http.StubReply { http.StubReply.Ok { status, body: std.bytes.of_str(body) } }
+
+priv fn no_network() -> http.StubReply { http.StubReply.Err { kind: http.RequestError.Cancelled } }
+
+priv fn renewed() -> http.StubReply {
+    said(200u16, "{\"access_token\":\"a-new\",\"refresh_token\":\"new\",\"expires_in\":3600,\"user\":{\"id\":\"me\"}}")
+}
+
+priv fn refused() -> http.StubReply { said(400u16, "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid Refresh Token\"}") }
+
+priv fn pending_of(app: nuvio.App) -> bool {
+    match app.account.auth_state() {
+        .Authenticated { session_pending, .. } => session_pending,
+        _ => false,
+    }
+}
+
+priv fn signed_in_as(app: nuvio.App) -> str { app.account.user_id() ?? "" }
+
+priv fn had_account(app: nuvio.App) -> bool needs { std.sys.Fs } {
+    app.core.storage.get_boolean("nuvio_auth", "had_account_session") ?? false
+}
+
+/// What the server loop does after it sees the sign-in change or a problem noted.
+priv fn turn(app: nuvio.App, mut sync: nuvio.core.SessionSync)
+    needs { nuvio.core.Windows, std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    let _ = sync.push(app.core.supabase)
+    if app.account.take_session_problem() is .Some(problem) {
+        sync.pull(app.core.supabase)
+        nuvio.account.act_on_session_problem(app, problem)
+    }
+    nuvio.account.follow_session(app)
+    let _ = sync.push(app.core.supabase)
+}
+
+test "session flow: a saved sign-in is there from the first call" {
+    if std.os.target() is .Windows {
+        provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks, http.Client.Stub(answers(renewed(), said(200u16, "{}"))) } {
+            let path = "Software\\NuvioBloodTest_flow_start"
+            let _ = nuvio.core.delete_registry_tree(path)
+            defer { let _ = nuvio.core.delete_registry_tree(path) }
+            assert registry(path).save(saved_as("me", "old", LATER))
+            let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+            defer nuvio.App.close(move app)
+            let sync = open_saved_session(app, .Some(path.clone()))
+            assert signed_in_as(app) == "me"
+            assert !pending_of(app)
+        }
+    }
+}
+
+test "session flow: an expired sign-in is renewed and stops being pending" {
+    if std.os.target() is .Windows {
+        provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks, http.Client.Stub(answers(renewed(), said(200u16, "{}"))) } {
+            let path = "Software\\NuvioBloodTest_flow_expired"
+            let _ = nuvio.core.delete_registry_tree(path)
+            defer { let _ = nuvio.core.delete_registry_tree(path) }
+            assert registry(path).save(saved_as("me", "old", PAST))
+            let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+            defer nuvio.App.close(move app)
+            let sync = open_saved_session(app, .Some(path.clone()))
+            nuvio.account.on_auth_state(app)
+            assert pending_of(app)
+            app.core.supabase.refresh_if_due()
+            turn(app, mut sync)
+            assert signed_in_as(app) == "me"
+            assert !pending_of(app)
+            assert (registry(path).load() ?? "").contains("a-new")
+        }
+    }
+}
+
+test "session flow: no network and a server fault keep the sign-in" {
+    if std.os.target() is .Windows {
+        for kind in 0..2u64 {
+            let reply = if kind == 0 { no_network() } else { said(503u16, "{\"message\":\"later\"}") }
+            let again = if kind == 0 { no_network() } else { said(503u16, "{\"message\":\"later\"}") }
+            provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks, http.Client.Stub(answers(reply, again)) } {
+                let path = "Software\\NuvioBloodTest_flow_offline"
+                let _ = nuvio.core.delete_registry_tree(path)
+                defer { let _ = nuvio.core.delete_registry_tree(path) }
+                assert registry(path).save(saved_as("me", "old", PAST))
+                let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+                defer nuvio.App.close(move app)
+                let sync = open_saved_session(app, .Some(path.clone()))
+                nuvio.account.on_auth_state(app)
+                app.core.supabase.refresh_if_due()
+                nuvio.account.validate_remote_session(app)
+                turn(app, mut sync)
+                assert signed_in_as(app) == "me"
+                assert had_account(app)
+                assert (registry(path).load() ?? "").contains("a-old")
+            }
+        }
+    }
+}
+
+test "session flow: a refused renewal signs out and says so" {
+    if std.os.target() is .Windows {
+        provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks, http.Client.Stub(answers(refused(), said(200u16, "{}"))) } {
+            let path = "Software\\NuvioBloodTest_flow_refused"
+            let _ = nuvio.core.delete_registry_tree(path)
+            defer { let _ = nuvio.core.delete_registry_tree(path) }
+            assert registry(path).save(saved_as("me", "old", PAST))
+            let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+            defer nuvio.App.close(move app)
+            let sync = open_saved_session(app, .Some(path.clone()))
+            nuvio.account.on_auth_state(app)
+            nuvio.account.note_shared_sign_in(app)
+            app.core.supabase.refresh_if_due()
+            turn(app, mut sync)
+            assert signed_in_as(app) == ""
+            assert !had_account(app)
+            assert nuvio.account.session_json(app).contains("You have been signed out of Nuvio")
+            assert nuvio.account.session_json(app).contains("\"signedOut\"")
+            assert registry(path).load() is .None
+        }
+    }
+}
+
+test "session flow: the start check signs out a deleted account" {
+    if std.os.target() is .Windows {
+        provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks,
+            http.Client.Stub(answers(renewed(), said(403u16, "{\"error_code\":\"user_not_found\",\"msg\":\"User from sub claim in JWT does not exist\"}"))) } {
+            let path = "Software\\NuvioBloodTest_flow_deleted"
+            let _ = nuvio.core.delete_registry_tree(path)
+            defer { let _ = nuvio.core.delete_registry_tree(path) }
+            assert registry(path).save(saved_as("me", "old", LATER))
+            let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+            defer nuvio.App.close(move app)
+            let sync = open_saved_session(app, .Some(path.clone()))
+            nuvio.account.on_auth_state(app)
+            nuvio.account.validate_remote_session(app)
+            turn(app, mut sync)
+            assert signed_in_as(app) == ""
+            assert nuvio.account.session_json(app).contains("You have been signed out of Nuvio")
+            assert registry(path).load() is .None
+        }
+    }
+}
+
+test "session flow: an expired-login error signs out only when renewing is refused" {
+    if std.os.target() is .Windows {
+        for kind in 0..2u64 {
+            let reply = if kind == 0 { no_network() } else { refused() }
+            provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks, http.Client.Stub(answers(reply, said(200u16, "{}"))) } {
+                let path = "Software\\NuvioBloodTest_flow_jwt"
+                let _ = nuvio.core.delete_registry_tree(path)
+                defer { let _ = nuvio.core.delete_registry_tree(path) }
+                assert registry(path).save(saved_as("me", "old", LATER))
+                let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+                defer nuvio.App.close(move app)
+                let sync = open_saved_session(app, .Some(path.clone()))
+                nuvio.account.on_auth_state(app)
+                nuvio.account.report_session_error(app, nuvio.core.SupabaseError.Http {
+                    status: 401u16, code: .Some("PGRST303"), message: "JWT expired", body: "" }, "Profile pull")
+                turn(app, mut sync)
+                assert (signed_in_as(app) == "me") == (kind == 0)
+            }
+        }
+    }
+}
+
+test "session flow: another app's account in the shared sign-in is left alone" {
+    if std.os.target() is .Windows {
+        // 0: signing out here. 1: our renewal is refused.
+        for kind in 0..2u64 {
+            provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks, http.Client.Stub(answers(refused(), said(200u16, "{}"))) } {
+                let path = "Software\\NuvioBloodTest_flow_other"
+                let _ = nuvio.core.delete_registry_tree(path)
+                defer { let _ = nuvio.core.delete_registry_tree(path) }
+                assert registry(path).save(saved_as("me", "old", PAST))
+                let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+                defer nuvio.App.close(move app)
+                let sync = open_saved_session(app, .Some(path.clone()))
+                nuvio.account.on_auth_state(app)
+                app.core.storage.put_string("nuvio_other", "kept", .Some("yes"))
+                assert registry(path).save(saved_as("them", "theirs", LATER))
+                sync.pull(app.core.supabase)
+                if kind == 0 {
+                    nuvio.account.sign_out(app)
+                } else {
+                    nuvio.account.note_shared_sign_in(app)
+                    app.core.supabase.refresh_if_due()
+                }
+                turn(app, mut sync)
+                assert signed_in_as(app) == ""
+                assert (registry(path).load() ?? "").contains("a-theirs")
+                assert nuvio.account.session_json(app).contains("signed in to a different account")
+                // Nothing more is written into the folder that is theirs now.
+                let before: str = std.sys.Fs.read_text("/nuvio-test/data/nuvio_other.properties") ?? ""
+                assert before.contains("yes")
+                app.core.storage.put_string("nuvio_other", "kept", .Some("changed"))
+                let after: str = std.sys.Fs.read_text("/nuvio-test/data/nuvio_other.properties") ?? ""
+                assert after == before
+            }
+        }
+    }
+}
+
+test "session flow: another server's saved sign-in is picked up after a switch" {
+    if std.os.target() is .Windows {
+        provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks, http.Client.Stub(answers(renewed(), said(200u16, "{}"))) } {
+            let path = "Software\\NuvioBloodTest_flow_switch"
+            let _ = nuvio.core.delete_registry_tree(path)
+            defer { let _ = nuvio.core.delete_registry_tree(path) }
+            let other = nuvio.core.RegistrySessionStore { path: path.clone(), name: nuvio.core.session_key("https://second.example") }
+            assert other.save(saved_as("there", "second", LATER))
+            let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+            defer nuvio.App.close(move app)
+            let sync = open_saved_session(app, .Some(path.clone()))
+            nuvio.account.on_auth_state(app)
+            assert signed_in_as(app) == ""
+            app.core.supabase.reset(.Some(nuvio.core.ServerEndpoint.of("https://second.example", "k")), .None)?
+            nuvio.account.initialize_auth(app)
+            nuvio.account.on_auth_state(app)
+            turn(app, mut sync)
+            assert signed_in_as(app) == "there"
+        }
+    }
+}
