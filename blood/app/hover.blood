@@ -6,7 +6,7 @@ namespace nuvioapp
 const HOVER_CLOSE_NS: u64 = 150_000_000u64
 pub const PREVIEW_W: f32 = 380.0
 const PREVIEW_H: f32 = 460.0
-const PREVIEW_ART_H: f32 = 200.0
+pub const PREVIEW_ART_H: f32 = 200.0
 
 pub struct Hovering {
     item: Media
@@ -137,7 +137,10 @@ pub fn draw_hover(mut v: ui.View<Msg>, s: State) {
 }
 
 fn preview_body(mut v: ui.View<Msg>, s: State, item: Media) {
-    let _ = picture(mut v, s, "art", item.background, PREVIEW_W, PREVIEW_ART_H, .Cover)
+    v.stack("artbox", ui.Box { w: .Fixed { pt: PREVIEW_W }, h: .Fixed { pt: PREVIEW_ART_H } }) { mut v =>
+        let _ = picture(mut v, s, "art", item.background, PREVIEW_W, PREVIEW_ART_H, .Cover)
+        trailer_video(mut v, s, .Card, PREVIEW_W, PREVIEW_ART_H)
+    }
     v.col("copy", ui.Box { gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
         let name = type_style(mut v, 19.0, FACE_HEAVY, TEXT)
         let muted = type_style(mut v, 13.0, FACE_TEXT, MUTED)

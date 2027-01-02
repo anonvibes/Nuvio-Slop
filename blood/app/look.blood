@@ -28,11 +28,16 @@ pub struct Look {
     /// The larger card on a poster the pointer rests on.
     preview: bool
     preview_delay_ns: u64
+    /// Trailers in the preview card and the Home banner: on, with sound, and where they start.
+    trailer_on: bool
+    trailer_sound: bool
+    trailer_start_s: u64
 }
 
 pub fn Look.new() -> Look {
     Look { side: false, nav: .Adaptive, bg: BG, surface: SURFACE, raised: RAISED, accent: ACCENT, on_accent: ON_ACCENT, poster_w: POSTER_W, poster_h: POSTER_H,
-        poster_r: POSTER_RADIUS, landscape: false, labels: true, saved_mark: false, preview: true, preview_delay_ns: 2_000_000_000u64 }
+        poster_r: POSTER_RADIUS, landscape: false, labels: true, saved_mark: false, preview: true, preview_delay_ns: 2_000_000_000u64,
+        trailer_on: false, trailer_sound: false, trailer_start_s: 0u64 }
 }
 
 /// Reads the look again after the appearance or the list of themes arrived.
@@ -75,6 +80,9 @@ pub fn State.take_look(mut s: State, appearance: std.json.Value, settings: std.j
         look.labels = !json_bool(card, "hideLabelsEnabled")
         look.saved_mark = json_bool(card, "showLibraryBadge")
         look.preview = jbool_or(card, "hoverPreviewEnabled", true)
+        look.trailer_on = json_bool(card, "hoverPreviewTrailerEnabled")
+        look.trailer_sound = json_bool(card, "hoverPreviewTrailerSoundEnabled")
+        look.trailer_start_s = std.num.max(jint(card, "hoverPreviewTrailerStartSeconds", 0i64), 0i64).to_u64()
         look.preview_delay_ns = std.num.max(jint(card, "hoverPreviewOpenDelayMillis", 2000i64), 0i64).to_u64() * 1_000_000u64
     }
     s.look = look

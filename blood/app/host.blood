@@ -9,6 +9,7 @@ pub shareable extern service AppWindow {
     fn focus(window: u64) -> u64 = "SetFocus";
     fn in_front() -> u64 = "GetForegroundWindow";
     fn key_state(key: i32) -> i16 = "GetAsyncKeyState";
+    fn iconic(window: u64) -> i32 = "IsIconic";
 }
 
 /// The class the drawing library gives its windows.

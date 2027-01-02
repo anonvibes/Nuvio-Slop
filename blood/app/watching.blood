@@ -213,6 +213,8 @@ pub fn State.ask_home(mut s: State) {
     s.ask_resume()
     s.ask("appearance.snapshot", "{}", "appearance")
     s.ask("advanced.snapshot", "{}", "advanced")
+    s.ask("dataSaver.snapshot", "{}", "dataSaver")
+    s.ask("metadataSettings.snapshot", "{}", "metadataSettings")
 }
 
 /// "1h 5m left" of what Play would resume, "" when nothing was started.

@@ -1,0 +1,270 @@
+namespace nuvioapp
+
+const TRAILER_SECOND: u64 = 1_000_000_000u64
+
+fn film_media(id: str) -> Media {
+    Media { id: id.clone(), kind: "movie", name: "Film", poster: "", background: "http://x/b.jpg", logo: "", description: "Words", release: "2020", rating: "7.1", genres: "", runtime: "" }
+}
+
+fn seen_window() -> TrailerSight { TrailerSight { hidden: false, away: false, scrolled: 0.0, w: 1280.0, h: 800.0, page_w: 1280.0 } }
+
+fn on_title_page() -> State {
+    let s = State.new()
+    s.screen = .Details
+    s.details_id = "tt1"
+    s.details.media = .Some(film_media("tt1"))
+    s.details.loading = false
+    s
+}
+
+fn on_banner() -> State {
+    let s = State.new()
+    s.screen = .Home
+    s.hero.push(film_media("tt2"))
+    s.look.trailer_on = true
+    s.take_trailer_msg(TrailerMsg.BannerOver)
+    s
+}
+
+/// The request for an address, if one is waiting to go out.
+fn address_asked(s: State) -> str {
+    for i in 0..s.outbox.len() { if s.outbox[i].method == "trailers.resolveHover" { return s.outbox[i].id.clone() } }
+    ""
+}
+
+fn give_address(mut s: State, video: str) {
+    let id = address_asked(s)
+    s.outbox.clear()
+    let body = if video.is_empty() { "{\"id\":\"$id\",\"result\":{\"videoUrl\":null,\"audioUrl\":null}}" }
+        else { "{\"id\":\"$id\",\"result\":{\"videoUrl\":\"$video\",\"audioUrl\":null}}" }
+    s.apply_reply(id, "trailers.resolveHover", body)
+}
+
+/// Orders queued for the trailer thread, as words.
+fn ordered(mut s: State) -> str {
+    let out = ""
+    let waiting = std.mem.take(mut s.trailer.orders)
+    for order in move waiting {
+        match move order {
+            .Start { start } => out.push("start ${start.sound} ${start.start_s} ${start.cover};"),
+            .Stop => out.push("stop;"),
+            .Pause(on) => out.push("pause $on;"),
+            .Sound(on) => out.push("sound $on;"),
+            .Size { .. } => out.push("size;"),
+            .Spare(_) => out.push("spare;"),
+        }
+    }
+    out
+}
+
+fn playing(mut s: State, now: u64) {
+    let _ = s.trailer_tick(now, seen_window())
+    give_address(mut s, "http://v/1")
+    let _ = s.trailer_tick(now + 1u64, seen_window())
+    assert s.trailer_frame(s.trailer.serial)
+}
+
+test "the title page asks for its trailer, plays it with sound, and stops it when the page changes" {
+    let s = on_title_page()
+    assert !s.trailer_tick(TRAILER_SECOND, seen_window())
+    assert !address_asked(s).is_empty()
+    give_address(mut s, "http://v/1")
+    assert s.trailer_tick(TRAILER_SECOND + 1u64, seen_window())
+    assert ordered(mut s) == "start true 0 false;"
+    assert !s.trailer_showing(.Title)
+    assert s.trailer_frame(s.trailer.serial)
+    assert s.trailer_showing(.Title)
+    s.screen = .Search
+    assert s.trailer_tick(2u64 * TRAILER_SECOND, seen_window())
+    assert ordered(mut s) == "stop;"
+    assert !s.trailer_showing(.Title) && !s.trailer_frame(1u64)
+}
+
+test "a film, Data Saver and the setting each keep the trailer off" {
+    let film = on_title_page()
+    playing(mut film, TRAILER_SECOND)
+    let _ = ordered(mut film)
+    film.mine.play_request = "b9"
+    assert film.trailer_tick(2u64 * TRAILER_SECOND, seen_window())
+    assert ordered(mut film) == "stop;"
+
+    let saving = on_title_page()
+    saving.apply_topic("dataSaver", std.json.Value.parse("{\"enabled\":true}") ?? null_value())
+    let _ = saving.trailer_tick(TRAILER_SECOND, seen_window())
+    assert address_asked(saving).is_empty()
+
+    let off = on_title_page()
+    off.apply_topic("metadataSettings", std.json.Value.parse("{\"heroTrailerPlayback\":false}") ?? null_value())
+    let _ = off.trailer_tick(TRAILER_SECOND, seen_window())
+    assert address_asked(off).is_empty()
+
+    let plain = on_title_page()
+    plain.x.related.show.background = "normal"
+    let _ = plain.trailer_tick(TRAILER_SECOND, seen_window())
+    assert address_asked(plain).is_empty()
+}
+
+test "the title page holds its trailer when scrolled down, minimised or left, and goes on after" {
+    let s = on_title_page()
+    playing(mut s, TRAILER_SECOND)
+    let _ = ordered(mut s)
+    let sight = seen_window()
+    sight.scrolled = 400.0
+    assert s.trailer_tick(2u64 * TRAILER_SECOND, sight)
+    assert ordered(mut s) == "pause true;" && !s.trailer_showing(.Title)
+    assert s.trailer_tick(3u64 * TRAILER_SECOND, seen_window())
+    assert ordered(mut s) == "pause false;" && s.trailer_showing(.Title)
+    let away = seen_window()
+    away.away = true
+    assert s.trailer_tick(4u64 * TRAILER_SECOND, away)
+    assert ordered(mut s) == "pause true;"
+    let _ = s.trailer_tick(5u64 * TRAILER_SECOND, seen_window())
+    let hidden = seen_window()
+    hidden.hidden = true
+    assert s.trailer_tick(6u64 * TRAILER_SECOND, hidden)
+    assert ordered(mut s) == "pause false;pause true;"
+}
+
+test "a trailer that ended is not played again on the same visit, and is on the next one" {
+    let s = on_title_page()
+    playing(mut s, TRAILER_SECOND)
+    let _ = ordered(mut s)
+    assert s.trailer_ended(s.trailer.serial)
+    assert !s.trailer_showing(.Title)
+    s.screen = .Streams
+    let _ = s.trailer_tick(2u64 * TRAILER_SECOND, seen_window())
+    s.screen = .Details
+    let _ = s.trailer_tick(3u64 * TRAILER_SECOND, seen_window())
+    assert address_asked(s).is_empty() && ordered(mut s).is_empty()
+    s.screen = .Search
+    let _ = s.trailer_tick(4u64 * TRAILER_SECOND, seen_window())
+    s.screen = .Details
+    let _ = s.trailer_tick(5u64 * TRAILER_SECOND, seen_window())
+    // The address is still fresh, so it starts without asking again.
+    assert ordered(mut s) == "start true 0 false;"
+}
+
+test "a title with no trailer is left alone for three minutes" {
+    let s = on_title_page()
+    let _ = s.trailer_tick(TRAILER_SECOND, seen_window())
+    give_address(mut s, "")
+    let _ = s.trailer_tick(2u64 * TRAILER_SECOND, seen_window())
+    s.screen = .Search
+    let _ = s.trailer_tick(3u64 * TRAILER_SECOND, seen_window())
+    s.screen = .Details
+    let _ = s.trailer_tick(60u64 * TRAILER_SECOND, seen_window())
+    assert address_asked(s).is_empty()
+    s.screen = .Search
+    let _ = s.trailer_tick(200u64 * TRAILER_SECOND, seen_window())
+    s.screen = .Details
+    let _ = s.trailer_tick(201u64 * TRAILER_SECOND, seen_window())
+    assert !address_asked(s).is_empty()
+}
+
+test "the mute button silences the title trailer without restarting it" {
+    let s = on_title_page()
+    playing(mut s, TRAILER_SECOND)
+    let _ = ordered(mut s)
+    update(mut s, Msg.Trailer(TrailerMsg.ToggleMute))
+    assert s.trailer.muted_dirty
+    let _ = s.trailer_tick(2u64 * TRAILER_SECOND, seen_window())
+    assert ordered(mut s) == "sound false;"
+}
+
+test "the title page's text fades after three idle seconds and comes back on a move" {
+    let s = on_title_page()
+    playing(mut s, TRAILER_SECOND)
+    let _ = s.trailer_tick(2u64 * TRAILER_SECOND, seen_window())
+    assert !s.trailer.faded
+    assert s.trailer_tick(5u64 * TRAILER_SECOND, seen_window())
+    assert s.trailer.faded
+    update(mut s, Msg.Trailer(TrailerMsg.Input))
+    assert s.trailer_tick(6u64 * TRAILER_SECOND, seen_window())
+    assert !s.trailer.faded
+}
+
+test "the banner waits for the pointer to rest, follows the setting, and stops when it leaves" {
+    let s = on_banner()
+    let _ = s.trailer_tick(TRAILER_SECOND, seen_window())
+    assert address_asked(s).is_empty() && !s.banner_busy()
+    let _ = s.trailer_tick(TRAILER_SECOND + 800_000_000u64, seen_window())
+    give_address(mut s, "http://v/2")
+    assert s.trailer_tick(2u64 * TRAILER_SECOND, seen_window())
+    assert ordered(mut s) == "start false 0 true;" && s.banner_busy()
+    s.take_trailer_msg(TrailerMsg.BannerLeft)
+    assert s.trailer_tick(3u64 * TRAILER_SECOND, seen_window())
+    assert ordered(mut s) == "stop;" && !s.banner_busy()
+
+    let off = on_banner()
+    off.look.trailer_on = false
+    let _ = off.trailer_tick(TRAILER_SECOND, seen_window())
+    let _ = off.trailer_tick(3u64 * TRAILER_SECOND, seen_window())
+    assert address_asked(off).is_empty()
+}
+
+test "the preview card takes the trailer over from the banner, with the saved sound and start" {
+    let s = on_banner()
+    s.look.trailer_sound = true
+    s.look.trailer_start_s = 7u64
+    let _ = s.trailer_tick(TRAILER_SECOND, seen_window())
+    let _ = s.trailer_tick(2u64 * TRAILER_SECOND, seen_window())
+    give_address(mut s, "http://v/2")
+    let _ = s.trailer_tick(3u64 * TRAILER_SECOND, seen_window())
+    assert ordered(mut s) == "start true 7 true;"
+    s.hover = .Some(Hovering { item: film_media("tt3"), x: 300.0, y: 300.0, w: 150.0, screen: .Home, open: true, since: 1u64, gone: false, left_at: 0u64 })
+    assert s.trailer_tick(4u64 * TRAILER_SECOND, seen_window())
+    assert ordered(mut s) == "stop;"
+    give_address(mut s, "http://v/3")
+    assert s.trailer_tick(5u64 * TRAILER_SECOND, seen_window())
+    assert ordered(mut s) == "start true 7 true;"
+    let hidden = seen_window()
+    hidden.hidden = true
+    assert s.trailer_tick(6u64 * TRAILER_SECOND, hidden)
+    assert ordered(mut s) == "stop;"
+}
+
+test "the sound rises slowly, the card's corners are cut and the wash keeps the text side dark" {
+    assert trailer_volume(0u64) == 0u64 && trailer_volume(450_000_000u64) == 25u64 && trailer_volume(TRAILER_FADE_IN_NS) == 100u64
+    let rgba: Vec<u8> = Vec.filled(40u64 * 40u64 * 4u64, 255u8)
+    trailer_round_top(mut rgba, 40u32, 40u32, 12u32)
+    assert rgba[3u64] == 0u8 && rgba[39u64 * 4u64 + 3u64] == 0u8
+    assert rgba[20u64 * 4u64 + 3u64] == 255u8 && rgba[39u64 * 40u64 * 4u64 + 3u64] == 255u8
+    assert trailer_keep(.Title, 0.0, 0.0, 1280.0) < 0.3 && trailer_keep(.Title, 0.9, 0.0, 1280.0) > 0.9
+    assert trailer_keep(.Banner, 0.9, 0.0, 1280.0) > 0.999 && trailer_keep(.Banner, 0.9, 1.0, 1280.0) < 0.001
+}
+
+struct TrailerPage { s: State }
+
+impl ui.App<Msg> for TrailerPage {
+    fn draw(p: Self, mut v: ui.View<Msg>) { draw_app(p.s, mut v) }
+    fn on(mut p: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { update(mut p.s, msg.clone()) }
+}
+
+/// Moves the pointer over a drawn screen.
+fn point_at(mut p: TrailerPage, x: f32, y: f32) {
+    let scene = ui.Scene.open<Msg>(4096u64, 1280.0, 800.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    for turn in 0..2u64 {
+        let _ = scene.step_with(p.s, mut shell, ui.OutlineText {}, { (state: State, mut v: ui.View<Msg>) -> () => draw_app(state, mut v) })
+    }
+    scene.input(mut p, ui.Input.Move { x, y })
+    let _ = scene.step_with(p.s, mut shell, ui.OutlineText {}, { (state: State, mut v: ui.View<Msg>) -> () => draw_app(state, mut v) })
+}
+
+test "the pointer on the drawn banner counts, and on the drawn title page brings the text back" {
+    let home = TrailerPage { s: State.new() }
+    home.s.screen = .Home
+    home.s.hero.push(film_media("tt2"))
+    point_at(mut home, 700.0, 150.0)
+    assert home.s.trailer.banner_over
+
+    let title = TrailerPage { s: on_title_page() }
+    playing(mut title.s, TRAILER_SECOND)
+    let _ = title.s.trailer_tick(2u64 * TRAILER_SECOND, seen_window())
+    let _ = title.s.trailer_tick(9u64 * TRAILER_SECOND, seen_window())
+    assert title.s.trailer.faded
+    title.s.trailer.touched = false
+    point_at(mut title, 900.0, 300.0)
+    assert title.s.trailer.touched
+}

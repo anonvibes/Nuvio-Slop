@@ -13,7 +13,9 @@ Package {
         Dep { name: "winhttp", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true },
     ]
     ffi: Ffi {
-        symbols: ["FindWindowExW", "GetWindowThreadProcessId", "GetCurrentProcessId", "SetFocus", "GetForegroundWindow", "GetAsyncKeyState", "XInputGetState"],
+        symbols: ["FindWindowExW", "GetWindowThreadProcessId", "GetCurrentProcessId", "SetFocus", "GetForegroundWindow", "GetAsyncKeyState", "XInputGetState", "IsIconic",
+            // libmpv for the in-app trailers (trailer_mpv.blood), called through its addresses.
+            "@indirect", "LoadLibraryW", "GetProcAddress", "GetProcessHeap", "HeapAlloc", "HeapFree", "RtlMoveMemory"],
         windows: Link { libs: ["user32", "kernel32", "xinput9_1_0"] },
     }
 }

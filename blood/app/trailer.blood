@@ -1,0 +1,333 @@
+namespace nuvioapp
+
+// When a trailer plays inside the app, as the React screens do it (HoverTrailer and its three hosts):
+// behind the title page, in the Home banner while the pointer rests on it, and in the poster preview.
+// Only state here: `trailer_tick` runs in the window loop and queues orders for the trailer thread.
+
+const TRAILER_BANNER_WAIT_NS: u64 = 800_000_000u64
+/// Addresses from the video site expire; a failed title is left alone for a while.
+const TRAILER_ADDRESS_NS: u64 = 1_200_000_000_000u64
+const TRAILER_RETRY_NS: u64 = 180_000_000_000u64
+/// How long the title page sits idle over a playing trailer before its text fades out.
+const TRAILER_IDLE_NS: u64 = 3_000_000_000u64
+/// A title page scrolled further than this share of the window holds its trailer.
+const TRAILER_SCROLL_SHARE: f32 = 0.4
+const TRAILER_MAX_W: f32 = 1280.0
+
+@derive(Copy, Eq)
+pub enum TrailerPlace { Title, Banner, Card }
+
+/// What the window knows that the state does not.
+pub struct TrailerSight {
+    /// The window is minimised.
+    hidden: bool
+    /// Another program took the keyboard from it.
+    away: bool
+    /// How far the page is scrolled, in points.
+    scrolled: f32
+    /// The window in points, and the width of the page beside any side menu.
+    w: f32
+    h: f32
+    page_w: f32
+}
+
+/// The one trailer that could be playing now.
+struct TrailerWant {
+    place: TrailerPlace
+    kind: str
+    id: str
+    sound: bool
+    start_s: u64
+    /// Held in place: stays loaded, shows the artwork.
+    hold: bool
+    w: u32
+    h: u32
+}
+
+struct TrailerRun {
+    place: TrailerPlace
+    serial: u64
+    paused: bool
+    sound: bool
+    /// Its first picture has arrived.
+    shown: bool
+    w: u32
+    h: u32
+}
+
+struct TrailerFound {
+    at: u64
+    video: str
+    audio: str
+}
+
+pub struct Trailers {
+    /// "place:type:id" of what is wanted, "" for nothing.
+    key: str
+    since: u64
+    now: u64
+    run: Option<TrailerRun>
+    serial: u64
+    banner_over: bool
+    found: Map<str, TrailerFound>
+    failed: Map<str, u64>
+    /// Addresses asked for: request id to "type:id".
+    asked: Map<str, str>
+    /// Keys that have had their turn: ended or failed.
+    over: Set<str>
+    /// The title page's own mute button, kept on this device.
+    title_muted: bool
+    muted_dirty: bool
+    /// Something was pressed or moved since the last tick.
+    touched: bool
+    last_input: u64
+    last_scroll: f32
+    faded: bool
+    orders: Vec<TrailerCmd>
+    /// Pictures shown so far, for the automatic checks.
+    frames: u64
+}
+
+pub enum TrailerMsg {
+    BannerOver
+    BannerLeft
+    ToggleMute
+    Input
+}
+
+pub fn Trailers.new() -> Trailers {
+    Trailers { key: "", since: 0u64, now: 0u64, run: .None, serial: 0u64, banner_over: false, found: Map.new(), failed: Map.new(),
+        asked: Map.new(), over: Set.new(), title_muted: false, muted_dirty: false, touched: false, last_input: 0u64,
+        last_scroll: 0.0, faded: false, orders: [], frames: 0u64 }
+}
+
+pub fn State.take_trailer_msg(mut s: State, move msg: TrailerMsg) {
+    match move msg {
+        .BannerOver => s.trailer.banner_over = true,
+        .BannerLeft => s.trailer.banner_over = false,
+        .ToggleMute => { s.trailer.title_muted = !s.trailer.title_muted; s.trailer.muted_dirty = true },
+        .Input => {},
+    }
+    s.trailer.touched = true
+}
+
+/// A film is starting or playing: trailers stand aside.
+fn State.film_on(s: State) -> bool {
+    s.mine.inside || s.mine.player_on || s.mine.pip || !s.mine.play_request.is_empty() || s.mine.entering != 0u64
+}
+
+fn State.data_saving(s: State) -> bool {
+    json_bool(s.topic("dataSaver"), "enabled")
+}
+
+/// A size for the renderer: the box it fills, no wider than 1280.
+fn trailer_size(w: f32, h: f32) -> (u32, u32) {
+    let scale = if w > TRAILER_MAX_W { TRAILER_MAX_W / w } else { 1.0f32 }
+    (std.num.max((w * scale).to_u64().to_u32(), 16u32), std.num.max((h * scale).to_u64().to_u32(), 16u32))
+}
+
+fn State.card_trailer(s: State, sight: TrailerSight) -> Option<TrailerWant> {
+    let .Some(h) = s.hover else { return .None }
+    if !h.open || h.screen != s.screen || !s.look.trailer_on || sight.hidden || !s.x.menu.is_empty() { return .None }
+    .Some(TrailerWant { place: .Card, kind: h.item.kind.clone(), id: h.item.id.clone(), sound: s.look.trailer_sound,
+        start_s: s.look.trailer_start_s, hold: false, w: (PREVIEW_W * PIXEL_SCALE).to_u64().to_u32(), h: (PREVIEW_ART_H * PIXEL_SCALE).to_u64().to_u32() })
+}
+
+fn State.banner_trailer(s: State, sight: TrailerSight) -> Option<TrailerWant> {
+    if s.screen != .Home || !s.trailer.banner_over || !s.look.trailer_on || sight.hidden { return .None }
+    // A card or list over the page, or the banner scrolled away.
+    if s.hover_open() || !s.x.menu.is_empty() || !s.x.data.get_view("resumePrompt").is_none() || sight.scrolled > HERO_H / 2.0 { return .None }
+    if s.hero_index >= s.hero.len() { return .None }
+    let (w, h) = trailer_size(sight.page_w, HERO_H)
+    .Some(TrailerWant { place: .Banner, kind: s.hero[s.hero_index].kind.clone(), id: s.hero[s.hero_index].id.clone(),
+        sound: s.look.trailer_sound, start_s: s.look.trailer_start_s, hold: false, w, h })
+}
+
+fn State.title_trailer(s: State, sight: TrailerSight) -> Option<TrailerWant> {
+    if s.screen != .Details || s.x.related.show.background == "normal" { return .None }
+    let .Some(m) = s.details.media else { return .None }
+    if m.background.is_empty() || !jbool_or(s.topic("metadataSettings"), "heroTrailerPlayback", true) { return .None }
+    let (w, h) = trailer_size(sight.w, sight.h)
+    let hold = sight.hidden || sight.away || sight.scrolled > sight.h * TRAILER_SCROLL_SHARE || !s.x.menu.is_empty() || !s.x.picker.is_empty()
+    .Some(TrailerWant { place: .Title, kind: m.kind.clone(), id: s.details_id.clone(), sound: !s.trailer.title_muted,
+        start_s: 0u64, hold, w, h })
+}
+
+/// One owner at a time: the preview card, then the page's own.
+fn State.trailer_want(s: State, sight: TrailerSight) -> Option<TrailerWant> {
+    if s.film_on() || s.data_saving() { return .None }
+    if s.card_trailer(sight) is .Some(card) { return .Some(move card) }
+    if s.banner_trailer(sight) is .Some(banner) { return .Some(move banner) }
+    s.title_trailer(sight)
+}
+
+fn State.hover_open(s: State) -> bool {
+    match s.hover { .Some(h) => h.open, .None => false }
+}
+
+fn trailer_key(want: TrailerWant) -> str {
+    let place: str = match want.place { .Title => "title", .Banner => "banner", .Card => "card" }
+    "$place:${want.kind}:${want.id}"
+}
+
+fn State.stop_trailer(mut s: State) -> bool {
+    let .Some(run) = s.trailer.run.take() else { return false }
+    let _ = run.serial
+    s.trailer.orders.push(TrailerCmd.Stop)
+    s.trailer.faded = false
+    true
+}
+
+/// Forgets which places have had their turn, once the visit they belong to is over.
+fn State.forget_turns(mut s: State) {
+    if !s.trailer.banner_over { s.trailer.drop_turns("banner:") }
+    if !s.hover_open() { s.trailer.drop_turns("card:") }
+    // Streams, the film, a cast page and back count as the same visit to a title.
+    let visiting = s.screen == .Details || s.screen == .Streams || s.screen == .Person || s.screen == .Company || s.mine.inside
+    if !visiting { s.trailer.drop_turns("title:") }
+}
+
+fn Trailers.drop_turns(mut t: Trailers, prefix: str) {
+    let gone: Vec<str> = []
+    for key in t.over.items_view() { if key.starts_with(prefix) { gone.push(key.clone()) } }
+    for i in 0..gone.len() { let _ = t.over.remove(gone[i].clone()) }
+}
+
+/// Starts, holds and stops the trailer as the screen calls for it. True when the screen changed.
+pub fn State.trailer_tick(mut s: State, now: u64, sight: TrailerSight) -> bool {
+    s.trailer.now = now
+    let changed = false
+    if s.trailer.touched || sight.scrolled != s.trailer.last_scroll { s.trailer.last_input = now }
+    s.trailer.touched = false
+    s.trailer.last_scroll = sight.scrolled
+    s.forget_turns()
+    let want = s.trailer_want(sight)
+    let key: str = if want is .Some(w) { trailer_key(w) } else { "" }
+    if key != s.trailer.key {
+        // A preview that takes over from the title page ends that page's trailer for the visit.
+        if key.starts_with("card:") && s.trailer.key.starts_with("title:") && s.trailer.run.is_some() { s.trailer.over.insert(s.trailer.key.clone()) }
+        if s.stop_trailer() { changed = true }
+        s.trailer.key = key.clone()
+        s.trailer.since = now
+    }
+    let .Some(w) = move want else { return changed }
+    if s.trailer.over.contains(key) { return changed }
+    if s.trailer.run.is_none() {
+        let wait = if w.place == .Banner { TRAILER_BANNER_WAIT_NS } else { 0u64 }
+        if now - s.trailer.since < wait || w.hold { return changed }
+        return s.begin_trailer(move w, now) || changed
+    }
+    if s.trailer.run.take() is .Some(run) {
+        let next = move run
+        if next.paused != w.hold { next.paused = w.hold; s.trailer.orders.push(TrailerCmd.Pause(w.hold)); changed = true }
+        if next.sound != w.sound { next.sound = w.sound; s.trailer.orders.push(TrailerCmd.Sound(w.sound)); changed = true }
+        if next.w != w.w || next.h != w.h { next.w = w.w; next.h = w.h; s.trailer.orders.push(TrailerCmd.Size { w: w.w, h: w.h }) }
+        // The title page's text fades while its trailer moves and nothing is touched.
+        let faded = next.place == .Title && next.shown && !next.paused && now - s.trailer.last_input >= TRAILER_IDLE_NS
+        if faded != s.trailer.faded { s.trailer.faded = faded; changed = true }
+        s.trailer.run = .Some(move next)
+    }
+    changed
+}
+
+/// Plays the address when it is known, asks for it when it is not.
+fn State.begin_trailer(mut s: State, move w: TrailerWant, now: u64) -> bool {
+    let title = "${w.kind}:${w.id}"
+    if s.trailer.failed.lookup(title) is .Some(at) {
+        if now - at < TRAILER_RETRY_NS { s.trailer.over.insert(s.trailer.key.clone()); return false }
+        let _ = s.trailer.failed.remove(title.clone())
+    }
+    let video = ""
+    let audio = ""
+    if s.trailer.found.lookup(title) is .Some(found) {
+        if now - found.at < TRAILER_ADDRESS_NS { video = found.video.clone(); audio = found.audio.clone() }
+    }
+    if video.is_empty() {
+        for waiting in s.trailer.asked.values_view() { if waiting == title { return false } }
+        let id = s.call("trailers.resolveHover", obj2("type", quoted(w.kind), "id", quoted(w.id)))
+        s.trailer.asked.insert(id, title)
+        return false
+    }
+    s.trailer.serial += 1u64
+    let serial = s.trailer.serial
+    s.trailer.run = .Some(TrailerRun { place: w.place, serial, paused: false, sound: w.sound, shown: false, w: w.w, h: w.h })
+    s.trailer.orders.push(TrailerCmd.Start { start: TrailerStart { serial, video, audio, w: w.w, h: w.h, cover: w.place != .Title,
+        sound: w.sound, start_s: w.start_s, round: if w.place == .Card { 24u32 } else { 0u32 } } })
+    s.trailer.last_input = now
+    true
+}
+
+/// `trailers.resolveHover` answered, or failed when `result` has no address.
+pub fn State.take_trailer_address(mut s: State, id: str, result: std.json.Value) {
+    let .Some(title) = s.trailer.asked.remove(id.clone()) else { return }
+    let video = json_str(result, "videoUrl")
+    if video.is_empty() { s.trailer.failed.insert(title, s.trailer.now); return }
+    s.trailer.found.insert(title, TrailerFound { at: s.trailer.now, video, audio: json_str(result, "audioUrl") })
+}
+
+/// A picture arrived. False when it is from a trailer that has already gone.
+pub fn State.trailer_frame(mut s: State, serial: u64) -> bool {
+    let .Some(run) = s.trailer.run.take() else { return false }
+    let next = move run
+    let ours = next.serial == serial
+    if ours { next.shown = true; s.trailer.frames += 1u64 }
+    s.trailer.run = .Some(move next)
+    ours
+}
+
+/// The trailer ended or could not be played: the artwork comes back.
+pub fn State.trailer_ended(mut s: State, serial: u64) -> bool {
+    let .Some(run) = s.trailer.run.take() else { return false }
+    let gone = move run
+    if gone.serial != serial { s.trailer.run = .Some(move gone); return false }
+    // An address that never showed anything is not kept.
+    if !gone.shown && s.trailer.key.contains(":") {
+        let title: str = s.trailer.key[s.trailer.key.split(":")[0].len() + 1u64..s.trailer.key.len()].clone()
+        let _ = s.trailer.found.remove(title.clone())
+        s.trailer.failed.insert(title, s.trailer.now)
+    }
+    s.trailer.over.insert(s.trailer.key.clone())
+    s.trailer.faded = false
+    true
+}
+
+/// The trailer of `place` is on screen and moving.
+pub fn State.trailer_showing(s: State, place: TrailerPlace) -> bool {
+    match s.trailer.run { .Some(run) => run.place == place && run.shown && !run.paused, .None => false }
+}
+
+/// The featured title stays put while its trailer runs.
+pub fn State.banner_busy(s: State) -> bool {
+    match s.trailer.run { .Some(run) => run.place == .Banner, .None => false }
+}
+
+pub fn trailer_report(s: State) -> str {
+    let place: str = match s.trailer.run {
+        .Some(run) => match run.place { .Title => "title", .Banner => "banner", .Card => "card" },
+        .None => "",
+    }
+    let (shown, paused) = match s.trailer.run { .Some(run) => (run.shown, run.paused), .None => (false, false) }
+    // The count moves in steps so the line is not rewritten for every picture.
+    "\"trailer\":\"$place\",\"trailerShown\":$shown,\"trailerPaused\":$paused,\"trailerFaded\":${s.trailer.faded},\"trailerFrames\":${(s.trailer.frames + 23u64) / 24u64}"
+}
+
+/// Where the title page's mute choice is kept, beside the data folder when one is named.
+fn trailer_muted_file(data: str) -> str needs { std.sys.Env } {
+    if !data.is_empty() { return "$data-trailer-muted" }
+    if std.sys.Env.var("LOCALAPPDATA") is .Some(folder) { return "$folder/nuvio-blood-trailer-muted" }
+    ""
+}
+
+pub fn load_trailer_muted(data: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = trailer_muted_file(data)
+    if path.is_empty() { return false }
+    let text = ""
+    try { text = std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => {}, std.Malformed { .. } => {} }
+    text.trim() == "1"
+}
+
+pub fn save_trailer_muted(data: str, muted: bool) needs { std.sys.Env, std.sys.Fs } {
+    let path = trailer_muted_file(data)
+    if path.is_empty() { return }
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(if muted { "1" } else { "0" }))? } catch { std.sys.IoError { .. } => {} }
+}

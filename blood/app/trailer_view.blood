@@ -1,0 +1,175 @@
+namespace nuvioapp
+
+// Drawing the trailer over the artwork, and the window's side of it: uploading each picture,
+// the dark wash that keeps text readable, and what only the window can tell.
+
+const TRAILER_SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
+const SCRIM_W: u64 = 256u64
+const SCRIM_H: u64 = 160u64
+
+/// What the window loop keeps between turns.
+pub struct TrailerPane {
+    /// The wash drawn over the picture, and what it was made for.
+    scrim: ui.ImageId
+    scrim_for: str
+    had_focus: bool
+    /// The automatic checks drive a window that never keeps the keyboard.
+    stay: bool
+    fast: bool
+}
+
+pub fn TrailerPane.new() -> TrailerPane { TrailerPane { scrim: ui.ImageId.none(), scrim_for: "", had_focus: false, stay: false, fast: false } }
+
+/// The picture of the trailer belonging to `place`, `w` by `h`, over what is already drawn. Draws nothing until it moves.
+pub fn trailer_video(mut v: ui.View<Msg>, s: State, place: TrailerPlace, w: f32, h: f32) {
+    if !s.trailer_showing(place) { return }
+    let soft = v.style(ui.Style { fade_enter: true })
+    v.image_styled("trailer", ui.Size { w, h }, ui.ImageId.external(TRAILER_SLOT), soft)
+}
+
+/// The wash over the banner's or the title page's trailer. Not drawn once the title page has faded its text.
+pub fn trailer_wash(mut v: ui.View<Msg>, s: State, place: TrailerPlace, w: f32, h: f32) {
+    if !s.trailer_showing(place) || s.trailer.faded || s.trailer_scrim.is_none() { return }
+    v.image("wash", ui.Size { w, h }, s.trailer_scrim)
+}
+
+fn trailer_unit(value: f32) -> f32 {
+    if value < 0.0 { 0.0 } else if value > 1.0 { 1.0 } else { value }
+}
+
+/// A gradient's value at `at` between stops (position, value).
+fn trailer_ramp(at: f32, stops: [(f32, f32)]) -> f32 {
+    let (from, low) = stops[0u64]
+    if at <= from { return low }
+    for i in 1..stops.len() {
+        let (to, high) = stops[i]
+        if at <= to {
+            let (a, b) = stops[i - 1u64]
+            if to <= a { return high }
+            return b + (high - b) * trailer_unit((at - a) / (to - a))
+        }
+    }
+    let (_, last) = stops[stops.len() - 1u64]
+    last
+}
+
+/// How much of the picture is kept at (`x`, `y`), both 0 to 1, as the React style sheets shade it.
+pub fn trailer_keep(place: TrailerPlace, x: f32, y: f32, window_w: f32) -> f32 {
+    if place == .Banner {
+        // The same sum as the banner's artwork (`shade`).
+        return (1.0 - trailer_unit((y - 0.6) / 0.4)) * (0.1 + 0.9 * trailer_unit((x - 0.08) / 0.55))
+    }
+    if window_w < 1000.0 { return 0.55 }
+    let first = std.num.min(0.36f32, 700.0 / window_w)
+    let second = std.num.min(0.62f32, 1100.0 / window_w)
+    let side = trailer_ramp(x, [(0.0f32, 0.74f32), (first, 0.64f32), (second, 0.06f32), (1.0f32, 0.03f32)])
+    let floor = trailer_ramp(y, [(0.7f32, 0.0f32), (1.0f32, 0.5f32)])
+    (1.0 - side) * (1.0 - floor)
+}
+
+fn trailer_wash_pixels(place: TrailerPlace, window_w: f32) -> Vec<u8> {
+    let rgba: Vec<u8> = Vec.filled(SCRIM_W * SCRIM_H * 4u64, 0u8)
+    for y in 0..SCRIM_H {
+        for x in 0..SCRIM_W {
+            let keep = trailer_keep(place, x.to_f32() / (SCRIM_W - 1u64).to_f32(), y.to_f32() / (SCRIM_H - 1u64).to_f32(), window_w)
+            // The window blends in linear light; the artwork is darkened in screen values.
+            let dark = 1.0 - std.f32.pow(keep, 2.2)
+            rgba[(y * SCRIM_W + x) * 4u64 + 3u64] = (trailer_unit(dark) * 255.0).to_u64().to_u8()
+        }
+    }
+    rgba
+}
+
+/// The tallest scrolling part's position: the page itself.
+fn page_scroll(mut r: ui.app.Runner<ui.app.Main, Msg>) -> f32 {
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return 0.0 }
+    let leased = r.take_slot(ix)
+    let .Some(lw) = move leased else { return 0.0 }
+    let tall = 0.0f32
+    let at = 0.0f32
+    let n = std.num.min(lw.session.scene.slab.v.decl.kind.len(), lw.session.scene.slab.laid.target.len())
+    for i in 0..n {
+        if lw.session.scene.slab.v.decl.kind[i] is .Scroll {
+            let h = lw.session.scene.slab.laid.target[i].h
+            if h > tall { tall = h; at = lw.session.scene.scroll_of(lw.session.scene.slab.v.decl.id[i]) }
+        }
+    }
+    r.restore_slot(ix, move lw)
+    at
+}
+
+/// One turn of the window loop for trailers: new pictures in, the rules run, orders out.
+pub fn trailer_turn(
+    mut s: State,
+    mut pane: TrailerPane,
+    mut r: ui.app.Runner<ui.app.Main, Msg>,
+    orders: std.sync.Channel<TrailerCmd>,
+    frames: std.sync.Channel<TrailerOut>,
+    window_w: f32,
+    window_h: f32,
+    host: u64,
+    focused: bool,
+) needs { ui.WindowHost, AppWindow, std.sys.Clock } {
+    let redraw = false
+    while true {
+        let out = match frames.try_recv() {
+            .Ok(o) => move o,
+            .Err(_) => break,
+        }
+        match move out {
+            .Frame { serial, rgba, w, h } => {
+                if s.trailer_frame(serial) {
+                    let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => {
+                        let _ = sh.upload_external(TRAILER_SLOT, rgba.view_of(), w.to_u64(), h.to_u64(), ui.PixelOrder.Bgra8)
+                    } }
+                    redraw = true
+                }
+                let _ = orders.send(TrailerCmd.Spare(move rgba))
+            },
+            .Done { serial } => { if s.trailer_ended(serial) { redraw = true } },
+        }
+    }
+    if focused { pane.had_focus = true }
+    let sight = TrailerSight {
+        hidden: host != 0u64 && AppWindow.iconic(host) != 0i32,
+        // A window that never had the keyboard has not lost it.
+        away: pane.had_focus && !focused && !pane.stay,
+        scrolled: if s.screen == .Home || s.screen == .Details { page_scroll(mut r) } else { 0.0 },
+        w: window_w, h: window_h, page_w: window_w - side_w(s),
+    }
+    if s.trailer_tick(std.sys.Clock.now(), sight) { redraw = true }
+    // Pictures come thirty times a second; the loop looks more often only while one plays.
+    let fast = match s.trailer.run { .Some(run) => !run.paused, .None => false }
+    if fast != pane.fast { pane.fast = fast; r.set_idle_wait_ms(if fast { 8u64 } else { 30u64 }) }
+    if s.trailer.run is .Some(run) {
+        if run.place != .Card {
+            let wide = if run.place == .Banner { 0u64 } else { window_w.to_u64() }
+            let made_for = "${if run.place == .Banner { "b" } else { "t" }}$wide"
+            if made_for != pane.scrim_for {
+                let pixels = trailer_wash_pixels(run.place, window_w)
+                let old = pane.scrim
+                let id = ui.ImageId.none()
+                let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => {
+                    if !old.is_none() { sh.release_image(old) }
+                    id = sh.upload_image(pixels.view_of(), SCRIM_W, SCRIM_H)
+                } }
+                pane.scrim = id
+                pane.scrim_for = made_for
+                redraw = true
+            }
+        }
+    } else if s.trailer_uploaded() {
+        let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => sh.clear_external(TRAILER_SLOT) }
+    }
+    s.trailer_scrim = pane.scrim
+    let waiting = std.mem.take(mut s.trailer.orders)
+    for order in move waiting { let _ = orders.send(move order) }
+    if redraw { r.invalidate_all() }
+}
+
+/// True once after a trailer that drew something has gone, so its memory on the card is given back.
+fn State.trailer_uploaded(mut s: State) -> bool {
+    if s.trailer.frames == s.trailer_cleared { return false }
+    s.trailer_cleared = s.trailer.frames
+    true
+}

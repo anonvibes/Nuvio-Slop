@@ -1,0 +1,409 @@
+namespace nuvioapp
+
+// Moving pictures for the in-app trailers: libmpv draws each frame into memory (its software
+// renderer) on a thread of its own, and the window shows it like any other picture. One player
+// at a time, made when a trailer starts and thrown away when it stops; with none the thread sleeps.
+
+pub shareable extern service TrailerOs {
+    fn load(@ptr path: [u16]) -> u64 = "LoadLibraryW";
+    fn symbol(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress";
+    fn heap() -> u64 = "GetProcessHeap";
+    fn alloc(heap: u64, flags: u32, bytes: u64) -> u64 = "HeapAlloc";
+    fn free(heap: u64, flags: u32, memory: u64) -> i32 = "HeapFree";
+    fn copy(@ptr mut dst: [u8], src: u64, bytes: u64) = "RtlMoveMemory";
+}
+
+pub shareable extern service TrailerCalls {
+    @indirect fn create(fp: u64) -> u64;
+    @indirect fn initialize(fp: u64, mpv: u64) -> i32;
+    @indirect fn destroy(fp: u64, mpv: u64);
+    @indirect fn option(fp: u64, mpv: u64, @ptr name: [u8], @ptr value: [u8]) -> i32;
+    @indirect fn property(fp: u64, mpv: u64, @ptr name: [u8], @ptr value: [u8]) -> i32;
+    @indirect fn command(fp: u64, mpv: u64, @ptr args: [u64]) -> i32;
+    @indirect fn wait_event(fp: u64, mpv: u64, timeout: f64) -> u64;
+    @indirect fn context(fp: u64, mut out: u64, mpv: u64, params: u64) -> i32;
+    @indirect fn render(fp: u64, context: u64, params: u64) -> i32;
+    @indirect fn update(fp: u64, context: u64) -> u64;
+    @indirect fn release_context(fp: u64, context: u64);
+}
+
+/// How long the sound takes to ease from silence to full volume.
+pub const TRAILER_FADE_IN_NS: u64 = 900_000_000u64
+
+/// What one trailer is to look and sound like.
+pub struct TrailerStart {
+    serial: u64
+    video: str
+    audio: str
+    w: u32
+    h: u32
+    /// Fill the box and crop, rather than fit inside it.
+    cover: bool
+    sound: bool
+    start_s: u64
+    /// Rounding of the top two corners, in pixels.
+    round: u32
+}
+
+pub enum TrailerCmd {
+    Start { start: TrailerStart }
+    Size { w: u32, h: u32 }
+    Pause(bool)
+    Sound(bool)
+    /// A frame's memory coming back, to be drawn into again.
+    Spare(Vec<u8>)
+    Stop
+}
+
+pub enum TrailerOut {
+    Frame { serial: u64, rgba: Vec<u8>, w: u32, h: u32 }
+    /// The trailer reached its end, or could not be played.
+    Done { serial: u64 }
+}
+
+struct TrailerApi {
+    create: u64
+    initialize: u64
+    destroy: u64
+    option: u64
+    property: u64
+    command: u64
+    wait_event: u64
+    context: u64
+    render: u64
+    update: u64
+    release_context: u64
+}
+
+/// What the trailer thread needs from the environment, read before it starts.
+pub struct TrailerSetup {
+    /// Where the engine's player lives, "" when not named.
+    bridge_dir: str
+    /// The sound device, "" for the usual one; the automatic checks play into nothing.
+    ao: str
+}
+
+pub fn trailer_setup() -> TrailerSetup needs { std.sys.Env } {
+    TrailerSetup { bridge_dir: std.sys.Env.var("NUVIO_PLAYER_BRIDGE_DIR") ?? "", ao: std.sys.Env.var("NUVIO_APP_TRAILER_AO") ?? "" }
+}
+
+/// libmpv beside the program, or beside the engine where the packaged app keeps it.
+fn load_trailer_api(setup: TrailerSetup) -> Option<TrailerApi> needs { TrailerOs } {
+    let places: Vec<str> = ["libmpv-2.dll"]
+    if !setup.bridge_dir.is_empty() { places.push("${setup.bridge_dir}\\libmpv-2.dll") }
+    places.push("resources\\backend\\libmpv-2.dll")
+    let lib = 0u64
+    for i in 0..places.len() {
+        lib = TrailerOs.load(std.sys.utf8_to_utf16_nul(places[i].clone()))
+        if lib != 0u64 { break }
+    }
+    if lib == 0u64 { return .None }
+    let api = TrailerApi {
+        create: trailer_symbol(lib, "mpv_create"), initialize: trailer_symbol(lib, "mpv_initialize"),
+        destroy: trailer_symbol(lib, "mpv_terminate_destroy"), option: trailer_symbol(lib, "mpv_set_option_string"),
+        property: trailer_symbol(lib, "mpv_set_property_string"), command: trailer_symbol(lib, "mpv_command"),
+        wait_event: trailer_symbol(lib, "mpv_wait_event"), context: trailer_symbol(lib, "mpv_render_context_create"),
+        render: trailer_symbol(lib, "mpv_render_context_render"), update: trailer_symbol(lib, "mpv_render_context_update"),
+        release_context: trailer_symbol(lib, "mpv_render_context_free"),
+    }
+    if api.create == 0u64 || api.context == 0u64 || api.render == 0u64 || api.update == 0u64 { return .None }
+    .Some(move api)
+}
+
+fn trailer_bytes(text: str) -> Vec<u8> {
+    let out = std.bytes.of_str(text.replace("\0", ""))
+    out.push(0u8)
+    out
+}
+
+fn trailer_symbol(lib: u64, name: str) -> u64 needs { TrailerOs } { TrailerOs.symbol(lib, trailer_bytes(name)) }
+
+fn trailer_alloc(bytes: u64) -> u64 needs { TrailerOs } { TrailerOs.alloc(TrailerOs.heap(), 8u32, bytes) }
+
+fn trailer_release(memory: u64) needs { TrailerOs } {
+    if memory != 0u64 { let _ = TrailerOs.free(TrailerOs.heap(), 0u32, memory) }
+}
+
+/// A C string in memory that stays put until released.
+fn trailer_cstr(text: str) -> u64 needs { TrailerOs, std.Unsafe } {
+    let bytes = trailer_bytes(text)
+    let memory = trailer_alloc(bytes.len())
+    if memory != 0u64 {
+        let at: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(memory)
+        for i in 0..bytes.len() { at.write_at(i, bytes[i]) }
+    }
+    memory
+}
+
+fn trailer_put(memory: u64, slot: u64, value: u64) needs { std.Unsafe } {
+    let at: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(memory)
+    at.write_at(slot, value)
+}
+
+/// One player and the memory its renderer is told about.
+struct TrailerPlayer {
+    serial: u64
+    mpv: u64
+    context: u64
+    /// `mpv_render_param` list for a frame: pairs of (kind, address), ended by zeroes.
+    params: u64
+    /// The two numbers of the size, and the stride, which the list points at.
+    size: u64
+    stride: u64
+    format: u64
+    pixels: u64
+    pixel_bytes: u64
+    w: u32
+    h: u32
+    round: u32
+    paused: bool
+    sound: bool
+    /// When the volume started rising; 0 when it is not rising.
+    rise_from: u64
+    /// A first frame has been handed over.
+    shown: bool
+    /// A frame is waiting for a free buffer.
+    pending: bool
+}
+
+// Numbers from mpv's headers (render.h).
+const TRAILER_PARAM_API: u64 = 1u64
+const TRAILER_PARAM_SW_SIZE: u64 = 17u64
+const TRAILER_PARAM_SW_FORMAT: u64 = 18u64
+const TRAILER_PARAM_SW_STRIDE: u64 = 19u64
+const TRAILER_PARAM_SW_POINTER: u64 = 20u64
+const TRAILER_EVENT_SHUTDOWN: i32 = 1i32
+const TRAILER_EVENT_END: i32 = 7i32
+
+fn TrailerApi.set(api: TrailerApi, mpv: u64, name: str, value: str) needs { TrailerCalls } {
+    let _ = TrailerCalls.property(api.property, mpv, trailer_bytes(name), trailer_bytes(value))
+}
+
+fn TrailerApi.pre(api: TrailerApi, mpv: u64, name: str, value: str) needs { TrailerCalls } {
+    let _ = TrailerCalls.option(api.option, mpv, trailer_bytes(name), trailer_bytes(value))
+}
+
+fn trailer_open(api: TrailerApi, start: TrailerStart, ao: str) -> Option<TrailerPlayer>
+    needs { TrailerOs, TrailerCalls, std.Unsafe, std.sys.Clock } {
+    let mpv = TrailerCalls.create(api.create)
+    if mpv == 0u64 { return .None }
+    let settings = [
+        ("config", "no"), ("load-scripts", "no"), ("ytdl", "no"), ("osc", "no"), ("input-default-bindings", "no"),
+        ("audio-display", "no"), ("sid", "no"), ("audio-file-auto", "no"), ("sub-auto", "no"), ("vo", "libmpv"),
+        ("hwdec", "auto-copy-safe"), ("keep-open", "no"), ("network-timeout", "15"), ("demuxer-max-bytes", "32MiB"),
+        ("demuxer-max-back-bytes", "4MiB"), ("sw-fast", "yes"), ("zimg-fast", "yes"),
+    ]
+    for (name, value) in settings { api.pre(mpv, name, value) }
+    if !ao.is_empty() { api.pre(mpv, "ao", ao) }
+    if start.cover { api.pre(mpv, "panscan", "1.0") }
+    api.pre(mpv, "mute", if start.sound { "no" } else { "yes" })
+    api.pre(mpv, "volume", "0")
+    if start.start_s > 0u64 { api.pre(mpv, "start", "${start.start_s}") }
+    if !start.audio.is_empty() { api.pre(mpv, "audio-files-append", start.audio) }
+    if TrailerCalls.initialize(api.initialize, mpv) < 0i32 { TrailerCalls.destroy(api.destroy, mpv); return .None }
+
+    let kind = trailer_cstr("sw")
+    let make = trailer_alloc(32u64)
+    trailer_put(make, 0u64, TRAILER_PARAM_API)
+    trailer_put(make, 1u64, kind)
+    let context = 0u64
+    let made = TrailerCalls.context(api.context, mut context, mpv, make)
+    trailer_release(make)
+    trailer_release(kind)
+    if made < 0i32 || context == 0u64 { TrailerCalls.destroy(api.destroy, mpv); return .None }
+
+    let player = TrailerPlayer {
+        serial: start.serial, mpv, context, params: trailer_alloc(80u64), size: trailer_alloc(8u64), stride: trailer_alloc(8u64),
+        format: trailer_cstr("bgr0"), pixels: 0u64, pixel_bytes: 0u64, w: 0u32, h: 0u32, round: start.round,
+        paused: false, sound: start.sound, rise_from: 0u64, shown: false, pending: false,
+    }
+    player.resize(start.w, start.h)
+    let words = [trailer_cstr("loadfile"), trailer_cstr(start.video), 0u64]
+    let loaded = TrailerCalls.command(api.command, mpv, words)
+    trailer_release(words[0u64])
+    trailer_release(words[1u64])
+    if loaded < 0i32 { trailer_close(api, move player); return .None }
+    .Some(move player)
+}
+
+fn TrailerPlayer.resize(mut p: TrailerPlayer, w: u32, h: u32) needs { TrailerOs, std.Unsafe } {
+    // mpv asks for rows of at least 64 bytes' width.
+    let w = std.num.max(w & 0xFFFFFFF0u32, 16u32)
+    let h = std.num.max(h, 16u32)
+    if w == p.w && h == p.h { return }
+    trailer_release(p.pixels)
+    p.w = w
+    p.h = h
+    p.pixel_bytes = w.to_u64() * h.to_u64() * 4u64
+    p.pixels = trailer_alloc(p.pixel_bytes)
+    trailer_put(p.size, 0u64, w.to_u64() | (h.to_u64() << 32u64))
+    trailer_put(p.stride, 0u64, w.to_u64() * 4u64)
+    let list = [TRAILER_PARAM_SW_SIZE, p.size, TRAILER_PARAM_SW_FORMAT, p.format, TRAILER_PARAM_SW_STRIDE, p.stride,
+        TRAILER_PARAM_SW_POINTER, p.pixels, 0u64, 0u64]
+    for i in 0..10u64 { trailer_put(p.params, i, list[i]) }
+    p.pending = true
+}
+
+fn trailer_close(api: TrailerApi, move p: TrailerPlayer) needs { TrailerOs, TrailerCalls } {
+    // The renderer goes first, then the player.
+    TrailerCalls.release_context(api.release_context, p.context)
+    TrailerCalls.destroy(api.destroy, p.mpv)
+    trailer_release(p.params)
+    trailer_release(p.size)
+    trailer_release(p.stride)
+    trailer_release(p.format)
+    trailer_release(p.pixels)
+}
+
+/// The corner pixels outside a circle of `r` become see-through, on the top two corners.
+pub fn trailer_round_top(mut rgba: Vec<u8>, w: u32, h: u32, r: u32) {
+    if r == 0u32 || r * 2u32 > w || r > h { return }
+    let radius = r.to_u64().to_f32()
+    for dy in 0..r.to_u64() {
+        for dx in 0..r.to_u64() {
+            let ex = radius - dx.to_f32() - 0.5
+            let ey = radius - dy.to_f32() - 0.5
+            if ex * ex + ey * ey > radius * radius {
+                rgba[(dy * w.to_u64() + dx) * 4u64 + 3u64] = 0u8
+                rgba[(dy * w.to_u64() + w.to_u64() - 1u64 - dx) * 4u64 + 3u64] = 0u8
+            }
+        }
+    }
+}
+
+/// Draws the current frame and hands it over.
+fn TrailerPlayer.draw(mut p: TrailerPlayer, api: TrailerApi, mut frames: Vec<Vec<u8>>, out: std.sync.Channel<TrailerOut>)
+    needs { TrailerOs, TrailerCalls } {
+    if p.pixels == 0u64 { return }
+    if frames.is_empty() { return }
+    let rgba = frames.pop() ?? []
+    if TrailerCalls.render(api.render, p.context, p.params) < 0i32 { frames.push(move rgba); return }
+    if rgba.len() != p.pixel_bytes { rgba = Vec.filled(p.pixel_bytes, 0u8) }
+    TrailerOs.copy(mut rgba, p.pixels, p.pixel_bytes)
+    // The renderer leaves the fourth byte empty; it is the opacity here.
+    let at = 3u64
+    while at < p.pixel_bytes {
+        rgba[at] = 255u8
+        at += 4u64
+    }
+    trailer_round_top(mut rgba, p.w, p.h, p.round)
+    p.pending = false
+    p.shown = true
+    let _ = out.send(TrailerOut.Frame { serial: p.serial, rgba, w: p.w, h: p.h })
+}
+
+/// The volume `since` the sound came on, 0 to 100.
+pub fn trailer_volume(since: u64) -> u64 {
+    if since >= TRAILER_FADE_IN_NS { return 100u64 }
+    let part = since.to_f64() / TRAILER_FADE_IN_NS.to_f64()
+    (part * part * 100.0).to_u64()
+}
+
+/// Looks after the player for a few milliseconds. False when the trailer is over.
+fn TrailerPlayer.turn(mut p: TrailerPlayer, api: TrailerApi, mut frames: Vec<Vec<u8>>, out: std.sync.Channel<TrailerOut>) -> bool
+    needs { TrailerOs, TrailerCalls, std.Unsafe, std.sys.Clock } {
+    let wait = if p.paused { 0.05 } else { 0.006 }
+    while true {
+        let event = TrailerCalls.wait_event(api.wait_event, p.mpv, wait)
+        if event == 0u64 { break }
+        let head: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(event)
+        let kind = head.read_at(0u64)
+        if kind == TRAILER_EVENT_SHUTDOWN { return false }
+        if kind == TRAILER_EVENT_END { return false }
+        if kind == 0i32 { break }
+        wait = 0.0
+    }
+    if (TrailerCalls.update(api.update, p.context) & 1u64) != 0u64 { p.pending = true }
+    if p.pending && !frames.is_empty() { p.draw(api, mut frames, out) }
+    // The sound eases in from the first picture.
+    if p.sound && p.shown && !p.paused {
+        let now = std.sys.Clock.now()
+        if p.rise_from == 0u64 { p.rise_from = now }
+        if p.rise_from != 1u64 {
+            let volume = trailer_volume(now - p.rise_from)
+            api.set(p.mpv, "volume", "$volume")
+            if volume >= 100u64 { p.rise_from = 1u64 }
+        }
+    }
+    true
+}
+
+/// The trailer thread: waits for orders, and while a player exists keeps its frames coming.
+pub fn trailer_worker(setup: TrailerSetup, orders: std.sync.Channel<TrailerCmd>, out: std.sync.Channel<TrailerOut>)
+    needs { TrailerOs, TrailerCalls, std.Unsafe, std.sys.Clock } {
+    let api: Option<TrailerApi> = .None
+    let player: Option<TrailerPlayer> = .None
+    // Two frames' worth of memory: one on screen's way, one being drawn.
+    let frames: Vec<Vec<u8>> = []
+    frames.push([])
+    frames.push([])
+    while true {
+        let order: Option<TrailerCmd> = .None
+        if player.is_none() {
+            // Nothing is playing: sleep until there is something to do.
+            match try orders.recv() {
+                .Ok(c) => order = .Some(move c),
+                .Err(_) => break,
+            }
+        } else {
+            match orders.try_recv() {
+                .Ok(c) => order = .Some(move c),
+                .Err(e) => { if e == .Closed { break } },
+            }
+        }
+        if order is .Some(c) {
+            match move c {
+                .Spare(buffer) => frames.push(move buffer),
+                .Stop => {
+                    if player.take() is .Some(p) { if api is .Some(a) { trailer_close(a, move p) } }
+                },
+                .Start { start } => {
+                    if player.take() is .Some(p) { if api is .Some(a) { trailer_close(a, move p) } }
+                    if api.is_none() { api = load_trailer_api(setup) }
+                    let serial = start.serial
+                    if api is .Some(a) { player = trailer_open(a, start, setup.ao) }
+                    if player.is_none() { let _ = out.send(TrailerOut.Done { serial }) }
+                },
+                .Size { w, h } => {
+                    if player.take() is .Some(p) { let held = move p; held.resize(w, h); player = .Some(move held) }
+                },
+                .Pause(on) => {
+                    if player.take() is .Some(p) {
+                        let held = move p
+                        if api is .Some(a) {
+                            a.set(held.mpv, "pause", if on { "yes" } else { "no" })
+                            // Coming back, the sound eases in again.
+                            if !on && held.paused && held.sound { held.rise_from = 0u64; a.set(held.mpv, "volume", "0") }
+                        }
+                        held.paused = on
+                        player = .Some(move held)
+                    }
+                },
+                .Sound(on) => {
+                    if player.take() is .Some(p) {
+                        let held = move p
+                        if api is .Some(a) {
+                            if on { a.set(held.mpv, "volume", "0") }
+                            a.set(held.mpv, "mute", if on { "no" } else { "yes" })
+                        }
+                        held.sound = on
+                        held.rise_from = 0u64
+                        player = .Some(move held)
+                    }
+                },
+            }
+            continue
+        }
+        if player.take() is .Some(p) {
+            let held = move p
+            if api is .Some(a) {
+                if held.turn(a, mut frames, out) { player = .Some(move held) }
+                else {
+                    let _ = out.send(TrailerOut.Done { serial: held.serial })
+                    trailer_close(a, move held)
+                }
+            }
+        }
+    }
+    if player.take() is .Some(p) { if api is .Some(a) { trailer_close(a, move p) } }
+}

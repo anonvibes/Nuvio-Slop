@@ -22,6 +22,8 @@ fn hero(mut v: ui.View<Msg>, s: State) {
         if s.hero_index >= s.hero.len() { return }
         let item = s.hero_index
         let _ = picture(mut v, s, "backdrop", s.hero[item].background, width, HERO_H, .Hero)
+        trailer_video(mut v, s, .Banner, width, HERO_H)
+        trailer_wash(mut v, s, .Banner, width, HERO_H)
         v.col("text", ui.Box { h: .Fill, justify: .End, gap: 10.0, pad: ui.Insets { left: PAGE_PAD, top: 0.0, right: PAGE_PAD, bottom: 44.0 } }) { mut v =>
             let big = type_style(mut v, 48.0, FACE_HEAVY, TEXT)
             let meta = type_style(mut v, 15.0, FACE_STRONG, SUBTLE)
@@ -50,6 +52,15 @@ fn hero(mut v: ui.View<Msg>, s: State) {
                     }
                 }
             }
+        }
+    }
+    // A move also counts: after the banner turns, the pointer is already inside.
+    let over = s.trailer.banner_over
+    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move ev =>
+        match ev.kind {
+            .Move => if over { ui.Reply.Pass } else { ui.Reply.Send(Msg.Trailer(TrailerMsg.BannerOver)) },
+            .Leave => ui.Reply.Send(Msg.Trailer(TrailerMsg.BannerLeft)),
+            _ => ui.Reply.Pass,
         }
     }
 }

@@ -128,8 +128,11 @@ pub fn draw_details(mut v: ui.View<Msg>, s: State) {
         } else if s.x.related.known is .Some(m) && !plain {
             let _ = picture(mut v, s, "backdrop", m.background, size.w, size.h, backdrop_kind(s))
         }
+        trailer_video(mut v, s, .Title, size.w, size.h)
+        trailer_wash(mut v, s, .Title, size.w, size.h)
         v.scroll("page", ui.Box { h: .Fill }) { mut v =>
-            v.col("body", ui.Box { gap: 20.0, pad: ui.Insets { left: 33.0, top: 150.0, right: 33.0, bottom: 60.0 } }) { mut v =>
+            let seen = v.style(ui.Style { opacity: if s.trailer.faded { 0.0 } else { 1.0 }, group_opacity: true, animate: true })
+            v.col("body", ui.Box { gap: 20.0, pad: ui.Insets { left: 33.0, top: 150.0, right: 33.0, bottom: 60.0 }, style: seen }) { mut v =>
                 match s.details.media {
                     .None => {
                         let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
@@ -197,10 +200,37 @@ pub fn draw_details(mut v: ui.View<Msg>, s: State) {
                 }
             }
         }
+        if s.trailer.faded { docked_title(mut v, s) }
         v.row("backrow", ui.Box { pad: ui.Insets.all(24.0) }) { mut v =>
             round_button(mut v, "back", ICON_BACK, 44.0, Msg.Back)
             v.space()
+            if s.trailer_showing(.Title) {
+                round_button(mut v, "mute", if s.trailer.title_muted { ICON_MUTED } else { ICON_SOUND }, 44.0, Msg.Trailer(TrailerMsg.ToggleMute))
+                gap(mut v, "mutegap", 10.0)
+            }
             round_button(mut v, "full", ICON_FULLSCREEN, 44.0, Msg.Flow(FlowMsg.Fullscreen))
+        }
+    }
+    // A move anywhere brings the text back.
+    if s.trailer_showing(.Title) {
+        v.on_input_masked(ui.InputMask.of(.Move).with(.Wheel)) { move ev =>
+            match ev.kind {
+                .Move => ui.Reply.Send(Msg.Trailer(TrailerMsg.Input)),
+                _ => ui.Reply.Pass,
+            }
+        }
+    }
+}
+
+/// The small copy of the title beside the back button while the trailer plays with the page faded.
+fn docked_title(mut v: ui.View<Msg>, s: State) {
+    let .Some(m) = s.details.media else { return }
+    v.col("docked", ui.Box { pad: ui.Insets { left: 82.0, top: 24.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("line", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center }) { mut v =>
+            match s.pictures.lookup(image_key(m.logo, LOGO_W, LOGO_H, .Fit)) {
+                .Some(p) => { let scale = std.num.min(1.0f32, 40.0 / p.h); v.image("logo", ui.Size { w: p.w * scale, h: p.h * scale }, p.id) },
+                .None => { let name = type_style(mut v, 20.0, FACE_HEAVY, TEXT); v.text("name", m.name, name) },
+            }
         }
     }
 }

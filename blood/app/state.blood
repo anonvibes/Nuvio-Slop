@@ -40,6 +40,8 @@ pub enum Msg {
     ToggleAddon(u64)
     SearchText(str)
     Nothing
+    /// In-app trailers (trailer.blood).
+    Trailer(TrailerMsg)
     /// Sign-in, profiles, playing and people (flows.blood).
     Flow(FlowMsg)
     /// Settings, library tabs, Discover, calendar and downloads (extra.blood).
@@ -100,6 +102,10 @@ pub struct State {
     x: Extra
     /// The poster under the pointer, and its preview card.
     hover: Option<Hovering>
+    trailer: Trailers
+    /// The wash over a playing trailer, and the picture count at the last clean-up (trailer_view.blood).
+    trailer_scrim: ui.ImageId
+    trailer_cleared: u64
 }
 
 @derive(Copy)
@@ -119,7 +125,7 @@ pub fn State.new() -> State {
         extras_request: "", runtime: "", cast: [],
         addons: [], settings_tab: 1u64, version: "", notice: "",
         pictures: Map.new(), per_row: 6u64, mine: Mine.new(), look: Look.new(), host_window: 0u64,
-        x: Extra.new(), hover: .None,
+        x: Extra.new(), hover: .None, trailer: Trailers.new(), trailer_scrim: ui.ImageId.none(), trailer_cleared: 0u64,
     }
 }
 
@@ -328,6 +334,7 @@ pub fn State.apply_reply(mut s: State, id: str, method: str, text: str) {
     let epoch = json_u64(reply, "epoch")
     if epoch > s.epoch { s.epoch = epoch }
     if reply.get_view("error") is .Some(error) {
+        if method == "trailers.resolveHover" { s.take_trailer_address(id, null_value()); return }
         if s.extra_failed(id) { return }
         let code = json_str(error, "code")
         if s.flow_error(id, code, json_str(error, "message")) { return }
@@ -337,6 +344,7 @@ pub fn State.apply_reply(mut s: State, id: str, method: str, text: str) {
         return
     }
     let .Some(result) = reply.get_view("result") else { return }
+    if method == "trailers.resolveHover" { s.take_trailer_address(id, result.to_owned()); return }
     s.extra_reply(id.clone(), method, result)
     if method == "session.snapshot" || method == "session.guest" || method == "profiles.select" {
         s.take_session(result)
@@ -396,6 +404,7 @@ fn set_first(mut firsts: Vec<u64>, shelf: u64, value: u64) {
 }
 
 pub fn update(mut s: State, move msg: Msg) {
+    s.trailer.touched = true
     s.x.art_due = true
     match msg {
         .Go(screen) => s.go(screen),
@@ -450,6 +459,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .Nothing => {},
         .Extra(m) => s.extra_update(m),
         .Hover(m) => s.take_hover(move m),
+        .Trailer(m) => s.take_trailer_msg(move m),
     }
 }
 
