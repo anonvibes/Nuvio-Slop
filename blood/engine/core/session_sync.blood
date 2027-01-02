@@ -4,6 +4,10 @@ namespace nuvio.core
 // without naming them in every area's signatures, so the server keeps its session in memory and the server
 // loop (which owns this) copies it to and from the registry.
 
+/// How old the memory copy of the saved sign-in may get. Another app can renew it at any moment, and a
+/// refresh token used twice signs both out. Kept below the server's 10 s grace for a reused token.
+const SAVED_CHECK_MS: i64 = 1000i64
+
 pub struct SessionSync {
     /// False outside real mode: nothing is read or written.
     priv active: bool
@@ -18,6 +22,8 @@ pub struct SessionSync {
     priv owner: str
     /// The refresh token of the sign-in this run last held.
     priv held: str
+    /// When the registry was last looked at.
+    priv read_at: i64
 }
 
 fn server_url(supabase: Supabase) -> str {
@@ -34,11 +40,11 @@ fn store_at(path: str, url: str) -> RegistrySessionStore {
 
 /// For every mode but the real one.
 pub fn SessionSync.off() -> SessionSync {
-    SessionSync { active: false, path: "", url: "", generation: 0u64, written: "", owner: "", held: "" }
+    SessionSync { active: false, path: "", url: "", generation: 0u64, written: "", owner: "", held: "", read_at: 0i64 }
 }
 
 /// Loads the saved sign-in into `supabase`. `path` is `JAVA_PREFS_ROOT` for the real app.
-pub fn SessionSync.start(supabase: Supabase, path: str) -> SessionSync needs { Windows, std.sys.Fs } {
+pub fn SessionSync.start(supabase: Supabase, path: str) -> SessionSync needs { Windows, std.sys.Fs, std.sys.Clock } {
     let url = server_url(supabase)
     let written: str = ""
     if !url.is_empty() && store_at(path, url).load() is .Some(text) {
@@ -48,12 +54,12 @@ pub fn SessionSync.start(supabase: Supabase, path: str) -> SessionSync needs { W
     let owner = session_user(written)
     let held = session_refresh(written)
     SessionSync { active: true, path: path.clone(), url: move url, generation: supabase.session_generation(), written: move written,
-        owner: move owner, held: move held }
+        owner: move owner, held: move held, read_at: now_millis() }
 }
 
 /// Call often: writes a sign-in, sign-out or renewal. Cheap when nothing changed.
 /// False when the registry could not be written. `storage` says whether the account meant to stay signed in.
-pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase, storage: Storage) -> bool needs { Windows, std.sys.Fs } {
+pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase, storage: Storage) -> bool needs { Windows, std.sys.Fs, std.sys.Clock } {
     if !sync.active { return true }
     let url = server_url(supabase)
     if url != sync.url {
@@ -77,6 +83,12 @@ pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase, storage: Stor
         sync.generation = supabase.session_generation()
         return true
     }
+    // What another app saved, soon enough for a renewal that is about to happen.
+    let now = now_millis()
+    if now - sync.read_at >= SAVED_CHECK_MS || now < sync.read_at {
+        sync.read_at = now
+        sync.pull(supabase)
+    }
     let generation = supabase.session_generation()
     if generation == sync.generation { return true }
     sync.generation = generation
@@ -84,6 +96,13 @@ pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase, storage: Stor
     let store = store_at(sync.path, url)
     match supabase.current_session() {
         .Some(session) => {
+            // Taken over from the registry: writing it back could undo a newer one.
+            if Session.from_json(sync.written) is .Some(saved) && saved.access_token() == session.access_token()
+                && saved.refresh_token() == session.refresh_token() {
+                sync.owner = session_user(sync.written)
+                sync.held = session_refresh(sync.written)
+                return true
+            }
             let text = session.to_json()
             if !store.save(text) { return false }
             sync.written = text
