@@ -15,11 +15,12 @@ pub fn paged_grid(mut v: ui.View<Msg>, s: State, items: Vec<Media>, width: f32, 
     let key = "${s.screen_name()}:${items.len()}"
     let wanted = ready && s.x.asked_more != key
     v.col("paged", ui.Box {}) { mut v =>
-        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
-            if wanted && near_end(ev.rect.y, ev.rect.h, window) { ui.Reply.Send(Msg.Extra(ExtraMsg.More { key: key.clone(), act: more.clone() })) }
-            else { ui.Reply.Pass }
-        }
         grid(mut v, s, items, width)
+    }
+    // Watches the box just closed; inside the box it would do nothing.
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+        if wanted && near_end(ev.rect.y, ev.rect.h, window) { ui.Reply.Send(Msg.Extra(ExtraMsg.More { key: key.clone(), act: more.clone() })) }
+        else { ui.Reply.Pass }
     }
 }
 

@@ -65,6 +65,7 @@ test "resting the pointer on a real poster opens its preview" {
     // Down the left edge of the page until a poster answers.
     for y in 4..40u64 {
         scene.input(mut p, ui.Input.Move { x: 90.0, y: y.to_f32() * 20.0 })
+        let _ = scene.step_with(p.s, mut shell, ui.OutlineText {}, { (state: State, mut v: ui.View<Msg>) -> () => draw_app(state, mut v) })
         if p.s.hover.is_some() { found = true; break }
     }
     assert found

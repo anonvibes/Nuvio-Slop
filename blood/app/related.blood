@@ -26,6 +26,7 @@ pub struct Related {
     order: Vec<str>
     /// The tab group of each section that is in one.
     groups: Map<str, i64>
+    show: TitleLook
     /// The title as its card showed it, until the engine answers.
     known: Option<Media>
     videos: Map<str, EpisodeFacts>
@@ -34,7 +35,7 @@ pub struct Related {
 }
 
 pub fn Related.new() -> Related {
-    Related { age: "", release: "", scores: [], facts: [], series: false, set_name: "", set_items: [], similar: [], similar_from: "", trail: [], order: [], groups: Map.new(), videos: Map.new(), today: 0i64, known: .None }
+    Related { age: "", release: "", scores: [], facts: [], series: false, set_name: "", set_items: [], similar: [], similar_from: "", trail: [], order: [], groups: Map.new(), show: TitleLook.parse(null_value()), videos: Map.new(), today: 0i64, known: .None }
 }
 
 pub const SECTIONS: [str; 7] = ["EPISODES", "PRODUCTION", "CAST", "TRAILERS", "DETAILS", "COLLECTION", "MORE_LIKE_THIS"]
@@ -197,7 +198,7 @@ fn title_section(mut v: ui.View<Msg>, s: State, key: str) {
 /// Everything under the buttons of a title page.
 pub fn title_sections(mut v: ui.View<Msg>, s: State) {
     if s.x.related.order.is_empty() { for key in SECTIONS { title_section(mut v, s, key) } }
-    else if json_bool(s.topic("metadataSettings"), "tabLayout") { tabbed_sections(mut v, s) }
+    else if s.x.related.show.tabs { tabbed_sections(mut v, s) }
     else { for key in s.x.related.order { title_section(mut v, s, key) } }
 }
 

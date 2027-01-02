@@ -92,7 +92,7 @@ pub fn draw_details(mut v: ui.View<Msg>, s: State) {
     let size = v.vp()
     v.stack("details", ui.Box { h: .Fill }) { mut v =>
         // "Normal" shows the page without artwork.
-        let plain = json_str(s.topic("metadataSettings"), "backgroundMode") == "normal"
+        let plain = s.x.related.show.background == "normal"
         if s.details.media is .Some(m) && !plain {
             let _ = picture(mut v, s, "backdrop", m.background, size.w, size.h, backdrop_kind(s))
         } else if s.x.related.known is .Some(m) && !plain {

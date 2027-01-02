@@ -88,7 +88,7 @@ pub fn State.hover_tick(mut s: State, now: u64) -> bool {
     changed
 }
 
-/// Reports the pointer over a poster. Call inside the poster's box.
+/// Reports the pointer over a poster. Call right after the poster's box is closed: inside it, it does nothing.
 pub fn watch_hover(mut v: ui.View<Msg>, item: Media) {
     let seen = media_copy(item)
     v.on_input_masked(ui.InputMask.of(.Move).with(.Leave).with(.Wheel)) { move ev =>
@@ -123,15 +123,15 @@ pub fn draw_hover(mut v: ui.View<Msg>, s: State) {
     v.col("preview", ui.Box { h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 }, style: clear }) { mut v =>
         let card = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x1E1E20u32)), radius: 16.0, border: .Some(rgb(LINE)), border_w: 1.0 })
         v.col("card", ui.Box { w: .Fixed { pt: PREVIEW_W }, style: card }) { mut v =>
-            v.on_input_masked(ui.InputMask.of(.Move).with(.Leave).with(.Wheel)) { move ev =>
-                match ev.kind {
-                    .Move => ui.Reply.Send(Msg.Hover(HoverMsg.OnCard)),
-                    .Leave => ui.Reply.Send(Msg.Hover(HoverMsg.Left)),
-                    .Wheel { .. } => ui.Reply.Send(Msg.Hover(HoverMsg.Close)),
-                    _ => ui.Reply.Pass,
-                }
-            }
             preview_body(mut v, s, h.item)
+        }
+        v.on_input_masked(ui.InputMask.of(.Move).with(.Leave).with(.Wheel)) { move ev =>
+            match ev.kind {
+                .Move => ui.Reply.Send(Msg.Hover(HoverMsg.OnCard)),
+                .Leave => ui.Reply.Send(Msg.Hover(HoverMsg.Left)),
+                .Wheel { .. } => ui.Reply.Send(Msg.Hover(HoverMsg.Close)),
+                _ => ui.Reply.Pass,
+            }
         }
     }
 }

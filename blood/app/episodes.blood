@@ -57,16 +57,34 @@ pub fn episode_line(facts: EpisodeFacts, rated: bool, timed: bool) -> str {
     out
 }
 
-fn cards_in_row(s: State) -> bool { json_str(s.topic("metadataSettings"), "episodeCardStyle") == "horizontal" }
+/// How title pages are drawn, from the metadata settings.
+pub struct TitleLook {
+    row: bool
+    blur: bool
+    tabs: bool
+    rated: bool
+    /// Which episodes show their rating: "show_all", "hide_episodes" or "hide_unwatched_episodes".
+    ratings: str
+    /// "normal", "cinematic" or "dominant_color".
+    background: str
+}
+
+pub fn TitleLook.parse(v: std.json.Value) -> TitleLook {
+    TitleLook {
+        row: json_str(v, "episodeCardStyle") == "horizontal", blur: json_bool(v, "blurUnwatchedEpisodes"), tabs: json_bool(v, "tabLayout"),
+        rated: jbool_or(v, "showOverallRatings", true), ratings: json_str(v, "episodeRatingsVisibility"), background: json_str(v, "backgroundMode"),
+    }
+}
+
+fn cards_in_row(s: State) -> bool { s.x.related.show.row }
 
 fn State.episode_seen(s: State, i: u64) -> bool {
     s.x.title_watched.has(s.details.episodes[i].season.to_i64(), s.details.episodes[i].episode.to_i64())
 }
 
 fn State.rating_shown(s: State, i: u64) -> bool {
-    let m = s.topic("metadataSettings")
-    if !jbool_or(m, "showOverallRatings", true) { return false }
-    match json_str(m, "episodeRatingsVisibility") {
+    if !s.x.related.show.rated { return false }
+    match s.x.related.show.ratings {
         "hide_episodes" => false,
         "hide_unwatched_episodes" => s.episode_seen(i),
         _ => true,
@@ -77,7 +95,7 @@ fn State.rating_shown(s: State, i: u64) -> bool {
 fn State.episode_art(s: State, i: u64) -> (str, Treatment) {
     let url = s.details.episodes[i].thumbnail.clone()
     if url.is_empty() { if s.details.media is .Some(m) { url = if m.background.is_empty() { m.poster.clone() } else { m.background.clone() } } }
-    let hide = json_bool(s.topic("metadataSettings"), "blurUnwatchedEpisodes") && !s.episode_seen(i)
+    let hide = s.x.related.show.blur && !s.episode_seen(i)
     (url, if hide { Treatment.Blur } else { Treatment.Cover })
 }
 
@@ -223,7 +241,7 @@ fn episode_list(mut v: ui.View<Msg>, s: State) {
 
 /// How a title page's artwork is drawn behind it.
 fn backdrop_kind(s: State) -> Treatment {
-    if json_str(s.topic("metadataSettings"), "backgroundMode") == "dominant_color" { .Wash } else { .Backdrop }
+    if s.x.related.show.background == "dominant_color" { .Wash } else { .Backdrop }
 }
 
 fn section_filled(s: State, key: str) -> bool {
