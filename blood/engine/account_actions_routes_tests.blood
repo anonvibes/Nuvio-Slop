@@ -1,0 +1,85 @@
+namespace nuvio
+
+// The last account, player-setting and MDBList methods through the routes. Stand-in servers only.
+
+fn reply(status: u16, body: str) -> http.StubReply { .Ok { status: status, body: std.bytes.of_str(body) } }
+
+fn post(mut config: http.ClientStubConfig, path: str, body: str) {
+    config.routes.push(http.StubRoute.text(.Post, .Exact { path: path.clone() }, 200u16, body.clone()))
+}
+
+const MANIFEST: str = "{\"id\":\"cat\",\"version\":\"1.0.0\",\"name\":\"Catalog\",\"resources\":[\"catalog\"],\"types\":[\"movie\"],\"catalogs\":[]}"
+
+fn signed_in_stub() -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(reply(200u16, "[]"))
+    let key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    post(mut config, "/auth/v1/token",
+        "{\"access_token\":\"a\",\"refresh_token\":\"r\",\"expires_in\":3600,\"expires_at\":4000000000,\"token_type\":\"bearer\",\"user\":{\"id\":\"u\",\"email\":\"u@example.test\"}}")
+    post(mut config, "/rest/v1/rpc/sync_pull_profiles",
+        "[{\"profile_index\":1,\"name\":\"Parent\"},{\"profile_index\":2,\"name\":\"Kid\",\"kids_enabled\":true,\"kids_max_rating\":\"G\",\"kids_config_id\":\"$key\",\"kids_service_url\":\"https://kids-screen.vercel.app\"}]")
+    post(mut config, "/v1/configurations/$key/clone-owned",
+        "{\"id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"managementToken\":\"ccccccccccccccccccccccccccccccccccccccccccc\"}")
+    post(mut config, "/rest/v1/rpc/sync_set_kids_profile", "{\"unlocked\":true}")
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/manifest.json" }, 200u16, MANIFEST))
+    move config
+}
+
+test "account actions: what needs no account, and honest refusals" {
+    provide { http.Client.Stub(offline()), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks,
+        nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.Some("http://127.0.0.1:1"))?)
+        defer App.close(move app)
+        assert call_method(app, "app.openExternal", "{\"url\":\"file:///etc/passwd\"}") == "error: Expected a web URL"
+        assert call_method(app, "playbackSettings.speechModel", "{\"action\":\"other\"}") == "error: Unknown speech model action"
+        assert call_method(app, "playbackSettings.speechModel", "{\"action\":\"download\"}").starts_with("error: ")
+        assert call_method(app, "playbackSettings.chooseExternalPlayer", "{}").starts_with("error: ")
+        assert call_method(app, "authOptions.deviceStart", "{}") == "error: Failed requirement."
+        assert call_method(app, "authOptions.deviceCancel", "{}").contains("\"device\":{\"status\":\"idle\"}")
+        assert call_method(app, "mdblist.setListVisible", "{\"key\":\"mdblist:list:1\",\"visible\":false}") == "error: Connect MDBList first"
+        assert call_method(app, "profiles.addons.snapshot", "{\"id\":9}") == "error: Profile does not exist"
+        let _ = call_method(app, "session.guest", "{}")
+        assert call_method(app, "profiles.kids.configure", "{\"id\":1,\"enabled\":true}") == "error: Sign in to set up a kids profile"
+    }
+}
+
+test "account actions: a kids rating change saves the managed add-on" {
+    provide { http.Client.Stub(signed_in_stub()), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks,
+        nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.Some("http://127.0.0.1:1"))?)
+        defer App.close(move app)
+        let session = call_method(app, "session.signIn", "{\"email\":\"u@example.test\",\"password\":\"pw\"}")
+        assert !session.starts_with("error")
+        assert nuvio.account.pull_account_profiles(app)
+        assert call_method(app, "profiles.addons.snapshot", "{\"id\":1}") == "[]"
+        assert call_method(app, "profiles.kids.configure", "{\"id\":1,\"enabled\":true}") == "error: Keep the main profile as the parent profile"
+        assert call_method(app, "profiles.kids.configure", "{\"id\":2,\"enabled\":true,\"maxRating\":\"R\"}") == "error: Choose G, PG or PG-13"
+        assert call_method(app, "profiles.kids.configure", "{\"id\":2,\"enabled\":true,\"maxRating\":\"PG\",\"serviceUrl\":\"http://kids.example\"}")
+            == "error: KidsScreen needs HTTPS, or localhost for development"
+        let done = call_method(app, "profiles.kids.configure", "{\"id\":2,\"enabled\":true,\"maxRating\":\"PG\",\"serviceUrl\":\"https://kids-screen.vercel.app\"}")
+        assert done.contains("\"kidsEnabled\":true")
+        let saved = app.core.storage.get_string(nuvio.account.MANAGEMENT_STORE, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        assert saved == .Some("ccccccccccccccccccccccccccccccccccccccccccc")
+    }
+}
+
+test "account actions: a sign-in by code reaches a session" {
+    let config = signed_in_stub()
+    post(mut config, "/rest/v1/rpc/start_device_login_session",
+        "[{\"device_code\":\"d\",\"user_code\":\"abc123\",\"verification_uri_complete\":\"https://nuvio.tv/link?code=abc123\",\"poll_interval_seconds\":2}]")
+    post(mut config, "/rest/v1/rpc/poll_tv_login_session", "[{\"status\":\"approved\"}]")
+    post(mut config, "/functions/v1/tv-logins-exchange",
+        "{\"access_token\":\"a\",\"refresh_token\":\"r\",\"expires_in\":3600,\"user\":{\"id\":\"u\",\"email\":\"u@example.test\"}}")
+    provide { http.Client.Stub(move config), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks,
+        nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.Some("http://127.0.0.1:1"))?)
+        defer App.close(move app)
+        nuvio.account.device_link_start(app)
+        let waiting = nuvio.account.auth_options_json(app)
+        assert waiting.contains("\"status\":\"waiting\",\"code\":\"ABC-123\"")
+        nuvio.account.device_link_tick(app)
+        std.time.sleep(std.time.millis(2100))
+        nuvio.account.device_link_tick(app)
+        assert nuvio.account.auth_options_json(app).contains("\"completing\":true")
+        assert nuvio.account.session_json(app).contains("u@example.test")
+    }
+}

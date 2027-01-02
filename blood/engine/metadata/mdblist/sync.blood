@@ -319,3 +319,15 @@ pub fn save_sync_snapshot(storage: nuvio.core.Storage, profile_id: i32, snapshot
     needs { std.sys.Fs, std.sys.Clock } {
     storage.put_string(SYNC_STORE, sync_key(profile_id), .Some(std.json.encode(snapshot)))
 }
+
+fn items_page(body: str) -> Option<MdbListPage<MdbListLibraryItem>> {
+    (try decode_library_page(body)).ok()
+}
+
+/// Every title of one list (a hidden list is not synced, so showing it loads them).
+pub fn library_list_items(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope, path: str)
+    -> Vec<MdbListLibraryItem> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListSyncFailure } {
+    let query: Vec<nuvio.metadata.QueryParam> = [param("unified", "true"), param("append_to_response", "poster,description,genres")]
+    let page = all_pages(c, storage, scope, path, query, items_page)?
+    page.items.clone()
+}

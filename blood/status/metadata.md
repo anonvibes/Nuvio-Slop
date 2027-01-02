@@ -49,3 +49,8 @@ sync and no background sign-in polling.
 
 `ratings_bridge` (2027-01-02, stand-in server only): `details.rating.snapshot/set` with MDBList as the
 rating service. With Simkl chosen it answers "not available" (Simkl writes are not ported).
+
+`mdblist.setListVisible` (2027-01-02, stand-in server only) hides a list or shows it again with its
+titles. Lists themselves are still never loaded, so today it answers "MDBList lists are not loaded yet"
+for a real sign-in. It refuses while a sync runs (Rust waits), and reads one page cursor from the body
+only, not the `X-Next-Cursor` header.

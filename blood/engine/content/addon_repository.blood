@@ -565,3 +565,54 @@ pub fn AddonRepository.seed_default_addons_if_empty(r: AddonRepository, core: nu
         _ => {},
     }
 }
+
+// ---- another profile's list (Profiles screen and Kids setup) ---------------------------------------
+
+/// A profile's saved list: the server's, or this computer's for a guest.
+pub fn AddonRepository.read_profile_addon_snapshot(r: AddonRepository, core: nuvio.core.Core, profile_id: i32, guest: bool) -> Vec<AddonRow>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.watch.SyncError } {
+    if guest { return local_rows(core, profile_id) }
+    server_rows(core, profile_id)?
+}
+
+/// Saves a list for a profile that has no live add-on link, and shows it if that profile is open.
+pub fn AddonRepository.save_independent_profile_addons(r: AddonRepository, core: nuvio.core.Core, profile_id: i32, rows: [AddonRow], guest: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.watch.SyncError } {
+    let .Some(target) = profile_of(core, profile_id) else { fail nuvio.watch.SyncError { message: "Profile not found." } }
+    if target.addon_sync_profile_id.is_some() { fail nuvio.watch.SyncError { message: "Check failed." } }
+    let seen: Set<str> = Set.new()
+    let ordered: Vec<AddonRow> = []
+    for row in rows {
+        if !seen.insert(row.url.clone()) { continue }
+        let copy = row.clone()
+        copy.sort_order = ordered.len().to_i32()
+        ordered.push(move copy)
+    }
+    if !guest {
+        let items: Vec<AddonPushItem> = []
+        for row in ordered {
+            items.push(AddonPushItem { url: row.url.clone(), name: (row.name ?? "").clone(), enabled: row.enabled, sort_order: row.sort_order })
+        }
+        push_addons(core, profile_id, items)?
+    }
+    let normalized = normalized_rows(ordered.view_of())
+    let members = group_of(core, profile_id)
+    save_rows(core, members.view_of(), normalized.view_of())
+    for member in members { server_copy_seen(core.storage, member) }
+    if !members.contains(r.current_profile_id()) { return }
+    let existing = r.ui_state()
+    let addons: Vec<ManagedAddon> = []
+    for row in normalized {
+        let name: Option<str> = .None
+        if row.name is .Some(n) { name = .Some(n.clone()) }
+        let added = r.pending_addon(addon_by_url(existing.addons.view_of(), row.url), row.url, name, .Some(row.enabled))
+        added.is_refreshing = false
+        addons.push(move added)
+    }
+    r.inner.with { mut s =>
+        s.ui = AddonsUiState { addons: addons.clone() }
+        s.initialized = true
+        s.incomplete = false
+    }
+    r.refresh_addons_needing_manifest(core)
+}

@@ -1,0 +1,282 @@
+namespace nuvio.account
+
+// `KidsBridge.configure` (kids.rs): turns a profile's kids mode on, off or to another rating, and
+// `sync_kids_tmdb_settings` (sync.rs).
+
+priv fn setup_invalid(message: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.of("KIDS_SETUP_INVALID", message) }
+
+priv fn not_saved(message: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.of("KIDS_POLICY_SAVE_FAILED", message) }
+
+priv struct KidsSetup {
+    profile: NuvioProfile,
+    enabled: bool,
+    rating: str,
+    base: str,
+    api_key: str,
+    config_id: Option<str>,
+    /// The manager token of a configuration created by this call.
+    created_token: Option<str>,
+}
+
+priv struct KidsProgress {
+    policy_saved: bool = false,
+    original_rows: Option<Vec<nuvio.content.AddonRow>> = .None,
+}
+
+/// A parameter as text, whatever its JSON type; None when absent or null.
+priv fn loose_text(call: nuvio.bridge.Call, key: str) -> Option<str> {
+    let .Some(value) = call.get(key) else { return .None }
+    match value {
+        .Null => .None,
+        .Str { value } => .Some(value.clone()),
+        _ => .Some(value.encode()),
+    }
+}
+
+priv fn addon_rows_of(app: nuvio.App, id: i32) -> Vec<nuvio.content.AddonRow>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
+    let read = try app.content.addons.read_profile_addon_snapshot(app.core, id, app.account.is_anonymous())
+    match move read {
+        .Ok(rows) => rows.clone(),
+        .Err(e) => fail nuvio.bridge.BridgeError.failed(e.message),
+    }
+}
+
+priv fn save_addon_rows(app: nuvio.App, id: i32, rows: [nuvio.content.AddonRow])
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
+    let saved = try app.content.addons.save_independent_profile_addons(app.core, id, rows, app.account.is_anonymous())
+    if saved is .Err(e) { fail nuvio.bridge.BridgeError.failed(e.message) }
+}
+
+priv fn apply_setup(app: nuvio.App, setup: KidsSetup, mut progress: KidsProgress)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
+    let id = setup.profile.profile_index
+    let old_url = managed_url(setup.profile)
+    if setup.enabled {
+        progress.original_rows = .Some(addon_rows_of(app, id)?)
+        // Detach first so the managed catalog cannot alter the source profile.
+        set_link(app, id, .None)?
+        let rows: Vec<nuvio.content.AddonRow> = []
+        for row in addon_rows_of(app, id)? {
+            if nuvio.content.is_kids_conflicting_addon(row) || old_url == .Some(row.url.clone()) { continue }
+            rows.push(row.clone())
+        }
+        rows.push(nuvio.content.AddonRow {
+            url: "${setup.base}/${setup.config_id ?? "null"}/manifest.json",
+            name: .Some("KidsScreen \u{b7} ${setup.rating}"),
+            enabled: true,
+            sort_order: 0i32,
+        })
+        save_addon_rows(app, id, rows.view_of())?
+    } else if setup.profile.kids_enabled {
+        let original = addon_rows_of(app, id)?
+        progress.original_rows = .Some(original.clone())
+        let rows: Vec<nuvio.content.AddonRow> = []
+        for row in original {
+            if old_url != .Some(row.url.clone()) { rows.push(row.clone()) }
+        }
+        save_addon_rows(app, id, rows.view_of())?
+    }
+
+    let out = std.bytes.Bytes.new()
+    put_i32(mut out, "p_profile_id", id)
+    put_bool(mut out, "p_enabled", setup.enabled)
+    put_str(mut out, "p_max_rating", setup.rating)
+    put_opt_str(mut out, "p_service_url", if setup.enabled { .Some(setup.base.clone()) } else { .None })
+    put_opt_str(mut out, "p_config_id", if setup.enabled { copy_text_option(setup.config_id) } else { .None })
+    put_opt_str(mut out, "p_guardian_pin", .None)
+    put_str(mut out, ORIGIN_CLIENT_ID_PARAM, current_client_id(app.core) ?? "")
+    let sent = try app.core.supabase.rpc("sync_set_kids_profile", finish_object(move out))
+    let answer: std.json.Value = match move sent {
+        .Ok(v) => v.clone(),
+        .Err(_) => fail not_saved("Kids profile settings could not be saved"),
+    }
+    let unlocked = match answer.get_view("unlocked") {
+        .Some(v) => v.as_bool() == .Some(true),
+        .None => false,
+    }
+    if !unlocked { fail not_saved("Kids profile settings were not saved") }
+    progress.policy_saved = true
+    if setup.created_token is .Some(token) && setup.config_id is .Some(config) {
+        app.core.storage.put_string(MANAGEMENT_STORE, config, .Some(token.clone()))
+    }
+    let _ = pull_account_profiles(app)
+    let saved: Option<bool> = match app.account.profile(id) {
+        .Some(p) => .Some(p.kids_enabled),
+        .None => .None,
+    }
+    if saved != .Some(setup.enabled) { fail not_saved("Kids profile settings were not saved") }
+    let tmdb_sync_failed = false
+    if setup.enabled && !setup.api_key.is_empty() {
+        nuvio.metadata.save_kids_tmdb_settings(app.core.storage, id, !setup.profile.kids_enabled)
+        let synced = try sync_kids_tmdb_settings(app, id)
+        tmdb_sync_failed = synced is .Err(_)
+    }
+    let replaced = setup.profile.kids_config_id.is_some() && setup.profile.kids_config_id != setup.config_id
+    if replaced || !setup.enabled { revoke(app, setup.profile) }
+    app.account.kids.with { mut cache =>
+        cache.verdicts = std.Map.new<str, Verdict>()
+        cache.loaded_policies = std.Set.new<str>()
+    }
+    app.core.storage.put_string(VERDICT_STORE, stored_policy(setup.profile), .None)
+    if tmdb_sync_failed {
+        fail nuvio.bridge.BridgeError.of("KIDS_TMDB_SYNC_FAILED", "Kids profile saved, but TMDB setup did not sync")
+    }
+}
+
+/// Best effort: an unused configuration left on the server does no harm.
+priv fn revoke(app: nuvio.App, profile: NuvioProfile) needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let .Some(config) = profile.kids_config_id else { return }
+    let .Some(service) = profile.kids_service_url else { return }
+    let .Some(token) = app.core.storage.get_string(MANAGEMENT_STORE, config) else { return }
+    let deleted = try service_request(service, "/v1/configurations/$config", .None, .Some(token.clone()), true)
+    if deleted is .Ok(_) { app.core.storage.put_string(MANAGEMENT_STORE, config, .None) }
+}
+
+priv fn capability(created: std.json.Value, key: str) -> Option<str> {
+    let .Some(found) = created.get_view(key) else { return .None }
+    let .Some(text) = found.as_str() else { return .None }
+    if !is_capability(text) { return .None }
+    .Some(text.clone())
+}
+
+/// Turns a profile's kids mode on, off or to another rating. The caller answers with the profiles snapshot.
+pub fn configure_kids(app: nuvio.App, call: nuvio.bridge.Call)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
+    if app.account.is_anonymous() { fail nuvio.bridge.BridgeError.of("SIGN_IN_REQUIRED", "Sign in to set up a kids profile") }
+    let parsed: Option<i64> = try std.text.parse_i64(loose_text(call, "id") ?? "")
+    let .Some(raw_id) = move parsed else { fail nuvio.bridge.BridgeError.failed("Profile is required") }
+    if raw_id < -2147483648 || raw_id > 2147483647 { fail nuvio.bridge.BridgeError.failed("Profile is required") }
+    let id = raw_id.to_i32()
+    let .Some(profile) = app.account.profile(id) else { fail nuvio.bridge.BridgeError.failed("Profile not found") }
+    if id == 1 { fail setup_invalid("Keep the main profile as the parent profile") }
+    let wanted: str = loose_text(call, "enabled") ?? ""
+    if wanted != "true" && wanted != "false" { fail nuvio.bridge.BridgeError.failed("Enabled is required") }
+    let enabled = wanted == "true"
+    let rating: str = loose_text(call, "maxRating") ?? "G"
+    if rating != "G" && rating != "PG" && rating != "PG-13" { fail setup_invalid("Choose G, PG or PG-13") }
+    let base = service_base(loose_text(call, "serviceUrl") ?? DEFAULT_SERVICE)?
+    let api_key: str = (loose_text(call, "apiKey") ?? "").trim().clone()
+
+    let setup = KidsSetup {
+        config_id: copy_text_option(profile.kids_config_id), created_token: .None, profile: copy_profile(profile),
+        enabled, rating: move rating, base: move base, api_key: move api_key,
+    }
+    if enabled {
+        let repo = app.account.repo()
+        for other in repo.state.profiles {
+            if other.addon_sync_profile_id == .Some(id) {
+                fail nuvio.bridge.BridgeError.of("KIDS_ADDON_DEPENDENTS", "Unlink profiles sharing this profile's add-ons first")
+            }
+        }
+        let manager: Option<str> = match profile.kids_config_id {
+            .Some(config) => app.core.storage.get_string(MANAGEMENT_STORE, config),
+            .None => .None,
+        }
+        let session: Option<str> = match app.core.supabase.current_session() {
+            .Some(current) => .Some(current.access_token()),
+            .None => .None,
+        }
+        let owner = kids_owner_session_token(profile, setup.base, session)
+        let plan = plan_configuration(profile, setup.rating, setup.base, setup.api_key, manager, owner)?
+        if plan is .Request { path, body, token } {
+            let text = service_request(setup.base, path, .Some(body.clone()), copy_text_option(token), false)?
+            let created = std.json.Value.parse(text) catch { _ => std.json.Value.Null }
+            let config = capability(created, "id")
+            let manage = capability(created, "managementToken")
+            if config is .None || manage is .None {
+                fail nuvio.bridge.BridgeError.of("KIDSSCREEN_REQUEST_FAILED", "KidsScreen returned an invalid configuration")
+            }
+            setup.config_id = move config
+            setup.created_token = move manage
+        }
+    }
+
+    let progress = KidsProgress {}
+    let applied = try apply_setup(app, setup, mut progress)
+    let .Err(failure) = move applied else { return }
+    if !progress.policy_saved {
+        // Put things back as they were; each step is best effort.
+        if progress.original_rows is .Some(rows) { let _ = try save_addon_rows(app, id, rows.view_of()) }
+        if setup.profile.addon_sync_profile_id is .Some(source) { let _ = try set_link(app, id, .Some(source)) }
+        if setup.created_token is .Some(token) && setup.config_id is .Some(config) {
+            let _ = try service_request(setup.base, "/v1/configurations/$config", .None, .Some(token.clone()), true)
+        }
+    }
+    fail nuvio.bridge.BridgeError { code: failure.code.clone(), message: failure.message.clone() }
+}
+
+// ---- the kids TMDB preferences --------------------------------------------------------------------
+
+priv fn platform_settings(app: nuvio.App, profile_id: i32, platform: str) -> Option<std.json.Value>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
+    let params = "{\"p_profile_id\":$profile_id,\"p_platform\":${std.json.encode(platform.clone())}}"
+    let asked = try app.core.supabase.rpc("sync_pull_profile_settings_blob", params)
+    let answer: std.json.Value = match move asked {
+        .Ok(v) => v.clone(),
+        .Err(e) => fail nuvio.bridge.BridgeError.failed(e.message()),
+    }
+    let .Some(row) = first_row(answer)? else { return .None }
+    let .Some(settings) = row.get_view("settings_json") else { return .None }
+    if settings.is_null() { return .None }
+    if !settings.is_object() { fail nuvio.bridge.BridgeError.failed("unreadable profile settings answer") }
+    .Some(std.json.Value.parse(settings.encode()) catch { _ => std.json.Value.Null })
+}
+
+priv fn push_platform_settings(app: nuvio.App, profile_id: i32, blob: std.json.Value, platform: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
+    let client = std.json.encode(current_client_id(app.core) ?? "")
+    let params = "{\"p_profile_id\":$profile_id,\"p_platform\":${std.json.encode(platform.clone())},\"p_settings_json\":${blob.encode()},\"p_origin_client_id\":$client}"
+    let sent = try app.core.supabase.rpc("sync_push_profile_settings_blob", params)
+    if sent is .Err(e) { fail nuvio.bridge.BridgeError.failed(e.message()) }
+}
+
+priv fn kids_preference(app: nuvio.App, profile_id: i32, remote: std.json.Value, key: str, fallback: bool) -> bool
+    needs { std.sys.Fs } {
+    let local = app.core.storage.get_boolean(nuvio.metadata.TMDB_STORE_NAME, nuvio.core.profile_key(key, profile_id))
+    kids_tmdb_preference(local, remote, key, fallback)
+}
+
+pub fn sync_kids_tmdb_settings(app: nuvio.App, profile_id: i32)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
+    let kids = match app.account.profile(profile_id) {
+        .Some(p) => p.kids_enabled,
+        .None => false,
+    }
+    if !kids { return }
+    let active = app.account.active_profile_id() == profile_id
+    let own: Option<std.json.Value> = if active {
+        export_settings_blob(app.core, profile_id)
+    } else {
+        platform_settings(app, profile_id, DESKTOP_SYNC_PLATFORM)?
+    }
+    let original: std.json.Value = match own {
+        .Some(v) => std.json.Value.parse(v.encode()) catch { _ => std.json.Value.Null },
+        .None => std.json.Value.parse("{}") catch { _ => std.json.Value.Null },
+    }
+    let remote = tmdb_settings_from_profile_blob(original)
+    let preferences: Vec<(str, bool)> = [
+        ("tmdb_enabled", kids_preference(app, profile_id, remote, "tmdb_enabled", true)),
+        ("tmdb_use_credits", kids_preference(app, profile_id, remote, "tmdb_use_credits", true)),
+        ("tmdb_use_productions", kids_preference(app, profile_id, remote, "tmdb_use_productions", false)),
+        ("tmdb_use_networks", kids_preference(app, profile_id, remote, "tmdb_use_networks", false)),
+    ]
+    let chosen: Vec<(str, bool)> = []
+    for (key, value) in preferences { chosen.push((key.clone(), value)) }
+    let shared = tmdb_settings_with_preferences(remote, chosen)
+    if own is .Some(blob) {
+        push_platform_settings(app, profile_id, with_shared_tmdb_settings(blob, shared), DESKTOP_SYNC_PLATFORM)?
+    }
+    if platform_settings(app, profile_id, MOBILE_SYNC_PLATFORM)? is .Some(other) {
+        push_platform_settings(app, profile_id, with_shared_tmdb_settings(other, shared), MOBILE_SYNC_PLATFORM)?
+    }
+    for (key, value) in preferences {
+        app.core.storage.put_boolean(nuvio.metadata.TMDB_STORE_NAME, nuvio.core.profile_key(key, profile_id), value)
+    }
+    // These four were set by the app and already uploaded, so they are not an unsent change.
+    let user: str = app.account.user_id() ?? ""
+    if synced_record(app.core, profile_id, user) is .Some(record) {
+        let tmdb = tmdb_settings_with_preferences(tmdb_settings_from_profile_blob(record), preferences)
+        save_synced_record(app.core, profile_id, user, with_shared_tmdb_settings(record, tmdb))
+    }
+}

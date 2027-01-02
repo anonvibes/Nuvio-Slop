@@ -45,7 +45,9 @@ pub struct Service {
     pub kids: std.sync.Mutex<KidsCache>,
     /// Set when the profile's cloud data should be read again; the server loop takes it.
     priv data_wanted: std.sync.Mutex<bool>,
-    pub state: std.sync.Mutex<AccountState>
+    pub state: std.sync.Mutex<AccountState>,
+    /// The sign-in by code that is waiting.
+    pub link: std.sync.Mutex<DeviceLink>
 }
 
 pub fn Service.new() -> Service {
@@ -54,6 +56,7 @@ pub fn Service.new() -> Service {
     Service {
         kids: std.sync.Mutex.new(KidsCache.new()),
         data_wanted: std.sync.Mutex.new(false),
+        link: std.sync.Mutex.new(DeviceLink {}),
         state: std.sync.Mutex.new(AccountState {
             auth: .Loading,
             auth_error: .None,
@@ -78,7 +81,8 @@ pub fn Service.new() -> Service {
 }
 
 pub fn Service.close(move s: Service) {
-    let Service { kids, data_wanted, state } = move s
+    let Service { kids, data_wanted, state, link } = move s
+    let _ = std.sync.Mutex.into_inner(move link)
     let _ = std.sync.Mutex.into_inner(move data_wanted)
     let _ = std.sync.Mutex.into_inner(move kids)
     let _ = std.sync.Mutex.into_inner(move state)

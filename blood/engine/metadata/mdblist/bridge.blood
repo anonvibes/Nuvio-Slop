@@ -239,9 +239,57 @@ fn set_mdblist_value(app: nuvio.App, profile_id: i32, call: nuvio.bridge.Call)
     app.core.storage.put_boolean(SETTINGS_STORE, nuvio.core.profile_key(stored, profile_id), value)
 }
 
+/// Hides a list from Nuvio, or shows it again with its titles (library.rs `set_list_visible`).
+fn set_list_visible(app: nuvio.App, scope: MdbListAuthScope, key: str, visible: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let auth = app.metadata.mdblist.client.store.state()
+    let account: Option<i64> = match auth.user {
+        .Some(u) => u.id,
+        .None => .None,
+    }
+    let .Some(id) = account else { fail nuvio.bridge.BridgeError.failed("Connect MDBList first") }
+    if !auth.is_authenticated { fail nuvio.bridge.BridgeError.failed("Connect MDBList first") }
+    // A sync that is running would write over the change.
+    if (app.metadata.mdblist.status.with { mut s => s.is_loading }) {
+        fail nuvio.bridge.BridgeError.failed("MDBList is syncing. Try again in a moment")
+    }
+    let snapshot = load_sync_snapshot(app.core.storage, scope.profile_id, id)
+    let .Some(library) = snapshot.library else { fail nuvio.bridge.BridgeError.failed("MDBList lists are not loaded yet") }
+    let listed = library.clone()
+    let known = false
+    for option in listed.list_options() {
+        if option.key == key { known = true }
+    }
+    if !known { fail nuvio.bridge.BridgeError.failed("This list is no longer available") }
+    if !listed.hidden_list_keys.contains(key) == visible { return }
+    let next = listed.clone()
+    let hidden: Vec<str> = []
+    for other in next.hidden_list_keys {
+        if other != key { hidden.push(other.clone()) }
+    }
+    if visible {
+        let .Some(path) = library_items_path(key) else { fail nuvio.bridge.BridgeError.failed("Invalid MDBList list") }
+        let loaded = try library_list_items(app.metadata.mdblist.client, app.core.storage, scope, path)
+        let items: Vec<MdbListLibraryItem> = match move loaded {
+            .Ok(found) => found.clone(),
+            .Err(e) => fail nuvio.bridge.BridgeError.failed("MDBList could not load this list (${e.code})"),
+        }
+        next.items_by_list.insert(key.clone(), move items)
+    } else {
+        hidden.push(key.clone())
+        let _ = next.items_by_list.remove(key)
+        let _ = next.added_orders.remove(key)
+    }
+    next.hidden_list_keys = move hidden
+    let saved = snapshot.clone()
+    saved.library = .Some(move next)
+    save_sync_snapshot(app.core.storage, scope.profile_id, saved)
+}
+
 pub fn mdblist_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     match method {
         "mdblist.set" | "mdblist.setProviderEnabled" | "mdblist.cancel" => .Some(nuvio.bridge.MethodOptions.serial()),
+        "mdblist.setListVisible" => .Some(nuvio.bridge.MethodOptions.beside()),
         "mdblist.snapshot" | "mdblist.connect" | "mdblist.resume" | "mdblist.disconnect" | "mdblist.sync" =>
             .Some(nuvio.bridge.MethodOptions.beside()),
         _ => .None,
@@ -254,6 +302,10 @@ pub fn mdblist_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     let scope = current_account(app)
     if method == "mdblist.set" {
         set_mdblist_value(app, scope.profile_id, call)?
+    } else if method == "mdblist.setListVisible" {
+        let key = call.str_param("key")?.clone()
+        let visible = call.bool_param("visible")?
+        set_list_visible(app, scope, key, visible)?
     } else if method == "mdblist.setProviderEnabled" {
         let provider = call.str_param("providerId")?
         if !provider_priority_order().contains(provider) {

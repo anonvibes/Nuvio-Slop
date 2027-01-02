@@ -106,8 +106,10 @@ fn run_job(app: nuvio.App, q: Queues, move job: Job)
     }
 }
 
-fn download_worker(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, http.Client } {
+fn download_worker(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
     while !app.bridge.shutdown_requested() {
+        // A sign-in by code that is waiting is asked about from these threads too.
+        nuvio.account.device_link_tick(app)
         if !nuvio.library.run_downloads(app) { std.time.sleep(std.time.millis(500)) }
     }
 }

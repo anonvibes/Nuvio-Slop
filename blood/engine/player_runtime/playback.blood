@@ -31,6 +31,8 @@ pub enum Command {
     OpenUrl { ticket: u64, url: str },
     /// Open a page in the browser without touching the player (media server sign-in).
     Browse { url: str },
+    /// `app.openExternal`: like `Browse`, but the caller hears whether it opened.
+    Visit { ticket: u64, url: str },
     RestoreFromPip,
     Fullscreen { on: bool },
 }

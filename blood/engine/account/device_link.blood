@@ -1,0 +1,281 @@
+namespace nuvio.account
+
+// Sign-in by code (device_link_auth_repository.rs). Rust runs one task per attempt; here a background
+// thread calls `device_link_tick`, which asks the server when the next question is due.
+
+const START_FAILED: str = "Couldn't start sign-in. Check your connection and try again."
+const COMPLETE_FAILED: str = "Couldn't complete sign-in. Try again."
+
+pub struct DeviceLinkSession {
+    pub device_code: str,
+    pub nonce: str,
+    pub interval_ms: i64,
+    pub next_at: i64,
+    pub failures: u32 = 0,
+    pub polls: u32 = 0,
+}
+
+pub struct DeviceLink {
+    pub state: DeviceLinkAuthState = .Idle,
+    /// A start or cancel makes an answer still on its way worthless.
+    pub generation: u64 = 0,
+    pub session: Option<DeviceLinkSession> = .None,
+}
+
+pub fn Service.device_link_state(s: Service) -> DeviceLinkAuthState {
+    s.link.with { mut l =>
+        match l.state {
+            .Idle => DeviceLinkAuthState.Idle,
+            .Starting => DeviceLinkAuthState.Starting,
+            .AwaitingApproval { code, web_url } => DeviceLinkAuthState.AwaitingApproval { code: code.clone(), web_url: web_url.clone() },
+            .Approved => DeviceLinkAuthState.Approved,
+            .Expired => DeviceLinkAuthState.Expired,
+            .Error { message } => DeviceLinkAuthState.Error { message: message.clone() },
+        }
+    }
+}
+
+priv fn session_at(s: DeviceLinkSession, next_at: i64, polls: u32, failures: u32) -> DeviceLinkSession {
+    DeviceLinkSession {
+        device_code: s.device_code.clone(), nonce: s.nonce.clone(), interval_ms: s.interval_ms, next_at, polls, failures,
+    }
+}
+
+priv fn link_text(row: std.json.Value, key: str) -> Option<str> {
+    let .Some(found) = row.get_view(key) else { return .None }
+    let .Some(text) = found.as_str() else { return .None }
+    if text.trim().is_empty() { return .None }
+    .Some(text.clone())
+}
+
+priv fn first_of_rows(value: std.json.Value) -> Option<std.json.Value> {
+    if !value.is_array() || value.len() == 0 { return .None }
+    let row = value.at(0) catch { _ => return .None }
+    .Some(std.json.Value.parse(row.encode()) catch { _ => std.json.Value.Null })
+}
+
+priv fn publish_link(app: nuvio.App) needs { std.sys.Fs } { app.bridge.emit("authOptions", auth_options_json(app)) }
+
+pub fn device_link_cancel(app: nuvio.App) needs { std.sys.Fs } {
+    app.account.link.with { mut l =>
+        l.generation += 1
+        l.state = .Idle
+        l.session = .None
+    }
+    publish_link(app)
+}
+
+pub fn device_link_start(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    let generation: Option<u64> = app.account.link.with { mut l =>
+        let busy = match l.state {
+            .Starting => true,
+            .AwaitingApproval { .. } => true,
+            _ => false,
+        }
+        if busy {
+            Option<u64>.None
+        } else {
+            l.generation += 1
+            l.state = .Starting
+            l.session = .None
+            Option<u64>.Some(l.generation)
+        }
+    }
+    let .Some(mine) = generation else { return }
+    publish_link(app)
+    let server = nuvio.core.active_server_configuration(app.core.storage)
+    let link_url: str = OFFICIAL_LINK_URL
+    if server.is_custom {
+        let base: str = server.backend_url.clone()
+        while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+        link_url = "$base/link"
+    }
+    let nonce: str = new_nonce()
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "p_device_nonce", nonce)
+    put_str(mut out, "p_redirect_base_url", link_url)
+    put_str(mut out, "p_device_name", "Windows device")
+    put_str(mut out, "p_device_type", "mobile")
+    let asked = try app.core.supabase.rpc("start_device_login_session", finish_object(move out))
+    let row: Option<std.json.Value> = match move asked {
+        .Ok(v) => first_of_rows(v),
+        .Err(_) => .None,
+    }
+    let started: Option<(str, str, str, i64)> = match row {
+        .Some(found) => {
+            let device_code = link_text(found, "device_code")
+            let user_code = link_text(found, "user_code")
+            let url = link_text(found, "verification_uri_complete")
+            let seconds: i64 = match found.get_view("poll_interval_seconds") {
+                .Some(v) => v.as_i64() ?? 3,
+                .None => 3,
+            }
+            if device_code is .Some(d) && user_code is .Some(u) && url is .Some(w) {
+                .Some((d.clone(), u.clone(), w.clone(), seconds))
+            } else {
+                .None
+            }
+        },
+        .None => .None,
+    }
+    let now = nuvio.core.now_millis()
+    app.account.link.with { mut l =>
+        if l.generation == mine {
+            if started is .Some((device_code, user_code, url, seconds)) {
+                let interval: i64 = if seconds < 2 { 2000 } else if seconds > 10 { 10000 } else { seconds * 1000 }
+                l.state = .AwaitingApproval { code: format_device_link_code(user_code), web_url: url.clone() }
+                l.session = .Some(DeviceLinkSession {
+                    device_code: device_code.clone(), nonce: nonce.clone(), interval_ms: interval, next_at: now + interval,
+                })
+            } else {
+                l.state = .Error { message: START_FAILED }
+            }
+        }
+    }
+    publish_link(app)
+}
+
+/// A value nobody else can guess, tying the sign-in to this request.
+priv fn new_nonce() -> str needs { std.sys.Random } {
+    let random: Vec<u8> = []
+    while (random.len() < 256) {
+        let more = try { std.sys.Random.bytes(48u64)? } catch { std.os.Errno { .. } => return "" }
+        for b in more { random.push(b) }
+        if client_id_from_random(random.clone()) is .Some(id) { return id.clone() }
+    }
+    ""
+}
+
+priv fn settle(app: nuvio.App, mine: u64, move state: DeviceLinkAuthState) needs { std.sys.Fs } {
+    let current = app.account.link.with { mut l =>
+        if l.generation == mine {
+            l.state = move state
+            l.session = .None
+            true
+        } else {
+            false
+        }
+    }
+    if current { publish_link(app) }
+}
+
+/// Asks the server about the waiting code when it is time. Several threads may call it.
+pub fn device_link_tick(app: nuvio.App)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    let waiting = app.account.link.with { mut l => l.session.is_some() }
+    if !waiting { return }
+    let now = nuvio.core.now_millis()
+    let due: Option<(u64, str, str)> = app.account.link.with { mut l =>
+        let generation = l.generation
+        let out: Option<(u64, str, str)> = .None
+        let next: Option<DeviceLinkSession> = .None
+        if l.session is .Some(s) {
+            if now >= s.next_at {
+                // Taken: no other thread asks until this one has answered.
+                next = .Some(session_at(s, now + 60000, s.polls, s.failures))
+                out = .Some((generation, s.device_code.clone(), s.nonce.clone()))
+            }
+        }
+        if next is .Some(held) { l.session = .Some(session_at(held, held.next_at, held.polls, held.failures)) }
+        out
+    }
+    let .Some((mine, device_code, nonce)) = due else { return }
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "p_code", device_code)
+    put_str(mut out, "p_device_nonce", nonce)
+    let asked = try app.core.supabase.rpc("poll_tv_login_session", finish_object(move out))
+    let status: Option<str> = match move asked {
+        .Ok(v) => match first_of_rows(v) {
+            .Some(row) => match link_text(row, "status") {
+                .Some(text) => .Some(std.text.lower(text.trim())),
+                .None => .None,
+            },
+            .None => .None,
+        },
+        .Err(_) => .None,
+    }
+    let then = nuvio.core.now_millis()
+    let (polls, failures) = app.account.link.with { mut l =>
+        let counts = (0u32, 0u32)
+        let next: Option<DeviceLinkSession> = .None
+        if l.generation == mine && l.session is .Some(s) {
+            let polls = s.polls + 1
+            let failures = if status.is_some() { 0u32 } else { s.failures + 1 }
+            next = .Some(session_at(s, then + s.interval_ms, polls, failures))
+            counts = (polls, failures)
+        }
+        if next is .Some(held) { l.session = .Some(session_at(held, held.next_at, held.polls, held.failures)) }
+        counts
+    }
+    // Cancelled or restarted while the question was out.
+    if polls == 0 { return }
+    let .Some(answer) = status else {
+        // Kotlin reports a lost connection as a failed start.
+        if failures >= MAX_CONSECUTIVE_POLL_FAILURES { settle(app, mine, .Error { message: START_FAILED }) }
+        return
+    }
+    if answer == "pending" {
+        if polls >= MAX_POLL_ATTEMPTS { settle(app, mine, .Expired) }
+        return
+    }
+    if answer != "approved" {
+        settle(app, mine, .Expired)
+        return
+    }
+    app.account.link.with { mut l => if l.generation == mine { l.state = .Approved } }
+    publish_link(app)
+    if complete_device_session(app, device_code, nonce, mine) {
+        settle(app, mine, .Approved)
+        take_session(app)
+        on_auth_state(app)
+    } else {
+        settle(app, mine, .Error { message: COMPLETE_FAILED })
+    }
+}
+
+priv fn complete_device_session(app: nuvio.App, device_code: str, nonce: str, mine: u64) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "code", device_code)
+    put_str(mut out, "device_nonce", nonce)
+    let asked = try app.core.supabase.invoke_function("tv-logins-exchange", finish_object(move out))
+    let answer: std.json.Value = match move asked {
+        .Ok(v) => v.clone(),
+        .Err(_) => return false,
+    }
+    let .Some(access) = link_text(answer, "access_token") else { return false }
+    let .Some(refresh) = link_text(answer, "refresh_token") else { return false }
+    let expires_in: i64 = match answer.get_view("expires_in") {
+        .Some(v) => v.as_i64() ?? 0,
+        .None => 0,
+    }
+    if expires_in <= 0 { return false }
+    // The session is stored once, complete: one without a user would read as signed out.
+    let user: str = match answer.get_view("user") {
+        .Some(found) => if found.is_null() { "" } else { found.encode() },
+        .None => "",
+    }
+    if user.is_empty() {
+        let fetched = try app.core.supabase.retrieve_user_with(access)
+        match move fetched {
+            .Ok(v) => user = v.encode(),
+            .Err(_) => return false,
+        }
+    }
+    let kind: str = link_text(answer, "token_type") ?? "bearer"
+    let expires_at = nuvio.core.millis_to_iso(nuvio.core.now_millis() + expires_in * 1000)
+    let session = std.bytes.Bytes.new()
+    put_str(mut session, "access_token", access)
+    put_str(mut session, "refresh_token", refresh)
+    put_key(mut session, "expires_in")
+    session.push_str("$expires_in")
+    put_str(mut session, "token_type", kind)
+    put_str(mut session, "type", "")
+    put_str(mut session, "expiresAt", expires_at)
+    put_key(mut session, "user")
+    session.push_str(user)
+    // Cancelled while the exchange was out: stay signed out.
+    if (app.account.link.with { mut l => l.generation != mine }) { return false }
+    app.core.supabase.import_session(nuvio.core.Session { json: finish_object(move session) })
+    true
+}

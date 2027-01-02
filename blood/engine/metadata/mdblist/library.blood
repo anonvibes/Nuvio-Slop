@@ -4,6 +4,10 @@ namespace nuvio.metadata.mdblist
 // wait on the library area and core (see blood/status/metadata.md).
 
 pub const WATCHLIST_KEY: str = "mdblist:watchlist"
+const LIST_PREFIX: str = "mdblist:list:"
+const EXTERNAL_PREFIX: str = "mdblist:external:"
+const DYNAMIC_PREFIX: str = "mdblist:dynamic:"
+const LIKED_PREFIX: str = "mdblist:liked:"
 
 fn supported_content_types(media_type: Option<MdbListItemType>) -> Vec<str> {
     let movie: Vec<str> = ["movie"]
@@ -537,4 +541,30 @@ fn membership_count(value: std.json.Value, key: str, bucket: str) -> Option<i64>
         }
     }
     number(value, [key.clone()])
+}
+
+fn list_id(key: str, prefix: str) -> Option<i64> {
+    if !key.starts_with(prefix) { return .None }
+    let parsed: Option<i64> = try std.text.parse_i64(key[prefix.len()..key.len()])
+    let .Some(id) = move parsed else { return .None }
+    if id > 0 { .Some(id) } else { .None }
+}
+
+/// Where a list's titles are read; None for a key that names no list.
+pub fn library_items_path(key: str) -> Option<str> {
+    if key == WATCHLIST_KEY { return .Some("/watchlist/items") }
+    if key.starts_with(EXTERNAL_PREFIX) {
+        let .Some(id) = list_id(key, EXTERNAL_PREFIX) else { return .None }
+        return .Some("/external/lists/$id/items")
+    }
+    if key.starts_with(DYNAMIC_PREFIX) {
+        let .Some(id) = list_id(key, DYNAMIC_PREFIX) else { return .None }
+        return .Some("/lists/$id/items")
+    }
+    if key.starts_with(LIKED_PREFIX) {
+        let .Some(id) = list_id(key, LIKED_PREFIX) else { return .None }
+        return .Some("/lists/$id/items")
+    }
+    let .Some(id) = list_id(key, LIST_PREFIX) else { return .None }
+    .Some("/lists/$id/items")
 }

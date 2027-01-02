@@ -275,8 +275,7 @@ test "kids: home rows come from the KidsScreen add-on only" {
 
 test "kids: nothing that is not served yet answers at all" {
     for method in ["search.query",
-        "downloads.quality.options",
-        "profiles.kids.configure"] {
+        "downloads.quality.options"] {
         assert method_options(method) is .None
     }
 }

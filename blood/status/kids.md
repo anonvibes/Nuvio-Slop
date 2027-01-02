@@ -57,7 +57,6 @@ are shown; a title it refused, did not answer about, or could not be asked about
 Test: "nothing that is not served yet answers at all".
 
 - Media servers (Plex, Silo, Jellyfin, Emby).
-- Setting up a Kids profile (`profiles.kids.configure`): it has to be set up in the current app.
 
 ## Differences from Rust
 

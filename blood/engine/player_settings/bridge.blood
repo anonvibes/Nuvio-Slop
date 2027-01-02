@@ -15,7 +15,8 @@ const NOT_PORTED_MESSAGE: str = "This setting is not available yet"
 pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     match method {
         "playbackSettings.snapshot" | "playbackSettings.set" | "playbackSettings.setAutoSkipType"
-            | "playbackSettings.saveSkipCredential" => .Some(nuvio.bridge.MethodOptions.serial()),
+            | "playbackSettings.saveSkipCredential" | "playbackSettings.speechModel"
+            | "playbackSettings.chooseExternalPlayer" => .Some(nuvio.bridge.MethodOptions.serial()),
         _ => .None,
     }
 }
@@ -499,6 +500,13 @@ priv fn reply_after_change(app: nuvio.App, before: str) -> str needs { std.sys.F
 pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
     if call.method == "playbackSettings.snapshot" { return playback_settings_snapshot(app) }
+    // Neither the on-device speech model nor the file picker is part of this build: say so.
+    if call.method == "playbackSettings.speechModel" {
+        let action = required_text(call, "action")?
+        if action != "download" && action != "cancel" && action != "delete" { fail bad("Unknown speech model action") }
+        fail not_ported()
+    }
+    if call.method == "playbackSettings.chooseExternalPlayer" { fail not_ported() }
     let profile_id = app.account.active_profile_id()
     let before = playback_settings_snapshot(app)
     if call.method == "playbackSettings.set" {

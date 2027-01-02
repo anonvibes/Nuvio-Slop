@@ -100,6 +100,13 @@ pub fn Driver.run_commands(mut d: Driver, app: nuvio.App, now_ms: i64)
                 }
             },
             .Browse { url } => { let _ = PlayerHost.open_url(url) },
+            .Visit { ticket, url } => {
+                if PlayerHost.open_url(url) {
+                    app.player.reply(Reply { ticket: ticket })
+                } else {
+                    app.player.reply(Reply { ticket: ticket, code: "operation_failed", message: "Could not open the browser" })
+                }
+            },
             .RestoreFromPip => PlayerHost.close_picture_in_picture(),
             .Fullscreen { on } => PlayerHost.update_embedded_fullscreen(on),
         }

@@ -13,7 +13,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     match method {
         "playback.start" => .Some(nuvio.bridge.MethodOptions.serial()),
         "playback.stop" => .Some(nuvio.bridge.MethodOptions.beside()),
-        "playback.restoreFromPip" => .Some(nuvio.bridge.MethodOptions.serial()),
+        "app.openExternal" | "playback.restoreFromPip" => .Some(nuvio.bridge.MethodOptions.serial()),
         "playback.hostFullscreenChanged" => .Some(nuvio.bridge.MethodOptions { epoch_optional: true }),
         _ => .None,
     }
@@ -31,6 +31,7 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
             stop(app)?
             "{}"
         },
+        "app.openExternal" => open_external(app, call)?,
         "playback.restoreFromPip" => {
             app.player.send(Command.RestoreFromPip)
             "{}"
@@ -43,6 +44,19 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
             fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
         },
     }
+}
+
+fn open_external(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
+    let url: str = call.str_param("url")?.clone()
+    let parsed: Option<std.url.Url> = try std.url.parse(url)
+    if parsed is .None { fail nuvio.bridge.BridgeError.failed("Invalid URL") }
+    if !is_web_url(url) { fail nuvio.bridge.BridgeError.failed("Expected a web URL") }
+    let ticket = app.player.next_id()
+    app.player.send(Command.Visit { ticket: ticket, url: url })
+    let .Some(reply) = wait_for(app, ticket, STOP_WAIT_MS) else { fail nuvio.bridge.BridgeError.failed("Could not open the browser") }
+    if !reply.code.is_empty() { fail nuvio.bridge.BridgeError.failed(reply.message) }
+    "{\"opened\":true}"
 }
 
 fn wait_for(app: nuvio.App, ticket: u64, limit_ms: u64) -> Option<Reply> needs { std.tasks.Tasks } {

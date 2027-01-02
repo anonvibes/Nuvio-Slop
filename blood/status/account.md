@@ -82,3 +82,13 @@ Still different:
 - After several calls Blood sends a different set of updates than Rust (run the script for the list).
 
 The script lets both engines fetch the public catalogue add-on (catalog.nuvio.tv); no account is used.
+
+2027-01-02 (stand-in servers only, nothing tried against real accounts or on Windows):
+`profiles.kids.configure`, `profiles.addons.snapshot`, `authOptions.deviceStart/deviceCancel` and
+`app.openExternal` are served. Differences from Rust: deviceStart answers once the code is there (no
+"starting" reply first), the server is told the device is called "Windows device", and the waiting
+sign-in is asked about from the download threads, so three long downloads at once delay it. Kids setup
+has a test for a rating change only; turning Kids on with a TMDB key and the TMDB preference upload
+have none. `app.openExternal` needs the Windows player thread; elsewhere it answers that the browser
+could not be opened. `playbackSettings.speechModel` and `playbackSettings.chooseExternalPlayer` answer
+"This setting is not available yet": the speech model and the file picker are not ported.

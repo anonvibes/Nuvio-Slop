@@ -1,8 +1,7 @@
 namespace nuvio.account
 
 // The account methods the screens call (account/bridge.rs and the session half of the runtime).
-// Not here, because what they need is not ported: profiles.addons.snapshot, profiles.kids.configure,
-// authOptions.deviceStart/deviceCancel.
+// The same half of the bridge answers app.openExternal (player_runtime/bridge.blood).
 
 const NOT_YET: str = "This is not available in this build yet"
 const SUPPORTERS_WALL_URL: str = "https://nuvio.tv/api/supporters/wall"
@@ -18,6 +17,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
         "profiles.snapshot" | "profiles.create" | "profiles.update" | "profiles.pin.verify" | "profiles.pin.set"
             | "profiles.pin.clear" | "profiles.pin.clearWithPassword" | "profiles.rememberLast.set"
             | "authOptions.snapshot" | "authOptions.discoverServer" | "authOptions.resetDiscovery"
+            | "authOptions.deviceStart" | "authOptions.deviceCancel" | "profiles.kids.configure" | "profiles.addons.snapshot"
             | "about.snapshot" | "about.refreshCommunity" | "about.refreshMembership" | "about.setLanguage"
             | "advanced.snapshot" | "advanced.setDiscordPresence" | "advanced.setControllerSounds"
             | "app.openExternal" | "advanced.setDns" | "advanced.clearContinueWatchingCache" => .Some(nuvio.bridge.MethodOptions.serial()),
@@ -443,6 +443,31 @@ fn delete_profile(app: nuvio.App, call: nuvio.bridge.Call) -> str
     profiles_reply(app)
 }
 
+fn profile_addons_reply(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
+    let profile = require_profile(app, int_param(call, "id")?)?
+    let read = try app.content.addons.read_profile_addon_snapshot(app.core, profile.profile_index, app.account.is_anonymous())
+    let rows: Vec<nuvio.content.AddonRow> = match move read {
+        .Ok(found) => found.clone(),
+        .Err(e) => fail nuvio.bridge.BridgeError.failed(e.message),
+    }
+    let items: Vec<str> = []
+    for row in rows {
+        let name: str = match row.name {
+            .Some(n) => if n.trim().is_empty() { row.url.clone() } else { n.clone() },
+            .None => row.url.clone(),
+        }
+        let item = std.bytes.Bytes.new()
+        put_str(mut item, "url", row.url)
+        put_str(mut item, "name", name)
+        put_bool(mut item, "enabled", row.enabled)
+        put_bool(mut item, "kidsConflicting", nuvio.content.is_kids_conflicting_addon(row))
+        put_bool(mut item, "recommended", nuvio.content.is_managed_subtitles_url(row.url))
+        items.push(finish_object(move item))
+    }
+    "[${std.text.join(items, ",")}]"
+}
+
 /// A locked profile opens only with its PIN.
 fn authorize_selection(app: nuvio.App, index: i32, pin: Option<str>)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
@@ -621,7 +646,7 @@ pub fn auth_options_json(app: nuvio.App) -> str needs { std.sys.Fs } {
     put_bool(mut out, "switching", false)
     put_opt_str(mut out, "error", failure)
     put_key(mut out, "device")
-    out.push_str("{\"status\":\"idle\"}")
+    out.push_str(device_link_screen_json(app.account.device_link_state()))
     finish_object(move out)
 }
 
@@ -647,6 +672,8 @@ fn discover(app: nuvio.App, url: str) needs { http.Client } {
 /// `server` None: back to the official one.
 fn switch_server(app: nuvio.App, server: Option<nuvio.core.ServerConfiguration>)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    // A code shown for the old server means nothing to the new one.
+    device_link_cancel(app)
     let failure: Option<str> = .None
     if !prepare_for_server_switch(app) {
         failure = .Some("SessionClear")
@@ -744,6 +771,11 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
             create_profile(app, call)?
         } else if method == "profiles.update" {
             update_profile(app, call)?
+        } else if method == "profiles.kids.configure" {
+            configure_kids(app, call)?
+            profiles_reply(app)
+        } else if method == "profiles.addons.snapshot" {
+            profile_addons_reply(app, call)?
         } else if method == "profiles.delete" {
             delete_profile(app, call)?
         } else if method == "profiles.rememberLast.set" {
@@ -780,6 +812,13 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
             if nuvio.core.active_server_configuration(app.core.storage).is_custom { switch_server(app, .None) }
         } else if method == "authOptions.resetDiscovery" {
             reset_discovery(app)
+        } else if method == "authOptions.deviceStart" {
+            if !nuvio.core.active_server_configuration(app.core.storage).capabilities.tv_login {
+                fail nuvio.bridge.BridgeError.failed("Failed requirement.")
+            }
+            device_link_start(app)
+        } else if method == "authOptions.deviceCancel" {
+            device_link_cancel(app)
         }
         let reply = auth_options_json(app)
         app.bridge.emit("authOptions", reply.clone())
