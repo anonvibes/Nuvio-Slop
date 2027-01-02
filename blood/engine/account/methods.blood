@@ -18,6 +18,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
             | "authOptions.deviceStart" | "authOptions.deviceCancel" | "profiles.kids.configure" | "profiles.addons.snapshot"
             | "about.snapshot" | "about.refreshCommunity" | "about.refreshMembership" | "about.setLanguage"
             | "advanced.snapshot" | "advanced.setDiscordPresence" | "advanced.setControllerSounds"
+            | "advanced.setControllerInput"
             | "app.openExternal" | "advanced.setDns" | "advanced.clearContinueWatchingCache" => .Some(nuvio.bridge.MethodOptions.serial()),
         _ => .None,
     }
@@ -640,6 +641,7 @@ fn advanced_reply(app: nuvio.App) -> str needs { std.sys.Fs } {
     let out = std.bytes.Bytes.new()
     put_bool(mut out, "discordPresenceEnabled", discord_setting().is_enabled(app.core.storage))
     put_bool(mut out, "controllerSoundsEnabled", nuvio.social.controller_sound_setting().is_enabled(app.core.storage))
+    put_bool(mut out, "controllerInputEnabled", nuvio.social.controller_input_setting().is_enabled(app.core.storage))
     put_str(mut out, "dnsProvider", app.core.storage.get_string("nuvio_desktop_dns", "provider") ?? "system")
     // Only the system's own DNS can be chosen here, so nothing ever waits for a restart.
     put_bool(mut out, "dnsRestartRequired", false)
@@ -905,6 +907,8 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         discord_setting().set_enabled(app.core.storage, required_flag(call, "enabled")?)
     } else if method == "advanced.setControllerSounds" {
         nuvio.social.controller_sound_setting().set_enabled(app.core.storage, required_flag(call, "enabled")?)
+    } else if method == "advanced.setControllerInput" {
+        nuvio.social.controller_input_setting().set_enabled(app.core.storage, required_flag(call, "enabled")?)
     } else if method == "advanced.setDns" {
         let provider = required_text(call, "provider")?
         let _ = required_text(call, "customUrl")?

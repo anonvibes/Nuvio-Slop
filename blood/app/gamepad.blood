@@ -1,0 +1,132 @@
+namespace nuvioapp
+
+// A game controller, read through Windows' XInput. It does what the keyboard does: left and right
+// walk the buttons, up, down and the right stick scroll, A presses, B goes back, the shoulder
+// buttons change the main page. Numbers as in the React app's `gamepadInput.ts`.
+
+pub shareable extern service XInput {
+    fn state(user: u32, @ptr mut out: [u8]) -> u32 = "XInputGetState";
+}
+
+const REPEAT_FIRST_NS: u64 = 320_000_000u64
+const REPEAT_NS: u64 = 105_000_000u64
+/// Half of the stick's range pushes; it lets go below a third.
+const STICK_ENTER: i32 = 16384
+const STICK_EXIT: i32 = 10486
+/// Empty controller ports are slow to ask, so they are looked at this seldom.
+const LOOK_AGAIN_NS: u64 = 2_000_000_000u64
+
+const PAD_UP: u32 = 1u32
+const PAD_DOWN: u32 = 2u32
+const PAD_LEFT: u32 = 4u32
+const PAD_RIGHT: u32 = 8u32
+const PAD_LB: u32 = 256u32
+const PAD_RB: u32 = 512u32
+const PAD_A: u32 = 4096u32
+const PAD_B: u32 = 8192u32
+
+@derive(Copy, Eq)
+pub enum PadAction {
+    Step(bool)
+    Scroll(bool)
+    Press
+    Back
+    Page(bool)
+}
+
+/// One reading: which buttons are down (XInput bits) and the sticks, up positive.
+@derive(Copy, Eq)
+pub struct PadFrame { buttons: u32, left_x: i32, left_y: i32, right_y: i32 }
+
+pub struct Pad {
+    /// The port of the controller in use, 4 while there is none.
+    port: u32
+    looked: u64
+    held: u32
+    /// The direction being held (one of the four bits) and when it next repeats.
+    direction: u32
+    again: u64
+    scroll_again: u64
+}
+
+pub fn Pad.new() -> Pad { Pad { port: 4u32, looked: 0u64, held: 0u32, direction: 0u32, again: 0u64, scroll_again: 0u64 } }
+
+fn magnitude(v: i32) -> i32 { if v < 0 { -v } else { v } }
+
+/// The one direction meant: the D-pad first, else the left stick's stronger axis.
+fn direction_of(frame: PadFrame, held: u32) -> u32 {
+    for bit in [PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT] { if (frame.buttons & bit) != 0u32 { return bit } }
+    let across = magnitude(frame.left_x) >= magnitude(frame.left_y)
+    let value = if across { frame.left_x } else { frame.left_y }
+    let bit = if across { if value > 0 { PAD_RIGHT } else { PAD_LEFT } } else if value > 0 { PAD_UP } else { PAD_DOWN }
+    let limit = if held == bit { STICK_EXIT } else { STICK_ENTER }
+    if magnitude(value) > limit { bit } else { 0u32 }
+}
+
+fn direction_action(bit: u32) -> PadAction {
+    if bit == PAD_UP { .Scroll(false) } else if bit == PAD_DOWN { .Scroll(true) } else { .Step(bit == PAD_RIGHT) }
+}
+
+/// What a reading means, given what was held before.
+pub fn Pad.actions(mut p: Pad, frame: PadFrame, now: u64) -> Vec<PadAction> {
+    let out: Vec<PadAction> = []
+    let pressed = frame.buttons & (frame.buttons ^ p.held)
+    p.held = frame.buttons
+    if (pressed & PAD_A) != 0u32 { out.push(.Press) }
+    if (pressed & PAD_B) != 0u32 { out.push(.Back) }
+    if (pressed & PAD_LB) != 0u32 { out.push(.Page(false)) }
+    if (pressed & PAD_RB) != 0u32 { out.push(.Page(true)) }
+    let direction = direction_of(frame, p.direction)
+    if direction != p.direction {
+        p.direction = direction
+        p.again = now + REPEAT_FIRST_NS
+        if direction != 0u32 { out.push(direction_action(direction)) }
+    } else if direction != 0u32 && now >= p.again {
+        p.again = now + REPEAT_NS
+        out.push(direction_action(direction))
+    }
+    if magnitude(frame.right_y) > STICK_EXIT && now >= p.scroll_again {
+        p.scroll_again = now + REPEAT_NS
+        out.push(.Scroll(frame.right_y < 0))
+    }
+    out
+}
+
+fn word(bytes: [u8], at: u64) -> u32 { bytes[at].to_u32() | (bytes[at + 1u64].to_u32() << 8u32) }
+
+fn axis(bytes: [u8], at: u64) -> i32 {
+    let raw = word(bytes, at).to_i64().to_i32()
+    if raw >= 32768 { raw - 65536 } else { raw }
+}
+
+/// `XINPUT_STATE`: a packet number, buttons, two triggers, then the sticks.
+pub fn pad_frame(bytes: [u8]) -> PadFrame {
+    PadFrame { buttons: word(bytes, 4u64), left_x: axis(bytes, 8u64), left_y: axis(bytes, 10u64), right_y: axis(bytes, 14u64) }
+}
+
+/// Reads the controller, if there is one.
+pub fn Pad.read(mut p: Pad, now: u64) -> Vec<PadAction> needs { XInput } {
+    let state: Vec<u8> = []
+    for _ in 0..16u64 { state.push(0u8) }
+    if p.port < 4u32 {
+        if XInput.state(p.port, mut state[0u64..16u64]) == 0u32 { return p.actions(pad_frame(state.view_of()), now) }
+        p.port = 4u32
+        p.held = 0u32
+        p.direction = 0u32
+    }
+    if p.looked != 0u64 && now - p.looked < LOOK_AGAIN_NS { return [] }
+    p.looked = now
+    for port in 0u32..4u32 {
+        if XInput.state(port, mut state[0u64..16u64]) == 0u32 { p.port = port; break }
+    }
+    []
+}
+
+/// The main pages in the order the shoulder buttons walk them.
+pub fn next_page(from: Screen, forward: bool) -> Screen {
+    let pages: Vec<Screen> = [.Home, .Search, .Library, .Calendar, .Settings]
+    for i in 0..pages.len() {
+        if pages[i] == from { return pages[(i + if forward { 1u64 } else { pages.len() - 1u64 }) % pages.len()] }
+    }
+    from
+}

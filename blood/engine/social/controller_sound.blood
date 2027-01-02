@@ -7,3 +7,10 @@ pub const CONTROLLER_SOUND_STORE: str = "nuvio_controller_sound"
 pub fn controller_sound_setting() -> nuvio.core.BoolSetting {
     nuvio.core.BoolSetting { store: CONTROLLER_SOUND_STORE, default_value: true }
 }
+
+/// Whether a game controller moves around the app; on until switched off.
+pub const CONTROLLER_INPUT_STORE: str = "nuvio_controller_input"
+
+pub fn controller_input_setting() -> nuvio.core.BoolSetting {
+    nuvio.core.BoolSetting { store: CONTROLLER_INPUT_STORE, default_value: true }
+}

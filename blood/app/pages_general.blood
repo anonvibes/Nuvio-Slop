@@ -94,6 +94,7 @@ pub fn rows_advanced(s: State) -> Vec<Row> {
         enabled_toggle(mut rows, "Remember Last Profile", "Remember last selected profile at startup.", "profiles.rememberLast.set", json_bool(profiles, "rememberLastProfileEnabled"))
     }
     head(mut rows, "NAVIGATION")
+    enabled_toggle(mut rows, "Controller Input", "Use a game controller to move around the app.", "advanced.setControllerInput", jbool_or(advanced, "controllerInputEnabled", true))
     enabled_toggle(mut rows, "Controller & Keyboard Sounds", "Play audio feedback during keyboard and controller navigation.", "advanced.setControllerSounds", jbool_or(advanced, "controllerSoundsEnabled", true))
     head(mut rows, "DISCORD")
     enabled_toggle(mut rows, "Discord Rich Presence", "Show what you're browsing or watching on your Discord profile. Off by default.", "advanced.setDiscordPresence", json_bool(advanced, "discordPresenceEnabled"))

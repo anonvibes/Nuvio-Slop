@@ -10,14 +10,11 @@ calendar, downloads and the download filter.
 - Stream list: badges, provider logos, right-click menu, quality menu, download button, auto-play.
 - The player draws in its own window, not inside the app window.
 - Home: hero auto-rotation, continue watching actions, collections.
-- Search: recent searches. Discover loads more with a button, not by scrolling.
-- Calendar: an aired episode opens the title page, not its stream list.
-- Watched: artwork is not fetched for titles that arrive without a poster.
 - Title page: related titles, watched marks, ratings sources. Trailers open in the browser (no video element).
 - Settings: search, drag to reorder (Move up/down buttons instead), custom theme colours beyond the presets, hidden
   password fields, automatic checking of a debrid sign-in code (a "Check" button), badge and poster previews,
   plugin scraper options, the community member pop-up.
-- Gamepad, translations, animations. Arrow keys are not spatial, and the page does not scroll to follow keyboard focus.
+- Translations (not wanted), animations. Arrow keys are not spatial, and the page does not scroll to follow keyboard focus.
 
 ## Not checked
 - The tests cover reading the engine's answers and state changes, not drawing or networking.
@@ -39,3 +36,12 @@ calendar, downloads and the download filter.
 ## Differs from the React screens
 - Profiles: no background glow.
 - Settings: plain lists and switches where React has cards and previews (the download filter most of all). Title page: "132 min", not "2h 12m"; the stream list is its own screen.
+
+## Added 2027-01-02, none of it tried in a real window
+- Library status lists, poster hover preview, watched artwork, custom posters, next page on scroll, calendar to
+  stream list, game controller (XInput).
+- Hover preview: no video in the card. The page is only told where a poster is while the pointer moves over it.
+- Next page on scroll: it is the mouse wheel over the grid that notices the end; the "Show more" button stays for
+  keyboard and controller.
+- Controller: never run with a controller or built for Windows. It acts like the keyboard (A is Enter), with no
+  spatial focus, button hints, sounds or long press, and nothing in the player.

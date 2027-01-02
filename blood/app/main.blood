@@ -152,7 +152,7 @@ fn steer(mut s: State, options: Options, mut step: u64) {
 
 /// Runs the window until it closes. Returns the exit code.
 fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
-    needs { ui.WindowHost, AppWindow, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    needs { ui.WindowHost, AppWindow, XInput, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let shooting = !options.shot.is_empty()
     let r = if shooting { ui.app.Runner.open_headless<ui.app.Main, Msg>(.Scale1x) }
         else { ui.app.Runner.open<ui.app.Main, Msg>() }
@@ -163,6 +163,7 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
     let desk = PictureDesk.new()
     let in_front = true
     let was_inside = false
+    let pad = Pad.new()
     let hero_shown = 0u64
     let hero_since = 0u64
     let step = 0u64
@@ -203,6 +204,19 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
             s.mine.step = 0i32
             // A Tab key press (code 9), so the toolkit's own focus order is used.
             let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => { let _ = sh.post_event(ui.engine.EV_KEY, shift, 9i32, 0i32) } }
+        }
+        if s.x.controller && in_front && !shooting && !s.mine.inside {
+            for action in pad.read(std.sys.Clock.now()) {
+                match action {
+                    .Step(forward) => update(mut s, Msg.Flow(FlowMsg.Step(forward))),
+                    .Scroll(down) => update(mut s, Msg.Flow(FlowMsg.Scroll(down))),
+                    .Back => update(mut s, Msg.Flow(FlowMsg.Escape)),
+                    .Page(forward) => { if s.has_menu() { update(mut s, Msg.Go(next_page(s.screen, forward))) } },
+                    // An Enter key press, which presses what has the focus.
+                    .Press => { let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => { let _ = sh.post_event(ui.engine.EV_KEY, 0u32, 13i32, 0i32) } } },
+                }
+                r.invalidate_all()
+            }
         }
         if std.sys.Clock.now() - last_poll > 5_000_000_000u64 {
             last_poll = std.sys.Clock.now()
@@ -312,6 +326,7 @@ pub fn main() -> u8
                 winhttp.Fallback,
                 ui.WindowHost,
                 AppWindow,
+                XInput,
             } {
                 run(options, port, token, move child)
             }
@@ -321,7 +336,7 @@ pub fn main() -> u8
 
 fn run(options: Options, port: u16, token: str, move child: std.sys.IoChild) -> u8
     needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.TlsRoots,
-        std.sys.Process, http.Client, std.tasks.Tasks, ui.WindowHost, AppWindow } {
+        std.sys.Process, http.Client, std.tasks.Tasks, ui.WindowHost, AppWindow, XInput } {
     let pipes = Pipes {
         inbox: std.sync.Channel.new(0),
         requests: std.sync.Channel.new(0),

@@ -14,6 +14,11 @@ test "the sound, notification and data saver choices are saved" {
         assert !sound.is_enabled(core.storage)
         assert core.storage.get_boolean(CONTROLLER_SOUND_STORE, "enabled") == .Some(false)
 
+        let input = controller_input_setting()
+        assert input.is_enabled(core.storage)
+        input.set_enabled(core.storage, false)
+        assert !input.is_enabled(core.storage)
+
         assert !episode_release_notifications_enabled(core, 1)
         set_episode_release_notifications(core, 1, true)
         assert episode_release_notifications_enabled(core, 1) && !episode_release_notifications_enabled(core, 2)
