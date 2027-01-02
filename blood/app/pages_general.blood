@@ -170,7 +170,10 @@ pub fn rows_community(s: State) -> Vec<Row> {
         button_row(mut rows, "Supporter membership", "Opens in your browser.", if supporter { "Manage" } else { "View" }, open_url(url))
     }
     head(mut rows, "COMMUNITY")
-    for kind in ["contributors", "supporters"] {
+    // A copy built without a contributors address can only show supporters, as in React.
+    let kinds: Vec<str> = ["contributors", "supporters"]
+    if !jbool_or(community, "contributorsConfigured", true) { let _ = kinds.remove(0u64) ?? "" }
+    for kind in kinds {
         let list = jlist(s.topic(kind), "items")
         let title = if kind == "contributors" { "Contributors" } else { "Supporters" }
         button_row(mut rows, title, if list.is_empty() { "" } else { "${list.len()} people" }, "Load", fetch("about.refreshCommunity", obj("kind", quoted(kind)), kind))
