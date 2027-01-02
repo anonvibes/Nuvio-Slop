@@ -13,28 +13,22 @@ Every method in the schema has an engine handler. "Everyday" is how much an ordi
 Playing:
 - Auto sync cannot fall back to listening to the film when there is no reference subtitle. Everyday: some.
 - Custom subtitle fonts fall back to a standard font. Everyday: little.
-- Picture-in-picture has no "Restore to main player" button (`playback.restoreFromPip`). Everyday: little.
-- Stream right-click menu has no "Copy stream link". Everyday: little.
 - Next episode inside the player: the panels lack debrid badges, auto-play ignores Data Saver and the binge
   group is not saved for external players. Everyday: little.
 - The stream is not warmed up before starting (built, never called). Everyday: starts may feel a bit slower.
 - External player (mpv, VLC): never run against the real programs. Everyday: only those who use one.
-- "Start from beginning" on a random episode does not first reset its saved position. Everyday: little.
 
 Sign-in, profiles, library, Home, search:
-- Profile editor: no "Sync settings with another profile" (add-on sync); copying once is there. Everyday: households with several profiles.
-- No profile loading screen between "Who's watching?" and Home. Everyday: Home fills in visibly.
 - No trailers playing in the Home banner, title banner or hover card. Everyday: noticeable to the eye.
-- Catalog page has no "Try again" after a failed load. Everyday: little, go back and open it again.
-- Search box has no clear (X) button. Everyday: little.
 
 Everything else:
-- Sign out and removing an add-on do not ask "are you sure" as React does (a second click on a list choice only). Everyday: a slip is possible.
 - Arrow keys are not spatial and the page does not scroll to follow keyboard focus. Everyday: keyboard and controller users, a lot.
-- Debrid sign-in code needs a "Check" button. Everyday: little.
 - No first-run welcome screen or launch animation. Everyday: no.
 
 Looks: no animations; settings are plain lists where React has cards and previews.
+
+- "Copy stream link" is always greyed out: the engine, like the Rust one, sends no link with a stream.
+- The loading screen is plain: name and "Loading…", no spinner or profile background.
 
 Left out on purpose: Trakt, torrents/P2P, translations, Mac, Usenet.
 
@@ -49,6 +43,10 @@ Left out on purpose: Trakt, torrents/P2P, translations, Mac, Usenet.
   Up/Down, Escape, wheel, resizing, create and delete a profile, PIN keypad, Play, Stop.
 - Playing: only a local test file from a stand-in add-on.
 - Never run with a real account, so a successful sign-in, a PIN that saves or unlocks, and "Forgot PIN" are untried.
+- Added later on 2027-01-02, tested only by clicking the drawn window in tests, never on a real screen:
+  Copy stream link, Restore to main player (real picture-in-picture untried), the sign-out and add-on questions,
+  catalog "Try again", the search box's X, the profile loading screen, random episode "Start from beginning",
+  the debrid code asking by itself (never with a real service).
 - People pages need a TMDB key: only the layout was checked. Opening a trailer was not tried.
 - Closing the player with its own X was not tried. Arrow keys do nothing inside dialogs. The "too many PIN
   attempts" wait is not shown.
@@ -58,7 +56,7 @@ Left out on purpose: Trakt, torrents/P2P, translations, Mac, Usenet.
   scroll, calendar to stream list, game controller, settings search, theme editor, interface size, profile backgrounds.
 
 ## Differs from the React screens
-- Profiles: no background glow. Title page: "132 min", not "2h 12m"; the stream list is its own screen.
+- Profiles: no background glow. The stream list is its own screen.
 - Settings search: its list is hand-kept in `app/settings_search.blood`; a new setting needs a line there.
 - Custom theme: hex field and presets only. Interface size: 75 to 200.
 - Still slow, not changed: the main loop asks for every screen picture again on each pass (`app/pictures.blood`).
