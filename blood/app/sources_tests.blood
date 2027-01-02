@@ -138,3 +138,17 @@ test "a random episode is offered, then played" {
     assert s.screen == .Streams
     assert s.mine.video_id == "e2"
 }
+
+test "a film closed while it was still starting does not stay on screen as playing" {
+    let s = film_page()
+    s.flow(.PlayManually)
+    found_two(mut s)
+    s.flow(.PlayStream { group: 0u64, ix: 0u64 })
+    let id = last_call(s, "playback.start").id.clone()
+    // The end of the film before this one says nothing about it.
+    s.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"active\":false,\"state\":\"stopped\"}}")
+    s.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"active\":true,\"state\":\"playing\"}}")
+    s.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"active\":false,\"state\":\"stopped\"}}")
+    s.apply_reply(id, "playback.start", "{\"epoch\":0,\"result\":{\"started\":true}}")
+    assert !s.mine.player_on && s.mine.playing.is_empty()
+}

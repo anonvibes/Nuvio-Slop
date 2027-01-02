@@ -6,7 +6,7 @@ namespace nuvio.bridge
 // Both need `Authorization: Bearer <token>`. One loop owns every socket; one worker runs ordinary calls in
 // turn, others run the slow lookups and snapshots beside it.
 
-const BESIDE_WORKERS: u64 = 4
+const BESIDE_WORKERS: u64 = 8
 /// Stream sources asked at once.
 const STREAM_WORKERS: u64 = 8
 /// One for the player's lookups, the others for the searches of its sources and episodes panels.

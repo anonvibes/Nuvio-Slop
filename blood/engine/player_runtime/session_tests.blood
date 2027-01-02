@@ -87,7 +87,7 @@ test "a saved percentage seeks once the duration is known" {
     assert s.apply_initial_seek(active, false) == .None
 }
 
-test "pause and end are flushed, and progress is saved once a minute" {
+test "pause and end are flushed, and progress is saved every 15 seconds" {
     let s = fresh_state()
     let _ = s.take_snapshot(playing_at(1000i64, false))
     let first = s.on_signals_changed()
@@ -98,8 +98,8 @@ test "pause and end are flushed, and progress is saved once a minute" {
     let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot { is_loading: false, is_ended: true })
     assert s.on_signals_changed().ended
     assert s.progress_persist_due(100000i64)
-    assert !s.progress_persist_due(159999i64)
-    assert s.progress_persist_due(160000i64)
+    assert !s.progress_persist_due(114999i64)
+    assert s.progress_persist_due(115000i64)
 }
 
 test "the desktop shows a saved fill as zoom" {
@@ -147,4 +147,16 @@ test "the metadata names the episode" {
     assert c.scalar("episodeText") == .Some("\"S1 E2 • Two\"")
     assert c.scalar("pauseOverlayEpisodeInfo") == .Some("\"S1 E2\"")
     assert c.scalar("showEpisodes") == .Some("true")
+}
+
+test "a player that is gone before the save does not lose the place" {
+    let s = fresh_state()
+    let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot { duration_ms: 600000i64, position_ms: 20000i64, is_playing: true })
+    assert s.save_point() == (20000i64, 600000i64, false)
+    let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot { is_ended: true })
+    assert s.save_point() == (20000i64, 600000i64, false)
+    // Going back to the very start is a real place too.
+    let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot { duration_ms: 600000i64 })
+    assert s.save_point() == (0i64, 600000i64, false)
+    assert s.tell_account() && !s.tell_account() && !s.tell_account() && !s.tell_account() && s.tell_account()
 }

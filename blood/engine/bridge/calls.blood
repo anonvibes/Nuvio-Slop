@@ -127,6 +127,8 @@ pub fn admit(hub: Hub, body: [u8]) -> Admission {
         playback = .Some(hub.next_playback())
     } else if method == "playback.stop" || method == "app.shutdown" {
         let _ = hub.next_playback()
+        // Closing never waits for a free worker.
+        if method == "app.shutdown" { hub.request_shutdown() }
     }
     .Run { work: Accepted {
         call: Call { id: move id, method: move method, epoch, params: move params },

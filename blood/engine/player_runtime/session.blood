@@ -22,6 +22,12 @@ pub struct SnapshotSignals {
 pub struct RuntimeState {
     pub snapshot: nuvio.native.PlaybackSnapshot = nuvio.native.PlaybackSnapshot {}
     pub signals: Option<SnapshotSignals> = .None
+    /// The last position and length the player gave. When the app closes, the film's window can go first and
+    /// the player then answers with zeros.
+    pub kept_position_ms: i64 = 0i64
+    pub kept_duration_ms: i64 = 0i64
+    pub player_gone: bool = false
+    pub persist_ticks: u64 = 0u64
     pub previous_is_playing: bool = false
     pub last_progress_persist_epoch_ms: i64 = 0i64
     pub should_play: bool = true
@@ -46,6 +52,9 @@ pub fn RuntimeState.new(args: PlaybackArgs) -> RuntimeState {
 /// Resets the per-source playback flags before the player is pointed at a new source.
 pub fn RuntimeState.reset_playback_flags(mut s: RuntimeState, active: ActiveSource) {
     s.snapshot = nuvio.native.PlaybackSnapshot {}
+    s.kept_position_ms = 0i64
+    s.kept_duration_ms = 0i64
+    s.player_gone = false
     s.signals = .None
     s.previous_is_playing = false
     s.last_progress_persist_epoch_ms = 0i64
@@ -79,6 +88,11 @@ pub fn snapshot_copy(v: nuvio.native.PlaybackSnapshot) -> nuvio.native.PlaybackS
 pub fn RuntimeState.take_snapshot(mut s: RuntimeState, reported: nuvio.native.PlaybackSnapshot) -> bool {
     let next = snapshot_copy(reported)
     if next.duration_ms <= 0i64 { next.duration_ms = s.snapshot.duration_ms }
+    s.player_gone = reported.duration_ms <= 0i64
+    if !s.player_gone {
+        s.kept_position_ms = reported.position_ms
+        s.kept_duration_ms = reported.duration_ms
+    }
     let signals = SnapshotSignals {
         is_playing: next.is_playing, is_loading: next.is_loading, is_ended: next.is_ended,
         duration_ms: next.duration_ms, position_seconds: next.position_ms / 1000i64,
@@ -154,7 +168,23 @@ pub fn RuntimeState.on_signals_changed(mut s: RuntimeState) -> ProgressEffects {
     ProgressEffects { flush_pause: pause, previous_is_playing: previous, persist_tick: s.snapshot.is_playing }
 }
 
-/// `persistPlaybackProgressTick`: true once a minute.
+/// Where to save: the position, the length and whether the film ended.
+pub fn RuntimeState.save_point(s: RuntimeState) -> (i64, i64, bool) {
+    if !s.player_gone || s.kept_duration_ms <= 0i64 {
+        return (s.snapshot.position_ms, s.snapshot.duration_ms, s.snapshot.is_ended)
+    }
+    // A player that is gone may also claim the film ended: believe it only near the end.
+    let near_end = s.kept_position_ms * 10i64 >= s.kept_duration_ms * 9i64
+    (s.kept_position_ms, s.kept_duration_ms, s.snapshot.is_ended && near_end)
+}
+
+/// Every 15 seconds on this computer; each fourth time (once a minute, as the original) the account is told too.
+pub fn RuntimeState.tell_account(mut s: RuntimeState) -> bool {
+    s.persist_ticks += 1u64
+    s.persist_ticks % 4u64 == 1u64
+}
+
+/// `persistPlaybackProgressTick`: true every `PLAYBACK_PROGRESS_PERSIST_INTERVAL_MS`.
 pub fn RuntimeState.progress_persist_due(mut s: RuntimeState, now_ms: i64) -> bool {
     if now_ms - s.last_progress_persist_epoch_ms < PLAYBACK_PROGRESS_PERSIST_INTERVAL_MS { return false }
     s.last_progress_persist_epoch_ms = now_ms

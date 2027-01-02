@@ -183,7 +183,7 @@ pub fn Session.flush_progress(mut s: Session, app: nuvio.App, action: nuvio.trac
     let sends: Vec<PlaybackSend> = []
     s.events.flush(action, s.scrobble_context(app), mut sends)
     s.tell_playback(app, move sends)
-    let ended = s.state.snapshot.is_ended
+    let (_, _, ended) = s.state.save_point()
     s.persist_progress(app, ended, true)
 }
 
@@ -228,12 +228,12 @@ fn Session.tell_playback(s: Session, app: nuvio.App, move sends: Vec<PlaybackSen
 
 fn Session.persist_progress(mut s: Session, app: nuvio.App, ended: bool, sync_remote: bool)
     needs { std.sys.Fs, std.sys.Clock } {
-    let snapshot = s.state.snapshot
+    let (position_ms, duration_ms, _) = s.state.save_point()
     if s.is_trailer() { return }
-    if !s.state.initial_load_completed || snapshot.duration_ms <= 0i64 { return }
+    if !s.state.initial_load_completed || duration_ms <= 0i64 { return }
     // A short error video must not replace the title's resume point.
-    if nuvio.watch.is_short_placeholder_duration(snapshot.duration_ms) { return }
-    save_progress(app, playback_session(s.args, s.active), snapshot.position_ms, snapshot.duration_ms, ended,
+    if nuvio.watch.is_short_placeholder_duration(duration_ms) { return }
+    save_progress(app, playback_session(s.args, s.active), position_ms, duration_ms, ended,
         sync_remote)
 }
 
@@ -413,14 +413,16 @@ fn Session.poll(mut s: Session, app: nuvio.App, now_ms: i64) -> SessionExit
             s.events.on_playing_changed(effects.previous_is_playing, s.scrobble_context(app), mut sends)
             s.tell_playback(app, move sends)
             if !effects.flush_pause && effects.persist_tick && s.state.progress_persist_due(now_ms) {
-                s.persist_progress(app, false, true)
+                let far = s.state.tell_account()
+                s.persist_progress(app, false, far)
             }
         }
         s.update_display_sleep()
         let still = s.still.on_playback_changed(s.state.snapshot.is_playing)
         if s.run_still(app, still, now_ms) == .Back { return .Back }
     } else if s.state.snapshot.is_playing && s.state.progress_persist_due(now_ms) {
-        s.persist_progress(app, false, true)
+        let far = s.state.tell_account()
+        s.persist_progress(app, false, far)
     }
     let sleep = s.sleep.tick(mut s.controls, s.sleep_context(now_ms))
     s.run_sleep(app, sleep)

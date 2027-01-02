@@ -39,11 +39,8 @@ Looks: no animations; settings are plain lists where React has cards and preview
 Left out on purpose: Trakt, torrents/P2P, translations, Mac, Usenet.
 
 ## Known faults, not fixed
-- If the player closes in the instant between starting and the engine's answer, the app can stay on
-  "Playing" until Stop is pressed.
-- Stop shares three call workers with slow requests (`net.blood`, `main.blood`), so it can wait behind them.
-- Closing the window while all three workers are busy can end the app before the engine is told to stop;
-  progress is then only as new as the last save (once a minute).
+- None known. Stop and closing the window now have a channel of their own; the place in a film is saved every
+  15 seconds and survives closing the app in the middle of it.
 
 ## Not checked
 - The tests cover reading the engine's answers, state changes and a few real pointer actions, not how things look.

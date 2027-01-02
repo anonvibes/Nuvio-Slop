@@ -5,7 +5,7 @@ namespace nuvio.player_runtime
 // snapshot is `nuvio.native.PlaybackSnapshot`, its events `nuvio.native.PlayerEvent`.
 
 /// PlayerScreenSupport.kt
-pub const PLAYBACK_PROGRESS_PERSIST_INTERVAL_MS: i64 = 60000
+pub const PLAYBACK_PROGRESS_PERSIST_INTERVAL_MS: i64 = 15000
 /// PlayerScreenSupport.kt
 pub const PLAYER_SEEK_PROGRESS_SYNC_DEBOUNCE_MS: u64 = 700
 
