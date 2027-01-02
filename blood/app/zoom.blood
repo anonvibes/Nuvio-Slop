@@ -36,6 +36,20 @@ pub fn State.step_zoom(mut s: State, by: i64) {
     s.set_zoom(next)
 }
 
+/// The window's size in points that keeps its size on screen when the interface size goes from
+/// `before` to `after`, as a browser's zoom does.
+pub fn zoom_window_size(width: f32, height: f32, before: u64, after: u64) -> (u32, u32) {
+    let by = before.to_f32() / after.to_f32()
+    ((width * by + 0.5).to_u64().to_u32(), (height * by + 0.5).to_u64().to_u32())
+}
+
+/// The window's smallest size in the window's own points, which grow with the interface size. Without
+/// this a big interface makes the smallest window bigger than a laptop screen.
+pub fn zoom_min_size(percent: u64) -> (f32, f32) {
+    let by = percent.to_f32() / 100.0
+    (900.0 / by, 600.0 / by)
+}
+
 pub fn zoom_row(mut rows: Vec<Row>, current: u64) {
     let choices: Vec<Choice> = []
     for step in ZOOM_STEPS { choice(mut choices, "$step%", step == current, Act.Zoom(step)) }

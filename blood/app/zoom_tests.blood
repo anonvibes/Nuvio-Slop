@@ -18,3 +18,26 @@ test "the interface size moves by steps and stops at the ends" {
     assert(s.x.zoom == 200u64)
     assert(zoom_snap(60u64) == 75u64 && zoom_snap(116u64) == 110u64)
 }
+
+test "the smallest window stays the same on screen at every interface size" {
+    for step in [75u64, 100u64, 200u64] {
+        let (w, h) = zoom_min_size(step)
+        let by = step.to_f32() / 100.0
+        assert(w * by == 900.0)
+        assert(h * by == 600.0)
+    }
+}
+
+test "a new interface size keeps the window as big on screen" {
+    let (w, h) = zoom_window_size(1280.0, 800.0, 100u64, 200u64)
+    assert(w == 640u32 && h == 400u32)
+    let (back_w, back_h) = zoom_window_size(640.0, 400.0, 200u64, 100u64)
+    assert(back_w == 1280u32 && back_h == 800u32)
+}
+
+test "a big interface size leaves room for the page" {
+    assert(settings_side_width(1280.0) == 259.0)
+    assert(settings_side_width(800.0) == 210.0)
+    assert(settings_side_width(640.0) == 68.0)
+    assert(hero_height(640.0, 400.0) == 400.0)
+}

@@ -2,9 +2,13 @@ namespace nuvioapp
 
 // Settings: the category list on the left, and the chosen page's rows on the right.
 
-const SIDE_W: f32 = 259.0
+/// The category list beside the page: narrower in a narrow window, and icons only in a very narrow one
+/// (a big interface size), as the React app's narrow layouts.
+pub fn settings_side_width(window: f32) -> f32 {
+    if window < 650.0 { 68.0 } else if window < 900.0 { 210.0 } else { 259.0 }
+}
 
-fn side_item(mut v: ui.View<Msg>, s: State, ix: u64, label: str, glyph: str) {
+fn side_item(mut v: ui.View<Msg>, s: State, ix: u64, label: str, glyph: str, wide: bool) {
     let on = s.settings_tab == ix
     let row = v.style(ui.Style {
         bg: .Some(if on { rgb(0x2B2B2Bu32) } else { rgba(0x000000u32, 0.0) }),
@@ -12,10 +16,10 @@ fn side_item(mut v: ui.View<Msg>, s: State, ix: u64, label: str, glyph: str) {
     })
     let color = if on { TEXT } else { MUTED }
     let text = type_style(mut v, 18.0, if on { FACE_STRONG } else { FACE_TEXT }, color)
-    v.row_at("tab", ix, ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, gap: 18.0, pad: ui.Insets.xy(22.0, 0.0), style: row }) { mut v =>
+    v.row_at("tab", ix, ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, gap: 18.0, pad: ui.Insets.xy(if wide { 22.0 } else { 11.0 }, 0.0), style: row }) { mut v =>
         v.on_click(Msg.Extra(ExtraMsg.Do(Act.Category(ix))))
         icon(mut v, "i", glyph, 20.0, color)
-        v.text("t", label, text)
+        if wide { v.text("t", label, text) }
     }
 }
 
@@ -77,22 +81,29 @@ pub fn pane_key(s: State) -> str {
 
 pub fn draw_settings(mut v: ui.View<Msg>, s: State) {
     let width = page_w(mut v, s)
+    let side_w = settings_side_width(v.vp().w)
+    let wide = side_w > 100.0
+    // A short window has no room for the large space above the headings.
+    let short = v.vp().h < 520.0
     v.row("settings", ui.Box { h: .Fill }) { mut v =>
         let side = fill_style(mut v, rgb(s.look.surface), 0.0)
-        v.col("side", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, gap: 5.0, pad: ui.Insets { left: 13.0, top: top_pad(s, 120.0), right: 13.0, bottom: 0.0 }, style: side }) { mut v =>
-            let title = type_style(mut v, 42.0, FACE_HEAVY, TEXT)
-            v.text("title", "Settings", title)
-            gap(mut v, "g", 22.0)
-            side_item(mut v, s, 0u64, "Account", "\u{E77B}")
-            side_item(mut v, s, 1u64, "General", ICON_SETTINGS)
-            side_item(mut v, s, 2u64, "About", "\u{E946}")
-            side_item(mut v, s, 3u64, "Advanced", "\u{E9E9}")
+        let inset = if wide { 13.0 } else { 8.0 }
+        v.col("side", ui.Box { w: .Fixed { pt: side_w }, h: .Fill, gap: 5.0, pad: ui.Insets { left: inset, top: if short { 20.0 } else { top_pad(s, 120.0) }, right: inset, bottom: 0.0 }, style: side }) { mut v =>
+            if wide {
+                let title = type_style(mut v, if side_w < 259.0 { 34.0 } else { 42.0 }, FACE_HEAVY, TEXT)
+                v.text("title", "Settings", title)
+                gap(mut v, "g", 22.0)
+            }
+            side_item(mut v, s, 0u64, "Account", "\u{E77B}", wide)
+            side_item(mut v, s, 1u64, "General", ICON_SETTINGS, wide)
+            side_item(mut v, s, 2u64, "About", "\u{E946}", wide)
+            side_item(mut v, s, 3u64, "Advanced", "\u{E9E9}", wide)
         }
-        let pane = std.num.min(width - SIDE_W - 60.0, 777.0)
+        let pane = std.num.min(width - side_w - if wide { 60.0 } else { 32.0 }, 777.0)
         // Each page scrolls on its own, so a new one starts at the top.
         v.scroll(pane_key(s), ui.Box { h: .Fill }) { mut v =>
             v.row("centre", ui.Box { justify: .Center }) { mut v =>
-                v.col("page", ui.Box { w: .Fixed { pt: pane }, gap: 18.0, pad: ui.Insets { left: 0.0, top: top_pad(s, 122.0), right: 0.0, bottom: 60.0 } }) { mut v =>
+                v.col("page", ui.Box { w: .Fixed { pt: pane }, gap: 18.0, pad: ui.Insets { left: 0.0, top: if short { 20.0 } else { top_pad(s, 122.0) }, right: 0.0, bottom: 60.0 } }) { mut v =>
                     let heading = type_style(mut v, 30.0, FACE_HEAVY, TEXT)
                     v.row("heading", ui.Box { align: .Center, gap: 16.0 }) { mut v =>
                         if !s.x.page.is_empty() { round_button(mut v, "back", ICON_BACK, 40.0, Msg.Extra(ExtraMsg.Back)) }

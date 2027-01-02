@@ -201,6 +201,7 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
     let last_poll = std.sys.Clock.now()
     let last_change = std.sys.Clock.now()
     let started = last_change
+    let drawn_zoom: u64 = 100u64
     let width = options.width
     let height = options.height
     let waste = std.bytes.Bytes.new()
@@ -272,7 +273,22 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
         if s.x.zoom_changed && opened {
             s.x.zoom_changed = false
             let milli = s.x.zoom * 10u64
-            let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => { let _ = sh.set_ui_scale(milli) } }
+            let (was_w, was_h, before, after) = (width, height, drawn_zoom, s.x.zoom)
+            let (low_w, low_h) = zoom_min_size(s.x.zoom)
+            let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => {
+                // The library keeps the size in points, so a bigger interface would grow the window with
+                // it: resize too, in the order that never makes it bigger than it was in between.
+                let _ = sh.set_min_size(low_w, low_h)
+                let (to_w, to_h) = zoom_window_size(was_w, was_h, before, after)
+                if after > before { sh.set_logical_size(to_w, to_h) }
+                let _ = sh.set_ui_scale(milli)
+                if after < before { sh.set_logical_size(to_w, to_h) }
+                let _ = sh.set_min_size(low_w, low_h)
+                // A resize asked for by the program is not reported back, and the screens would stay
+                // laid out for the old size.
+                let _ = sh.post_event(ui.engine.EV_RESIZE, 0u32, (to_w * 16u32).to_i32(), (to_h * 16u32).to_i32())
+            } }
+            drawn_zoom = s.x.zoom
             if !shooting { save_zoom(options.data, s.x.zoom) }
             r.invalidate_all()
         }

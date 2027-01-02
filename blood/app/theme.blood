@@ -22,7 +22,8 @@ pub fn hero_height(width: f32, height: f32) -> f32 {
     let tall_dp = height / unit
     let wide = std.num.clamp((wide_dp / tall_dp - 16.0 / 9.0) / (16.0 / 9.0), 0.0, 1.0)
     let base = std.num.clamp(wide_dp * 0.56, 460.0, 640.0)
-    ((base + (std.num.max(base, tall_dp) - base) * wide) * unit).to_u64().to_f32()
+    // Never taller than the window, so its buttons stay in view with a big interface size.
+    std.num.min(((base + (std.num.max(base, tall_dp) - base) * wide) * unit).to_u64().to_f32(), height)
 }
 pub const LOGO_W: f32 = 340.0
 pub const LOGO_H: f32 = 130.0
