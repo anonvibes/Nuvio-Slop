@@ -64,6 +64,7 @@ struct Pipes {
     requests: std.sync.Channel<Request>
     /// Stop and close, which must not wait behind slow requests.
     urgent: std.sync.Channel<Request>
+    searches: std.sync.Channel<Request>
     pictures: std.sync.Channel<PictureJob>
     trailer_orders: std.sync.Channel<TrailerCmd>
     trailer_frames: std.sync.Channel<TrailerOut>
@@ -115,6 +116,7 @@ fn send(mut s: State, pipes: Pipes, mut desk: PictureDesk, width: f32, height: f
     let waiting = std.mem.take(mut s.outbox)
     for request in move waiting {
         if request.method == "playback.stop" { let _ = pipes.urgent.send(move request) }
+        else if request.method == "search.start" || request.method == "search.clear" { let _ = pipes.searches.send(move request) }
         else { let _ = pipes.requests.send(move request) }
     }
     let jobs = wanted_pictures(s, width - side_w(s), height)
@@ -419,6 +421,7 @@ fn run(options: Options, port: u16, token: str, move child: std.sys.IoChild) -> 
         inbox: std.sync.Channel.new(0),
         requests: std.sync.Channel.new(0),
         urgent: std.sync.Channel.new(0),
+        searches: std.sync.Channel.new(0),
         pictures: std.sync.Channel.new(0),
         trailer_orders: std.sync.Channel.new(0),
         trailer_frames: std.sync.Channel.new(0),
@@ -433,6 +436,7 @@ fn run(options: Options, port: u16, token: str, move child: std.sys.IoChild) -> 
         let callers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         callers.push_linear(fork { rpc_worker(port, token, pipes.urgent, pipes.inbox) })
         for i in 0..6u64 { callers.push_linear(fork { rpc_worker(port, token, pipes.requests, pipes.inbox) }) }
+        for i in 0..4u64 { callers.push_linear(fork { search_worker(port, token, pipes.searches, pipes.inbox) }) }
         for i in 0..3u64 { callers.push_linear(fork { picture_worker(pipes.pictures, pipes.inbox) }) }
         let setup = trailer_setup()
         let trailers = fork { trailer_worker(setup, pipes.trailer_orders, pipes.trailer_frames) }
@@ -442,6 +446,7 @@ fn run(options: Options, port: u16, token: str, move child: std.sys.IoChild) -> 
         let _ = pipes.urgent.send(Request { id: "bye", method: "app.shutdown", params: "{}", epoch: 0u64 })
         std.sync.Channel.close(pipes.requests)
         std.sync.Channel.close(pipes.urgent)
+        std.sync.Channel.close(pipes.searches)
         std.sync.Channel.close(pipes.pictures)
         std.sync.Channel.close(pipes.trailer_orders)
         std.tasks.Task.join_ok(move trailers)
@@ -451,12 +456,13 @@ fn run(options: Options, port: u16, token: str, move child: std.sys.IoChild) -> 
         finished.store(true, .SeqCst)
         std.tasks.Task.join_ok(move guard)
     }
-    let Pipes { inbox, requests, urgent, pictures, trailer_orders, trailer_frames } = move pipes
+    let Pipes { inbox, requests, urgent, searches, pictures, trailer_orders, trailer_frames } = move pipes
     std.sync.Channel.release(move trailer_orders)
     std.sync.Channel.release(move trailer_frames)
     std.sync.Channel.release(move inbox)
     std.sync.Channel.release(move requests)
     std.sync.Channel.release(move urgent)
+    std.sync.Channel.release(move searches)
     std.sync.Channel.release(move pictures)
     status
 }

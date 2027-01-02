@@ -2,7 +2,7 @@ namespace nuvio.home
 
 // SearchRepository.kt (search and Discover) and CatalogRepository.kt with their bridge methods. Rust
 // starts a job and answers at once; here the call that asked runs beside the others, sends the loading
-// state, fetches in parallel and sends the result.
+// state, fetches in parallel and sends what has arrived after each catalog.
 
 const SEARCHES_AT_ONCE: u64 = 8
 
@@ -18,6 +18,14 @@ pub struct BrowseState {
     pub search: SearchUiState = SearchUiState {}
     pub search_key: str = ""
     pub search_query: str = ""
+    /// The number of the newest search call that has arrived; older ones are ignored.
+    pub search_seq: u64 = 0
+    /// Which search may still write and fetch.
+    pub search_turn: u64 = 0
+    /// The call id that search events carry: the newest call for this search.
+    pub search_request: str = ""
+    /// What each catalog of the running search has answered so far.
+    pub search_found: Vec<Option<HomeCatalogSection>> = []
     pub discover: DiscoverUiState = DiscoverUiState {}
     pub discover_sources: Vec<DiscoverCatalogOption> = []
     pub discover_key: str = ""
@@ -45,9 +53,8 @@ pub fn Browse.close(move b: Browse) {
 /// Another profile or user: nothing loaded before stays, and late answers are dropped.
 pub fn Browse.clear(b: Browse) {
     b.inner.with { mut s =>
-        s.search = SearchUiState {}
-        s.search_key = ""
-        s.search_query = ""
+        drop_search(mut s)
+        s.search_request = ""
         s.discover = DiscoverUiState {}
         s.discover_sources = []
         s.discover_key = ""
@@ -117,6 +124,10 @@ fn server_search_section(app: nuvio.App, target: nuvio.servers.ServerSearchRef, 
 
 fn search_json(app: nuvio.App, request_id: str) -> str {
     let (query, state) = app.home.browse.inner.with { mut s => (s.search_query.clone(), s.search.clone()) }
+    search_json_of(request_id, query, state)
+}
+
+fn search_json_of(request_id: str, query: str, state: SearchUiState) -> str {
     let shelves: Vec<Shelf> = []
     for section in state.sections {
         let items: Vec<HomeCard> = []
@@ -129,7 +140,7 @@ fn search_json(app: nuvio.App, request_id: str) -> str {
         .None => "null",
     }
     let loading: str = if state.is_loading { "true" } else { "false" }
-    "{\"requestId\":${std.json.encode(request_id.clone())},\"query\":${std.json.encode(query)},\"loading\":$loading,\"error\":$error,\"shelves\":${std.json.encode(shelves)}}"
+    "{\"requestId\":${std.json.encode(request_id.clone())},\"query\":${std.json.encode(query.clone())},\"loading\":$loading,\"error\":$error,\"shelves\":${std.json.encode(shelves)}}"
 }
 
 fn search_section(request: SearchRequest, query: str, hide: bool, pattern: str) -> Result<HomeCatalogSection, str>
@@ -156,19 +167,103 @@ fn search_section(request: SearchRequest, query: str, hide: bool, pattern: str) 
     })
 }
 
-fn search_sections(requests: Vec<SearchRequest>, query: str, hide: bool, pattern: str) -> Vec<Result<HomeCatalogSection, str>>
-    needs { http.Client, std.tasks.Tasks, std.sys.Clock } {
-    std.tasks.for_n_bounded(requests.len(), SEARCHES_AT_ONCE) { i => search_section(requests[i], query, hide, pattern) }
+// A key press starts a search, so most are overtaken before they finish. Rust aborts the old job and
+// answers calls one at a time in the order sent. Here calls run side by side: the app's call number says
+// which is newest, and `search_turn` which search may still write and fetch.
+
+/// The app numbers its calls "b1", "b2"...; the ids of other callers carry no order.
+fn call_order(id: str) -> Option<u64> {
+    if !id.starts_with("b") { return .None }
+    let number: Option<u64> = try std.num.parse_u64(id[1..id.len()])
+    number
+}
+
+/// Whether no later call has arrived than this one.
+fn search_latest(s: BrowseState, request_id: str) -> bool {
+    match call_order(request_id) {
+        .Some(order) => order >= s.search_seq,
+        .None => true,
+    }
+}
+
+/// Notes that a call is here. False when a later one got here first: this one changes nothing.
+fn search_arrived(mut s: BrowseState, request_id: str) -> bool {
+    if !search_latest(s, request_id) { return false }
+    if call_order(request_id) is .Some(order) { s.search_seq = order }
+    true
+}
+
+fn drop_search(mut s: BrowseState) {
+    s.search = SearchUiState {}
+    s.search_key = ""
+    s.search_query = ""
+    s.search_found = []
+    s.search_turn += 1
+}
+
+/// The answer to a call that a newer one has made pointless.
+fn overtaken_json(request_id: str, query: str) -> str {
+    "{\"requestId\":${std.json.encode(request_id.clone())},\"query\":${std.json.encode(query.clone())},\"loading\":true,\"error\":null,\"shelves\":[]}"
+}
+
+fn search_current(app: nuvio.App, turn: u64) -> bool {
+    app.home.browse.inner.with { mut s => s.search_turn == turn }
+}
+
+/// Returns once another search (or none) has taken this one's place.
+fn until_overtaken(app: nuvio.App, turn: u64) needs { std.tasks.Tasks } {
+    while search_current(app, turn) {
+        try { std.tasks.sleep(std.time.millis(10i64))? } catch { std.tasks.Cancelled { .. } => break }
+    }
+}
+
+/// Shows what has arrived so far, in the catalogs' own order.
+fn publish_section(app: nuvio.App, turn: u64, at: u64, section: HomeCatalogSection) {
+    if section.items.is_empty() { return }
+    app.home.browse.inner.with { mut s =>
+        if s.search_turn == turn && at < s.search_found.len() {
+            s.search_found[at] = .Some(section.clone())
+            let sections: Vec<HomeCatalogSection> = []
+            for i in 0..s.search_found.len() {
+                if s.search_found[i] is .Some(found) { sections.push(found.clone()) }
+            }
+            s.search = SearchUiState { is_loading: true, sections: move sections }
+            // Sent while locked, so an older picture never goes out after a newer one.
+            app.bridge.emit("search", search_json_of(s.search_request, s.search_query, s.search))
+        }
+    }
+}
+
+/// Every add-on catalog and media server asked at once. One that has not started when the search is
+/// overtaken is not asked at all.
+fn search_sections(app: nuvio.App, turn: u64, requests: Vec<SearchRequest>, servers: Vec<nuvio.servers.ServerSearchRef>,
+    query: str, hide: bool, pattern: str) -> Vec<Result<HomeCatalogSection, str>>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    std.tasks.for_n_bounded(requests.len() + servers.len(), SEARCHES_AT_ONCE) { i =>
+        let result: Result<HomeCatalogSection, str> = .Err("")
+        if search_current(app, turn) {
+            result = if i < requests.len() {
+                search_section(requests[i], query, hide, pattern)
+            } else {
+                server_search_section(app, servers[i - requests.len()], query)
+            }
+            if result is .Ok(section) { publish_section(app, turn, i, section) }
+        }
+        move result
+    }
 }
 
 pub fn run_search(app: nuvio.App, request_id: str, raw_query: str) -> str
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let query: str = nuvio.content.uni_trim(raw_query)
+    let arrived = app.home.browse.inner.with { mut s => search_arrived(mut s, request_id) }
+    if !arrived { return overtaken_json(request_id, query) }
     if query.is_empty() {
         app.home.browse.inner.with { mut s =>
-            s.search = SearchUiState {}
-            s.search_key = ""
-            s.search_query = ""
+            if search_latest(s, request_id) {
+                drop_search(mut s)
+                s.search_request = request_id.clone()
+            }
         }
         return search_json(app, request_id)
     }
@@ -181,20 +276,23 @@ pub fn run_search(app: nuvio.App, request_id: str, raw_query: str) -> str
     let server_searches = nuvio.servers.server_search_targets(app, browse_profile_id(app))
     if requests.is_empty() && server_searches.is_empty() {
         app.home.browse.inner.with { mut s =>
-            let reason: Option<SearchEmptyStateReason> = if pending {
-                .None
-            } else if !active.is_empty() {
-                .Some(.NoSearchCatalogs)
-            } else if manifest_error.is_some() {
-                .Some(.RequestFailed)
-            } else {
-                .Some(.NoActiveAddons)
+            if search_latest(s, request_id) {
+                let reason: Option<SearchEmptyStateReason> = if pending {
+                    .None
+                } else if !active.is_empty() {
+                    .Some(.NoSearchCatalogs)
+                } else if manifest_error.is_some() {
+                    .Some(.RequestFailed)
+                } else {
+                    .Some(.NoActiveAddons)
+                }
+                let error: Option<str> = .None
+                if active.is_empty() && manifest_error is .Some(e) { error = .Some(e.clone()) }
+                drop_search(mut s)
+                s.search = SearchUiState { is_loading: pending, empty_state_reason: reason, error_message: move error }
+                s.search_query = query.clone()
+                s.search_request = request_id.clone()
             }
-            let error: Option<str> = .None
-            if active.is_empty() && manifest_error is .Some(e) { error = .Some(e.clone()) }
-            s.search = SearchUiState { is_loading: pending, empty_state_reason: reason, error_message: move error }
-            s.search_key = ""
-            s.search_query = query.clone()
         }
         return search_json(app, request_id)
     }
@@ -207,20 +305,40 @@ pub fn run_search(app: nuvio.App, request_id: str, raw_query: str) -> str
         keys.push("server:${target.connection.id}:${target.kind.content_type()}:${std.text.join(libraries, ",")}")
     }
     let key = "${std.text.ascii_lower_str(query)}|$hide|$pending|${std.text.join(keys, "|")}"
-    let reuse = app.home.browse.inner.with { mut s =>
-        s.search_query = query.clone()
-        if s.search_key == key {
-            true
+    let count = requests.len() + server_searches.len()
+    // Turn 0: nothing new to fetch.
+    let (latest, turn) = app.home.browse.inner.with { mut s =>
+        if !search_latest(s, request_id) {
+            (false, 0u64)
         } else {
-            s.search_key = key.clone()
-            s.search = SearchUiState { is_loading: true }
-            false
+            // The same search under a new id (a space was added, say) carries on and reports to this call.
+            s.search_request = request_id.clone()
+            s.search_query = query.clone()
+            let fresh = s.search_key != key
+            if fresh {
+                drop_search(mut s)
+                s.search_key = key.clone()
+                s.search_query = query.clone()
+                s.search = SearchUiState { is_loading: true }
+                for i in 0..count { s.search_found.push(.None) }
+            }
+            if s.search.is_loading { app.bridge.emit("search", search_json_of(s.search_request, s.search_query, s.search)) }
+            (true, if fresh { s.search_turn } else { 0u64 })
         }
     }
-    if reuse { return search_json(app, request_id) }
-    app.bridge.emit("search", search_json(app, request_id))
-    let results = search_sections(requests, query, hide, poster_pattern(app, .Search))
-    for target in server_searches { results.push(server_search_section(app, target, query)) }
+    if !latest { return overtaken_json(request_id, query) }
+    if turn == 0u64 { return search_json(app, request_id) }
+    let pattern = poster_pattern(app, .Search)
+    // Rust aborts an overtaken job. Here the fetches still running are cancelled, so this call, and the
+    // thread serving it, are free at once.
+    let outcome: Option<Vec<Result<HomeCatalogSection, str>>> = race {
+        .Some(search_sections(app, turn, requests, server_searches, query, hide, pattern)),
+        {
+            until_overtaken(app, turn)
+            .None
+        },
+    }
+    let .Some(results) = move outcome else { return overtaken_json(request_id, query) }
     let sections: Vec<HomeCatalogSection> = []
     let first_failure: Option<str> = .None
     for result in results {
@@ -232,7 +350,7 @@ pub fn run_search(app: nuvio.App, request_id: str, raw_query: str) -> str
     // With nothing to show, a catalog that failed matters more than the ones that had no match.
     let failed = sections.is_empty() && first_failure.is_some()
     let current = app.home.browse.inner.with { mut s =>
-        if s.search_key != key {
+        if s.search_turn != turn {
             false
         } else {
             // A failed search is not a result to reuse: Retry must ask again.
@@ -248,12 +366,12 @@ pub fn run_search(app: nuvio.App, request_id: str, raw_query: str) -> str
             if failed && first_failure is .Some(e) { error = .Some(e.clone()) }
             s.search = SearchUiState { is_loading: sections.is_empty() && pending, sections: sections.clone(),
                 empty_state_reason: reason, error_message: move error }
+            app.bridge.emit("search", search_json_of(s.search_request, s.search_query, s.search))
             true
         }
     }
-    let data = search_json(app, request_id)
-    if current { app.bridge.emit("search", data.clone()) }
-    data
+    if !current { return overtaken_json(request_id, query) }
+    search_json(app, request_id)
 }
 
 // ---- cards for Discover and catalog pages --------------------------------------------------------
@@ -736,9 +854,10 @@ pub fn browse_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     }
     if method == "search.clear" {
         app.home.browse.inner.with { mut s =>
-            s.search = SearchUiState {}
-            s.search_key = ""
-            s.search_query = ""
+            if search_arrived(mut s, call.id) {
+                drop_search(mut s)
+                s.search_request = call.id.clone()
+            }
         }
         return "{\"cleared\":true}"
     }

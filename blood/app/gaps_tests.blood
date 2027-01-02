@@ -392,3 +392,55 @@ test "the window cannot be made smaller than the React app's smallest" {
     }
     assert ok
 }
+
+fn search_answer(mut s: State, request: str, loading: bool, error: str, shelves: str) {
+    s.apply_event("{\"topic\":\"search\",\"epoch\":0,\"data\":{\"requestId\":\"$request\",\"loading\":$loading,\"error\":$error,\"shelves\":$shelves}}")
+}
+
+const ONE_SHELF: str = "[{\"title\":\"Found rows\",\"items\":[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Heat\"}]}]"
+
+test "a search that failed says why and Try again asks again" {
+    let p = Shown { s: State.new() }
+    p.s.screen = .Search
+    p.s.search("heat")
+    let first = p.s.search_request.clone()
+    search_answer(mut p.s, first, false, "\"The server is away\"", "[]")
+    let words = words_on(p.s)
+    assert words.contains("The server is away")
+    assert !words.contains("No results")
+    assert click_on(mut p, "Try again")
+    assert calls_to(p.s, "search.start") == 2u64
+    assert p.s.search_request != first && p.s.search_loading && p.s.search_error.is_empty()
+    search_answer(mut p.s, p.s.search_request.clone(), false, "null", "[]")
+    assert words_on(p.s).contains("No results")
+    assert !words_on(p.s).contains("Try again")
+}
+
+test "only the newest search's answers are shown, each catalog as it comes" {
+    let s = State.new()
+    s.screen = .Search
+    s.search("he")
+    let old = s.search_request.clone()
+    s.search("heat")
+    search_answer(mut s, old, false, "\"Old failure\"", ONE_SHELF)
+    assert s.results.is_empty() && s.search_loading && s.search_error.is_empty()
+    s.apply_reply(old, "search.start", "{\"epoch\":0,\"error\":{\"code\":\"x\",\"message\":\"Old failure\"}}")
+    assert s.search_loading && s.search_error.is_empty() && s.notice.is_empty()
+    search_answer(mut s, s.search_request.clone(), true, "null", ONE_SHELF)
+    let words = words_on(s)
+    assert words.contains("Found rows")
+    assert words.contains("Searching")
+    // Too short to search: the engine is told to stop.
+    s.search("h")
+    assert calls_to(s, "search.clear") == 1u64
+    assert !s.search_loading && s.results.is_empty()
+}
+
+test "of the searches waiting to be sent only the newest goes" {
+    let waiting: std.sync.Channel<Request> = std.sync.Channel.new(0)
+    let _ = waiting.send(Request { id: "b2", method: "search.start", params: "{}", epoch: 0u64 })
+    let _ = waiting.send(Request { id: "b3", method: "search.start", params: "{}", epoch: 0u64 })
+    let sent = newest_request(Request { id: "b1", method: "search.start", params: "{}", epoch: 0u64 }, waiting)
+    assert sent.id == "b3"
+    std.sync.Channel.release(move waiting)
+}

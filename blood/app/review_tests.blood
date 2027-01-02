@@ -15,14 +15,15 @@ test "a title the engine refuses says why instead of loading for ever" {
     assert s.details.error == "Not for kids."
 }
 
-test "a refused search stops saying it is searching" {
+test "a refused search stops searching and says why, with a way to try again" {
     let s = State.new()
     s.screen = .Search
     s.search("matrix")
     let id = s.search_request.clone()
     s.apply_reply(id, "search.start", "{\"epoch\":0,\"error\":{\"code\":\"x\",\"message\":\"No luck\"}}")
     assert !s.search_loading
-    assert s.notice == "No luck"
+    assert s.search_error == "No luck"
+    assert words_on(s).contains("Try again")
 }
 
 test "an engine that stops answering ends every Loading" {

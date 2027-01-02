@@ -27,15 +27,21 @@ pub fn draw_search(mut v: ui.View<Msg>, s: State) {
             }
         }
         let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
-        if !s.results.is_empty() {
-            for i in 0..s.results.len() {
-                rail(mut v, s, i, s.results[i], shelf_first(s.search_first, i), true)
-            }
-        } else if s.search_loading {
+        // Catalogs show as they answer, with the wait (or what went wrong) under them.
+        for i in 0..s.results.len() {
+            rail(mut v, s, i, s.results[i], shelf_first(s.search_first, i), true)
+        }
+        if s.search_loading {
             v.row("wait", ui.Box { justify: .Center, pad: ui.Insets.all(40.0) }) { mut v => v.text("t", "Searching…", muted) }
-        } else if !s.query.is_empty() && !s.search_request.is_empty() {
+        } else if !s.search_error.is_empty() {
+            let bad = type_style(mut v, 16.0, FACE_TEXT, DANGER)
+            v.col("failed", ui.Box { gap: 14.0, align: .Center, pad: ui.Insets.all(40.0) }) { mut v =>
+                v.text("t", s.search_error, bad)
+                small_button(mut v, "retry", "Try again", 110.0, true, Msg.SearchRetry)
+            }
+        } else if s.results.is_empty() && !s.query.is_empty() && !s.search_request.is_empty() {
             v.row("none", ui.Box { justify: .Center, pad: ui.Insets.all(40.0) }) { mut v => v.text("t", "No results.", muted) }
-        } else if s.query.is_empty() {
+        } else if s.results.is_empty() && s.query.is_empty() {
             recent_searches(mut v, s)
             draw_discover(mut v, s)
         }

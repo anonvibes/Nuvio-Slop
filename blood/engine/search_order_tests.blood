@@ -1,0 +1,114 @@
+namespace nuvio
+
+// A key press starts a search: the newest must win, whatever order the calls arrive in and however
+// slow the overtaken ones are. Stand-in add-on; no account.
+
+const O_MANIFEST: str = "{\"id\":\"o\",\"name\":\"Cat\",\"description\":\"d\",\"version\":\"1.0.0\",\"resources\":[\"catalog\"],\"types\":[\"movie\"],\"catalogs\":[{\"type\":\"movie\",\"id\":\"find\",\"name\":\"Find\",\"extra\":[{\"name\":\"search\",\"isRequired\":true}]},{\"type\":\"movie\",\"id\":\"lag\",\"name\":\"Lag\",\"extra\":[{\"name\":\"search\",\"isRequired\":true}]}]}"
+const O_PAGE: str = "{\"metas\":[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Good\"}]}"
+const O_NONE: str = "{\"metas\":[]}"
+
+/// The "lag" catalog does not answer for a long while, unless the caller gives up on it.
+layer Lags: http.Client needs { http.Client, std.tasks.Tasks } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        if req.url.contains("/lag/search=good") {
+            try { std.tasks.sleep(std.time.seconds(20i64))? } catch { std.tasks.Cancelled { .. } => {} }
+        }
+        http.Client.open(req)?
+    }
+    ..
+}
+
+fn order_server() -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty()
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/manifest.json" }, 200u16, O_MANIFEST))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/catalog/movie/find/search=good.json" }, 200u16, O_PAGE))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/catalog/movie/lag/search=good.json" }, 200u16, O_PAGE))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/catalog/movie/find/search=other.json" }, 200u16, O_PAGE))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/catalog/movie/lag/search=other.json" }, 200u16, O_NONE))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/catalog/movie/find/search=broken.json" }, 500u16, ""))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/catalog/movie/lag/search=broken.json" }, 500u16, ""))
+    move config
+}
+
+fn asked(app: App, id: str, method: str, query: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    let value = std.json.Value.parse("{\"query\":${std.json.encode(query.clone())}}") catch { _ => std.json.Value.Null }
+    let call = nuvio.bridge.Call { id: id.clone(), method: method.clone(), epoch: 1u64, params: move value }
+    let reply = try nuvio.home.browse_handle(app, call)
+    match reply {
+        .Ok(text) => text.clone(),
+        .Err(e) => e.code.clone(),
+    }
+}
+
+/// The query on screen, the id its events carry, how many catalogs are shown and whether more are due.
+fn showing(app: App) -> (str, str, u64, bool) {
+    app.home.browse.inner.with { mut s => (s.search_query.clone(), s.search_request.clone(), s.search.sections.len(), s.search.is_loading) }
+}
+
+fn search_app() -> App needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } fails { nuvio.core.CoreError } {
+    let app = App.new(nuvio.core.Core.for_tests(.None)?)
+    app.content.addons.initialize(app.core)
+    let _ = app.content.addons.add_addon(app.core, app.bridge, "https://cat.example/manifest.json")
+    move app
+}
+
+test "a search call that arrives late changes nothing" {
+    provide { http.Client.Stub(order_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = search_app()?
+        defer App.close(move app)
+        assert asked(app, "b10", "search.start", "other").contains("\"name\":\"Good\"")
+        // "b9" was sent before "b10" and got here after it.
+        assert asked(app, "b9", "search.start", "broken").contains("\"loading\":true")
+        let (query, request, shown, _) = showing(app)
+        assert query == "other" && request == "b10" && shown == 1u64
+        let _ = asked(app, "b8", "search.clear", "")
+        let (kept, _, _, _) = showing(app)
+        assert kept == "other"
+        let _ = asked(app, "b11", "search.clear", "")
+        let (cleared, _, none, _) = showing(app)
+        assert cleared.is_empty() && none == 0u64
+    }
+}
+
+test "a failed search says so, and asking again asks the add-on again" {
+    provide { http.Client.Stub(order_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = search_app()?
+        defer App.close(move app)
+        let first = asked(app, "b1", "search.start", "broken")
+        assert first.contains("\"loading\":false") && !first.contains("\"error\":null")
+        assert app.home.browse.inner.with { mut s => s.search_key.is_empty() }
+        let again = asked(app, "b2", "search.start", "broken")
+        assert again.starts_with("{\"requestId\":\"b2\"") && !again.contains("\"error\":null")
+    }
+}
+
+test "the newest search wins over one still waiting on a slow catalog" {
+    provide { http.Client.Stub(order_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        provide { Lags } {
+            let app = search_app()?
+            defer App.close(move app)
+            let began = std.time.wall_ns()
+            scope {
+                let slow = fork { asked(app, "b1", "search.start", "good") }
+                try { std.tasks.sleep(std.time.millis(500i64))? } catch { std.tasks.Cancelled { .. } => {} }
+                // The catalog that has answered is already shown.
+                let (_, _, early, waiting) = showing(app)
+                assert early == 1u64 && waiting
+                // The same search under a new id (a space was typed): it carries on and reports to that id.
+                assert asked(app, "b2", "search.start", "good ").contains("\"loading\":true")
+                let (_, request, _, _) = showing(app)
+                assert request == "b2"
+                let newest = asked(app, "b3", "search.start", "other")
+                assert newest.contains("\"loading\":false") && newest.contains("\"name\":\"Good\"")
+                let old = std.tasks.Task.join_ok(move slow)
+                assert old.contains("\"loading\":true") && old.contains("\"shelves\":[]")
+            }
+            // Neither call waited out the slow catalog.
+            assert std.time.wall_ns() - began < 10000000000i64
+            let (query, request, _, loading) = showing(app)
+            assert query == "other" && request == "b3" && !loading
+            assert app.home.browse.inner.with { mut s => s.search_key.starts_with("other|") }
+        }
+    }
+}

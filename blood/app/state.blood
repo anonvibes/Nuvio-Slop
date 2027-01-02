@@ -39,6 +39,7 @@ pub enum Msg {
     PickSeason(u64)
     ToggleAddon(u64)
     SearchText(str)
+    SearchRetry
     Nothing
     /// In-app trailers (trailer.blood).
     Trailer(TrailerMsg)
@@ -78,6 +79,8 @@ pub struct State {
     query: str
     search_request: str
     search_loading: bool
+    /// Why the search found nothing because it failed, empty otherwise.
+    search_error: str
     results: Vec<Shelf>
     /// First visible card of each home shelf and of each search shelf.
     home_first: Vec<u64>
@@ -122,7 +125,7 @@ pub fn State.new() -> State {
         screen: .Connecting, back: .Home, epoch: 0u64, sent: 0u64, outbox: [],
         session: "loading", profiles: [], active_profile: 0u64,
         hero: [], hero_index: 0u64, home_loading: true, home_error: "", shelves: [], continuing: [], library: [],
-        query: "", search_request: "", search_loading: false, results: [],
+        query: "", search_request: "", search_loading: false, search_error: "", results: [],
         home_first: [], search_first: [], details: Details.empty(), details_id: "", season: 1u64,
         extras_request: "", runtime: "", cast: [],
         addons: [], settings_tab: 1u64, version: "", notice: "",
@@ -215,6 +218,7 @@ fn State.forget_person(mut s: State) {
     s.query = ""
     s.search_request = ""
     s.search_loading = false
+    s.search_error = ""
     s.results = []
     s.search_first.clear()
     s.library = []
@@ -271,6 +275,7 @@ fn State.take_session(mut s: State, v: std.json.Value) {
 fn State.take_search(mut s: State, v: std.json.Value) {
     if json_str(v, "requestId") != s.search_request { return }
     s.search_loading = json_bool(v, "loading")
+    s.search_error = json_str(v, "error")
     s.results = parse_shelves(v)
 }
 
@@ -343,6 +348,11 @@ pub fn State.apply_reply(mut s: State, id: str, method: str, text: str) {
     if reply.get_view("error") is .Some(error) {
         if method == "trailers.resolveHover" { s.take_trailer_address(id, null_value()); return }
         if s.extra_failed(id) { return }
+        // A search says so on its own page, with its way to try again; an overtaken one says nothing.
+        if method == "search.start" {
+            if id == s.search_request { s.search_loading = false; s.search_error = json_str(error, "message") }
+            return
+        }
         let code = json_str(error, "code")
         if s.flow_error(id, code, json_str(error, "message")) { return }
         // A start that was called off while it was still on its way.
@@ -467,6 +477,7 @@ pub fn update(mut s: State, move msg: Msg) {
             }
         },
         .SearchText(text) => s.search(text),
+        .SearchRetry => s.start_search(),
         .Flow(m) => { if !(m is .Escape && s.extra_escape()) { s.flow(move m) } },
         .Nothing => {},
         .Extra(m) => s.extra_update(m),
@@ -482,14 +493,25 @@ pub fn State.search(mut s: State, text: str) {
     s.query = text.clone()
     s.x.typed_at = 0u64
     s.x.remembered = ""
-    s.results = []
-    s.search_first.clear()
     if text.trim().len() < 2u64 {
+        // The engine stops a search nobody is waiting for.
+        if !s.search_request.is_empty() { let _ = s.call("search.clear", "{}") }
+        s.results = []
+        s.search_first.clear()
         s.search_loading = false
+        s.search_error = ""
         s.search_request = ""
         return
     }
-    let params = "{\"query\":${quoted(text)}}"
+    s.start_search()
+}
+
+/// Asks for what is in the box. Also what "Try again" does.
+pub fn State.start_search(mut s: State) {
+    s.results = []
+    s.search_first.clear()
+    s.search_error = ""
+    let params = "{\"query\":${quoted(s.query)}}"
     s.search_request = s.call("search.start", params)
     s.search_loading = true
 }
