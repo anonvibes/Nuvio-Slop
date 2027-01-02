@@ -36,6 +36,7 @@ From `blood/`, with `BLOOD_CC` pointing at clang:
 | `flows.blood` | state and actions for sign-in, PINs, profile editing, playing and people |
 | `extra.blood`, `overlay.blood` | state and actions for settings, library tabs, Discover, Random title, calendar, downloads; their pop-ups |
 | `rows.blood`, `pages_*.blood` | the rows settings are made of; the settings pages |
+| `trailer*.blood` | trailers inside the app: rules, drawing, and the libmpv thread |
 | `discover`, `calendar`, `downloads` `.blood` | one screen each (`downloads` also holds the download filter) |
 | `profiles`, `home`, `search`, `library`, `details`, `streams`, `person`, `settings` `.blood` | one screen each (`profiles` also holds sign-in, PIN and editor) |
 
@@ -53,6 +54,10 @@ one: the title page needs `details.load` and then `details.extras` (running time
 
 ## Things that bite
 
+- Posted mouse moves from a test are followed at once by "the pointer left" (the real pointer is elsewhere), and the
+  two arrive together. Post a button press first and move while it is held; let go to leave.
+- `NUVIO_APP_TRAILER_AO=null` keeps trailers silent and `NUVIO_APP_TRAILER_STAY=1` keeps them playing when another
+  program is in front, for test runs.
 - Text does not wrap or trim by itself: use `paragraph` and `shorten`.
 - Keys bound outside an open dialog (`overlay`) do not reach it: bind them again inside.
 - Blood does not scroll to follow keyboard focus; `post_event` is how arrows become Tab or wheel.

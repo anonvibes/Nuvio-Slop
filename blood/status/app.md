@@ -17,7 +17,6 @@ Playing:
 - External player (mpv, VLC): never run against the real programs. Everyday: only those who use one.
 
 Sign-in, profiles, library, Home, search:
-- No trailers playing in the Home banner, title banner or hover card. Everyday: noticeable to the eye.
 
 Everything else:
 - No first-run welcome screen or launch animation. Everyday: no.
@@ -28,6 +27,18 @@ Looks: no animations; settings are plain lists where React has cards and preview
 - The loading screen is plain: name and "Loading…", no spinner or profile background.
 
 Left out on purpose: Trakt, torrents/P2P, translations, Mac, Usenet.
+
+## Trailers inside the app (title page, Home banner, poster preview)
+libmpv draws each picture in memory on its own thread (`app/trailer_mpv.blood`); the rules are in `app/trailer.blood`.
+Seen in the real window: all three moving and the artwork back after leaving, the title page fading its text and
+getting it back, holding when scrolled down or minimised. Measured on an 8-core PC: about one core while playing
+(a tenth of the machine), 1-2% once stopped.
+- Not checked: the sound (test runs play into nothing), the saved start point, a trailer reaching its end, the mute
+  button's effect on the sound, Data Saver and the settings in the real window (tests only).
+- The home banner and the preview follow "Preview Trailers", which is off until switched on, as in React.
+- Finding a trailer's address sometimes takes more than ten seconds; the artwork stays until then.
+- Differs from React: no fade out when a trailer ends; the title page holds at a fixed scroll distance, not at the
+  season picker.
 
 ## Known faults, not fixed
 - None known. Stop and closing the window now have a channel of their own; the place in a film is saved every
