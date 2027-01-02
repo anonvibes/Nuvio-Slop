@@ -8,7 +8,7 @@ pub const HOME_WATCHED_TOPIC: str = "homeWatched"
 pub fn details_watched_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     match method {
         "details.watched.snapshot" | "details.watched.toggle" | "details.watched.toggleEpisode"
-            | "details.watched.togglePreviousEpisodes" | "details.watched.toggleSeason" =>
+            | "details.watched.togglePreviousEpisodes" | "details.watched.toggleSeason" | "details.rewatch.set" =>
             .Some(nuvio.bridge.MethodOptions.serial()),
         _ => .None,
     }
@@ -31,6 +31,12 @@ struct WatchedEpisodeCard {
 }
 
 @derive(std.Json)
+struct RewatchedCard {
+    season: i32,
+    episode: i32,
+}
+
+@derive(std.Json)
 @std.Json(rename_all: "camelCase")
 struct TitleWatchedScreen {
     loaded: bool,
@@ -40,6 +46,8 @@ struct TitleWatchedScreen {
     primary_action: Option<PrimaryActionCard>,
     episode_progress: Map<str, f64>,
     episodes: Vec<WatchedEpisodeCard>,
+    @std.Json(rename: "rewatchedEpisodes")
+    rewatched_episodes: Vec<RewatchedCard>,
 }
 
 fn filled(value: Option<str>) -> Option<str> {
@@ -76,7 +84,18 @@ pub fn details_watched_json(app: nuvio.App, kind: Option<str>, id: Option<str>) 
                 key: nuvio.watch.watched_item_key(type_, title, i.season, i.episode) })
         }
     }
+    let rewatched: Vec<RewatchedCard> = []
+    let snapshot = nuvio.tracking.simkl.load_simkl_sync_snapshot(app.core.storage, profile)
+    for run in snapshot.rewatch_runs {
+        if !run.matches(.Some(title.clone())) { continue }
+        let preference = nuvio.tracking.load_tracking_settings(app.core.storage, profile).simkl_anime_id_preference
+        for n in nuvio.tracking.simkl.rewatched_catalogue_episodes_of(snapshot.rewatch_sessions, run.content_id, preference) {
+            rewatched.push(RewatchedCard { season: n.season, episode: n.episode })
+        }
+        break
+    }
     std.json.encode(TitleWatchedScreen {
+        rewatched_episodes: move rewatched,
         loaded: state.is_loaded,
         watched_keys: state.watched_keys.clone(),
         watched: app.watch.watched.is_watched(title, type_, .None, .None),
@@ -117,9 +136,48 @@ fn find_episode(meta: MetaDetails, call: nuvio.bridge.Call) -> MetaVideo fails {
     fail unavailable("Episode details are unavailable")
 }
 
+/// "Mark as rewatched" and its opposite: only Simkl hears of it, the watched mark stays.
+fn set_rewatch(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    let meta = loaded_title_meta(app, call)?
+    let episode = find_episode(meta, call)?
+    let rewatched = call.opt_bool("rewatched") ?? true
+    let media = meta.rating_reference(.Some(episode.clone()))
+    let profile = nuvio.watch.active_profile_id(app)
+    let preference = nuvio.tracking.load_tracking_settings(app.core.storage, profile).simkl_anime_id_preference
+    let message = "detail_rewatch_update_failed"
+    if rewatched {
+        let items: Vec<nuvio.tracking.TrackingHistoryItem> = [
+            nuvio.tracking.TrackingHistoryItem { media: move media, is_rewatch: true }]
+        if app.tracking.simkl.add_to_history(app.core, profile, items, preference) is .Some(result) {
+            if result.is_complete() {
+                let status: Option<str> = .None
+                for r in result.resolutions {
+                    if r.rewatch_status is .Some(s) && status.is_none() { status = .Some(std.text.lower(s.trim())) }
+                }
+                message = if nuvio.tracking.simkl.simkl_history_rewatch_was_recorded(status, result.added_count) {
+                    "detail_episode_marked_rewatched"
+                } else if status == .Some("too_soon") {
+                    "detail_rewatch_too_soon"
+                } else {
+                    "detail_rewatch_not_recorded"
+                }
+            }
+        }
+    } else if app.tracking.simkl.remove_rewatch_from_history(app.core, profile, media, preference) is .Some(result) {
+        if result.is_complete() {
+            // Rust reads again after a moment; the removal is already in the saved copy.
+            message = "detail_episode_marked_not_rewatched"
+        }
+    }
+    let snapshot = details_watched_json(app, .Some(meta.type_.clone()), .Some(meta.id.clone()))
+    "{\"message\":\"$message\",\"snapshot\":$snapshot}"
+}
+
 pub fn handle_details_watched(app: nuvio.App, call: nuvio.bridge.Call) -> str
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
     let profile = nuvio.watch.active_profile_id(app)
+    if call.method == "details.rewatch.set" { return set_rewatch(app, call)? }
     if call.method == "details.watched.snapshot" {
         return details_watched_json(app, call.opt_str("type"), call.opt_str("id"))
     }

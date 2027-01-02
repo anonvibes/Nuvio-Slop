@@ -63,23 +63,38 @@ pub enum TrackingSeekScrobblePolicy { None, StopAndRestart }
 pub struct TrackingHistoryItem {
     pub media: TrackingMediaReference,
     pub watched_at_epoch_ms: Option<i64> = .None,
+    /// A repeat viewing, to be booked in a rewatch session (Simkl).
+    pub is_rewatch: bool = false,
+    /// The running session the write joins.
+    pub rewatch_id: Option<i64> = .None,
 }
 
 @derive(std.Eq)
 pub struct TrackingScrobbleEvent {
     pub media: TrackingMediaReference,
     pub progress_percent: f64,
+    /// Where the credits start, as a percentage of the playback.
+    pub content_end_percent: Option<f64> = .None,
+    /// Sent although no scrobble session is open; only some trackers want to hear it.
+    pub sessionless: bool = false,
+    /// False when this playback never opened a session (it began above the completion bar).
+    pub has_playback_session: bool = true,
+    pub start_progress_percent: Option<f64> = .None,
 }
 
-@derive(Copy, Eq)
+@derive(std.Eq)
 pub struct TrackingMutationResolution {
     pub list_status: Option<TrackingListStatus> = .None,
+    /// What the account did with a write that asked for a repeat viewing.
+    pub rewatch_status: Option<str> = .None,
 }
 
 @derive(std.Eq)
 pub struct TrackingMutationResult {
     pub attempted_count: i32 = 0,
     pub not_found_count: i32 = 0,
+    /// Episodes the account says it actually marked.
+    pub added_count: i32 = 0,
     pub resolutions: Vec<TrackingMutationResolution> = [],
 }
 

@@ -1,0 +1,155 @@
+namespace nuvio.tracking.simkl
+
+// Port of engine-rs/src/tracking/simkl/simkl_rewatch_mode.rs: when a viewing is a rewatch.
+
+/// Off until the user asks. Semi-automatic asks once before a run opens; automatic records every
+/// finished replay.
+@derive(Copy, Eq, Show)
+pub enum SimklRewatchMode { Off, SemiAutomatic, Automatic }
+
+pub fn SimklRewatchMode.is_enabled(m: SimklRewatchMode) -> bool { m != SimklRewatchMode.Off }
+
+pub fn SimklRewatchMode.name(m: SimklRewatchMode) -> str {
+    match m {
+        .Off => "OFF",
+        .SemiAutomatic => "SEMI_AUTOMATIC",
+        .Automatic => "AUTOMATIC",
+    }
+}
+
+pub fn simkl_rewatch_mode_from_storage(value: Option<str>) -> SimklRewatchMode {
+    let .Some(raw) = value else { return .Off }
+    match std.text.upper(raw.trim()) {
+        "SEMI_AUTOMATIC" => .SemiAutomatic,
+        "AUTOMATIC" => .Automatic,
+        _ => .Off,
+    }
+}
+
+/// Simkl marks a title watched at this progress, and rewatches can only exist where a watch does.
+pub const SIMKL_REWATCH_MIN_PROGRESS_PERCENT: f64 = 80.0
+/// Simkl folds two watches of the same item this close together.
+pub const SIMKL_REWATCH_MIN_GAP_MS: i64 = 172800000
+/// The plan Simkl reports for an account without rewatches.
+pub const SIMKL_FREE_PLAN: str = "free"
+
+/// How long to wait before each read of the sessions after a write.
+pub fn simkl_rewatch_read_delay_ms(attempt: i32) -> Option<i64> {
+    match attempt {
+        0 => .Some(3000i64),
+        1 => .Some(10000i64),
+        2 => .Some(25000i64),
+        _ => .None,
+    }
+}
+
+fn finite_percent(value: f64) -> bool { value > -1.0e18 && value < 1.0e18 }
+
+/// Where a playback counts as finished: the credits marker when there is a usable one, else the
+/// user's own percentage.
+pub fn resolved_simkl_completion_percent(user_threshold_percent: f64, content_end_percent: Option<f64>) -> f64 {
+    if content_end_percent is .Some(marker) {
+        if finite_percent(marker) && marker >= SIMKL_REWATCH_MIN_PROGRESS_PERCENT { return marker }
+    }
+    if finite_percent(user_threshold_percent) && user_threshold_percent > SIMKL_REWATCH_MIN_PROGRESS_PERCENT {
+        user_threshold_percent
+    } else {
+        SIMKL_REWATCH_MIN_PROGRESS_PERCENT
+    }
+}
+
+/// The whole number Simkl reads as `min_progress` (50 to 100, decimals dropped).
+pub fn simkl_min_progress_percent(completion_threshold_percent: f64) -> i32 {
+    if !finite_percent(completion_threshold_percent) { return 80 }
+    let clamped = std.num.clamp(completion_threshold_percent, 50.0f64, 100.0f64)
+    let whole: i32 = 50
+    while whole < 100 && (whole + 1).to_f64() <= clamped { whole += 1 }
+    whole
+}
+
+pub fn simkl_completion_threshold_percent(user_threshold_percent: i32, content_end_percent: Option<f64>) -> f64 {
+    simkl_min_progress_percent(resolved_simkl_completion_percent(user_threshold_percent.to_f64(), content_end_percent)).to_f64()
+}
+
+pub fn allow_rewatch_query() -> Vec<SimklQueryParam> {
+    [SimklQueryParam { name: "allow_rewatch", value: "yes" }]
+}
+
+pub fn simkl_scrobble_query(completion_threshold_percent: f64, record_rewatch: bool) -> Vec<SimklQueryParam> {
+    let percent = simkl_min_progress_percent(completion_threshold_percent)
+    let query: Vec<SimklQueryParam> = [SimklQueryParam { name: "min_progress", value: "$percent" }]
+    if record_rewatch { query.push(SimklQueryParam { name: "allow_rewatch", value: "yes" }) }
+    query
+}
+
+/// Simkl Pro / VIP only. An unknown plan stays ineligible.
+pub fn is_simkl_rewatch_plan_eligible(account_type: Option<str>) -> bool {
+    let .Some(raw) = account_type else { return false }
+    let plan = std.text.lower(raw.trim())
+    plan == "pro" || plan == "vip"
+}
+
+pub fn is_simkl_rewatch_mode_selectable(mode: SimklRewatchMode, account_type: Option<str>) -> bool {
+    mode == SimklRewatchMode.Off || is_simkl_rewatch_plan_eligible(account_type)
+}
+
+/// Whether a scrobble stop may record a rewatch.
+pub struct SimklRewatchStop {
+    pub mode: SimklRewatchMode,
+    pub account_type: Option<str>,
+    pub action: nuvio.tracking.TrackingScrobbleAction,
+    pub progress_percent: f64,
+    pub completion_threshold_percent: f64,
+    pub has_running_session: bool,
+    pub consented: bool,
+    pub has_playback_session: bool,
+}
+
+pub fn should_record_simkl_rewatch_on_stop(stop: SimklRewatchStop) -> bool {
+    if stop.mode == SimklRewatchMode.Off || !is_simkl_rewatch_plan_eligible(stop.account_type)
+        || stop.action != nuvio.tracking.TrackingScrobbleAction.Stop || !stop.has_playback_session
+        || stop.progress_percent < stop.completion_threshold_percent {
+        return false
+    }
+    // Semi-automatic writes only where the user said so.
+    stop.mode == SimklRewatchMode.Automatic || stop.has_running_session || stop.consented
+}
+
+/// Whether a manual mark travels as a rewatch.
+pub fn should_record_simkl_rewatch_on_mark(mode: SimklRewatchMode, account_type: Option<str>,
+    is_repeat_viewing: bool, explicit_rewatch: bool) -> bool {
+    (explicit_rewatch || is_repeat_viewing) && mode.is_enabled() && is_simkl_rewatch_plan_eligible(account_type)
+}
+
+/// Whether a history write booked an episode into a rewatch session. A repeat folded into the
+/// original watch can still be answered with the session's name, but adds no episode.
+pub fn simkl_history_rewatch_was_recorded(status: Option<str>, added_count: i32) -> bool {
+    if added_count <= 0 { return false }
+    let .Some(raw) = status else { return false }
+    let word = std.text.lower(raw.trim())
+    word == "active" || word == "completed" || word == "closed"
+}
+
+pub fn simkl_playback_had_session(has_playback_session: bool, start_progress_percent: Option<f64>,
+    completion_threshold_percent: f64) -> bool {
+    if has_playback_session { return true }
+    if start_progress_percent is .Some(start) { return start < completion_threshold_percent }
+    false
+}
+
+/// What the local Simkl snapshot knew about an item before this playback.
+@derive(Copy, Eq)
+pub struct SimklPriorWatch {
+    pub was_watched: bool = false,
+    pub watched_at_epoch_ms: Option<i64> = .None,
+}
+
+/// Whether a playback that is about to start should ask about opening a run.
+pub fn should_ask_to_start_simkl_rewatch(mode: SimklRewatchMode, account_type: Option<str>,
+    prior_watch: SimklPriorWatch, now_epoch_ms: i64, progress_percent: f64) -> bool {
+    if mode != SimklRewatchMode.SemiAutomatic || !is_simkl_rewatch_plan_eligible(account_type) { return false }
+    // A start above the bar is a playback that was already asked about when it began.
+    if progress_percent >= SIMKL_REWATCH_MIN_PROGRESS_PERCENT || !prior_watch.was_watched { return false }
+    let .Some(at) = prior_watch.watched_at_epoch_ms else { return true }
+    now_epoch_ms - at >= SIMKL_REWATCH_MIN_GAP_MS
+}

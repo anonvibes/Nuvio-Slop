@@ -9,15 +9,28 @@ pub struct SimklSyncError {
     pub unauthorized: bool = false,
 }
 
-pub fn simkl_sync(mut client: SimklApiClient, current: SimklSyncSnapshot, now_epoch_ms: i64, preference: SimklAnimeIdPreference, access_token: Option<str>) -> SimklSyncSnapshot
+pub fn simkl_sync(mut client: SimklApiClient, current: SimklSyncSnapshot, now_epoch_ms: i64, preference: SimklAnimeIdPreference, access_token: Option<str>,
+    rewatch: SimklRewatchReadSettings = SimklRewatchReadSettings {}) -> SimklSyncSnapshot
     needs { http.Client, std.sys.Clock, std.sys.Random } fails { SimklSyncError } {
+    let reader = SimklApiClient { config: client.config.clone() }
     try {
-        synchronize<SimklApiException>(current, now_epoch_ms, preference, { step =>
+        synchronize_rewatching<SimklApiException>(current, now_epoch_ms, preference, rewatch, { step =>
+            simkl_rewatch_body(mut reader, step, access_token)
+        }, { step =>
             let response = client.execute(simkl_sync_request(step), access_token)?
             response.body.clone()
         })?
     } catch {
         SimklApiException { status, message, .. } => fail SimklSyncError { message: message.clone(), unauthorized: status == .Some(401u16) },
         SimklDecodeFailed { .. } => fail SimklSyncError { message: "Simkl sent an answer that could not be read" },
+    }
+}
+
+/// One read of the rewatch sessions; None when it failed (the sync goes on without it).
+pub fn simkl_rewatch_body(mut client: SimklApiClient, step: SimklFetch, access_token: Option<str>) -> Option<str>
+    needs { http.Client, std.sys.Clock, std.sys.Random } {
+    match try client.execute(simkl_sync_request(step), access_token) {
+        .Ok(response) => .Some(response.body.clone()),
+        .Err(_) => .None,
     }
 }

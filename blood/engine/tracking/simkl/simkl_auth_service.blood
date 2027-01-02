@@ -13,6 +13,8 @@ struct SimklSession {
     next_poll_at: i64 = 0,
     syncing: bool = false,
     sync_error: Option<str> = .None,
+    answers: SimklRewatchAnswers = SimklRewatchAnswers {},
+    follows: Vec<RewatchFollow> = [],
 }
 
 pub struct SimklService {
@@ -44,6 +46,8 @@ pub fn SimklService.clear_local_state(s: SimklService) {
         v.next_poll_at = 0
         v.syncing = false
         v.sync_error = .None
+        v.answers = SimklRewatchAnswers {}
+        v.follows = []
     }
 }
 
@@ -66,12 +70,14 @@ pub fn SimklService.ensure_loaded(s: SimklService, core: nuvio.core.Core, profil
         v.next_poll_at = 0
         v.syncing = false
         v.sync_error = .None
+        v.answers = SimklRewatchAnswers {}
+        v.follows = []
     }
 }
 
-priv fn SimklService.generation(s: SimklService) -> u64 { s.state.with { mut v => v.generation } }
+fn SimklService.generation(s: SimklService) -> u64 { s.state.with { mut v => v.generation } }
 
-priv fn SimklService.stored(s: SimklService) -> SimklStoredAuthState { s.state.with { mut v => v.stored.clone() } }
+fn SimklService.stored(s: SimklService) -> SimklStoredAuthState { s.state.with { mut v => v.stored.clone() } }
 
 pub fn SimklService.token(s: SimklService) -> Option<str> { s.state.with { mut v => v.token.clone() } }
 
@@ -186,6 +192,8 @@ pub fn SimklService.disconnect(s: SimklService, core: nuvio.core.Core, profile_i
         v.token = .None
         v.syncing = false
         v.sync_error = .None
+        v.answers = SimklRewatchAnswers {}
+        v.follows = []
     }
     s.keep(core, profile_id, SimklStoredAuthState {}, error)
     clear_simkl_sync_snapshot(core.storage, profile_id)
@@ -271,7 +279,8 @@ priv fn SimklService.synchronize_user_settings(s: SimklService, core: nuvio.core
 }
 
 /// A whole sync, saved. False when signed out, already running or failed (see `sync_error`).
-pub fn SimklService.sync(s: SimklService, core: nuvio.core.Core, profile_id: i32, preference: SimklAnimeIdPreference) -> bool
+pub fn SimklService.sync(s: SimklService, core: nuvio.core.Core, profile_id: i32, preference: SimklAnimeIdPreference,
+    force_rewatch_read: bool = false) -> bool
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     s.ensure_loaded(core, profile_id)
     let token = s.token()
@@ -289,7 +298,11 @@ pub fn SimklService.sync(s: SimklService, core: nuvio.core.Core, profile_id: i32
     let generation = s.generation()
     let current = load_simkl_sync_snapshot(core.storage, profile_id)
     let client = SimklApiClient { config: s.config.clone() }
-    let outcome = try simkl_sync(mut client, current, nuvio.core.now_millis(), preference, token)
+    let mode = nuvio.tracking.load_tracking_settings(core.storage, profile_id).simkl_rewatch_mode
+    let account_type = s.stored().account_type.clone()
+    if mode.is_enabled() && account_type.is_none() { account_type = s.ensure_plan_loaded(core, profile_id) }
+    let rewatch = SimklRewatchReadSettings { mode, account_type, force: force_rewatch_read }
+    let outcome = try simkl_sync(mut client, current, nuvio.core.now_millis(), preference, token, rewatch)
     if s.generation() != generation { return false }
     s.state.with { mut v => { v.syncing = false } }
     match outcome {
@@ -309,4 +322,50 @@ pub fn SimklService.sync(s: SimklService, core: nuvio.core.Core, profile_id: i32
             false
         },
     }
+}
+
+/// The plan, read again unless it already allows rewatches (it may have been upgraded).
+pub fn SimklService.ensure_plan_loaded(s: SimklService, core: nuvio.core.Core, profile_id: i32) -> Option<str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    s.ensure_loaded(core, profile_id)
+    if s.token().is_some() && !is_simkl_rewatch_plan_eligible(s.stored().account_type) {
+        s.fetch_user_settings(core, profile_id, .None)
+    }
+    s.stored().account_type.clone()
+}
+
+/// Simkl said a rewatch needs a paid plan: the cached plan was out of date.
+pub fn SimklService.mark_plan_as_free(s: SimklService, core: nuvio.core.Core, profile_id: i32)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let stored = s.stored()
+    if !is_simkl_rewatch_plan_eligible(stored.account_type) { return }
+    stored.account_type = .Some(SIMKL_FREE_PLAN.clone())
+    s.keep(core, profile_id, stored, s.error())
+}
+
+pub fn SimklService.account_type(s: SimklService) -> Option<str> { s.stored().account_type.clone() }
+
+/// Opens the rewatch question unless the series was already answered.
+pub fn SimklService.ask_rewatch(s: SimklService, media: nuvio.tracking.TrackingMediaReference) -> bool {
+    s.state.with { mut v => v.answers.ask(media) }
+}
+
+pub fn SimklService.answer_rewatch(s: SimklService, answer: SimklRewatchAnswer) {
+    s.state.with { mut v => { v.answers.answer(answer) } }
+}
+
+pub fn SimklService.rewatch_granted(s: SimklService, media: nuvio.tracking.TrackingMediaReference) -> bool {
+    s.state.with { mut v => v.answers.granted_for(media) }
+}
+
+pub fn SimklService.release_rewatch_grant(s: SimklService, media: nuvio.tracking.TrackingMediaReference) {
+    s.state.with { mut v => { v.answers.release_grant(media) } }
+}
+
+pub fn SimklService.clear_rewatch_dismissal(s: SimklService, media: nuvio.tracking.TrackingMediaReference) {
+    s.state.with { mut v => { v.answers.clear_dismissal(media) } }
+}
+
+pub fn SimklService.clear_rewatch_answers(s: SimklService) {
+    s.state.with { mut v => { v.answers = SimklRewatchAnswers {} } }
 }

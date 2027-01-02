@@ -529,7 +529,7 @@ fn simkl_call(app: nuvio.App, call: nuvio.bridge.Call) -> str
             if !app.tracking.simkl.is_connected() {
                 fail nuvio.bridge.BridgeError.of("ACCOUNT_REQUIRED", "Connect Simkl before syncing your library")
             }
-            let success = app.tracking.simkl.sync(app.core, profile, preference)
+            let success = app.tracking.simkl.sync(app.core, profile, preference, true)
             emit_simkl(app)
             return "{\"success\":$success,\"simkl\":${simkl_snapshot(app)}}"
         },
@@ -558,6 +558,10 @@ struct TrackingScreen {
     mdblist_connected: bool,
     is_refreshing_progress: bool,
     last_progress_refresh_succeeded: Option<bool> = .None,
+    @std.Json(rename: "simklWatchedThresholdPercent")
+    simkl_watched_threshold_percent: i32,
+    @std.Json(rename: "simklRewatchMode")
+    simkl_rewatch_mode: str,
 }
 
 fn library_provider(mode: str) -> Option<TrackingProviderId> {
@@ -590,6 +594,8 @@ pub fn tracking_snapshot(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Cloc
         more_like_this_source: state.more_like_this_source.name(),
         effective_more_like_this_source: more.name(),
         simkl_anime_id_preference: state.simkl_anime_id_preference.name(),
+        simkl_watched_threshold_percent: state.simkl_watched_threshold_percent,
+        simkl_rewatch_mode: state.simkl_rewatch_mode.name(),
         rating_source: move rating,
         effective_rating_source: move effective_rating,
         simkl_connected: on.simkl,
@@ -673,6 +679,23 @@ fn tracking_change(value: std.json.Value, key: str, on: ConnectedProviders) -> T
         require_source(on, .Some(source), "choosing it as the ratings source")?
         return .Rating { source: .Some(source) }
     }
+    if key == "simklWatchedThresholdPercent" {
+        let raw = string_of(value, key)?
+        let parsed: Option<i32> = try std.num.parse_i32(raw)
+        let .Some(percent) = parsed else { fail nuvio.bridge.BridgeError.invalid("$key must be a whole number") }
+        return .SimklThreshold { percent }
+    }
+    if key == "simklRewatchMode" {
+        let raw = string_of(value, key)?
+        let mode: nuvio.tracking.simkl.SimklRewatchMode = match std.text.upper(raw) {
+            "OFF" => .Off,
+            "SEMI_AUTOMATIC" => .SemiAutomatic,
+            "AUTOMATIC" => .Automatic,
+            _ => fail unknown("SimklRewatchMode", raw),
+        }
+        if mode.is_enabled() && !on.simkl { fail account_required("Connect Simkl before turning rewatch tracking on") }
+        return .Rewatch { mode }
+    }
     if key == "simklAnimeIdPreference" {
         if !on.simkl { fail account_required("Connect Simkl before changing anime ID preference") }
         let raw = string_of(value, key)?
@@ -735,7 +758,26 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
             let key = text(call, "key")?
             let value = value_of(call)?
             let change = tracking_change(value, key, connected(app, profile))?
+            let turned: Option<nuvio.tracking.simkl.SimklRewatchMode> = match change {
+                .Rewatch { mode } => .Some(mode),
+                _ => .None,
+            }
+            if turned is .Some(mode) && mode.is_enabled() {
+                let plan = app.tracking.simkl.ensure_plan_loaded(app.core, profile)
+                if !nuvio.tracking.simkl.is_simkl_rewatch_mode_selectable(mode, plan) {
+                    fail nuvio.bridge.BridgeError.of("SIMKL_PRO_REQUIRED", "Rewatch tracking requires Simkl PRO or VIP.")
+                }
+            }
+            let before = load_tracking_settings(app.core.storage, profile).simkl_rewatch_mode
             change_tracking_setting(app.core.storage, profile, change)
+            if turned is .Some(mode) && mode != before {
+                // The stored sessions show or hide their runs at once; turning it on also reads the account.
+                let preference = load_tracking_settings(app.core.storage, profile).simkl_anime_id_preference
+                if !mode.is_enabled() { app.tracking.simkl.clear_rewatch_answers() }
+                app.tracking.simkl.refresh_rewatch_runs(app.core, profile, preference)
+                if mode.is_enabled() { let _ = app.tracking.simkl.sync(app.core, profile, preference, true) }
+                nuvio.content.publish_watched_change(app)
+            }
             if key == "watchProgressSource" { refresh_progress(app, profile) }
             if key == "librarySourceMode" {
                 nuvio.library.refresh_provider_library(app)

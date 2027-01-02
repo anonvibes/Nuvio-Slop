@@ -15,14 +15,15 @@ fn both_texts(a: Option<str>, b: Option<str>) -> Option<bool> {
 }
 
 fn comparable_match(a: nuvio.tracking.TrackingExternalIds, b: nuvio.tracking.TrackingExternalIds) -> Option<bool> {
+    // Most trustworthy first: sibling anime of one show share the anime-side ids, so they come last.
     let found = both_numbers(a.simkl, b.simkl)
+    if found.is_none() { found = both_texts(a.imdb, b.imdb) }
+    if found.is_none() { found = both_numbers(a.tmdb, b.tmdb) }
+    if found.is_none() { found = both_texts(a.tvdb, b.tvdb) }
     if found.is_none() { found = both_numbers(a.mal, b.mal) }
     if found.is_none() { found = both_numbers(a.anidb, b.anidb) }
     if found.is_none() { found = both_numbers(a.anilist, b.anilist) }
     if found.is_none() { found = both_numbers(a.kitsu, b.kitsu) }
-    if found.is_none() { found = both_texts(a.tvdb, b.tvdb) }
-    if found.is_none() { found = both_texts(a.imdb, b.imdb) }
-    if found.is_none() { found = both_numbers(a.tmdb, b.tmdb) }
     found
 }
 
@@ -274,4 +275,135 @@ fn index_of_matching_entry(entries: Vec<SimklLibraryEntry>, result: SimklScrobbl
         if any.is_none() { any = .Some(i) }
     }
     any
+}
+
+/// Kotlin `priorWatchForScrobble`: was this item watched before, and when.
+fn prior_watch(snapshot: SimklSyncSnapshot, result: SimklScrobbleResult) -> SimklPriorWatch {
+    let .Some(index) = index_of_matching_entry(snapshot.entries, result) else { return SimklPriorWatch {} }
+    let entry = snapshot.entries[index].clone()
+    let is_movie = result.media_type == SimklMediaType.Movies || (result.media_type == SimklMediaType.Anime
+        && (entry.anime_type == .Some("movie") || result.episode.is_none()))
+    if is_movie {
+        if entry.status == .Some(nuvio.tracking.TrackingListStatus.PlanToWatch) { return SimklPriorWatch {} }
+        return SimklPriorWatch { was_watched: true, watched_at_epoch_ms: parse_simkl_utc_epoch_ms(entry.last_watched_at) }
+    }
+    let .Some(target) = result.episode else { return SimklPriorWatch {} }
+    let .Some(number) = target.number else { return SimklPriorWatch {} }
+    let season = target.season ?? 1
+    // A flat anime row carries the catalogue's TVDB mapping, so a seasoned catalogue episode can still
+    // be found in it.
+    let mapped_season: Option<i32> = .None
+    let mapped_number: i32 = number
+    if target.tvdb_season is .Some(s) && target.tvdb_number is .Some(n) {
+        mapped_season = .Some(s)
+        mapped_number = n
+    } else if result.media_type == SimklMediaType.Anime {
+        mapped_season = target.season
+    }
+    let listed = false
+    let found: Option<str> = .None
+    for s in entry.seasons {
+        for e in s.episodes {
+            if listed { break }
+            let mapped: bool = false
+            if mapped_season is .Some(wanted) && e.tvdb is .Some(t) {
+                mapped = t.season == .Some(wanted) && t.episode == .Some(mapped_number)
+            }
+            if mapped || (s.number == .Some(season) && e.number == .Some(number)) {
+                listed = true
+                found = e.watched_at.clone()
+            }
+        }
+    }
+    // A flat anime without season numbers: only a unique episode number decides.
+    if found.is_none() && result.media_type == SimklMediaType.Anime && target.season.is_none() {
+        let same: u64 = 0u64
+        let only: Option<str> = .None
+        for s in entry.seasons {
+            for e in s.episodes {
+                if e.number == .Some(number) {
+                    same += 1u64
+                    only = e.watched_at.clone()
+                }
+            }
+        }
+        if same == 1u64 { found = only.clone() }
+    }
+    let .Some(at) = found else { return SimklPriorWatch {} }
+    SimklPriorWatch { was_watched: true, watched_at_epoch_ms: parse_simkl_utc_epoch_ms(.Some(at.clone())) }
+}
+
+/// A reference in the shape the matcher reads.
+fn reference_as_result(media: nuvio.tracking.TrackingMediaReference) -> SimklScrobbleResult {
+    let episode: Option<SimklPlaybackEpisode> = .None
+    if media.episode is .Some(e) {
+        episode = .Some(SimklPlaybackEpisode { season: e.season, number: .Some(e.number), title: e.title.clone() })
+    }
+    SimklScrobbleResult { outcome: .Start, progress: 0.0, media_type: to_simkl_media_type(media.kind),
+        media: to_simkl_media(media), episode }
+}
+
+/// The prior watch of an item, from the Simkl-native reference (flat anime numbering) or the catalogue
+/// one, or from the title's summary when the account returned no episode rows.
+pub fn prior_watch_for_mark(snapshot: SimklSyncSnapshot, catalogue: nuvio.tracking.TrackingMediaReference,
+    resolved: nuvio.tracking.TrackingMediaReference) -> SimklPriorWatch {
+    let native = prior_watch(snapshot, reference_as_result(resolved))
+    if native.was_watched { return native }
+    let same = resolved == catalogue
+    if !same {
+        let listed = prior_watch(snapshot, reference_as_result(catalogue))
+        if listed.was_watched { return listed }
+    }
+    let summary = summary_prior_watch(snapshot, resolved)
+    if summary.was_watched || same { return summary }
+    summary_prior_watch(snapshot, catalogue)
+}
+
+@derive(Copy, Eq)
+struct SummaryEpisode { season: Option<i32> = .None, episode: i32 }
+
+/// `S02E07` or `E7`.
+fn parse_summary_episode(value: Option<str>) -> Option<SummaryEpisode> {
+    let .Some(raw) = value else { return .None }
+    let text = std.text.upper(raw.trim())
+    let parts = std.text.split(text, "E")
+    if parts.len() != 2 { return .None }
+    let head: str = parts[0].clone()
+    let episode: Option<i32> = try std.num.parse_i32(parts[1].clone())
+    let .Some(number) = episode else { return .None }
+    if head.is_empty() { return .Some(SummaryEpisode { episode: number }) }
+    if !head.starts_with("S") { return .None }
+    let season: Option<i32> = try std.num.parse_i32(head[1..head.len()].clone())
+    if season.is_none() { return .None }
+    .Some(SummaryEpisode { season, episode: number })
+}
+
+/// -1, 0 or 1; None when only one side names a season.
+fn compare_summary(season: Option<i32>, number: i32, marker: SummaryEpisode) -> Option<i32> {
+    if season is .Some(a) {
+        let .Some(b) = marker.season else { return .None }
+        if a != b { return .Some(if a < b { -1 } else { 1 }) }
+    } else if marker.season.is_some() {
+        return .None
+    }
+    .Some(if number < marker.episode { -1 } else if number > marker.episode { 1 } else { 0 })
+}
+
+/// The summary names the last watched and the next episode as `SxxEyy`.
+fn summary_prior_watch(snapshot: SimklSyncSnapshot, media: nuvio.tracking.TrackingMediaReference) -> SimklPriorWatch {
+    let .Some(index) = index_of_matching_entry(snapshot.entries, reference_as_result(media)) else { return SimklPriorWatch {} }
+    let entry = snapshot.entries[index].clone()
+    for s in entry.seasons {
+        for e in s.episodes { if e.watched_at.is_some() { return SimklPriorWatch {} } }
+    }
+    let .Some(target) = media.episode else { return SimklPriorWatch {} }
+    if target.season is .Some(s) && s <= 0 { return SimklPriorWatch {} }
+    let watched = false
+    if parse_summary_episode(entry.next_to_watch) is .Some(next) {
+        if compare_summary(target.season, target.number, next) is .Some(order) { watched = order < 0 }
+    } else if parse_summary_episode(entry.last_watched) is .Some(last) {
+        if compare_summary(target.season, target.number, last) is .Some(order) { watched = order <= 0 }
+    }
+    if !watched { return SimklPriorWatch {} }
+    SimklPriorWatch { was_watched: true, watched_at_epoch_ms: parse_simkl_utc_epoch_ms(entry.last_watched_at) }
 }

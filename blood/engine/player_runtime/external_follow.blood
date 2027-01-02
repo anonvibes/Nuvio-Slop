@@ -204,7 +204,7 @@ fn send_external_scrobble(app: nuvio.App, session: nuvio.watch.WatchProgressPlay
             session.episode_title.clone())
         if media.has_resolvable_identity() {
             sends.push(PlaybackSend.Scrobble { action: action, media: move media,
-                percent: nuvio.player_settings.scrobble_percent(position_ms, duration_ms).to_f32(), seek: seek })
+                percent: nuvio.player_settings.scrobble_percent(position_ms, duration_ms).to_f32(), seek: seek, facts: ScrobbleFacts {} })
         }
     }
     if !sends.is_empty() { app.player.tell(Notice.Playback { profile_id: session.profile_id, sends: move sends }) }

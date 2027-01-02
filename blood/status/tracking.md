@@ -42,3 +42,16 @@ Differences from Rust:
 - Lower-casing may differ on rare letters such as İ; JSON 1e21 is written "1e+21".
 
 Evidence: `blood test tracking` (native, clang), 95 pass against stand-in servers; `blood check .` clean.
+
+## Simkl rewatch tracking
+
+Done: consent, mode, runs, history and scrobble writes, the delayed read-backs, `playback.answerRewatch`,
+`details.rewatch.set`, and the Up next and Play button following an open run.
+
+Left out or different from Rust:
+- The stop scrobble when the app is hidden in the background, and `playback.pause`.
+- `mdblistWatchedThresholdPercent` and the matching MDBList watched-projection changes.
+- The 1.5 s delayed refresh after removing a rewatch.
+- The read-backs run on the player's notice thread, so their 3/10/25 s delays are approximate.
+- Not tested: movie and flat-numbered rewatches, `details.rewatch.set` through the bridge, real Simkl.
+- The screens do not show the question or the rewatch buttons yet.

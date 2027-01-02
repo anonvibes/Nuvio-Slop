@@ -1,0 +1,124 @@
+namespace nuvio.tracking.simkl
+
+// Port of `follow_rewatch_mark`, `read_rewatch_sessions_until` and `adopt_rewatch_sessions`. The engine
+// has no timers, so a read that is due later waits in the service and the notice thread runs it.
+
+/// The sessions to be read back after a mark Simkl booked as a rewatch.
+struct RewatchFollow {
+    profile_id: i32,
+    generation: u64,
+    preference: SimklAnimeIdPreference,
+    target: nuvio.tracking.TrackingMediaReference,
+    content_id: str,
+    pinned: Option<i64> = .None,
+    date_from: Option<str> = .None,
+    attempt: i32 = 0,
+    due_at: i64,
+    latest: Option<Vec<SimklLibraryEntry>> = .None,
+}
+
+fn settled(follow: RewatchFollow, sessions: Vec<SimklLibraryEntry>) -> bool {
+    let .Some(episode) = follow.target.episode else { return true }
+    let flat = follow.target.kind == nuvio.tracking.TrackingMediaKind.Anime && episode.season.is_none()
+    let holds = if flat {
+        flat_anime_write_holds(sessions, follow.target, episode.number)
+    } else {
+        rewatch_session_holds(sessions, follow.content_id, follow.target.kind, episode.season, episode.number, follow.preference)
+    }
+    if holds { return true }
+    if follow.pinned is .Some(id) { return rewatch_session_ended(sessions, id) }
+    false
+}
+
+fn SimklService.follow_rewatch_mark(s: SimklService, profile_id: i32, snapshot: SimklSyncSnapshot,
+    writes: Vec<nuvio.tracking.TrackingHistoryItem>, result: nuvio.tracking.TrackingMutationResult,
+    preference: SimklAnimeIdPreference) needs { std.sys.Clock } {
+    let recorded = false
+    for r in result.resolutions {
+        if simkl_history_rewatch_was_recorded(r.rewatch_status, result.added_count) { recorded = true }
+    }
+    if !recorded || !result.is_complete() { return }
+    let at: Option<u64> = .None
+    for i in 0..writes.len() { if at.is_none() && writes[i].is_rewatch { at = .Some(i) } }
+    let .Some(index) = at else { return }
+    let item = writes[index].clone()
+    if item.media.episode.is_none() { return }
+    let content_id: Option<str> = .None
+    if item.rewatch_id is .Some(id) {
+        for session in snapshot.rewatch_sessions {
+            if session.rewatch_id == .Some(id) && is_running_rewatch_session(session) && content_id.is_none() {
+                if session.media() is .Some(m) { content_id = canonical_content_id_with(m, preference) }
+            }
+        }
+    }
+    if content_id.is_none() { content_id = canonical_content_id_with(to_simkl_media(item.media), preference) }
+    if content_id.is_none() {
+        if item.media.catalog is .Some(c) {
+            if !c.content_id.trim().is_empty() { content_id = .Some(c.content_id.clone()) }
+        }
+    }
+    let .Some(found) = content_id else { return }
+    let follow = RewatchFollow { profile_id, generation: s.generation(), preference, target: item.media.clone(),
+        content_id: found.clone(), pinned: item.rewatch_id, date_from: snapshot.watermark.clone(),
+        due_at: nuvio.core.now_millis() + (simkl_rewatch_read_delay_ms(0) ?? 0i64) }
+    s.state.with { mut v => { v.follows.push(move follow) } }
+}
+
+/// Merges a sessions read into the stored ones and reads the runs again.
+pub fn SimklService.adopt_rewatch_sessions(s: SimklService, core: nuvio.core.Core, profile_id: i32,
+    read: Vec<SimklLibraryEntry>, preference: SimklAnimeIdPreference) needs { std.sys.Fs, std.sys.Clock } {
+    let snapshot = load_simkl_sync_snapshot(core.storage, profile_id)
+    let mode = nuvio.tracking.load_tracking_settings(core.storage, profile_id).simkl_rewatch_mode
+    let sessions = merge_rewatch_sessions(read, snapshot.rewatch_sessions)
+    let next = snapshot.clone()
+    next.rewatch_runs = derive_simkl_rewatch_runs(sessions, mode.is_enabled(), preference)
+    next.rewatch_sessions = sessions
+    save_simkl_sync_snapshot(core.storage, profile_id, next)
+}
+
+/// Shows or hides the stored runs after the rewatch mode changed, without reading the account.
+pub fn SimklService.refresh_rewatch_runs(s: SimklService, core: nuvio.core.Core, profile_id: i32,
+    preference: SimklAnimeIdPreference) needs { std.sys.Fs, std.sys.Clock } {
+    let none: Vec<SimklLibraryEntry> = []
+    s.adopt_rewatch_sessions(core, profile_id, none, preference)
+}
+
+priv fn SimklService.read_sessions(s: SimklService, date_from: Option<str>)
+    -> Option<Vec<SimklLibraryEntry>> needs { http.Client, std.sys.Clock, std.sys.Random } {
+    let client = SimklApiClient { config: s.config.clone() }
+    let token = s.token()
+    fetch_rewatch_sessions(date_from, { step => simkl_rewatch_body(mut client, step, token) })
+}
+
+/// Runs one read-back that is due. True when the stored runs may have changed.
+pub fn SimklService.run_rewatch_follow(s: SimklService, core: nuvio.core.Core, now_ms: i64) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let taken: Option<RewatchFollow> = s.state.with { mut v =>
+        let at: Option<u64> = .None
+        for i in 0..v.follows.len() { if at.is_none() && v.follows[i].due_at <= now_ms { at = .Some(i) } }
+        if at is .Some(i) { try { .Some(v.follows.remove(i)?) } catch { std.NotFound { .. } => .None } } else { .None }
+    }
+    let .Some(follow) = taken else { return false }
+    if follow.generation != s.generation() { return false }
+    let done = false
+    if s.read_sessions(follow.date_from) is .Some(read) {
+        done = settled(follow, read)
+        follow.latest = .Some(move read)
+    }
+    if !done {
+        if simkl_rewatch_read_delay_ms(follow.attempt + 1) is .Some(delay) {
+            follow.attempt += 1
+            follow.due_at = now_ms + delay
+            s.state.with { mut v => { v.follows.push(move follow) } }
+            return false
+        }
+        // A change can sit behind the watermark: one whole read before giving up.
+        if follow.date_from.is_some() {
+            if s.read_sessions(.None) is .Some(read) { follow.latest = .Some(move read) }
+        }
+    }
+    if follow.generation != s.generation() { return false }
+    let .Some(latest) = follow.latest else { return false }
+    s.adopt_rewatch_sessions(core, follow.profile_id, latest, follow.preference)
+    true
+}

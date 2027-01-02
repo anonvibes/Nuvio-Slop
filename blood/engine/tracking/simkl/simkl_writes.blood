@@ -35,51 +35,177 @@ pub fn SimklService.write_history(s: SimklService, core: nuvio.core.Core, profil
     for item in items {
         if simkl_is_whole_series_mark(item.type_, item.season, item.episode) { continue }
         if remove && !simkl_can_remove_from_history(item.type_, item.season, item.episode) { continue }
-        let media = enrich_media_reference(snapshot, watched_media(snapshot, item, preference))
-        let resolved = resolve_anime_episode_for_simkl(media)
-        if !resolved.has_resolvable_identity() { continue }
+        let media = watched_media(snapshot, item, preference)
         if remove {
-            removal.push(move resolved)
+            let resolved = resolve_anime_episode_for_simkl(enrich_media_reference(snapshot, media))
+            if resolved.has_resolvable_identity() { removal.push(move resolved) }
         } else {
-            history.push(nuvio.tracking.TrackingHistoryItem { media: move resolved, watched_at_epoch_ms: .Some(item.marked_at_epoch_ms) })
+            if !media.has_resolvable_identity() { continue }
+            history.push(nuvio.tracking.TrackingHistoryItem { media: move media,
+                watched_at_epoch_ms: .Some(item.marked_at_epoch_ms) })
         }
     }
-    if history.is_empty() && removal.is_empty() { return true }
-    let request = SimklApiRequest {
-        method: .Post,
-        path: if remove { "/sync/history/remove" } else { "/sync/history" },
-        body: if remove { build_simkl_history_removal_body(removal) } else { build_simkl_history_mutation_body(history) },
-        retry_policy: .SyncWrite,
-    }
+    if !history.is_empty() { return s.add_to_history(core, profile_id, history, preference).is_some() }
+    if removal.is_empty() { return true }
+    let request = SimklApiRequest { method: .Post, path: "/sync/history/remove",
+        body: build_simkl_history_removal_body(removal), retry_policy: .SyncWrite }
     let .Some(response) = s.write(core, profile_id, request) else { return false }
-    let receipt = if remove { to_history_removal_receipt(response, removal) } else { to_history_mutation_receipt(response, history) }
+    let receipt = to_history_removal_receipt(response, removal)
     let next = apply_mutation_receipt(load_simkl_sync_snapshot(core.storage, profile_id), receipt, nuvio.core.now_millis(), preference)
     save_simkl_sync_snapshot(core.storage, profile_id, next)
     true
 }
 
+/// Adds to the history. A mark of something already watched is a repeat: Simkl ignores a plain add of
+/// it, so it travels as a rewatch while the mode and the plan allow that. None when Simkl was not asked
+/// or did not answer.
+pub fn SimklService.add_to_history(s: SimklService, core: nuvio.core.Core, profile_id: i32,
+    items: [nuvio.tracking.TrackingHistoryItem], preference: SimklAnimeIdPreference)
+    -> Option<nuvio.tracking.TrackingMutationResult>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    s.ensure_loaded(core, profile_id)
+    if !s.is_connected() { return .None }
+    let mode = nuvio.tracking.load_tracking_settings(core.storage, profile_id).simkl_rewatch_mode
+    let account_type = s.account_type()
+    let snapshot = load_simkl_sync_snapshot(core.storage, profile_id)
+    let writes: Vec<nuvio.tracking.TrackingHistoryItem> = []
+    let first_watches: Vec<str> = []
+    for item in items {
+        let catalogue = enrich_media_reference(snapshot, item.media)
+        let media = resolve_anime_episode_for_simkl(catalogue)
+        if !media.has_resolvable_identity() { continue }
+        let repeat = prior_watch_for_mark(snapshot, catalogue, media).was_watched
+            || mark_continues_running_rewatch(snapshot, media, preference)
+        let rewatch = should_record_simkl_rewatch_on_mark(mode, account_type, repeat, item.is_rewatch)
+        let rewatch_id: Option<i64> = .None
+        if rewatch {
+            rewatch_id = active_rewatch_session_id(snapshot.rewatch_sessions, media, snapshot.entries, preference)
+        } else {
+            first_watches.push(media.stable_key())
+        }
+        writes.push(nuvio.tracking.TrackingHistoryItem { media: move media,
+            watched_at_epoch_ms: item.watched_at_epoch_ms, is_rewatch: rewatch, rewatch_id })
+    }
+    if writes.is_empty() { return .None }
+    // One show entry carries one answer: a mix of repeats and first watches travels as first watches.
+    for i in 0..writes.len() {
+        if writes[i].is_rewatch && first_watches.contains(writes[i].media.stable_key()) {
+            let plain = writes[i].clone()
+            plain.is_rewatch = false
+            plain.rewatch_id = .None
+            writes[i] = plain
+        }
+    }
+    let rewatching = false
+    for w in writes { if w.is_rewatch { rewatching = true } }
+    let request = SimklApiRequest { method: .Post, path: "/sync/history", body: build_simkl_history_mutation_body(writes),
+        retry_policy: .SyncWrite }
+    // One repeat makes Simkl read the whole request through its rewatch rules.
+    if rewatching {
+        request.query = allow_rewatch_query()
+        request.scrobble_stop_conflict_is_success = true
+    }
+    let .Some(response) = s.write(core, profile_id, request) else { return .None }
+    let receipt = to_history_mutation_receipt(response, writes)
+    let next = apply_mutation_receipt(load_simkl_sync_snapshot(core.storage, profile_id), receipt, nuvio.core.now_millis(), preference)
+    save_simkl_sync_snapshot(core.storage, profile_id, next)
+    s.follow_rewatch_mark(profile_id, snapshot, writes, receipt.result, preference)
+    .Some(receipt.result.clone())
+}
+
+/// Takes an episode out of the running rewatch. None when no session holds it or Simkl did not answer.
+pub fn SimklService.remove_rewatch_from_history(s: SimklService, core: nuvio.core.Core, profile_id: i32,
+    item: nuvio.tracking.TrackingMediaReference, preference: SimklAnimeIdPreference)
+    -> Option<nuvio.tracking.TrackingMutationResult>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    s.ensure_loaded(core, profile_id)
+    if !s.is_connected() { return .None }
+    let snapshot = load_simkl_sync_snapshot(core.storage, profile_id)
+    let media = enrich_media_reference(snapshot, item)
+    let resolved = resolve_anime_episode_for_simkl(media)
+    let .Some(episode) = media.episode else { return .None }
+    let native: Option<i32> = if resolved.episode is .Some(e) { .Some(e.number) } else { .None }
+    let .Some(rewatch_id) = active_rewatch_session_id_for_removal(snapshot.rewatch_sessions, media, episode.season,
+        episode.number, native, snapshot.entries, preference) else { return .None }
+    if !resolved.has_resolvable_identity() { return .None }
+    let items: Vec<nuvio.tracking.TrackingMediaReference> = [move resolved]
+    let request = SimklApiRequest { method: .Post, path: "/sync/history/remove",
+        body: build_simkl_rewatch_removal_body(items, rewatch_id), retry_policy: .SyncWrite }
+    let .Some(response) = s.write(core, profile_id, request) else { return .None }
+    let receipt = to_history_removal_receipt(response, items, .Some(rewatch_id))
+    let next = apply_mutation_receipt(load_simkl_sync_snapshot(core.storage, profile_id), receipt,
+        nuvio.core.now_millis(), preference)
+    save_simkl_sync_snapshot(core.storage, profile_id, next)
+    .Some(receipt.result.clone())
+}
+
+/// Called before a playback begins. True: the user should be asked about a rewatch first.
+pub fn SimklService.prepare_playback(s: SimklService, core: nuvio.core.Core, profile_id: i32,
+    media: nuvio.tracking.TrackingMediaReference, progress_percent: f64, preference: SimklAnimeIdPreference) -> bool
+    needs { std.sys.Fs, std.sys.Clock } {
+    s.ensure_loaded(core, profile_id)
+    if !s.is_connected() { return false }
+    let mode = nuvio.tracking.load_tracking_settings(core.storage, profile_id).simkl_rewatch_mode
+    let snapshot = load_simkl_sync_snapshot(core.storage, profile_id)
+    let catalogue = enrich_media_reference(snapshot, media)
+    let resolved = resolve_anime_episode_for_simkl(catalogue)
+    if active_rewatch_session_id(snapshot.rewatch_sessions, resolved, snapshot.entries, preference).is_some() {
+        s.release_rewatch_grant(resolved)
+        return false
+    }
+    should_ask_to_start_simkl_rewatch(mode, s.account_type(), prior_watch_for_mark(snapshot, catalogue, resolved),
+        nuvio.core.now_millis(), progress_percent) && s.ask_rewatch(resolved)
+}
+
 /// One start, pause or stop of playback.
 pub fn SimklService.scrobble(s: SimklService, core: nuvio.core.Core, profile_id: i32,
     action: nuvio.tracking.TrackingScrobbleAction, media: nuvio.tracking.TrackingMediaReference, percent: f64,
-    preference: SimklAnimeIdPreference) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    preference: SimklAnimeIdPreference, content_end_percent: Option<f64> = .None, has_playback_session: bool = true,
+    start_progress_percent: Option<f64> = .None) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     s.ensure_loaded(core, profile_id)
     if !s.is_connected() { return true }
+    let settings = nuvio.tracking.load_tracking_settings(core.storage, profile_id)
     let snapshot = load_simkl_sync_snapshot(core.storage, profile_id)
-    let enriched = enrich_media_reference(snapshot, media)
-    let event = nuvio.tracking.TrackingScrobbleEvent { media: resolve_anime_episode_for_simkl(enriched), progress_percent: percent }
+    let resolved = resolve_anime_episode_for_simkl(enrich_media_reference(snapshot, media))
+    // The credits marker when there is one, else the user's percentage; sent as `min_progress`, so the
+    // account and this client judge a stop by the same number.
+    let threshold = simkl_completion_threshold_percent(settings.simkl_watched_threshold_percent, content_end_percent)
+    let running = active_rewatch_session_id(snapshot.rewatch_sessions, resolved, snapshot.entries, preference)
+    if running.is_some() { s.release_rewatch_grant(resolved) }
+    let record = should_record_simkl_rewatch_on_stop(SimklRewatchStop {
+        mode: settings.simkl_rewatch_mode,
+        account_type: s.account_type(),
+        action,
+        progress_percent: percent,
+        completion_threshold_percent: threshold,
+        has_running_session: running.is_some(),
+        consented: s.rewatch_granted(resolved),
+        has_playback_session: simkl_playback_had_session(has_playback_session, start_progress_percent, threshold),
+    })
+    let event = nuvio.tracking.TrackingScrobbleEvent { media: move resolved, progress_percent: percent }
     if simkl_scrobble_refusal(event) is .Some(_) { return false }
     let request = SimklApiRequest {
         method: .Post,
         path: "/scrobble/${action.wire_value()}",
+        query: simkl_scrobble_query(threshold, record),
         body: build_simkl_scrobble_body(event),
         retry_policy: .Never,
         scrobble_stop_conflict_is_success: action == nuvio.tracking.TrackingScrobbleAction.Stop,
     }
     let .Some(response) = s.write(core, profile_id, request) else { return false }
+    let result = to_simkl_scrobble_result(response, action, event, threshold)
     if action != nuvio.tracking.TrackingScrobbleAction.Start {
-        let result = to_simkl_scrobble_result(response, action, event)
         let next = apply_scrobble_result(load_simkl_sync_snapshot(core.storage, profile_id), result, nuvio.core.now_millis(), preference)
         save_simkl_sync_snapshot(core.storage, profile_id, next)
+    }
+    if result.rewatch_status == .Some(SimklRewatchStatus.ProRequired) { s.mark_plan_as_free(core, profile_id) }
+    if action == nuvio.tracking.TrackingScrobbleAction.Stop {
+        s.clear_rewatch_dismissal(event.media)
+        if result.rewatch_id.is_some() {
+            // Movie sessions are never read, so this is their only release.
+            if event.media.kind == nuvio.tracking.TrackingMediaKind.Movie { s.release_rewatch_grant(event.media) }
+            let _ = s.sync(core, profile_id, preference)
+        }
     }
     true
 }

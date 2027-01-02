@@ -147,6 +147,73 @@ fn first_some(a: Option<str>, b: Option<str>) -> Option<str> {
     .None
 }
 
+fn rewatch_runs(app: nuvio.App, profile_id: i32) -> Vec<nuvio.tracking.RewatchRunPosition> needs { std.sys.Fs } {
+    let snapshot = nuvio.tracking.simkl.load_simkl_sync_snapshot(app.core.storage, profile_id)
+    let out: Vec<nuvio.tracking.RewatchRunPosition> = []
+    for run in snapshot.rewatch_runs { out.push(run.clone()) }
+    out
+}
+
+/// Moves a series being rewatched onto its run, while the run is newer than the watch position.
+pub fn apply_rewatch_runs(mut seeds: Vec<UpNextSeed>, runs: [nuvio.tracking.RewatchRunPosition]) {
+    if runs.len() == 0 { return }
+    for i in 0..seeds.len() {
+        let best: Option<u64> = .None
+        for r in 0..runs.len() {
+            if !runs[r].matches(.Some(seeds[i].id.clone())) { continue }
+            let newer: bool = if best is .Some(b) { runs[r].marked_at_epoch_ms >= runs[b].marked_at_epoch_ms } else { true }
+            if newer { best = .Some(r) }
+        }
+        let .Some(at) = best else { continue }
+        let seed = seeds[i].clone()
+        if runs[at].marked_at_epoch_ms >= seed.updated
+            && (runs[at].season_number != seed.season || runs[at].episode_number != seed.episode) {
+            seed.season = runs[at].season_number
+            seed.episode = runs[at].episode_number
+            seed.updated = runs[at].marked_at_epoch_ms
+            seeds[i] = seed
+        }
+    }
+    // A run can be the only reason a series belongs in the row.
+    for r in 0..runs.len() {
+        let present = false
+        for i in 0..seeds.len() { if runs[r].matches(.Some(seeds[i].id.clone())) { present = true } }
+        if !present {
+            seeds.push(UpNextSeed { id: runs[r].content_id.clone(), type_: "series", season: runs[r].season_number,
+                episode: runs[r].episode_number, updated: runs[r].marked_at_epoch_ms })
+        }
+    }
+    std.sort.sort_by_key(mut seeds) { s => -s.updated }
+}
+
+/// The run a card stands for: one that sits exactly where the card's seed does.
+fn has_run(runs: [nuvio.tracking.RewatchRunPosition], id: str, season: i32, episode: i32) -> bool {
+    for r in 0..runs.len() {
+        if runs[r].season_number == season && runs[r].episode_number == episode && runs[r].matches(.Some(id.clone())) {
+            return true
+        }
+    }
+    false
+}
+
+fn current_seeds(entries: [nuvio.watch.WatchProgressEntry], watched: [nuvio.watch.WatchedItem], prefer_furthest: bool,
+    dismissed: Vec<str>, runs: [nuvio.tracking.RewatchRunPosition]) -> Vec<UpNextSeed> {
+    // A running rewatch outranks a saved dismissal, so those are filtered after the runs.
+    let excluded: Vec<str> = []
+    if runs.len() == 0 { for d in dismissed { excluded.push(d.clone()) } }
+    let seeds = up_next_seeds(entries, watched, prefer_furthest, excluded)
+    apply_rewatch_runs(mut seeds, runs)
+    let out: Vec<UpNextSeed> = []
+    for i in 0..seeds.len() {
+        if out.len() >= UP_NEXT_LIMIT { break }
+        let trimmed: str = seeds[i].id.trim().clone()
+        if has_run(runs, seeds[i].id, seeds[i].season, seeds[i].episode) || !dismissed.contains(trimmed) {
+            out.push(seeds[i].clone())
+        }
+    }
+    out
+}
+
 /// The finished episode each show's Up next card follows, newest first. `excluded` holds dismissed shows.
 pub fn up_next_seeds(entries: [nuvio.watch.WatchProgressEntry], watched: [nuvio.watch.WatchedItem], prefer_furthest: bool,
     excluded: Vec<str>) -> Vec<UpNextSeed> {
@@ -233,8 +300,9 @@ fn resolve_up_next(app: nuvio.App, profile_id: i32, preferences: nuvio.watch.Con
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let entries = app.watch.progress.entries()
     let watched = app.watch.watched.ui_state()
-    let seeds = up_next_seeds(entries.view_of(), watched.items.view_of(), preferences.up_next_from_furthest_episode,
-        preferences.dismissed_next_up_keys.clone())
+    let runs = rewatch_runs(app, profile_id)
+    let seeds = current_seeds(entries.view_of(), watched.items.view_of(), preferences.up_next_from_furthest_episode,
+        preferences.dismissed_next_up_keys.clone(), runs.view_of())
     let shuffle = nuvio.content.shuffle_profile(app, profile_id)
     let now = nuvio.core.now_millis()
     let out: Vec<UpNextCard> = []
@@ -242,7 +310,25 @@ fn resolve_up_next(app: nuvio.App, profile_id: i32, preferences: nuvio.watch.Con
         let .Some(meta) = app.content.details.fetch(app, seed.type_, seed.id, true) else { continue }
         let after = (seed.season).to_i64() * 1000000i64 + seed.episode.to_i64()
         let next: Option<nuvio.content.MetaVideo> = .None
+        if has_run(runs.view_of(), seed.id, seed.season, seed.episode) {
+            // The first step after the run that may be shown: aired ones always, unaired ones only when
+            // allowed and, for a new season, within seven days.
+            let today = nuvio.watch.today_iso_date()
+            let follows = false
+            for v in meta.videos {
+                if v.season.is_none() || v.episode.is_none() || episode_key(v) <= after { continue }
+                follows = true
+                if !nuvio.watch.should_surface_next_episode(.Some(seed.season), v.season, today, copied(v.released),
+                    preferences.show_unaired_next_up, v.available, now) { continue }
+                let earlier = if next is .Some(held) { episode_key(v) < episode_key(held) } else { true }
+                if earlier { next = .Some(v.clone()) }
+            }
+            // Steps follow the run but none may be shown yet: the run's card waits.
+            if next.is_none() && follows { continue }
+        }
+        let from_run = next.is_some()
         for v in meta.videos {
+            if from_run { break }
             if v.season.is_none() || v.episode.is_none() || v.season == .Some(0) || episode_key(v) <= after { continue }
             if !preferences.show_unaired_next_up && !nuvio.watch.is_released_by(copied(v.released), true, now) { continue }
             let earlier = if next is .Some(held) { episode_key(v) < episode_key(held) } else { true }
@@ -409,9 +495,12 @@ pub fn home_extras_json(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock
         out
     }
     let shown: Vec<UpNextCard> = []
+    let runs = rewatch_runs(app, profile_id)
     for card in upcoming {
         let trimmed: str = card.parent_meta_id.trim().clone()
-        if !preferences.dismissed_next_up_keys.contains(trimmed) { shown.push(copy_card(card)) }
+        let live_run = has_run(runs.view_of(), card.parent_meta_id, card.next_up_seed_season_number,
+            card.next_up_seed_episode_number)
+        if live_run || !preferences.dismissed_next_up_keys.contains(trimmed) { shown.push(copy_card(card)) }
     }
     let (started, next) = shuffled_rows(app, profile_id, progress.view_of(), shown.view_of())
     let settings = std.json.encode(ExtrasPreferences {

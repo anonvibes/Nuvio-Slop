@@ -14,6 +14,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
         "playback.start" => .Some(nuvio.bridge.MethodOptions.serial()),
         "playback.stop" => .Some(nuvio.bridge.MethodOptions.beside()),
         "playback.restoreFromPip" => .Some(nuvio.bridge.MethodOptions.serial()),
+        "playback.answerRewatch" => .Some(nuvio.bridge.MethodOptions.serial()),
         "playback.hostFullscreenChanged" => .Some(nuvio.bridge.MethodOptions { epoch_optional: true }),
         _ => .None,
     }
@@ -30,6 +31,15 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         "playback.stop" => {
             stop(app)?
             "{}"
+        },
+        "playback.answerRewatch" => {
+            let answer: nuvio.tracking.simkl.SimklRewatchAnswer = match call.str_param("answer")? {
+                "yes" => .Yes,
+                "no" => .No,
+                _ => .Dismiss,
+            }
+            app.tracking.simkl.answer_rewatch(answer)
+            "{\"answered\":true}"
         },
         "playback.restoreFromPip" => {
             app.player.send(Command.RestoreFromPip)
@@ -94,6 +104,8 @@ pub enum Launch {
     /// `follow` is set for mpv and VLC, whose progress is read back.
     App { program: str, arguments: str, follow: Option<ExternalPlan> },
     Player { plan: StartPlan },
+    /// A tracker wants the user asked about a rewatch first; the screen answers and starts again.
+    AskRewatch,
 }
 
 fn start(app: nuvio.App, call: nuvio.bridge.Call) -> str
@@ -136,8 +148,10 @@ fn send_start(app: nuvio.App, move launch: Launch, stream_id: str, generation: u
         app.player.publish(app.bridge)
         fail nuvio.bridge.BridgeError.of("CANCELLED", START_CANCELLED)
     }
+    if launch is .AskRewatch { return "{\"started\":false,\"askRewatch\":true}" }
     let ticket = app.player.next_id()
     match move launch {
+        .AskRewatch => {},
         .External { url } => app.player.send(Command.OpenUrl { ticket: ticket, url: url }),
         .App { program, arguments, follow } =>
             app.player.send(Command.Launch { ticket: ticket, program: program, arguments: arguments, follow: move follow }),
@@ -188,6 +202,30 @@ pub fn play_trailer(app: nuvio.App, call: nuvio.bridge.Call, youtube_id: str) ->
         kind: TRAILER_TYPE, content_id: id })?
 }
 
+fn ask_about_rewatch(app: nuvio.App, profile_id: i32, meta: nuvio.content.MetaDetails, video_id: Option<str>,
+    from_beginning: bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let wanted: str = video_id ?? meta.id.clone()
+    let video: Option<nuvio.content.MetaVideo> = .None
+    let numbered = false
+    for i in 0..meta.videos.len() {
+        if meta.videos[i].id == wanted && video.is_none() { video = .Some(copy_video(meta.videos[i])) }
+        if meta.videos[i].season.is_some() || meta.videos[i].episode.is_some() { numbered = true }
+    }
+    // Without the episode a series cannot be told apart from its other episodes.
+    if video.is_none() && numbered { return false }
+    let progress: f64 = 0.0
+    if !from_beginning {
+        app.watch.progress.ensure_loaded(app.core, profile_id)
+        let season: Option<i32> = if video is .Some(v) { v.season } else { .None }
+        let number: Option<i32> = if video is .Some(v) { v.episode } else { .None }
+        if app.watch.progress.progress_for_video(wanted, .Some(meta.id.clone()), season, number) is .Some(p) {
+            if !p.is_completed { progress = p.progress_fraction().to_f64() * 100.0 }
+        }
+    }
+    let preference = nuvio.tracking.load_tracking_settings(app.core.storage, profile_id).simkl_anime_id_preference
+    app.tracking.simkl.prepare_playback(app.core, profile_id, meta.rating_reference(video), progress, preference)
+}
+
 fn prepare_record(app: nuvio.App, call: nuvio.bridge.Call, move record: StreamRecord, stream_id: str) -> Launch
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
     fails { nuvio.bridge.BridgeError } {
@@ -234,6 +272,11 @@ fn prepare_record(app: nuvio.App, call: nuvio.bridge.Call, move record: StreamRe
     let settings = player_settings_of(app, profile_id)
     let debrid_settings = app.tracking.debrid.snapshot(app.core.storage, profile_id)
     let needs_debrid = nuvio.debrid.should_resolve_to_playable_stream(debrid_settings, record.stream)
+    if call.method == "playback.start" {
+        if meta is .Some(m) {
+            if ask_about_rewatch(app, profile_id, m, record.video_id, start_from_beginning) { return .AskRewatch }
+        }
+    }
     app.player.starting(needs_debrid)
     app.player.publish(app.bridge)
 

@@ -22,6 +22,10 @@ pub struct StoredTrackingSettings {
     pub simkl_anime_id_preference: Option<str> = .None,
     @std.Json(rename: "ratingSource")
     pub rating_source: Option<str> = .None,
+    @std.Json(rename: "simklWatchedThresholdPercent")
+    pub simkl_watched_threshold_percent: Option<i32> = .None,
+    @std.Json(rename: "simklRewatchMode")
+    pub simkl_rewatch_mode: Option<str> = .None,
 }
 
 pub fn parse_stored_tracking_settings(payload: str) -> Option<StoredTrackingSettings> {

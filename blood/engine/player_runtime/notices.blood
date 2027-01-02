@@ -18,6 +18,7 @@ pub enum Notice {
 pub fn notify(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     loop {
         if run_notice(app) { continue }
+        if app.tracking.simkl.run_rewatch_follow(app.core, nuvio.core.now_millis()) { nuvio.content.publish_watched_change(app) }
         if app.bridge.shutdown_requested() && app.player.ended() {
             while run_notice(app) {}
             break
@@ -121,15 +122,16 @@ fn send_playback(app: nuvio.App, profile_id: i32, sends: [PlaybackSend])
     if profile_id != app.account.active_profile_id() { return }
     for send in sends {
         match send {
-            .Scrobble { action, media, percent, seek } => {
+            .Scrobble { action, media, percent, seek, facts } => {
                 // A seek restarts the session on MDBList only.
                 if !seek {
                     let preference = nuvio.tracking.load_tracking_settings(app.core.storage, profile_id).simkl_anime_id_preference
-                    if !app.tracking.simkl.scrobble(app.core, profile_id, action, media, percent.to_f64(), preference) {
+                    if !app.tracking.simkl.scrobble(app.core, profile_id, action, media, percent.to_f64(), preference,
+                        facts.content_end_percent, facts.has_playback_session, facts.start_progress_percent) {
                         app.bridge.log("TrackingScrobble", "Simkl scrobble ${action.wire_value()} failed")
                     }
                 }
-                if !nuvio.metadata.mdblist.scrobble_playback(app, profile_id, action, media, percent.to_f64()) {
+                if !facts.sessionless && !nuvio.metadata.mdblist.scrobble_playback(app, profile_id, action, media, percent.to_f64()) {
                     app.bridge.log("TrackingScrobble", "MDBList scrobble ${action.wire_value()} failed")
                 }
             },

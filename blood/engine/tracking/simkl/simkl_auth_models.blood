@@ -32,6 +32,8 @@ pub struct SimklAuthUiState {
     pub credentials_configured: bool = false,
     pub is_loading: bool = false,
     pub username: Option<str> = .None,
+    /// The Simkl plan (`free`, `pro`, `vip`), once the account's settings were read.
+    pub account_type: Option<str> = .None,
     pub pending_pin_user_code: Option<str> = .None,
     pub pending_pin_verification_url: Option<str> = .None,
     pub error: Option<SimklAuthError> = .None,
@@ -42,6 +44,8 @@ pub struct SimklStoredAuthState {
     pub username: Option<str> = .None,
     @std.Json(rename: "accountId")
     pub account_id: Option<i64> = .None,
+    @std.Json(rename: "accountType")
+    pub account_type: Option<str> = .None,
     @std.Json(rename: "hasFetchedUserSettings")
     pub has_fetched_user_settings: bool = false,
     @std.Json(rename: "settingsActivityWatermark")

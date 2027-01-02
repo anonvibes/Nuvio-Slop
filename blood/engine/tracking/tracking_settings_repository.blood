@@ -10,6 +10,9 @@ pub struct TrackingSettingsValues {
     pub more_like_this_source: MoreLikeThisSourcePreference = .Tmdb,
     pub simkl_anime_id_preference: nuvio.tracking.simkl.SimklAnimeIdPreference = .Imdb,
     pub rating_source: Option<TrackingProviderId> = .None,
+    /// Where a playback counts as watched for Simkl, 80 to 100.
+    pub simkl_watched_threshold_percent: i32 = 80,
+    pub simkl_rewatch_mode: nuvio.tracking.simkl.SimklRewatchMode = .Off,
 }
 
 pub enum TrackingSettingChange {
@@ -18,7 +21,11 @@ pub enum TrackingSettingChange {
     MoreLikeThis { source: MoreLikeThisSourcePreference },
     AnimeId { preference: nuvio.tracking.simkl.SimklAnimeIdPreference },
     Rating { source: Option<TrackingProviderId> },
+    SimklThreshold { percent: i32 },
+    Rewatch { mode: nuvio.tracking.simkl.SimklRewatchMode },
 }
+
+fn watched_threshold(percent: i32) -> i32 { std.num.clamp(percent, 80i32, 100i32) }
 
 fn library_mode_name(value: Option<str>) -> str {
     let .Some(v) = value else { return "LOCAL" }
@@ -41,6 +48,8 @@ fn values_of(stored: StoredTrackingSettings) -> TrackingSettingsValues {
         more_like_this_source: more_like_this_source_from_storage(stored.more_like_this_source),
         simkl_anime_id_preference: nuvio.tracking.simkl.simkl_anime_id_preference_from_storage(stored.simkl_anime_id_preference),
         rating_source: tracking_provider_id_from_storage(stored.rating_source),
+        simkl_watched_threshold_percent: watched_threshold(stored.simkl_watched_threshold_percent ?? 80i32),
+        simkl_rewatch_mode: nuvio.tracking.simkl.simkl_rewatch_mode_from_storage(stored.simkl_rewatch_mode),
     }
 }
 
@@ -80,6 +89,14 @@ pub fn change_tracking_setting(storage: nuvio.core.Storage, profile_id: i32, cha
             if next.rating_source == source { return }
             next.rating_source = source
         },
+        .SimklThreshold { percent } => {
+            if next.simkl_watched_threshold_percent == watched_threshold(percent) { return }
+            next.simkl_watched_threshold_percent = watched_threshold(percent)
+        },
+        .Rewatch { mode } => {
+            if next.simkl_rewatch_mode == mode { return }
+            next.simkl_rewatch_mode = mode
+        },
     }
     let rating: Option<str> = match next.rating_source { .Some(p) => .Some(p.storage_id()), .None => .None }
     let written = StoredTrackingSettings {
@@ -89,6 +106,8 @@ pub fn change_tracking_setting(storage: nuvio.core.Storage, profile_id: i32, cha
         more_like_this_source: tracking_source_to_store(retired_more, next.more_like_this_source.name()),
         simkl_anime_id_preference: .Some(next.simkl_anime_id_preference.name()),
         rating_source: move rating,
+        simkl_watched_threshold_percent: .Some(next.simkl_watched_threshold_percent),
+        simkl_rewatch_mode: .Some(next.simkl_rewatch_mode.name()),
     }
     save_tracking_settings_payload(storage, profile_id, std.json.encode(written))
 }

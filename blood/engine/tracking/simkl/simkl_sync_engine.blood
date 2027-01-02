@@ -10,6 +10,16 @@ pub enum SimklFetch {
     ChangedItems { date_from: str },
     CurrentIds,
     Playback,
+    /// The `allow_rewatch=yes` read of one type, changed since `date_from`.
+    RewatchSessions { media_type: SimklMediaType, date_from: Option<str> },
+}
+
+/// What decides whether the rewatch sessions are read.
+pub struct SimklRewatchReadSettings {
+    pub mode: SimklRewatchMode = .Off,
+    pub account_type: Option<str> = .None,
+    /// A "Sync now": read even though nothing seems to have changed.
+    pub force: bool = false,
 }
 
 /// A body from Simkl that does not have the expected shape.
@@ -32,6 +42,14 @@ pub fn simkl_sync_request(fetch: SimklFetch) -> SimklApiRequest {
         }
         .ChangedItems { date_from } => { query.push(query_param("date_from", date_from)) }
         .CurrentIds => { current_ids = true }
+        .RewatchSessions { media_type, date_from } => {
+            let kind = media_type.api_value()
+            let rewatch: Vec<SimklQueryParam> = [query_param("extended", "full_anime_seasons"),
+                query_param("episode_tvdb_id", "yes"), query_param("allow_rewatch", "yes"),
+                query_param("episode_watched_at", "yes"), query_param("language", "en")]
+            if date_from is .Some(since) { rewatch.push(query_param("date_from", since)) }
+            return SimklApiRequest { method: .Get, path: "/sync/all-items/$kind", query: rewatch }
+        }
     }
     if current_ids {
         query.push(query_param("extended", "simkl_ids_only"))
@@ -193,7 +211,63 @@ fn copy_playback(playback: Vec<SimklPlaybackSession>) -> Vec<SimklPlaybackSessio
     out
 }
 
-fn initial_sync<E>(now_epoch_ms: i64, preference: SimklAnimeIdPreference, fetch: SimklFetch -> str fails E) -> SimklSyncSnapshot fails { E, SimklDecodeFailed } {
+/// The running rewatch sessions of shows and anime; None when a read failed. A movie session has no
+/// episodes, so it never becomes a run.
+pub fn fetch_rewatch_sessions(date_from: Option<str>, fetch: SimklFetch -> Option<str>) -> Option<Vec<SimklLibraryEntry>> {
+    let sessions: Vec<SimklLibraryEntry> = []
+    let types: Vec<SimklMediaType> = [.Shows, .Anime]
+    for media_type in types {
+        let since: Option<str> = if date_from is .Some(d) { .Some(d.clone()) } else { .None }
+        let .Some(body) = fetch(.RewatchSessions { media_type, date_from: since }) else { return .None }
+        let decoded: Option<SimklAllItemsResponse> = try decode_all_items(body)
+        let .Some(response) = decoded else { return .None }
+        for entry in response.entries_for(media_type) { sessions.push(entry.clone()) }
+    }
+    .Some(sessions)
+}
+
+struct RewatchRead {
+    runs: Vec<nuvio.tracking.RewatchRunPosition>,
+    sessions: Vec<SimklLibraryEntry>,
+    complete: bool,
+}
+
+fn copy_entries(entries: Vec<SimklLibraryEntry>) -> Vec<SimklLibraryEntry> {
+    let out: Vec<SimklLibraryEntry> = []
+    for e in entries { out.push(e.clone()) }
+    out
+}
+
+fn copy_runs(runs: Vec<nuvio.tracking.RewatchRunPosition>) -> Vec<nuvio.tracking.RewatchRunPosition> {
+    let out: Vec<nuvio.tracking.RewatchRunPosition> = []
+    for r in runs { out.push(r.clone()) }
+    out
+}
+
+fn kept_rewatch(current: SimklSyncSnapshot, runs: bool, complete: bool) -> RewatchRead {
+    let held: Vec<nuvio.tracking.RewatchRunPosition> = []
+    if runs { held = copy_runs(current.rewatch_runs) }
+    RewatchRead { runs: held, sessions: copy_entries(current.rewatch_sessions), complete }
+}
+
+/// Reads the account's rewatch sessions. A failed read keeps what the last one found.
+fn read_rewatch_runs(current: SimklSyncSnapshot, preference: SimklAnimeIdPreference, settings: SimklRewatchReadSettings,
+    fetch: SimklFetch -> Option<str>) -> RewatchRead {
+    if !settings.mode.is_enabled() || !is_simkl_rewatch_plan_eligible(settings.account_type) {
+        // A plan not read yet is unknown, not ineligible: the runs stay.
+        return kept_rewatch(current, settings.mode.is_enabled() && settings.account_type.is_none(), current.rewatch_sessions_complete)
+    }
+    let date_from: Option<str> = if current.rewatch_sessions_complete { current.watermark.clone() } else { .None }
+    let .Some(found) = fetch_rewatch_sessions(date_from, fetch) else { return kept_rewatch(current, true, false) }
+    let sessions = merge_rewatch_sessions(found, current.rewatch_sessions)
+    let runs = derive_simkl_rewatch_runs(sessions, true, preference)
+    RewatchRead { runs, sessions, complete: true }
+}
+
+fn initial_sync<E>(now_epoch_ms: i64, preference: SimklAnimeIdPreference, settings: SimklRewatchReadSettings, rewatch_fetch: SimklFetch -> Option<str>, fetch: SimklFetch -> str fails E) -> SimklSyncSnapshot fails { E, SimklDecodeFailed } {
+    // Read first: a change made while the library loads is then picked up by the next sync.
+    let activities_body = fetch(.Activities)?
+    let activities = decode_activities(activities_body)?
     let entries: Vec<SimklLibraryEntry> = []
     let seen: Vec<Option<str>> = []
     for media_type in simkl_media_types() {
@@ -208,9 +282,11 @@ fn initial_sync<E>(now_epoch_ms: i64, preference: SimklAnimeIdPreference, fetch:
     }
     let playback_body = fetch(.Playback)?
     let playback = decode_playback(playback_body)?
-    let activities_body = fetch(.Activities)?
-    let activities = decode_activities(activities_body)?
+    let rewatch = read_rewatch_runs(SimklSyncSnapshot {}, preference, settings, rewatch_fetch)
     let snapshot = SimklSyncSnapshot {
+        rewatch_runs: copy_runs(rewatch.runs),
+        rewatch_sessions: copy_entries(rewatch.sessions),
+        rewatch_sessions_complete: rewatch.complete,
         is_initialized: true,
         watermark: activities.all.clone(),
         activities: .Some(activities.clone()),
@@ -223,16 +299,20 @@ fn initial_sync<E>(now_epoch_ms: i64, preference: SimklAnimeIdPreference, fetch:
 }
 
 pub fn synchronize<E>(current: SimklSyncSnapshot, now_epoch_ms: i64, preference: SimklAnimeIdPreference, fetch: SimklFetch -> str fails E) -> SimklSyncSnapshot fails { E, SimklDecodeFailed } {
-    if !current.is_initialized { return initial_sync<E>(now_epoch_ms, preference, fetch)? }
+    synchronize_rewatching<E>(current, now_epoch_ms, preference, SimklRewatchReadSettings {}, { _ => .None }, fetch)?
+}
+
+pub fn synchronize_rewatching<E>(current: SimklSyncSnapshot, now_epoch_ms: i64, preference: SimklAnimeIdPreference, settings: SimklRewatchReadSettings, rewatch_fetch: SimklFetch -> Option<str>, fetch: SimklFetch -> str fails E) -> SimklSyncSnapshot fails { E, SimklDecodeFailed } {
+    if !current.is_initialized { return initial_sync<E>(now_epoch_ms, preference, settings, rewatch_fetch, fetch)? }
     let activities_body = fetch(.Activities)?
     let activities = decode_activities(activities_body)?
-    if activities.all == current.watermark {
+    if activities.all == current.watermark && !settings.force && current.rewatch_sessions_complete {
         let unchanged = current.clone()
         unchanged.activities = .Some(activities.clone())
         unchanged.last_checked_at_epoch_ms = .Some(now_epoch_ms)
         return unchanged
     }
-    let .Some(watermark) = current.watermark else { return initial_sync<E>(now_epoch_ms, preference, fetch)? }
+    let .Some(watermark) = current.watermark else { return initial_sync<E>(now_epoch_ms, preference, settings, rewatch_fetch, fetch)? }
 
     let next = current.clone()
     if has_all_items_activity_changed(current.activities, activities) {
@@ -251,6 +331,17 @@ pub fn synchronize<E>(current: SimklSyncSnapshot, now_epoch_ms: i64, preference:
         next.playback = merge_fetched_playback(move fetched, current.playback)
     } else {
         next.playback = copy_playback(current.playback)
+    }
+    let rewatch_activity: bool = if current.activities is .Some(before) {
+        before.tv_shows != activities.tv_shows || before.anime != activities.anime
+    } else {
+        true
+    }
+    if settings.force || !current.rewatch_sessions_complete || rewatch_activity {
+        let rewatch = read_rewatch_runs(current, preference, settings, rewatch_fetch)
+        next.rewatch_runs = copy_runs(rewatch.runs)
+        next.rewatch_sessions = copy_entries(rewatch.sessions)
+        next.rewatch_sessions_complete = rewatch.complete
     }
     next.watermark = activities.all.clone()
     next.activities = .Some(activities.clone())

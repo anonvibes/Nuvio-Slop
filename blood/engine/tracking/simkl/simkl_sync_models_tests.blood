@@ -1,9 +1,9 @@
 namespace nuvio.tracking.simkl
 
 test "a snapshot keeps defaults and leaves nulls out" {
-    assert std.json.encode(SimklSyncSnapshot {}) == r#"{"isInitialized":false,"entries":[],"playback":[]}"#
+    assert std.json.encode(SimklSyncSnapshot {}) == r#"{"isInitialized":false,"entries":[],"playback":[],"rewatchRuns":[],"rewatchSessions":[],"rewatchSessionsComplete":false}"#
     let entry = SimklLibraryEntry { media_type: .Movies }
-    assert std.json.encode(entry) == r#"{"mediaType":"movies","watched_episodes_count":0,"seasons":[]}"#
+    assert std.json.encode(entry) == r#"{"mediaType":"movies","watched_episodes_count":0,"is_rewatch":false,"seasons":[]}"#
 }
 
 test "entries keep id order and read every id shape" {

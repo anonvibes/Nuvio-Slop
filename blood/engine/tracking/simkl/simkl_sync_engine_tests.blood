@@ -5,6 +5,7 @@ struct NoNetwork {}
 /// Answers the calls in order and writes down what was asked.
 fn scripted(mut answers: Vec<str>, mut asked: Vec<str>, fetch: SimklFetch) -> str fails { NoNetwork } {
     let name: str = match fetch {
+        .RewatchSessions { .. } => "rewatch",
         .Activities => "activities",
         .BootstrapItems { media_type } => {
             let kind = media_type.api_value()
@@ -95,17 +96,17 @@ test "empty all items variants are empty" {
     }
 }
 
-test "initial sync pulls each type before playback and activities" {
+test "initial sync reads activities then each type then playback" {
     let shows = entry("shows", 1, "watching")
     let movies = entry("movies", 2, "watching")
     let anime = entry("anime", 3, "watching")
-    let done = run(SimklSyncSnapshot {}, 500, ["{\"shows\":[$shows]}", "{\"movies\":[$movies]}", "{\"anime\":[$anime]}", movie_playback(2), activities("v1", "removed", "playback", "v1", "settings")])?
+    let done = run(SimklSyncSnapshot {}, 500, [activities("v1", "removed", "playback", "v1", "settings"), "{\"shows\":[$shows]}", "{\"movies\":[$movies]}", "{\"anime\":[$anime]}", movie_playback(2)])?
     assert done.snapshot.is_initialized
     assert done.snapshot.watermark == .Some("v1")
     assert ids(done.snapshot.entries) == "1,2,3"
     assert done.snapshot.playback.len() == 1
     assert done.snapshot.last_synced_at_epoch_ms == .Some(500)
-    assert std.text.join(done.asked, "|") == "bootstrap shows|bootstrap movies|bootstrap anime|playback|activities"
+    assert std.text.join(done.asked, "|") == "activities|bootstrap shows|bootstrap movies|bootstrap anime|playback"
 }
 
 test "unchanged activities gate avoids library and playback calls" {
@@ -161,7 +162,7 @@ test "watched delta discards retained playback without fetching playback" {
 
 test "initial sync discards playback superseded by watched history" {
     let watched = watched_show(1, "2024-04-30T22:14:00Z")
-    let done = run(SimklSyncSnapshot {}, 900, ["{\"shows\":[$watched]}", "{\"movies\":[]}", "{\"anime\":[]}", episode_playback(1, "2024-04-30T22:13:00Z"), activities("v1", "removed", "p1", "v1", "settings")])?
+    let done = run(SimklSyncSnapshot {}, 900, [activities("v1", "removed", "p1", "v1", "settings"), "{\"shows\":[$watched]}", "{\"movies\":[]}", "{\"anime\":[]}", episode_playback(1, "2024-04-30T22:13:00Z")])?
     assert done.snapshot.playback.is_empty()
     assert simkl_watched_marks(done.snapshot, .Imdb).len() == 1
 }

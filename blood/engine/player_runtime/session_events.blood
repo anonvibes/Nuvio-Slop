@@ -22,9 +22,20 @@ pub struct AddonPlaybackTarget {
     pub video_id: str
 }
 
+/// What else a tracker needs to know about a scrobble (Rust `TrackingScrobbleEvent`).
+pub struct ScrobbleFacts {
+    /// Where the credits start, as a percentage of the playback.
+    pub content_end_percent: Option<f64> = .None
+    /// Sent although no scrobble session is open; only Simkl wants to hear it.
+    pub sessionless: bool = false
+    /// False when this playback never opened a session (it began above the completion bar).
+    pub has_playback_session: bool = true
+    pub start_progress_percent: Option<f64> = .None
+}
+
 pub enum PlaybackSend {
     Scrobble { action: nuvio.tracking.TrackingScrobbleAction, media: nuvio.tracking.TrackingMediaReference,
-        percent: f32, seek: bool }
+        percent: f32, seek: bool, facts: ScrobbleFacts }
     Addon { target: AddonPlaybackTarget, action: AddonPlaybackAction, position_ms: i64, duration_ms: i64 }
 }
 
@@ -39,12 +50,19 @@ pub struct ScrobbleContext {
     pub media: nuvio.tracking.TrackingMediaReference
     /// The add-on item playing now (the playback session's type and video id).
     pub target: AddonPlaybackTarget
+    /// Where the credits start (5 seconds early), as a percentage of this playback.
+    pub content_end_percent: Option<f64> = .None
 }
 
 pub struct ScrobbleState {
     pub pending_seek_scrobble: bool = false
     pub start_requested: bool = false
     pub sent_completion: bool = false
+    /// A "watching now" start went out for a playback that was already past the completion bar.
+    pub sent_start_above_bar: bool = false
+    /// A session was opened below the bar, even if a pause has since closed it.
+    pub opened_session: bool = false
+    pub start_percent: Option<f32> = .None
     pub media: Option<nuvio.tracking.TrackingMediaReference> = .None
     pub last_addon_action: Option<AddonPlaybackAction> = .None
     pub active_addon_target: Option<AddonPlaybackTarget> = .None
@@ -96,37 +114,70 @@ pub fn ScrobbleState.reset(mut s: ScrobbleState) {
     s.pending_seek_scrobble = false
     s.start_requested = false
     s.sent_completion = false
+    s.sent_start_above_bar = false
+    s.opened_session = false
+    s.start_percent = .None
     s.media = .None
 }
 
 /// `emitTrackingScrobbleStart`
 pub fn ScrobbleState.scrobble_start(mut s: ScrobbleState, c: ScrobbleContext, mut out: Vec<PlaybackSend>) {
-    if short_clip(c) || s.start_requested || !c.media.has_resolvable_identity() { return }
-    s.start_requested = true
+    if short_clip(c) { return }
+    let percent = progress_percent(c)
+    // Past the bar the start only says "watching now": it opens no session.
+    let above = percent >= 80.0f32
+    if above {
+        if s.sent_start_above_bar { return }
+    } else {
+        s.sent_start_above_bar = false
+        s.opened_session = true
+        s.start_percent = .Some(percent)
+        if s.start_requested { return }
+    }
+    if !c.media.has_resolvable_identity() { return }
+    s.sent_completion = false
+    if above {
+        s.sent_start_above_bar = true
+        s.start_percent = .Some(percent)
+    } else {
+        s.start_requested = true
+    }
     s.media = .Some(copy_media(c.media))
-    out.push(PlaybackSend.Scrobble { action: .Start, media: copy_media(c.media), percent: progress_percent(c), seek: false })
+    out.push(PlaybackSend.Scrobble { action: .Start, media: copy_media(c.media), percent, seek: false,
+        facts: ScrobbleFacts { sessionless: above, has_playback_session: !above } })
 }
 
 /// `emitTrackingScrobbleTerminal`
 pub fn ScrobbleState.scrobble_terminal(mut s: ScrobbleState, action: nuvio.tracking.TrackingScrobbleAction,
     percent: Option<f32>, c: ScrobbleContext, mut out: Vec<PlaybackSend>) {
     if short_clip(c) { return }
-    if !s.start_requested && (percent ?? 0.0f32) < 80.0f32 { return }
     let value: f32 = percent ?? progress_percent(c)
+    let active = s.start_requested
+    let above = s.sent_start_above_bar
+    let pause = action == nuvio.tracking.TrackingScrobbleAction.Pause
+    let allowed: bool = if pause { active || above } else { should_send_stop_scrobble(active || above, value) }
+    if !allowed { return }
+    // Trackers that record a watch on a stop must not hear about a playback no session owns.
+    let sessionless: bool = if pause { !active && above } else { !s.opened_session || (!active && above && value < 80.0f32) }
     let media = s.remembered_or_current(c)
     s.media = .None
     if media.has_resolvable_identity() {
-        out.push(PlaybackSend.Scrobble { action: action, media: move media, percent: value, seek: false })
+        let start: Option<f64> = if s.start_percent is .Some(p) { .Some(p.to_f64()) } else { .None }
+        out.push(PlaybackSend.Scrobble { action: action, media: move media, percent: value, seek: false,
+            facts: ScrobbleFacts { content_end_percent: c.content_end_percent, sessionless,
+                has_playback_session: s.opened_session, start_progress_percent: start } })
     }
     s.start_requested = false
+    s.sent_start_above_bar = false
     s.pending_seek_scrobble = false
 }
 
 /// `emitStopScrobbleForCurrentProgress`
 pub fn ScrobbleState.stop_for_current_progress(mut s: ScrobbleState, c: ScrobbleContext, mut out: Vec<PlaybackSend>) {
     if short_clip(c) { return }
-    let percent = progress_percent(c)
-    if !should_send_stop_scrobble(s.start_requested, percent) { return }
+    // A playback that reached its natural end counts as 100%.
+    let percent: f32 = if c.is_ended { 100.0f32 } else { progress_percent(c) }
+    if !should_send_stop_scrobble(s.start_requested || s.sent_start_above_bar, percent) { return }
     if percent >= 80.0f32 {
         if s.sent_completion { return }
         s.sent_completion = true
@@ -139,7 +190,7 @@ fn ScrobbleState.seek_scrobble_start(s: ScrobbleState, c: ScrobbleContext, mut o
     if short_clip(c) { return }
     let media = s.remembered_or_current(c)
     if !media.has_resolvable_identity() { return }
-    out.push(PlaybackSend.Scrobble { action: .Start, media: move media, percent: progress_percent(c), seek: true })
+    out.push(PlaybackSend.Scrobble { action: .Start, media: move media, percent: progress_percent(c), seek: true, facts: ScrobbleFacts {} })
 }
 
 fn copy_target(t: AddonPlaybackTarget) -> AddonPlaybackTarget {
@@ -217,11 +268,11 @@ pub fn ScrobbleState.after_seek(mut s: ScrobbleState, restart_scrobble: bool, c:
     if !should_update_tracking_scrobble_after_seek(s.start_requested, percent) { return }
     let media = s.remembered_or_current(c)
     if !media.has_resolvable_identity() || short_clip(c) { return }
-    out.push(PlaybackSend.Scrobble { action: .Stop, media: copy_media(media), percent: percent, seek: true })
+    out.push(PlaybackSend.Scrobble { action: .Stop, media: copy_media(media), percent: percent, seek: true, facts: ScrobbleFacts {} })
     if !restart_scrobble || !c.should_play || c.is_ended { return }
     if c.is_playing {
         s.pending_seek_scrobble = false
-        out.push(PlaybackSend.Scrobble { action: .Start, media: move media, percent: percent, seek: true })
+        out.push(PlaybackSend.Scrobble { action: .Start, media: move media, percent: percent, seek: true, facts: ScrobbleFacts {} })
     } else {
         s.pending_seek_scrobble = true
     }

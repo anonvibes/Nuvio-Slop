@@ -88,3 +88,22 @@ test "unreleased titles are filtered out" {
         assert kept[0].id == "a"
     }
 }
+
+test "an open rewatch run moves the Up next seed and can add one of its own" {
+    let seeds: Vec<UpNextSeed> = [UpNextSeed { id: "tt1", type_: "series", season: 2, episode: 8, updated: 100i64 }]
+    let runs: Vec<nuvio.tracking.RewatchRunPosition> = [
+        nuvio.tracking.RewatchRunPosition { content_id: "tt1", season_number: 1, episode_number: 2, marked_at_epoch_ms: 200i64 },
+        nuvio.tracking.RewatchRunPosition { content_id: "tt2", season_number: 1, episode_number: 1, marked_at_epoch_ms: 300i64 }]
+    apply_rewatch_runs(mut seeds, runs)
+    assert seeds.len() == 2
+    assert seeds[0].id == "tt2"
+    assert seeds[1].season == 1 && seeds[1].episode == 2 && seeds[1].updated == 200i64
+}
+
+test "a run older than the watch position leaves the seed alone" {
+    let seeds: Vec<UpNextSeed> = [UpNextSeed { id: "tt1", type_: "series", season: 2, episode: 8, updated: 500i64 }]
+    let runs: Vec<nuvio.tracking.RewatchRunPosition> = [
+        nuvio.tracking.RewatchRunPosition { content_id: "tt1", season_number: 1, episode_number: 2, marked_at_epoch_ms: 200i64 }]
+    apply_rewatch_runs(mut seeds, runs)
+    assert seeds[0].season == 2 && seeds[0].episode == 8
+}

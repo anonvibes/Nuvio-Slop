@@ -17,6 +17,8 @@ struct SimklUser {
 @derive(std.Json)
 struct SimklAccount {
     id: Option<i64> = .None,
+    @std.Json(rename: "type")
+    kind: Option<str> = .None,
 }
 
 /// The stored state after a `/users/settings` answer; `None` when the answer cannot be read.
@@ -25,6 +27,9 @@ pub fn with_simkl_user_settings(state: SimklStoredAuthState, body: str, activity
     let .Some(settings) = decoded else { return .None }
     let updated = state.clone()
     updated.username = if settings.user is .Some(user) { user.name.clone() } else { .None }
+    if settings.account is .Some(account) && account.kind is .Some(kind) {
+        if !kind.trim().is_empty() { updated.account_type = .Some(kind.clone()) }
+    }
     updated.account_id = if settings.account is .Some(account) { account.id } else { .None }
     updated.has_fetched_user_settings = true
     if activity_watermark.is_some() { updated.settings_activity_watermark = activity_watermark.clone() }
@@ -77,6 +82,7 @@ pub fn simkl_auth_ui_state(state: SimklStoredAuthState, access_token: Option<str
         credentials_configured,
         is_loading,
         username: state.username.clone(),
+        account_type: state.account_type.clone(),
         pending_pin_user_code: state.pending_pin_user_code.clone(),
         pending_pin_verification_url: state.pending_pin_verification_url.clone(),
         error,

@@ -64,7 +64,7 @@ test "tracking, TMDB and debrid settings are saved and checked" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null, http.Client.Stub(client_stub()) } {
         let app = test_app(nuvio.core.Core.for_tests(.None)?)
         defer nuvio.App.close(move app)
-        assert tracking_snapshot(app) == r#"{"librarySourceMode":"LOCAL","effectiveLibrarySourceMode":"LOCAL","watchProgressSource":"NUVIO_SYNC","effectiveWatchProgressSource":"NUVIO_SYNC","moreLikeThisSource":"TMDB","effectiveMoreLikeThisSource":"TMDB","simklAnimeIdPreference":"IMDB","ratingSource":"OFF","effectiveRatingSource":"OFF","simklConnected":false,"mdblistConnected":false,"isRefreshingProgress":false,"lastProgressRefreshSucceeded":null}"#
+        assert tracking_snapshot(app) == r#"{"librarySourceMode":"LOCAL","effectiveLibrarySourceMode":"LOCAL","watchProgressSource":"NUVIO_SYNC","effectiveWatchProgressSource":"NUVIO_SYNC","moreLikeThisSource":"TMDB","effectiveMoreLikeThisSource":"TMDB","simklAnimeIdPreference":"IMDB","ratingSource":"OFF","effectiveRatingSource":"OFF","simklConnected":false,"mdblistConnected":false,"isRefreshingProgress":false,"lastProgressRefreshSucceeded":null,"simklWatchedThresholdPercent":80,"simklRewatchMode":"OFF"}"#
         assert rpc(app, "trackingSettings.set", r#"{"key":"ratingSource","value":"SIMKL"}"#) == "error ACCOUNT_REQUIRED: Connect Simkl before choosing it as the ratings source"
         assert rpc(app, "trackingSettings.set", r#"{"key":"nope","value":"1"}"#) == "error UNKNOWN_SETTING: Unknown tracking setting: nope"
         assert rpc(app, "tmdb.set", r#"{"key":"language","value":" pt-BR "}"#).contains("\"language\":\"pt-BR\"")

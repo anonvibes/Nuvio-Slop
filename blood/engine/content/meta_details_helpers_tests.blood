@@ -208,3 +208,15 @@ test "the rating reference carries the imdb id and the episode" {
     assert reference.ids.tmdb == .Some(1399i64)
     assert reference.episode.is_none()
 }
+
+test "play follows an open rewatch run to its next episode" {
+    let video = release_video("tt1:1:1", 1, 1, "2020-01-01")
+    let second = release_video("tt1:1:2", 1, 2, "2020-01-08")
+    let series = MetaDetails { id: "tt1", type_: "series", name: "Show", videos: [video, second] }
+    let run = nuvio.tracking.RewatchRunPosition { content_id: "tt1", season_number: 1, episode_number: 1, marked_at_epoch_ms: 10i64 }
+    provide { std.sys.Clock.Live } {
+        let action = series.rewatch_play_action(run, [], [], "2027-01-02", false)
+        assert action.is_some()
+        if action is .Some(a) { assert a.video_id == "tt1:1:2" }
+    }
+}

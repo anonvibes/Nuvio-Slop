@@ -85,6 +85,17 @@ pub struct SimklLibraryEntry {
     pub status: Option<nuvio.tracking.TrackingListStatus> = .None,
     @std.Json(rename: "watched_episodes_count")
     pub watched_episodes_count: i32 = 0,
+    @std.Json(rename: "last_watched", omit_empty)
+    pub last_watched: Option<str> = .None,
+    @std.Json(rename: "next_to_watch", omit_empty)
+    pub next_to_watch: Option<str> = .None,
+    /// Rows of the `allow_rewatch=yes` read: one per rewatch session.
+    @std.Json(rename: "is_rewatch")
+    pub is_rewatch: bool = false,
+    @std.Json(rename: "rewatch_id", omit_empty)
+    pub rewatch_id: Option<i64> = .None,
+    @std.Json(rename: "rewatch_status", omit_empty)
+    pub rewatch_status: Option<str> = .None,
     @std.Json(omit_empty)
     pub show: Option<SimklMedia> = .None,
     @std.Json(omit_empty)
@@ -284,6 +295,14 @@ pub struct SimklSyncSnapshot {
     pub last_synced_at_epoch_ms: Option<i64> = .None,
     @std.Json(rename: "lastCheckedAtEpochMs", omit_empty)
     pub last_checked_at_epoch_ms: Option<i64> = .None,
+    @std.Json(rename: "rewatchRuns")
+    pub rewatch_runs: Vec<nuvio.tracking.RewatchRunPosition> = [],
+    /// Kept so a change of the rewatch mode can derive the runs again without reading the account.
+    @std.Json(rename: "rewatchSessions")
+    pub rewatch_sessions: Vec<SimklLibraryEntry> = [],
+    /// False: the next sync reads all sessions, not only what changed since the watermark.
+    @std.Json(rename: "rewatchSessionsComplete")
+    pub rewatch_sessions_complete: bool = false,
 }
 
 pub struct SimklSyncUiState {

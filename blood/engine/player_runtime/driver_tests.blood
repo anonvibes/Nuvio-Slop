@@ -92,6 +92,7 @@ priv fn begin(app: nuvio.App, mut driver: Driver, ticket: u64, embedded: Option<
         },
         .External { url } => { assert false },
         .App { .. } => { assert false },
+        .AskRewatch => { assert false },
     }
     driver.run_commands(app, 1000i64)
 }
@@ -454,5 +455,29 @@ test "a subtitle pick starts auto sync, and leaving the source cancels it" {
         driver.stop(app)
         assert app.subsync.token() != before
         assert app.subsync.synced.status().is_none()
+    }
+}
+
+test "semi automatic rewatch tracking asks before playing a watched film again" {
+    let p = new_recorder()
+    let h = new_host()
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let profile = nuvio.watch.active_profile_id(app)
+        nuvio.tracking.simkl.save_simkl_access_token(app.core.storage, profile, .Some("t"))
+        nuvio.tracking.simkl.save_simkl_auth_state(app.core.storage, profile,
+            nuvio.tracking.simkl.SimklStoredAuthState { account_type: .Some("pro") })
+        let snapshot = std.json.decode<nuvio.tracking.simkl.SimklSyncSnapshot>(
+            "{\"isInitialized\":true,\"entries\":[{\"mediaType\":\"movies\",\"status\":\"completed\",\"last_watched_at\":\"2020-01-01T00:00:00Z\",\"movie\":{\"title\":\"Film\",\"ids\":{\"imdb\":\"tt1\"}}}]}")?
+        nuvio.tracking.simkl.save_simkl_sync_snapshot(app.core.storage, profile, snapshot)
+        nuvio.tracking.change_tracking_setting(app.core.storage, profile, .Rewatch { mode: .SemiAutomatic })
+        let id = app.player.register_stream(film_stream(), .Some(film()), .Some("tt1"), "movie", "tt1")
+        assert prepare_start(app, start_call(id))? is .AskRewatch
+        let value = std.json.Value.parse("{\"answer\":\"no\"}")?
+        let answer = nuvio.bridge.Call { id: "2", method: "playback.answerRewatch", epoch: 0u64, params: move value }
+        assert handle(app, answer)? == "{\"answered\":true}"
+        assert prepare_start(app, start_call(id))? is .Player { .. }
     }
 }

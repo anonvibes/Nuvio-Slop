@@ -20,7 +20,8 @@ pub struct SimklResolvedHistoryMutation {
 pub enum SimklCommittedMutation {
     MoveToList { items: Vec<SimklResolvedListMutation> },
     AddToHistory { items: Vec<SimklResolvedHistoryMutation> },
-    RemoveFromHistory { items: Vec<nuvio.tracking.TrackingMediaReference> },
+    /// With a rewatch id, only that session loses the episodes; the original watch stays.
+    RemoveFromHistory { items: Vec<nuvio.tracking.TrackingMediaReference>, rewatch_id: Option<i64> },
 }
 
 pub struct SimklMutationReceipt {
@@ -104,8 +105,10 @@ fn to_mutation_resolutions(added: std.json.Value) -> Vec<nuvio.tracking.Tracking
             for i in 0..items.len() {
                 let element = items[i].clone()
                 let .Some(response) = object_value(element, "response") else { continue }
-                if listed_status(response, "status") is .Some(s) {
-                    history.push(nuvio.tracking.TrackingMutationResolution { list_status: .Some(s) })
+                let list_status = listed_status(response, "status")
+                let rewatch_status = id_value(response, "rewatch_status")
+                if list_status.is_some() || rewatch_status.is_some() {
+                    history.push(nuvio.tracking.TrackingMutationResolution { list_status, rewatch_status })
                 }
             }
         }
@@ -240,6 +243,7 @@ fn any_matches(targets: Vec<SimklMedia>, media: nuvio.tracking.TrackingMediaRefe
 pub fn to_history_mutation_receipt(response: SimklApiResponse, candidates: Vec<nuvio.tracking.TrackingHistoryItem>) -> SimklMutationReceipt {
     let payload = response_payload(response.body)
     let result = to_tracking_mutation_result(payload, candidates.len())
+    if object_value(payload, "added") is .Some(added) { result.added_count = int_value(added, "episodes") ?? 0i32 }
     let not_found = not_found_targets(payload)
     let statuses = history_statuses(payload)
     let accepted: Vec<SimklResolvedHistoryMutation> = []
@@ -256,14 +260,15 @@ pub fn to_history_mutation_receipt(response: SimklApiResponse, candidates: Vec<n
                 break
             }
         }
-        let whole_series = candidate.media.kind != nuvio.tracking.TrackingMediaKind.Movie && candidate.media.episode.is_none()
-        if resolved.status.is_none() || whole_series { requires_reconciliation = true }
+        let series = candidate.media.kind != nuvio.tracking.TrackingMediaKind.Movie
+        if resolved.status.is_none() || series { requires_reconciliation = true }
         accepted.push(move resolved)
     }
     SimklMutationReceipt { result, mutation: .AddToHistory { items: accepted }, requires_reconciliation }
 }
 
-pub fn to_history_removal_receipt(response: SimklApiResponse, candidates: Vec<nuvio.tracking.TrackingMediaReference>) -> SimklMutationReceipt {
+pub fn to_history_removal_receipt(response: SimklApiResponse, candidates: Vec<nuvio.tracking.TrackingMediaReference>,
+    rewatch_id: Option<i64> = .None) -> SimklMutationReceipt {
     let payload = response_payload(response.body)
     let result = to_tracking_mutation_result(payload, candidates.len())
     let not_found = not_found_targets(payload)
@@ -274,5 +279,5 @@ pub fn to_history_removal_receipt(response: SimklApiResponse, candidates: Vec<nu
         if candidate.kind != nuvio.tracking.TrackingMediaKind.Movie && candidate.episode.is_some() { requires_reconciliation = true }
         accepted.push(candidate.clone())
     }
-    SimklMutationReceipt { result, mutation: .RemoveFromHistory { items: accepted }, requires_reconciliation }
+    SimklMutationReceipt { result, mutation: .RemoveFromHistory { items: accepted, rewatch_id }, requires_reconciliation }
 }

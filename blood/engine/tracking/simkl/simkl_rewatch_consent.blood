@@ -1,0 +1,61 @@
+namespace nuvio.tracking.simkl
+
+// Port of engine-rs/src/tracking/simkl/simkl_rewatch_consent.rs: what the user said about recording
+// rewatches, asked before the playback. Answers are per series and live only as long as the app.
+
+@derive(Copy, Eq, Show)
+pub enum SimklRewatchAnswer { Yes, No, Dismiss }
+
+/// The series keys; `question` is the one being asked.
+pub struct SimklRewatchAnswers {
+    pub question: Option<str> = .None,
+    pub granted: Vec<str> = [],
+    pub declined: Vec<str> = [],
+    pub dismissed: Vec<str> = [],
+}
+
+/// An answer is about the series, whatever episode the question was raised for.
+pub fn simkl_rewatch_series_key(media: nuvio.tracking.TrackingMediaReference) -> str {
+    let whole = nuvio.tracking.TrackingMediaReference { kind: media.kind, title: media.title.clone(), year: media.year,
+        ids: media.ids.clone() }
+    whole.stable_key()
+}
+
+fn without_key(keys: Vec<str>, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in keys { if k != key { out.push(k.clone()) } }
+    out
+}
+
+/// Opens the question unless the series was already answered. True when it should be shown.
+pub fn SimklRewatchAnswers.ask(mut a: SimklRewatchAnswers, media: nuvio.tracking.TrackingMediaReference) -> bool {
+    let key = simkl_rewatch_series_key(media)
+    if a.granted.contains(key) || a.declined.contains(key) || a.dismissed.contains(key) { return false }
+    a.question = .Some(key.clone())
+    true
+}
+
+pub fn SimklRewatchAnswers.answer(mut a: SimklRewatchAnswers, answer: SimklRewatchAnswer) {
+    let .Some(held) = a.question else { return }
+    let key = held.clone()
+    a.question = .None
+    match answer {
+        .Yes => a.granted.push(key.clone()),
+        .No => a.declined.push(key.clone()),
+        // Only for the playback that raised it: cleared when that playback stops.
+        .Dismiss => a.dismissed.push(key.clone()),
+    }
+}
+
+pub fn SimklRewatchAnswers.clear_dismissal(mut a: SimklRewatchAnswers, media: nuvio.tracking.TrackingMediaReference) {
+    a.dismissed = without_key(a.dismissed, simkl_rewatch_series_key(media))
+}
+
+pub fn SimklRewatchAnswers.granted_for(a: SimklRewatchAnswers, media: nuvio.tracking.TrackingMediaReference) -> bool {
+    a.granted.contains(simkl_rewatch_series_key(media))
+}
+
+/// The account runs this series now, so the yes has done its job.
+pub fn SimklRewatchAnswers.release_grant(mut a: SimklRewatchAnswers, media: nuvio.tracking.TrackingMediaReference) {
+    a.granted = without_key(a.granted, simkl_rewatch_series_key(media))
+}

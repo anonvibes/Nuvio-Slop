@@ -187,11 +187,30 @@ pub fn Session.flush_progress(mut s: Session, app: nuvio.App, action: nuvio.trac
     s.persist_progress(app, ended, true)
 }
 
+fn content_end_percent(intervals: [nuvio.player_runtime.skip.SkipInterval], duration_ms: i64) -> Option<f64> {
+    if duration_ms <= 0i64 { return .None }
+    let first: Option<f64> = .None
+    for i in 0..intervals.len() {
+        let kind: str = intervals[i].type_.clone()
+        if kind != "movie-credits" && kind != "outro" && kind != "ed" && kind != "mixed-ed" { continue }
+        let start = intervals[i].start_time
+        let earlier: bool = if first is .Some(f) { start < f } else { true }
+        if earlier { first = .Some(start) }
+    }
+    let .Some(seconds) = first else { return .None }
+    let start_ms = seconds * 1000.0
+    let total = duration_ms.to_f64()
+    if !(start_ms > 0.0 && start_ms < total) { return .None }
+    let percent = (start_ms - 5000.0) / total * 100.0
+    .Some(if percent > 0.0 { percent } else { 0.0 })
+}
+
 fn Session.scrobble_context(s: Session, app: nuvio.App) -> ScrobbleContext needs { std.sys.Fs, std.sys.Clock } {
     let imdb: Option<str> = .None
     if s.meta(app) is .Some(meta) { imdb = meta.imdb_id.clone() }
     let session = playback_session(s.args, s.active)
     ScrobbleContext {
+        content_end_percent: content_end_percent(s.skip.intervals.view_of(), s.state.snapshot.duration_ms),
         position_ms: s.state.snapshot.position_ms,
         duration_ms: s.state.snapshot.duration_ms,
         is_playing: s.state.snapshot.is_playing,

@@ -988,3 +988,86 @@ pub fn MetaDetails.rating_reference(m: MetaDetails, episode: Option<MetaVideo>) 
     reference.ids = reference.ids.merge_missing(nuvio.tracking.TrackingExternalIds { imdb: m.imdb_id.clone() })
     reference
 }
+
+fn later_step(season: i32, episode: i32, than_season: i32, than_episode: i32) -> bool {
+    season > than_season || (season == than_season && episode > than_episode)
+}
+
+/// Where Play goes while a rewatch run is open: its next step, or the one after it when that step was
+/// just watched. None lets the usual watch position decide (no run, or a watch moved past it).
+pub fn MetaDetails.rewatch_play_action(
+    m: MetaDetails,
+    run: nuvio.tracking.RewatchRunPosition,
+    entries: [nuvio.watch.WatchProgressEntry],
+    watched_items: [nuvio.watch.WatchedItem],
+    today_iso_date: str,
+    show_unaired_next_up: bool,
+) -> Option<nuvio.watch.WatchingSeriesPrimaryAction> needs { std.sys.Clock } {
+    let content = nuvio.watch.WatchingContentRef { content_type: m.type_.clone(), id: m.id.clone() }
+    let episodes: Vec<nuvio.watch.WatchingReleasedEpisode> = []
+    for video in m.videos { episodes.push(nuvio.watch.to_domain_released_episode(video)) }
+    let .Some(next) = nuvio.watch.next_released_episode_after(content, episodes, .Some(run.season_number),
+        .Some(run.episode_number), today_iso_date, show_unaired_next_up) else { return .None }
+    // The newest completed viewing of any episode of this series.
+    let latest_at: Option<i64> = .None
+    let latest_season: i32 = 0
+    let latest_episode: i32 = 0
+    for w in watched_items {
+        if !std.text.eq_ignore_ascii_case(w.id, content.id) { continue }
+        let .Some(season) = w.season else { continue }
+        let .Some(number) = w.episode else { continue }
+        let at = nuvio.watch.normalize_watched_marked_at_epoch_ms(w.marked_at_epoch_ms)
+        let newer: bool = if latest_at is .Some(held) { at > held || (at == held && later_step(season, number, latest_season, latest_episode)) } else { true }
+        if newer {
+            latest_at = .Some(at)
+            latest_season = season
+            latest_episode = number
+        }
+    }
+    for e in entries {
+        if !e.is_completed || !std.text.eq_ignore_ascii_case(e.parent_meta_id, content.id) { continue }
+        let .Some(season) = e.season_number else { continue }
+        let .Some(number) = e.episode_number else { continue }
+        let at = e.last_updated_epoch_ms
+        let newer: bool = if latest_at is .Some(held) { at > held || (at == held && later_step(season, number, latest_season, latest_episode)) } else { true }
+        if newer {
+            latest_at = .Some(at)
+            latest_season = season
+            latest_episode = number
+        }
+    }
+    let step_season: i32 = next.season_number ?? 0
+    let step_episode: i32 = next.episode_number ?? 0
+    let episode = next.clone()
+    if latest_at is .Some(at) && run.marked_at_epoch_ms > 0 && at > run.marked_at_epoch_ms {
+        if later_step(latest_season, latest_episode, step_season, step_episode) { return .None }
+        if latest_season == step_season && latest_episode == step_episode {
+            let .Some(after) = nuvio.watch.next_released_episode_after(content, episodes, next.season_number,
+                next.episode_number, today_iso_date, show_unaired_next_up) else { return .None }
+            episode = after.clone()
+        }
+    }
+    let resume: Option<i64> = .None
+    for e in entries {
+        if resume.is_none() && std.text.eq_ignore_ascii_case(e.parent_meta_id, content.id)
+            && e.season_number == episode.season_number && e.episode_number == episode.episode_number
+            && !e.is_completed && e.last_position_ms > 0 {
+            resume = .Some(e.last_position_ms)
+        }
+    }
+    let label: str = if resume.is_some() {
+        nuvio.watch.localized_resume_label(episode.season_number, episode.episode_number)
+    } else {
+        nuvio.watch.localized_up_next_label(episode.season_number, episode.episode_number)
+    }
+    .Some(nuvio.watch.WatchingSeriesPrimaryAction {
+        label,
+        video_id: nuvio.watch.build_playback_video_id(content.id, episode.season_number, episode.episode_number,
+            .Some(episode.video_id.clone())),
+        season_number: episode.season_number,
+        episode_number: episode.episode_number,
+        episode_title: episode.title.clone(),
+        episode_thumbnail: episode.thumbnail.clone(),
+        resume_position_ms: resume,
+    })
+}

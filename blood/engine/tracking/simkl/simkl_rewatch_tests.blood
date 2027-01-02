@@ -1,0 +1,236 @@
+namespace nuvio.tracking.simkl
+
+// Port of the rewatch tests of simkl_rewatch_consent.rs, simkl_rewatch_mode.rs and simkl_sync_engine.rs,
+// and tests of the runs and of the writes against a stand-in Simkl.
+
+fn episode_of(number: i32) -> nuvio.tracking.TrackingMediaReference {
+    nuvio.tracking.TrackingMediaReference { kind: .Show, title: .Some("Dark"), year: .Some(2017),
+        ids: nuvio.tracking.TrackingExternalIds { imdb: .Some("tt5753856") },
+        episode: .Some(nuvio.tracking.TrackingEpisode { season: .Some(1), number }) }
+}
+
+test "an answer stands for the series" {
+    let consent = SimklRewatchAnswers {}
+    assert consent.ask(episode_of(1))
+    consent.answer(.Yes)
+    assert consent.granted_for(episode_of(2))
+    assert !consent.ask(episode_of(2))
+    consent.release_grant(episode_of(3))
+    assert consent.ask(episode_of(3))
+    consent.answer(.No)
+    assert !consent.ask(episode_of(4)) && !consent.granted_for(episode_of(4))
+}
+
+test "a dismissal lasts until the playback stops" {
+    let consent = SimklRewatchAnswers {}
+    assert consent.ask(episode_of(1))
+    consent.answer(.Dismiss)
+    assert !consent.ask(episode_of(1))
+    consent.clear_dismissal(episode_of(1))
+    assert consent.ask(episode_of(1))
+    consent = SimklRewatchAnswers {}
+    consent.answer(.Yes)
+    assert !consent.granted_for(episode_of(1))
+}
+
+fn finished(mode: SimklRewatchMode, account: Option<str>) -> SimklRewatchStop {
+    SimklRewatchStop { mode, account_type: account.clone(), action: .Stop, progress_percent: 95.0,
+        completion_threshold_percent: 80.0, has_running_session: false, consented: false, has_playback_session: true }
+}
+
+fn records(stop: SimklRewatchStop) -> bool { should_record_simkl_rewatch_on_stop(stop) }
+
+test "rewatch bookkeeping is off until the user asks" {
+    assert simkl_rewatch_mode_from_storage(.None) == SimklRewatchMode.Off
+    assert simkl_rewatch_mode_from_storage(.Some(" semi_automatic ")) == SimklRewatchMode.SemiAutomatic
+    assert simkl_rewatch_mode_from_storage(.Some("sometimes")) == SimklRewatchMode.Off
+}
+
+test "only automatic mode on an eligible plan records a finished rewatch stop" {
+    assert records(finished(.Automatic, .Some("pro")))
+    assert records(finished(.Automatic, .Some(" VIP ")))
+    assert !records(finished(.Automatic, .Some("free")))
+    assert !records(finished(.Automatic, .None))
+    assert !records(finished(.Automatic, .Some("unconfirmed")))
+    assert !records(finished(.SemiAutomatic, .Some("pro")))
+    assert !records(finished(.Off, .Some("pro")))
+    let said_yes = finished(.SemiAutomatic, .Some("pro"))
+    said_yes.consented = true
+    assert records(said_yes)
+    let running = finished(.SemiAutomatic, .Some("pro"))
+    running.has_running_session = true
+    assert records(running)
+}
+
+fn stop_at(progress: f64, completion: f64, action: nuvio.tracking.TrackingScrobbleAction, session: bool) -> bool {
+    let stop = finished(.Automatic, .Some("pro"))
+    stop.progress_percent = progress
+    stop.completion_threshold_percent = completion
+    stop.action = action
+    stop.has_playback_session = session
+    records(stop)
+}
+
+test "only a finished stop with a playback session carries the rewatch flag" {
+    assert !stop_at(95.0, 80.0, .Pause, true)
+    assert !stop_at(95.0, 80.0, .Start, true)
+    assert !stop_at(79.0, 80.0, .Stop, true)
+    assert stop_at(80.0, 80.0, .Stop, true)
+    assert !stop_at(95.0, 80.0, .Stop, false)
+    // Credits at 93 mean a stop at 85 has not finished, whatever the user's bar.
+    let completion = resolved_simkl_completion_percent(80.0, .Some(93.0))
+    assert completion == 93.0
+    assert !stop_at(85.0, completion, .Stop, true)
+    assert stop_at(93.0, completion, .Stop, true)
+}
+
+test "the rewatch completion bar is the whole number a stop is sent with" {
+    assert simkl_completion_threshold_percent(85, .Some(96.5)) == 96.0
+    assert simkl_completion_threshold_percent(95, .None) == 95.0
+    assert simkl_completion_threshold_percent(88, .Some(70.0)) == 88.0
+    let query = simkl_scrobble_query(92.7, true)
+    assert query.len() == 2
+    assert query[0].name == "min_progress" && query[0].value == "92"
+    assert query[1].name == "allow_rewatch" && query[1].value == "yes"
+}
+
+test "a mark is a repeat only while mode and plan allow it" {
+    assert !should_record_simkl_rewatch_on_mark(.Off, .Some("pro"), true, false)
+    assert !should_record_simkl_rewatch_on_mark(.Automatic, .Some("free"), true, false)
+    assert !should_record_simkl_rewatch_on_mark(.Automatic, .None, true, false)
+    assert should_record_simkl_rewatch_on_mark(.Automatic, .Some("pro"), true, false)
+    assert should_record_simkl_rewatch_on_mark(.SemiAutomatic, .Some("vip"), true, false)
+    assert !should_record_simkl_rewatch_on_mark(.Automatic, .Some("pro"), false, false)
+    assert should_record_simkl_rewatch_on_mark(.Automatic, .Some("pro"), false, true)
+}
+
+test "only semi automatic asks about a rewatch and only for an old enough watch" {
+    let now = 10000000000
+    let old = SimklPriorWatch { was_watched: true, watched_at_epoch_ms: .Some(now - SIMKL_REWATCH_MIN_GAP_MS - 1) }
+    let recent = SimklPriorWatch { was_watched: true, watched_at_epoch_ms: .Some(now - SIMKL_REWATCH_MIN_GAP_MS + 1) }
+    let undated = SimklPriorWatch { was_watched: true }
+    assert should_ask_to_start_simkl_rewatch(.SemiAutomatic, .Some("pro"), old, now, 0.0)
+    assert !should_ask_to_start_simkl_rewatch(.SemiAutomatic, .Some("pro"), old, now, 90.0)
+    assert !should_ask_to_start_simkl_rewatch(.Off, .Some("pro"), old, now, 0.0)
+    assert !should_ask_to_start_simkl_rewatch(.Automatic, .Some("pro"), old, now, 0.0)
+    assert !should_ask_to_start_simkl_rewatch(.SemiAutomatic, .Some("free"), old, now, 0.0)
+    assert !should_ask_to_start_simkl_rewatch(.SemiAutomatic, .None, old, now, 0.0)
+    assert !should_ask_to_start_simkl_rewatch(.SemiAutomatic, .Some("pro"), SimklPriorWatch {}, now, 0.0)
+    assert !should_ask_to_start_simkl_rewatch(.SemiAutomatic, .Some("pro"), recent, now, 0.0)
+    assert should_ask_to_start_simkl_rewatch(.SemiAutomatic, .Some("pro"), undated, now, 0.0)
+}
+
+test "a free account keeps the rewatch picker on off" {
+    assert is_simkl_rewatch_mode_selectable(.Off, .None)
+    assert !is_simkl_rewatch_mode_selectable(.SemiAutomatic, .Some("free"))
+    assert !is_simkl_rewatch_mode_selectable(.Automatic, .None)
+    assert is_simkl_rewatch_mode_selectable(.Automatic, .Some("vip"))
+}
+
+fn media_with(ids: str) -> SimklMedia {
+    let text = "{\"ids\":$ids}"
+    std.json.decode<SimklMedia>(text) ?? SimklMedia { ids: empty_ids() }
+}
+
+test "id disagreement resolves on the tv ids before the anime ids" {
+    let first = media_with(r#"{"imdb":"tt100","mal":111}"#)
+    assert !matches_target(first, media_with(r#"{"imdb":"tt200","mal":111}"#))
+    assert matches_target(first, media_with(r#"{"imdb":"tt100","mal":222}"#))
+}
+
+fn session_row(id: i64, status: str, season: i32, episodes: str, at: str) -> str {
+    "{\"mediaType\":\"shows\",\"is_rewatch\":true,\"rewatch_id\":$id,\"rewatch_status\":\"$status\",\"last_watched_at\":\"$at\",\"show\":{\"title\":\"Dark\",\"ids\":{\"simkl\":7,\"imdb\":\"tt5753856\"}},\"seasons\":[{\"number\":$season,\"episodes\":[$episodes]}]}"
+}
+
+fn row_of(text: str) -> SimklLibraryEntry {
+    std.json.decode<SimklLibraryEntry>(text) ?? SimklLibraryEntry {}
+}
+
+test "running sessions are read as one run at the end of its chain" {
+    let rows: Vec<SimklLibraryEntry> = [row_of(session_row(1i64, "active", 1,
+        r#"{"number":2,"watched_at":"2026-05-02T00:00:00Z"},{"number":3},{"number":4}"#, "2026-05-01T00:00:00Z"))]
+    let runs = derive_simkl_rewatch_runs(rows, true, .Imdb)
+    assert runs.len() == 1
+    assert runs[0].content_id == "tt5753856"
+    assert runs[0].season_number == 1 && runs[0].episode_number == 4
+    assert runs[0].matches(.Some("simkl:7"))
+    assert derive_simkl_rewatch_runs(rows, false, .Imdb).is_empty()
+    assert active_rewatch_session_id(rows, episode_of(5), [], .Imdb) == .Some(1i64)
+    assert active_rewatch_session_id_for_removal(rows, episode_of(3), .Some(1), 3, .None, [], .Imdb) == .Some(1i64)
+    assert rewatched_catalogue_episodes_of(rows, "tt5753856", .Imdb).len() == 3
+    let ended: Vec<SimklLibraryEntry> = [row_of(session_row(1i64, "completed", 1, r#"{"number":2}"#, "2026-05-01T00:00:00Z"))]
+    assert rewatch_session_ended(ended, 1i64)
+    assert derive_simkl_rewatch_runs(merge_rewatch_sessions(ended, rows), true, .Imdb).is_empty()
+}
+
+test "a failed rewatch read keeps the runs and reads everything next time" {
+    let current = SimklSyncSnapshot { is_initialized: true, watermark: .Some("v1"), rewatch_sessions_complete: true,
+        rewatch_runs: [nuvio.tracking.RewatchRunPosition { content_id: "tt1" }] }
+    let settings = SimklRewatchReadSettings { mode: .Automatic, account_type: .Some("pro"), force: true }
+    let next = synchronize_rewatching<RewatchOff>(current, 1, .Imdb, settings, { _ => .None }, { step =>
+        match step {
+            .Activities => activities("v1", "removed", "p1", "v1", "settings"),
+            _ => "[]",
+        } })?
+    assert next.rewatch_runs.len() == 1
+    assert !next.rewatch_sessions_complete
+}
+
+struct RewatchOff {}
+
+test "history writes carry the rewatch fields on the show entry" {
+    let first = nuvio.tracking.TrackingHistoryItem { media: episode_of(1), is_rewatch: true, rewatch_id: .Some(9i64) }
+    let body = build_simkl_history_mutation_body([first])
+    assert body.contains("\"is_rewatch\":true") && body.contains("\"rewatch_id\":9")
+    let removal = build_simkl_rewatch_removal_body([episode_of(1)], 9i64)
+    assert removal.contains("\"rewatch_id\":9") && !removal.contains("is_rewatch")
+}
+
+fn booked() -> http.ClientStubConfig {
+    let body = "{\"added\":{\"episodes\":1,\"statuses\":[{\"request\":{\"title\":\"Dark\",\"ids\":{\"imdb\":\"tt5753856\"}},\"response\":{\"status\":\"watching\",\"rewatch_status\":\"active\"}}]}}"
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(body) })
+}
+
+fn asked_for(part: str) -> bool needs { http.ClientStubCtrl } {
+    let found = false
+    for r in http.ClientStubCtrl.requests() { if r.url.contains(part) { found = true } }
+    found
+}
+
+fn signed_in(app: nuvio.App, mode: SimklRewatchMode) -> i32 needs { std.sys.Fs, std.sys.Clock } {
+    let profile = nuvio.watch.active_profile_id(app)
+    save_simkl_access_token(app.core.storage, profile, .Some("t"))
+    save_simkl_auth_state(app.core.storage, profile, SimklStoredAuthState { account_type: .Some("pro") })
+    save_simkl_sync_snapshot(app.core.storage, profile, SimklSyncSnapshot { is_initialized: true })
+    nuvio.tracking.change_tracking_setting(app.core.storage, profile, .Rewatch { mode })
+    profile
+}
+
+test "a marked rewatch is written with allow_rewatch and read back later" {
+    provide { http.Client.Stub(booked()), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let profile = signed_in(app, .Automatic)
+        let items: Vec<nuvio.tracking.TrackingHistoryItem> = [
+            nuvio.tracking.TrackingHistoryItem { media: episode_of(1), is_rewatch: true }]
+        let result = app.tracking.simkl.add_to_history(app.core, profile, items, .Imdb)
+        assert result.is_some()
+        assert asked_for("allow_rewatch=yes")
+        // Nothing is due yet; the first read is three seconds away.
+        assert !app.tracking.simkl.run_rewatch_follow(app.core, nuvio.core.now_millis())
+        assert !asked_for("/sync/all-items/shows")
+        let _ = app.tracking.simkl.run_rewatch_follow(app.core, nuvio.core.now_millis() + 4000i64)
+        assert asked_for("/sync/all-items/shows")
+    }
+}
+
+test "a finished stop in automatic mode carries min_progress and allow_rewatch" {
+    provide { http.Client.Stub(booked()), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let profile = signed_in(app, .Automatic)
+        assert app.tracking.simkl.scrobble(app.core, profile, .Stop, episode_of(1), 95.0, .Imdb)
+        assert asked_for("min_progress=80")
+        assert asked_for("allow_rewatch=yes")
+    }
+}

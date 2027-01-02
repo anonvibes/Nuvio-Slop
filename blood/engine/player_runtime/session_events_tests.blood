@@ -83,3 +83,15 @@ test "a server item is not named by the server's id" {
     assert !current_tracking_media(args, ActiveSource {}, .None).has_resolvable_identity()
     assert current_tracking_media(args, ActiveSource {}, .Some("tt9")).has_resolvable_identity()
 }
+
+test "a playback that starts above the bar says watching now without a session" {
+    let s = ScrobbleState {}
+    let out: Vec<PlaybackSend> = []
+    s.scrobble_start(scrobble_context(900000i64, 1000000i64, true), mut out)
+    s.stop_for_current_progress(scrobble_context(900000i64, 1000000i64, false), mut out)
+    assert sent_names(out) == "start stop"
+    assert !s.opened_session
+    for i in 0..out.len() {
+        if out[i] is .Scrobble { facts, .. } { assert facts.sessionless && !facts.has_playback_session }
+    }
+}

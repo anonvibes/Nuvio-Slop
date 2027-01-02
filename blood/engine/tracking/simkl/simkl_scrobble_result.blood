@@ -5,6 +5,25 @@ namespace nuvio.tracking.simkl
 @derive(Copy, Eq, Show)
 pub enum SimklScrobbleOutcome { Start, Pause, Scrobble }
 
+/// What a scrobble or history write that allowed a rewatch was answered with.
+@derive(Copy, Eq, Show)
+pub enum SimklRewatchStatus { Active, Completed, Closed, FirstWatch, TooSoon, NotEligible, ProRequired, Unknown }
+
+pub fn simkl_rewatch_status_from_wire(value: Option<str>) -> Option<SimklRewatchStatus> {
+    let .Some(raw) = value else { return .None }
+    match std.text.lower(raw.trim()) {
+        "" => .None,
+        "active" => .Some(.Active),
+        "completed" => .Some(.Completed),
+        "closed" => .Some(.Closed),
+        "first_watch" => .Some(.FirstWatch),
+        "too_soon" => .Some(.TooSoon),
+        "not_eligible" => .Some(.NotEligible),
+        "pro_required" => .Some(.ProRequired),
+        _ => .Some(.Unknown),
+    }
+}
+
 @derive(std.Eq)
 pub struct SimklScrobbleResult {
     pub outcome: SimklScrobbleOutcome,
@@ -14,6 +33,8 @@ pub struct SimklScrobbleResult {
     pub media: SimklMedia,
     pub episode: Option<SimklPlaybackEpisode> = .None,
     pub watched_at: Option<str> = .None,
+    pub rewatch_id: Option<i64> = .None,
+    pub rewatch_status: Option<SimklRewatchStatus> = .None,
 }
 
 fn response_media_type(payload: std.json.Value) -> Option<SimklMediaType> {
@@ -77,7 +98,8 @@ fn response_outcome(payload: std.json.Value) -> Option<SimklScrobbleOutcome> {
     }
 }
 
-pub fn to_simkl_scrobble_result(response: SimklApiResponse, requested_action: nuvio.tracking.TrackingScrobbleAction, event: nuvio.tracking.TrackingScrobbleEvent) -> SimklScrobbleResult {
+pub fn to_simkl_scrobble_result(response: SimklApiResponse, requested_action: nuvio.tracking.TrackingScrobbleAction, event: nuvio.tracking.TrackingScrobbleEvent,
+    completion_threshold_percent: f64 = 80.0) -> SimklScrobbleResult {
     let payload = response_payload(response.body)
     let response_type = response_media_type(payload)
     let media_type = response_type ?? to_simkl_media_type(event.media.kind)
@@ -97,7 +119,7 @@ pub fn to_simkl_scrobble_result(response: SimklApiResponse, requested_action: nu
         match requested_action {
             .Start => .Start,
             .Pause => .Pause,
-            .Stop => if progress >= 80.0 { .Scrobble } else { .Pause },
+            .Stop => if progress >= completion_threshold_percent { .Scrobble } else { .Pause },
         }
     }
     let playback_id = long_value(payload, "id")
@@ -113,7 +135,9 @@ pub fn to_simkl_scrobble_result(response: SimklApiResponse, requested_action: nu
         let candidate: Option<str> = .Some(v.clone())
         if parse_simkl_utc_epoch_ms(candidate).is_some() { watched_at = .Some(v.clone()) }
     }
-    SimklScrobbleResult { outcome, playback_id, progress, media_type, media, episode, watched_at }
+    let rewatch_id = long_value(payload, "rewatch_id")
+    let rewatch_status = simkl_rewatch_status_from_wire(id_value(payload, "rewatch_status"))
+    SimklScrobbleResult { outcome, playback_id, progress, media_type, media, episode, watched_at, rewatch_id, rewatch_status }
 }
 
 fn merge_ids(base: std.json.Value, over: std.json.Value) -> std.json.Value {

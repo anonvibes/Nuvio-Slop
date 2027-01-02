@@ -1,0 +1,27 @@
+namespace nuvio.tracking
+
+// Port of engine-rs/src/tracking/rewatch_run_position.rs.
+
+/// Where a rewatch run that is still open stands, in the catalogue's season numbers (season 0: flat).
+@derive(std.Eq, std.Json)
+pub struct RewatchRunPosition {
+    @std.Json(rename: "contentId")
+    pub content_id: str = "",
+    @std.Json(rename: "matchKeys")
+    pub match_keys: Vec<str> = [],
+    @std.Json(rename: "seasonNumber")
+    pub season_number: i32 = 0,
+    @std.Json(rename: "episodeNumber")
+    pub episode_number: i32 = 0,
+    @std.Json(rename: "markedAtEpochMs")
+    pub marked_at_epoch_ms: i64 = 0,
+}
+
+pub fn RewatchRunPosition.matches(r: RewatchRunPosition, id: Option<str>) -> bool {
+    let .Some(raw) = id else { return false }
+    if raw.trim().is_empty() { return false }
+    let wanted = std.text.lower(raw.trim())
+    if std.text.lower(r.content_id) == wanted { return true }
+    for key in r.match_keys { if std.text.lower(key) == wanted { return true } }
+    false
+}

@@ -71,7 +71,8 @@ test "a history response records the episode and anime class locally" {
     assert updated.entries[0].status == .Some(.Watching)
     assert updated.entries[0].anime_type == .Some("tv")
     assert updated.entries[0].seasons[0].episodes[0].watched_at == .Some("2023-11-14T22:13:20Z")
-    assert !receipt.requires_reconciliation
+    // The refresh keeps the optimistic Continue Watching row current after an anime episode.
+    assert receipt.requires_reconciliation
 }
 
 test "whole show adds and episode removals still reconcile" {

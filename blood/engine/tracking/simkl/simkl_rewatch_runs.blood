@@ -1,0 +1,410 @@
+namespace nuvio.tracking.simkl
+
+// Port of engine-rs/src/tracking/simkl/simkl_rewatch_runs.rs: the running rewatch sessions read as runs.
+
+/// True when the account reports this row as the session still running for its item.
+pub fn is_running_rewatch_session(entry: SimklLibraryEntry) -> bool {
+    let .Some(status) = entry.rewatch_status else { return false }
+    std.text.lower(status.trim()) == "active"
+}
+
+fn is_running_row(entry: SimklLibraryEntry) -> bool { entry.is_rewatch && is_running_rewatch_session(entry) }
+
+/// The rows of a read that are running rewatch sessions.
+pub fn running_rewatch_sessions(entries: Vec<SimklLibraryEntry>) -> Vec<SimklLibraryEntry> {
+    let out: Vec<SimklLibraryEntry> = []
+    for e in entries { if is_running_row(e) { out.push(e.clone()) } }
+    out
+}
+
+fn session_order(a: SimklLibraryEntry, b: SimklLibraryEntry) -> Ordering {
+    let left = a.stable_key() ?? ""
+    let right = b.stable_key() ?? ""
+    let by_key = left.cmp(right)
+    if by_key != .Equal { return by_key }
+    (a.rewatch_id ?? 0i64).cmp(b.rewatch_id ?? 0i64)
+}
+
+/// Merges a sessions read into the stored ones: a mentioned item replaces its stored rows.
+pub fn merge_rewatch_sessions(read: Vec<SimklLibraryEntry>, stored: Vec<SimklLibraryEntry>) -> Vec<SimklLibraryEntry> {
+    let changed: Vec<str> = []
+    for e in read { if e.stable_key() is .Some(key) { changed.push(key.clone()) } }
+    let merged: Vec<SimklLibraryEntry> = []
+    for e in stored {
+        let replaced: bool = if e.stable_key() is .Some(key) { changed.contains(key) } else { false }
+        if !replaced { merged.push(e.clone()) }
+    }
+    for e in read { if is_running_row(e) { merged.push(e.clone()) } }
+    merged.sort_by { (a: SimklLibraryEntry, b: SimklLibraryEntry) -> Ordering => session_order(a, b) }
+    merged
+}
+
+fn session_content_id(entry: SimklLibraryEntry, preference: SimklAnimeIdPreference) -> Option<str> {
+    let .Some(media) = entry.media() else { return .None }
+    canonical_content_id_with(media, preference)
+}
+
+/// One episode of a session: its own numbering, and the catalogue's when the row maps it.
+@derive(Copy, Eq)
+struct Rewatched {
+    row_season: i32,
+    row_episode: i32,
+    season: i32,
+    episode: i32,
+    watched_at: Option<i64> = .None,
+}
+
+@derive(Copy, Eq)
+struct Mapped { season: i32, episode: i32 }
+
+fn complete_mapping(mapping: Option<SimklEpisodeMapping>) -> Option<Mapped> {
+    let .Some(m) = mapping else { return .None }
+    let .Some(season) = m.season else { return .None }
+    let .Some(episode) = m.episode else { return .None }
+    if episode <= 0 { return .None }
+    .Some(Mapped { season, episode })
+}
+
+fn rewatched_episodes(entry: SimklLibraryEntry) -> Vec<Rewatched> {
+    let row_watched_at = parse_simkl_utc_epoch_ms(entry.last_watched_at)
+    let out: Vec<Rewatched> = []
+    for season in entry.seasons {
+        let season_number = season.number ?? 0
+        for episode in season.episodes {
+            let .Some(number) = episode.number else { continue }
+            if number <= 0 { continue }
+            let at = parse_simkl_utc_epoch_ms(episode.watched_at)
+            let listed = Mapped { season: season_number, episode: number }
+            let catalogue: Mapped = complete_mapping(episode.tvdb) ?? listed
+            out.push(Rewatched { row_season: season_number, row_episode: number, season: catalogue.season,
+                episode: catalogue.episode, watched_at: if at.is_some() { at } else { row_watched_at } })
+        }
+    }
+    out
+}
+
+fn has_tvdb_mapping(entry: SimklLibraryEntry) -> bool {
+    for s in entry.seasons {
+        for e in s.episodes { if complete_mapping(e.tvdb).is_some() { return true } }
+    }
+    false
+}
+
+/// Newer than: an undated value is older than any date.
+fn later(a: Option<i64>, b: Option<i64>) -> bool { (a ?? -9223372036854775807i64) > (b ?? -9223372036854775807i64) }
+
+fn push_unique(mut out: Vec<str>, key: str) {
+    if !out.contains(key) { out.push(key.clone()) }
+}
+
+pub fn rewatch_match_keys(media: SimklMedia, content_id: str) -> Vec<str> {
+    let keys: Vec<str> = []
+    push_unique(mut keys, content_id)
+    if id_value(media.ids, "imdb") is .Some(imdb) {
+        push_unique(mut keys, imdb)
+        push_unique(mut keys, "imdb:$imdb")
+    }
+    if id_value(media.ids, "tmdb") is .Some(v) { push_unique(mut keys, "tmdb:$v") }
+    if id_value(media.ids, "tvdb") is .Some(v) { push_unique(mut keys, "tvdb:$v") }
+    if simkl_id_value(media.ids) is .Some(v) { push_unique(mut keys, "simkl:$v") }
+    if id_value(media.ids, "mal") is .Some(v) { push_unique(mut keys, "mal:$v") }
+    if id_value(media.ids, "kitsu") is .Some(v) { push_unique(mut keys, "kitsu:$v") }
+    if id_value(media.ids, "anidb") is .Some(v) { push_unique(mut keys, "anidb:$v") }
+    if id_value(media.ids, "anilist") is .Some(v) { push_unique(mut keys, "anilist:$v") }
+    keys
+}
+
+fn episode_index(episodes: Vec<Rewatched>, season: i32, episode: i32) -> Option<u64> {
+    for i in 0..episodes.len() {
+        if episodes[i].season == season && episodes[i].episode == episode { return .Some(i) }
+    }
+    .None
+}
+
+fn build_run(content_id: str, rows: Vec<SimklLibraryEntry>) -> Option<nuvio.tracking.RewatchRunPosition> {
+    // One row per catalogue episode, dated with the latest rewatch across all sessions.
+    let episodes: Vec<Rewatched> = []
+    for row in rows {
+        for found in rewatched_episodes(row) {
+            if episode_index(episodes, found.season, found.episode) is .Some(i) {
+                if later(found.watched_at, episodes[i].watched_at) { episodes[i] = found }
+            } else {
+                episodes.push(found)
+            }
+        }
+    }
+    if episodes.is_empty() { return .None }
+    let newest = episodes[0]
+    for e in episodes {
+        let newer = later(e.watched_at, newest.watched_at) || (e.watched_at == newest.watched_at
+            && (e.season > newest.season || (e.season == newest.season && e.episode > newest.episode)))
+        if newer { newest = e }
+    }
+    // The run is the chain of consecutive numbers, inside one season, that holds the newest episode.
+    let position = newest.episode
+    while episode_index(episodes, newest.season, position + 1).is_some() { position += 1 }
+    let match_keys: Vec<str> = []
+    for row in rows {
+        if row.media() is .Some(media) {
+            for key in rewatch_match_keys(media, content_id) { push_unique(mut match_keys, key) }
+        }
+    }
+    let marked: Option<i64> = newest.watched_at
+    if marked.is_none() {
+        if episode_index(episodes, newest.season, position) is .Some(i) { marked = episodes[i].watched_at }
+    }
+    .Some(nuvio.tracking.RewatchRunPosition { content_id: content_id.clone(), match_keys,
+        season_number: newest.season, episode_number: position, marked_at_epoch_ms: marked ?? 0i64 })
+}
+
+fn newest_run_first(a: nuvio.tracking.RewatchRunPosition, b: nuvio.tracking.RewatchRunPosition) -> Ordering {
+    b.marked_at_epoch_ms.cmp(a.marked_at_epoch_ms)
+}
+
+/// Reads the running sessions as runs, newest first. Nothing while rewatches are off.
+pub fn derive_simkl_rewatch_runs(entries: Vec<SimklLibraryEntry>, offer_runs: bool, preference: SimklAnimeIdPreference)
+    -> Vec<nuvio.tracking.RewatchRunPosition> {
+    let runs: Vec<nuvio.tracking.RewatchRunPosition> = []
+    if !offer_runs { return runs }
+    let ids: Vec<str> = []
+    for e in entries {
+        if !is_running_row(e) { continue }
+        if session_content_id(e, preference) is .Some(id) { push_unique(mut ids, id) }
+    }
+    for id in ids {
+        let rows = running_rewatch_sessions_of(entries, id, preference)
+        if build_run(id, rows) is .Some(run) { runs.push(run.clone()) }
+    }
+    runs.sort_by { (a: nuvio.tracking.RewatchRunPosition, b: nuvio.tracking.RewatchRunPosition) -> Ordering =>
+        newest_run_first(a, b) }
+    runs
+}
+
+/// The running sessions a run stands for, on every Simkl item of its series.
+pub fn running_rewatch_sessions_of(sessions: Vec<SimklLibraryEntry>, id: str, preference: SimklAnimeIdPreference)
+    -> Vec<SimklLibraryEntry> {
+    let wanted = std.text.lower(id)
+    let out: Vec<SimklLibraryEntry> = []
+    for e in sessions {
+        if !is_running_row(e) { continue }
+        if session_content_id(e, preference) is .Some(found) {
+            if std.text.lower(found) == wanted { out.push(e.clone()) }
+        }
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub struct SimklEpisodeNumber { pub season: i32, pub episode: i32 }
+
+fn covered(sessions: Vec<SimklLibraryEntry>, id: str, preference: SimklAnimeIdPreference, catalogue: bool)
+    -> Vec<SimklEpisodeNumber> {
+    let out: Vec<SimklEpisodeNumber> = []
+    for row in running_rewatch_sessions_of(sessions, id, preference) {
+        for e in rewatched_episodes(row) {
+            let number = if catalogue {
+                SimklEpisodeNumber { season: e.season, episode: e.episode }
+            } else {
+                SimklEpisodeNumber { season: e.row_season, episode: e.row_episode }
+            }
+            if !out.contains(number) { out.push(number) }
+        }
+    }
+    out
+}
+
+/// The covered episodes in the numbering the session rows (and so the writes) use.
+pub fn rewatched_episodes_of(sessions: Vec<SimklLibraryEntry>, id: str, preference: SimklAnimeIdPreference)
+    -> Vec<SimklEpisodeNumber> { covered(sessions, id, preference, false) }
+
+/// The covered episodes in the catalogue's numbering, which the screens use, in order.
+pub fn rewatched_catalogue_episodes_of(sessions: Vec<SimklLibraryEntry>, id: str, preference: SimklAnimeIdPreference)
+    -> Vec<SimklEpisodeNumber> {
+    let out = covered(sessions, id, preference, true)
+    out.sort_by { (a: SimklEpisodeNumber, b: SimklEpisodeNumber) -> Ordering =>
+        if a.season != b.season { a.season.cmp(b.season) } else { a.episode.cmp(b.episode) } }
+    out
+}
+
+/// An item the library has no mapping for is not ruled out.
+fn covers_season(library: Vec<SimklLibraryEntry>, session: SimklLibraryEntry, season: i32) -> bool {
+    let .Some(media) = session.media() else { return true }
+    let .Some(id) = simkl_id_value(media.ids) else { return true }
+    for entry in library {
+        if entry.is_rewatch { continue }
+        let .Some(held) = entry.media() else { continue }
+        if simkl_id_value(held.ids) != .Some(id.clone()) { continue }
+        let any = false
+        for s in entry.seasons {
+            for e in s.episodes {
+                if complete_mapping(e.tvdb) is .Some(m) {
+                    any = true
+                    if m.season == season { return true }
+                }
+            }
+        }
+        return !any
+    }
+    true
+}
+
+fn row_matches(entry: SimklLibraryEntry, target: SimklMedia) -> bool {
+    let .Some(media) = entry.media() else { return false }
+    matches_target(media, target)
+}
+
+/// The running sessions of the item a write lands on.
+fn running_sessions_for_write(sessions: Vec<SimklLibraryEntry>, media: nuvio.tracking.TrackingMediaReference,
+    library: Vec<SimklLibraryEntry>, preference: SimklAnimeIdPreference) -> Vec<SimklLibraryEntry> {
+    let target = to_simkl_media(media)
+    let direct: Vec<SimklLibraryEntry> = []
+    for e in sessions { if is_running_row(e) && row_matches(e, target) { direct.push(e.clone()) } }
+    // A write without a season names its item by its own ids.
+    let season: i32 = 0
+    if media.episode is .Some(e) { season = e.season ?? 0 }
+    if season <= 0 || library.is_empty() { return direct }
+    let series: Vec<str> = []
+    for row in library {
+        if row.is_rewatch || !row_matches(row, target) { continue }
+        if session_content_id(row, preference) is .Some(id) { series.push(std.text.lower(id)) }
+    }
+    let found: Vec<SimklLibraryEntry> = []
+    for session in sessions {
+        if !is_running_row(session) { continue }
+        let wanted = row_matches(session, target)
+        if !wanted {
+            if session_content_id(session, preference) is .Some(id) { wanted = series.contains(std.text.lower(id)) }
+        }
+        if wanted && covers_season(library, session, season) { found.push(session.clone()) }
+    }
+    found
+}
+
+fn last_watched_of(entry: SimklLibraryEntry) -> Option<i64> { parse_simkl_utc_epoch_ms(entry.last_watched_at) }
+
+fn newest_rewatch_id(rows: Vec<SimklLibraryEntry>) -> Option<i64> {
+    let best: Option<u64> = .None
+    for i in 0..rows.len() {
+        let take: bool = if best is .Some(b) { !later(last_watched_of(rows[b]), last_watched_of(rows[i])) } else { true }
+        if take { best = .Some(i) }
+    }
+    let .Some(at) = best else { return .None }
+    rows[at].rewatch_id
+}
+
+/// The session a repeat viewing of this item joins, when the account already has one running.
+pub fn active_rewatch_session_id(sessions: Vec<SimklLibraryEntry>, media: nuvio.tracking.TrackingMediaReference,
+    library: Vec<SimklLibraryEntry>, preference: SimklAnimeIdPreference) -> Option<i64> {
+    newest_rewatch_id(running_sessions_for_write(sessions, media, library, preference))
+}
+
+fn newest_holding(sessions: Vec<SimklLibraryEntry>, season: Option<i32>, number: i32) -> Option<i64> {
+    let holding: Vec<SimklLibraryEntry> = []
+    for entry in sessions {
+        let holds = false
+        for e in rewatched_episodes(entry) {
+            let own = e.row_episode == number && (if season is .Some(s) { e.row_season == s } else { true })
+            // An anime season listed as its own item numbers itself 1.
+            let listed: bool = if season is .Some(s) { e.season == s && e.episode == number } else { false }
+            if own || listed { holds = true }
+        }
+        if holds { holding.push(entry.clone()) }
+    }
+    newest_rewatch_id(holding)
+}
+
+/// The session id a removal may name: the one that actually holds the episode.
+pub fn active_rewatch_session_id_for_removal(sessions: Vec<SimklLibraryEntry>,
+    media: nuvio.tracking.TrackingMediaReference, season: Option<i32>, number: i32, anime_episode_number: Option<i32>,
+    library: Vec<SimklLibraryEntry>, preference: SimklAnimeIdPreference) -> Option<i64> {
+    let anime = media.kind == nuvio.tracking.TrackingMediaKind.Anime
+    if season.is_none() && !anime { return .None }
+    let named = nuvio.tracking.TrackingMediaReference { kind: media.kind, title: media.title.clone(), year: media.year,
+        ids: media.ids.clone(), catalog: media.catalog.clone() }
+    if season.is_some() { named.episode = media.episode.clone() }
+    let found = running_sessions_for_write(sessions, named, library, preference)
+    let direct = newest_holding(found, season, number)
+    if direct.is_some() { return direct }
+    if !anime { return .None }
+    // Simkl may list the anime flat: the anime-native number first, then the catalogue one.
+    if anime_episode_number is .Some(n) {
+        let native = newest_holding(found, .None, n)
+        if native.is_some() { return native }
+    }
+    newest_holding(found, .None, number)
+}
+
+/// Whether a running session of the item holds the episode a mark just wrote.
+pub fn rewatch_session_holds(sessions: Vec<SimklLibraryEntry>, id: str, kind: nuvio.tracking.TrackingMediaKind,
+    season: Option<i32>, episode: i32, preference: SimklAnimeIdPreference) -> bool {
+    let anime = kind == nuvio.tracking.TrackingMediaKind.Anime
+    if anime && (season ?? 0) > 0 {
+        let mapped = false
+        for row in running_rewatch_sessions_of(sessions, id, preference) { if has_tvdb_mapping(row) { mapped = true } }
+        if mapped {
+            let wanted = SimklEpisodeNumber { season: season ?? 0, episode }
+            return rewatched_catalogue_episodes_of(sessions, id, preference).contains(wanted)
+        }
+    }
+    let rewatched = rewatched_episodes_of(sessions, id, preference)
+    let exact = rewatched.contains(SimklEpisodeNumber { season: season ?? 0, episode })
+    if exact || !anime { return exact }
+    let same: u64 = 0u64
+    for e in rewatched { if e.episode == episode { same += 1u64 } }
+    same == 1u64
+}
+
+/// Whether the item a flat anime write named holds the episode in a running session.
+pub fn flat_anime_write_holds(sessions: Vec<SimklLibraryEntry>, media: nuvio.tracking.TrackingMediaReference,
+    episode: i32) -> bool {
+    let target = to_simkl_media(media)
+    for entry in sessions {
+        if !is_running_row(entry) || !row_matches(entry, target) { continue }
+        for e in rewatched_episodes(entry) { if e.row_episode == episode { return true } }
+    }
+    false
+}
+
+/// Whether a read shows the session a write was pinned to as ended.
+pub fn rewatch_session_ended(sessions: Vec<SimklLibraryEntry>, rewatch_id: i64) -> bool {
+    for entry in sessions {
+        if !entry.is_rewatch || entry.rewatch_id != .Some(rewatch_id) { continue }
+        let .Some(status) = entry.rewatch_status else { continue }
+        if !status.trim().is_empty() && !is_running_rewatch_session(entry) { return true }
+    }
+    false
+}
+
+fn first_matching(entries: Vec<SimklLibraryEntry>, target: SimklMedia) -> Option<u64> {
+    for i in 0..entries.len() { if row_matches(entries[i], target) { return .Some(i) } }
+    .None
+}
+
+fn has_watched_episode(entry: SimklLibraryEntry) -> bool {
+    for s in entry.seasons {
+        for e in s.episodes { if e.watched_at.is_some() { return true } }
+    }
+    false
+}
+
+/// Whether a mark is the next step of the running run, for an account that returned counts only.
+pub fn mark_continues_running_rewatch(snapshot: SimklSyncSnapshot, media: nuvio.tracking.TrackingMediaReference,
+    preference: SimklAnimeIdPreference) -> bool {
+    let .Some(episode) = media.episode else { return false }
+    let target = to_simkl_media(media)
+    let .Some(index) = first_matching(snapshot.entries, target) else { return false }
+    if has_watched_episode(snapshot.entries[index]) { return false }
+    let catalog: Option<str> = if media.catalog is .Some(c) { .Some(c.content_id.clone()) } else { .None }
+    let canonical = canonical_content_id_with(target, preference)
+    let number = episode.number
+    for run in snapshot.rewatch_runs {
+        if !run.matches(catalog) && !run.matches(canonical) { continue }
+        let held = SimklEpisodeNumber { season: episode.season ?? 0, episode: number }
+        if rewatched_catalogue_episodes_of(snapshot.rewatch_sessions, run.content_id, preference).contains(held) {
+            return true
+        }
+        if run.season_number == 0 { return (episode.season ?? 0) == 0 && number == run.episode_number + 1 }
+        return episode.season == .Some(run.season_number) && number == run.episode_number + 1
+    }
+    false
+}

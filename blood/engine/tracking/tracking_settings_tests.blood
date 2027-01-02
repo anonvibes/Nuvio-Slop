@@ -1,7 +1,7 @@
 namespace nuvio.tracking
 
 test "the saved record writes every field, nulls included" {
-    assert std.json.encode(StoredTrackingSettings {}) == r#"{"watchProgressSource":null,"continueWatchingDaysCap":60,"librarySourceMode":null,"moreLikeThisSource":null,"simklAnimeIdPreference":null,"ratingSource":null}"#
+    assert std.json.encode(StoredTrackingSettings {}) == r#"{"watchProgressSource":null,"continueWatchingDaysCap":60,"librarySourceMode":null,"moreLikeThisSource":null,"simklAnimeIdPreference":null,"ratingSource":null,"simklWatchedThresholdPercent":null,"simklRewatchMode":null}"#
 }
 
 test "a saved Trakt choice is kept until that setting changes" {

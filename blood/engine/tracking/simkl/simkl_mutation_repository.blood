@@ -177,8 +177,24 @@ fn compare_seasons(a: SeasonGroup, b: SeasonGroup) -> Ordering {
     a.number.cmp(b.number)
 }
 
+fn add_rewatch_fields(mut object: JsonFields, is_rewatch: bool, rewatch_id: Option<i64>) {
+    if is_rewatch { set_field(mut object, "is_rewatch", .Bool { value: true }) }
+    if rewatch_id is .Some(id) { set_int(mut object, "rewatch_id", id) }
+}
+
 fn build_show_history_item(items: Vec<nuvio.tracking.TrackingHistoryItem>, include_watched_at: bool) -> std.json.Value {
     if items.is_empty() { return .Null }
+    // The show entry, not the episode, carries the session.
+    let is_rewatch = true
+    let rewatch_id: Option<i64> = .None
+    let mixed_ids = false
+    for item in items {
+        if !item.is_rewatch { is_rewatch = false }
+        if item.rewatch_id is .Some(id) {
+            if rewatch_id is .Some(held) { if held != id { mixed_ids = true } } else { rewatch_id = .Some(id) }
+        }
+    }
+    if mixed_ids || (!is_rewatch && include_watched_at) { rewatch_id = .None }
     let parent: Option<u64> = .None
     for i in 0..items.len() {
         if items[i].media.episode.is_none() { parent = .Some(i) }
@@ -191,6 +207,7 @@ fn build_show_history_item(items: Vec<nuvio.tracking.TrackingHistoryItem>, inclu
             .None
         }
         let object = history_fields(items[i].media, items[i].watched_at_epoch_ms, status)
+        add_rewatch_fields(mut object, is_rewatch, rewatch_id)
         return to_object(move object)
     }
     let flat: Vec<std.json.Value> = []
@@ -239,6 +256,7 @@ fn build_show_history_item(items: Vec<nuvio.tracking.TrackingHistoryItem>, inclu
         set_field(mut object, "seasons", to_list(listed))
     }
     if use_tvdb_anime_seasons { set_field(mut object, "use_tvdb_anime_seasons", .Bool { value: true }) }
+    add_rewatch_fields(mut object, is_rewatch, rewatch_id)
     to_object(move object)
 }
 
@@ -247,7 +265,10 @@ fn build_history_request(items: Vec<nuvio.tracking.TrackingHistoryItem>, include
     let keys: Vec<str> = []
     for item in items {
         if item.media.kind == nuvio.tracking.TrackingMediaKind.Movie {
-            let object = history_fields(item.media, item.watched_at_epoch_ms, .None)
+            let at: Option<i64> = if include_watched_at { item.watched_at_epoch_ms } else { .None }
+            let object = history_fields(item.media, at, .None)
+            let rewatch_id: Option<i64> = if item.is_rewatch || !include_watched_at { item.rewatch_id } else { .None }
+            add_rewatch_fields(mut object, item.is_rewatch, rewatch_id)
             movies.push(to_object(move object))
         } else {
             let key = item.media.stable_key()
@@ -275,6 +296,15 @@ pub fn build_simkl_history_removal_body(items: Vec<nuvio.tracking.TrackingMediaR
     let history: Vec<nuvio.tracking.TrackingHistoryItem> = []
     for media in items {
         history.push(nuvio.tracking.TrackingHistoryItem { media: media.clone() })
+    }
+    let body = build_history_request(history, false)
+    body.encode()
+}
+
+pub fn build_simkl_rewatch_removal_body(items: Vec<nuvio.tracking.TrackingMediaReference>, rewatch_id: i64) -> str {
+    let history: Vec<nuvio.tracking.TrackingHistoryItem> = []
+    for media in items {
+        history.push(nuvio.tracking.TrackingHistoryItem { media: media.clone(), rewatch_id: .Some(rewatch_id) })
     }
     let body = build_history_request(history, false)
     body.encode()
