@@ -15,9 +15,9 @@ Evidence: `blood check .` clean; `blood test library` (native), 49 pass against 
 | cloud_library_models.rs | cloud_library_models.blood | done (provider and UI state in cloud_library_state.blood) |
 | cloud_library_repository.rs | cloud_library_items.blood, cloud_library_state.blood, cloud_library_service.blood | done (Torbox, Premiumize, refresh, playback address); a refresh answers when finished instead of first sending a loading state |
 | downloads_models.rs | downloads_models.blood | done; watch status takes the progress entry; the subtitle request type is repeated here until player_settings has it |
-| downloads_repository.rs | downloads_repository.blood, downloads_service.blood | done (list, enqueue, pause, resume, remove); subtitle saving is not |
+| downloads_repository.rs | downloads_repository.blood, downloads_service.blood | done (list, enqueue, pause, resume, remove, subtitle saving) |
 | downloads_platform_downloader.rs | downloads_service.blood | transfers done (resume, ranges, redirects, retries); opening the folder is not |
-| download_subtitles.rs | - | not ported |
+| download_subtitles.rs | download_subtitles.blood | done; saved one download at a time, Rust does two |
 | download_quality_options_loader.rs | actions_bridge.blood | done |
 | library_extras_bridge.rs | bridge.blood | `library.extras/setLayout/setSort/snapshot/remove` done; `cloud.snapshot/refresh` done; `library.add` done |
 | downloads_bridge.rs | downloads_bridge.blood | `downloads.*`, filter settings and the "downloads" topic done |
@@ -30,8 +30,8 @@ Downloads, what differs or is missing:
 - At most 3 downloads run at once (threads added in `bridge/server.blood`); Rust runs them all.
 - `downloads.enqueue/qualityOptions/startQuality/play` and `cloud.play` are in `actions_bridge.blood`
   (tests `download_actions_routes_tests.blood`). Playing was only checked up to its refusals: a real start
-  needs the Windows player, which no test runs. A played download gets no saved subtitles.
-- Subtitles are not saved with a download (download_subtitles.rs). Custom posters are not applied.
+  needs the Windows player, which no test runs. A played download gets its saved subtitles.
+- Custom posters are not applied.
 - `downloads.openFolder` answers PLATFORM_UNAVAILABLE. The start, play and list actions follow the Kids rules.
 - A failed transfer's retry count restarts when the engine restarts, as in Rust.
 - The account area should call `app.library.downloads.clear_local_state()` on sign-out, and

@@ -12,12 +12,12 @@ fn answering(status: u16, body: str) -> http.ClientStubConfig {
     http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status, body: std.bytes.of_str(body) }).with_chunk_size(4u64)
 }
 
-fn pump(downloads: DownloadsService, core: nuvio.core.Core) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock } {
+fn pump(downloads: DownloadsService, core: nuvio.core.Core) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     downloads.run_next(core, { => {} }, { => false })
 }
 
 test "a queued download is saved to a file and can be removed" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(answering(200u16, "0123456789")) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(answering(200u16, "0123456789")), std.tasks.PoolTasks } {
         let core = nuvio.core.Core.for_tests(.None)?
         defer nuvio.core.Core.close(move core)
         let downloads = DownloadsService.new()
@@ -50,7 +50,7 @@ test "a queued download is saved to a file and can be removed" {
 }
 
 test "a refused download fails, and pause and resume change its state" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(answering(404u16, "gone")) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(answering(404u16, "gone")), std.tasks.PoolTasks } {
         let core = nuvio.core.Core.for_tests(.None)?
         defer nuvio.core.Core.close(move core)
         let downloads = DownloadsService.new()
@@ -82,5 +82,82 @@ test "the downloads screen and its settings" {
         assert handle(app, paused)?.contains("\"status\":\"paused\"")
         let level = nuvio.bridge.Call { id: "2", method: "downloads.filter.setDataUse", epoch: 0u64, params: std.json.decode<std.json.Value>("{\"preset\":\"high\"}")? }
         assert handle(app, level)?.contains("\"dataUse\":\"high\"")
+    }
+}
+
+const SRT: str = "1\n00:00:01,000 --> 00:00:02,000\nHello\n"
+
+fn subtitle_server(addon_up: bool) -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("") })
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/film.mkv" }, 200u16, "0123456789"))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/source.srt" }, 200u16, SRT))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/addon.srt" }, 200u16, SRT))
+    let status: u16 = if addon_up { 200u16 } else { 500u16 }
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/subtitles/movie/tt1.json" }, status,
+        "{\"subtitles\":[{\"id\":\"1\",\"lang\":\"eng\",\"url\":\"https://files.test/addon.srt\"}]}"))
+    move config
+}
+
+fn subtitled_target() -> DownloadTarget {
+    let target = film_target("tt1")
+    target.subtitle_requests = [DownloadSubtitleRequest { url: "https://addon.test/subtitles/movie/tt1.json", addon_id: "test", addon_name: "Test" }]
+    target
+}
+
+fn subtitled_stream() -> nuvio.streams.StreamItem {
+    let stream = film_stream("https://files.test/film.mkv")
+    // A file that no longer exists does not keep the rest from being complete.
+    stream.external_subtitles = [
+        nuvio.streams.StreamSubtitle { url: "https://files.test/source.srt", language: "en", name: .Some("Source") },
+        nuvio.streams.StreamSubtitle { url: "https://files.test/gone.srt", language: "en" },
+    ]
+    stream
+}
+
+test "a finished download saves its subtitles beside it, and removing it removes them" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(subtitle_server(true)), std.tasks.PoolTasks } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        let downloads = DownloadsService.new()
+        defer DownloadsService.close(move downloads)
+        assert downloads.enqueue(core, 1i32, subtitled_target(), subtitled_stream()) == .Started
+        assert pump(downloads, core)
+        assert pump(downloads, core)
+        assert !pump(downloads, core)
+        let item = downloads.items()[0].clone()
+        let uri: str = item.local_file_uri.clone() ?? ""
+        let saved = local_subtitles(uri)
+        assert saved.len() == 2
+        assert saved[0].name == .Some("Source")
+        assert saved[1].name == .Some("English (Test)")
+        assert saved[1].url.ends_with(".mkv.subtitles/1.srt")
+        let first: str = to_local_file(saved[0].url) ?? ""
+        assert std.sys.Fs.read_text(first)? == SRT
+        assert !subtitles_needed(item, uri)
+        downloads.remove(core, item.id)
+        assert local_subtitles(uri).is_empty()
+        assert !std.sys.Fs.exists(first)?
+    }
+}
+
+test "subtitles that could not be fetched are tried again on the next start" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(subtitle_server(false)), std.tasks.PoolTasks } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        let downloads = DownloadsService.new()
+        defer DownloadsService.close(move downloads)
+        let _ = downloads.enqueue(core, 1i32, subtitled_target(), subtitled_stream())
+        assert pump(downloads, core)
+        assert pump(downloads, core)
+        assert !pump(downloads, core)
+        let item = downloads.items()[0].clone()
+        let uri: str = item.local_file_uri.clone() ?? ""
+        assert local_subtitles(uri).len() == 1
+        assert subtitles_needed(item, uri)
+        let again = DownloadsService.new()
+        defer DownloadsService.close(move again)
+        again.ensure_loaded(core, 1i32)
+        assert pump(again, core)
+        assert local_subtitles(uri).len() == 1
     }
 }

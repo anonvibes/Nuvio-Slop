@@ -2,7 +2,6 @@ namespace nuvio.library
 
 // The methods of desktop_bridge_runtime.rs that start something: `downloads.enqueue`,
 // `downloads.qualityOptions`, `downloads.startQuality`, `downloads.play` and `cloud.play`.
-// Not ported: subtitles saved beside a download (download_subtitles.rs).
 
 priv const SEARCH_TIMEOUT_MS: i64 = 30000
 priv const SEARCH_STEP_MS: i64 = 50
@@ -67,6 +66,13 @@ fn enqueue_record(app: nuvio.App, record: nuvio.player_runtime.StreamRecord, rep
         parent_meta_type: meta.type_.clone(), title: meta.name.clone(), logo: meta.logo.clone(), poster: meta.poster.clone(),
         background: meta.background.clone(), season_number: season, episode_number: episode, episode_title,
         episode_thumbnail: thumbnail }
+    let extras = nuvio.player_settings.SubtitleRequestExtras.from_hints(stream.behavior_hints, stream.playable_direct_url())
+    let requests = nuvio.player_settings.addon_subtitle_requests(app.content.addons.ui_state().addons,
+        target.content_type, target.video_id, extras)
+    for r in requests {
+        target.subtitle_requests.push(DownloadSubtitleRequest { url: r.url.clone(), addon_id: r.addon_id.clone(),
+            addon_name: r.addon_name.clone() })
+    }
     match app.library.downloads.enqueue(app.core, profile, target, stream) {
         .MissingUrl => { fail failed("This stream has no downloadable URL") },
         .UnsupportedFormat => { fail failed("This stream format does not support downloads") },
@@ -203,7 +209,8 @@ fn play_download(app: nuvio.App, call: nuvio.bridge.Call) -> str
         made.videos = [video]
         meta = .Some(made)
     }
-    let stream = nuvio.streams.StreamItem { url: .Some(uri), addon_name: item.provider_name.clone(), addon_id: "local-download" }
+    let stream = nuvio.streams.StreamItem { url: .Some(uri.clone()), addon_name: item.provider_name.clone(), addon_id: "local-download" }
+    stream.external_subtitles = local_subtitles(uri)
     nuvio.player_runtime.start_record(app, call, nuvio.player_runtime.StreamRecord { id: "download:${item.id}",
         stream: move stream, meta: move meta, video_id: .Some(item.video_id.clone()),
         kind: item.parent_meta_type.clone(), content_id: item.parent_meta_id.clone() })?

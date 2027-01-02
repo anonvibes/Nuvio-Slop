@@ -1,0 +1,217 @@
+namespace nuvio.library
+
+// Port of engine-rs/src/library/download_subtitles.rs: a finished download's subtitles, saved in
+// "<video>.subtitles" with a manifest, and read back for the player.
+
+priv const MAX_SUBTITLE_BYTES: u64 = 8388608u64
+priv const SUBTITLE_TIMEOUT_MS: u64 = 15000u64
+priv const ADDON_ANSWER_MS: u64 = 10000u64
+priv const MANIFEST: str = "manifest.json"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DownloadedSubtitle {
+    source_url: str,
+    file_name: str,
+    language: str,
+    name: Option<str> = .None,
+}
+
+@derive(std.Json)
+struct SubtitleManifest {
+    complete: bool = false,
+    tracks: Vec<DownloadedSubtitle> = [],
+}
+
+/// The folder beside a downloaded video, given the video's `file:` address.
+fn subtitle_folder(local_video_uri: str) -> Option<str> {
+    if !local_video_uri.starts_with("file:") { return .None }
+    let .Some(video) = to_local_file(local_video_uri) else { return .None }
+    .Some("$video.subtitles")
+}
+
+pub fn remove_download_subtitles(local_video_uri: str) needs { std.sys.Fs } {
+    if subtitle_folder(local_video_uri) is .Some(folder) { let _ = try std.sys.Fs.remove_tree(folder) }
+}
+
+fn safe_name(name: str) -> bool {
+    !name.trim().is_empty() && !name.contains("/") && !name.contains("\\") && name != "." && name != ".."
+}
+
+fn saved_file(folder: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    if !safe_name(name) { return .None }
+    let path = "$folder/$name"
+    match try std.sys.Fs.exists(path) {
+        .Ok(found) => if found { .Some(path) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+fn read_manifest(folder: str) -> SubtitleManifest needs { std.sys.Fs } {
+    let bytes: Vec<u8> = []
+    try {
+        bytes = std.sys.Fs.read("$folder/$MANIFEST")?
+    } catch {
+        std.sys.IoError { .. } => return SubtitleManifest {}
+    }
+    let text = nuvio.core.lossy_text(bytes.view_of())
+    let decoded: Option<SubtitleManifest> = try std.json.decode<SubtitleManifest>(text)
+    match move decoded {
+        .Some(m) => move m,
+        .None => SubtitleManifest {},
+    }
+}
+
+fn write_text(folder: str, name: str, text: str) -> bool needs { std.sys.Fs } {
+    if !safe_name(name) { return false }
+    let made = try std.sys.Fs.make_dir_all(folder)
+    let written = try std.sys.Fs.write("$folder/$name", std.bytes.of_str(text))
+    written is .Ok(_)
+}
+
+fn copy_tracks(tracks: [DownloadedSubtitle]) -> Vec<DownloadedSubtitle> {
+    let out: Vec<DownloadedSubtitle> = []
+    for t in tracks {
+        out.push(DownloadedSubtitle { source_url: t.source_url.clone(), file_name: t.file_name.clone(),
+            language: t.language.clone(), name: t.name.clone() })
+    }
+    out
+}
+
+fn write_manifest(folder: str, complete: bool, tracks: [DownloadedSubtitle]) -> bool needs { std.sys.Fs } {
+    write_text(folder, MANIFEST, std.json.encode(SubtitleManifest { complete, tracks: copy_tracks(tracks) }))
+}
+
+/// The saved subtitles of a downloaded video, for the player.
+pub fn local_subtitles(local_video_uri: str) -> Vec<nuvio.streams.StreamSubtitle> needs { std.sys.Fs } {
+    let out: Vec<nuvio.streams.StreamSubtitle> = []
+    let .Some(folder) = subtitle_folder(local_video_uri) else { return out }
+    let manifest = read_manifest(folder)
+    for track in manifest.tracks {
+        let .Some(path) = saved_file(folder, track.file_name) else { continue }
+        out.push(nuvio.streams.StreamSubtitle { url: to_file_uri(path), language: track.language.clone(), name: track.name.clone() })
+    }
+    out
+}
+
+/// The download has subtitles that are not all saved yet.
+pub fn subtitles_needed(item: DownloadItem, local_video_uri: str) -> bool needs { std.sys.Fs } {
+    if item.subtitle_requests.is_empty() && item.source_subtitles.is_empty() { return false }
+    let .Some(video) = to_local_file(local_video_uri) else { return false }
+    let there: bool = match try std.sys.Fs.exists(video) { .Ok(found) => found, .Err(_) => false }
+    if !there { return false }
+    let .Some(folder) = subtitle_folder(local_video_uri) else { return false }
+    let manifest = read_manifest(folder)
+    if !manifest.complete { return true }
+    for t in manifest.tracks {
+        if saved_file(folder, t.file_name).is_none() { return true }
+    }
+    false
+}
+
+enum Fetched {
+    Text { body: str },
+    /// The address answered, and there is no subtitle there.
+    NotASubtitle,
+    Failed,
+}
+
+fn fetch_subtitle(subtitle: nuvio.streams.StreamSubtitle) -> Fetched needs { http.Client } {
+    let headers: Vec<(str, str)> = []
+    let kept = nuvio.player_runtime.sanitize_playback_headers(subtitle.headers.clone())
+    let entries = kept.entries_cloned()
+    for (key, value) in entries {
+        if !std.text.eq_ignore_ascii_case(key, "Accept-Encoding") { headers.push((key.clone(), value.clone())) }
+    }
+    let answer = provide { nuvio.subsync_load.AutoSyncHttp.Live } {
+        try nuvio.subsync_load.auto_sync_subtitle_get(subtitle.url.clone(), headers, MAX_SUBTITLE_BYTES,
+            .Some(subtitle.language.clone()), .Some(SUBTITLE_TIMEOUT_MS))
+    }
+    match move answer {
+        .Err(_) => .Failed,
+        .Ok(response) => {
+            if response.status >= 200u16 && response.status < 300u16 {
+                if nuvio.player_settings.parse_player_subtitle_cues(response.body, .Some(subtitle.url.clone())).is_empty() {
+                    .NotASubtitle
+                } else {
+                    .Text { body: response.body.clone() }
+                }
+            } else if response.status == 404u16 || response.status == 410u16 {
+                .NotASubtitle
+            } else {
+                .Failed
+            }
+        },
+    }
+}
+
+fn track_number(name: str) -> i32 {
+    let head = name.split(".")[0].clone()
+    let parsed: Option<i64> = try std.num.parse_i64(head)
+    match parsed {
+        .Some(n) => n.to_i32(),
+        .None => -1,
+    }
+}
+
+/// Saves the download's subtitles next to the video. They count as complete once every add-on answered and
+/// every file was saved or turned out not to be a subtitle. It stops writing once the download is gone.
+pub fn save_download_subtitles(downloads: DownloadsService, ticket: u64, item: DownloadItem, local_video_uri: str)
+    needs { http.Client, std.sys.Fs, std.tasks.Tasks } {
+    let .Some(folder) = subtitle_folder(local_video_uri) else { return }
+    let previous = read_manifest(folder)
+    let saved: Vec<DownloadedSubtitle> = []
+    let next_index: i32 = 0
+    for t in previous.tracks {
+        if saved_file(folder, t.file_name).is_none() { continue }
+        next_index = std.num.max(next_index, track_number(t.file_name) + 1)
+        saved.push(DownloadedSubtitle { source_url: t.source_url.clone(), file_name: t.file_name.clone(),
+            language: t.language.clone(), name: t.name.clone() })
+    }
+    let requests: Vec<nuvio.player_settings.SubtitleAddonRequest> = []
+    for r in item.subtitle_requests {
+        requests.push(nuvio.player_settings.SubtitleAddonRequest { url: r.url.clone(), addon_id: r.addon_id.clone(),
+            addon_name: r.addon_name.clone() })
+    }
+    let unanswered: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+    let found = nuvio.player_settings.load_addon_subtitles(requests.view_of(), ADDON_ANSWER_MS, { _, subtitles =>
+        if subtitles.is_none() { unanswered.with { mut v => v = true } }
+    })
+    let failed: bool = unanswered.with { v => v }
+    let _ = std.sync.Mutex.into_inner(move unanswered)
+    let all: Vec<nuvio.streams.StreamSubtitle> = []
+    for s in item.source_subtitles { all.push(s.clone()) }
+    for s in found {
+        all.push(nuvio.streams.StreamSubtitle { url: s.url.clone(), language: s.language.clone(), name: .Some(s.display.clone()) })
+    }
+    let asked: Vec<str> = []
+    for subtitle in all {
+        let lower: str = std.text.lower(subtitle.url)
+        if !lower.starts_with("https://") && !lower.starts_with("http://") { continue }
+        if asked.contains(subtitle.url) { continue }
+        let held = false
+        for s in saved { if s.source_url == subtitle.url { held = true } }
+        if held { continue }
+        asked.push(subtitle.url.clone())
+        if !downloads.holds(item.id, ticket) { return }
+        match fetch_subtitle(subtitle) {
+            .NotASubtitle => {},
+            .Failed => { failed = true },
+            .Text { body } => {
+                let file_name = "$next_index.${nuvio.player_settings.subtitle_file_extension(body, subtitle.url)}"
+                next_index += 1
+                if !downloads.holds(item.id, ticket) { return }
+                if !write_text(folder, file_name, body) {
+                    failed = true
+                    continue
+                }
+                saved.push(DownloadedSubtitle { source_url: subtitle.url.clone(), file_name: move file_name,
+                    language: subtitle.language.clone(), name: subtitle.name.clone() })
+                let _ = write_manifest(folder, false, saved.view_of())
+            },
+        }
+    }
+    if !failed && downloads.holds(item.id, ticket) { let _ = write_manifest(folder, true, saved.view_of()) }
+    // The download was removed while the last file was written.
+    if !downloads.holds(item.id, ticket) { remove_download_subtitles(local_video_uri) }
+}

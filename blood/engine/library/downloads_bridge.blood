@@ -185,7 +185,7 @@ pub fn emit_downloads(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
 }
 
 /// One step of a download thread; true when it did something.
-pub fn run_downloads(app: nuvio.App) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock } {
+pub fn run_downloads(app: nuvio.App) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     app.library.downloads.run_next(app.core, { => emit_downloads(app) }, { => app.bridge.shutdown_requested() })
 }
 

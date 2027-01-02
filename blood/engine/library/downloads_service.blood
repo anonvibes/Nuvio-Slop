@@ -2,7 +2,8 @@ namespace nuvio.library
 
 // The live half of downloads_repository.rs and the transfer of downloads_platform_downloader.rs.
 // The server runs `run_next` on threads of its own; pause and remove stop a transfer between chunks
-// by changing its ticket. Saved subtitles (download_subtitles.rs) are not ported.
+// by changing its ticket. The same threads save a finished download's subtitles (download_subtitles.blood):
+// one download at a time here, after the transfers, where Rust runs two.
 
 priv const DOWNLOADS_STORE: str = "nuvio_downloads"
 priv const DOWNLOADS_KEY: str = "downloads"
@@ -30,6 +31,8 @@ struct DownloadsState {
     next_ticket: u64 = 0u64,
     running: Vec<str> = [],
     speeds: Vec<SpeedSample> = [],
+    /// Finished downloads whose subtitles are still to be looked at.
+    subtitles: Vec<str> = [],
     ordinal: i64 = 0,
 }
 
@@ -159,6 +162,7 @@ pub fn resolve_local_file_uri(dir: str, local_file_uri: Option<str>, file_name: 
 
 fn remove_files(core: nuvio.core.Core, item: DownloadItem) needs { std.sys.Fs } {
     let dir = downloads_dir(core)
+    remove_download_subtitles(item.local_file_uri.clone() ?? to_file_uri("$dir/${item.file_name}"))
     if resolve_local_file_uri(dir, item.local_file_uri, item.file_name) is .Some(uri) {
         if to_local_file(uri) is .Some(path) { delete(path) }
     }
@@ -211,6 +215,7 @@ pub fn DownloadsService.ensure_loaded(s: DownloadsService, core: nuvio.core.Core
             v.items = copy_items(next)
             v.tickets = []
             v.speeds = []
+            v.subtitles = ids_with(v.items, .Completed)
             if changed { persist(core, v.profile_id, v.items) }
         }
     }
@@ -222,6 +227,7 @@ pub fn DownloadsService.clear_local_state(s: DownloadsService) {
         v.items = []
         v.tickets = []
         v.speeds = []
+        v.subtitles = []
     }
 }
 
@@ -345,6 +351,14 @@ pub struct DownloadTarget {
     pub episode_number: Option<i32> = .None,
     pub episode_title: Option<str> = .None,
     pub episode_thumbnail: Option<str> = .None,
+    /// The add-ons to ask for subtitles once the file is there.
+    pub subtitle_requests: Vec<DownloadSubtitleRequest> = [],
+}
+
+fn copy_requests(requests: [DownloadSubtitleRequest]) -> Vec<DownloadSubtitleRequest> {
+    let out: Vec<DownloadSubtitleRequest> = []
+    for r in requests { out.push(r.clone()) }
+    out
 }
 
 /// Starts a download of a stream; it replaces one of the same movie or episode.
@@ -400,6 +414,7 @@ pub fn DownloadsService.enqueue(s: DownloadsService, core: nuvio.core.Core, prof
         source_url: source_url.clone(),
         source_headers: move headers,
         source_subtitles: move subtitles,
+        subtitle_requests: copy_requests(target.subtitle_requests),
         file_name: move file_name,
         status: .Downloading,
         expected_bytes: expected,
@@ -742,13 +757,55 @@ priv fn DownloadsService.finish(s: DownloadsService, core: nuvio.core.Core, id: 
     // Debrid proxies answer an uncached or failed link with a short clip that would otherwise look complete.
     if done.status == .Failed { delete(destination) }
     s.replace(core, done)
+    if done.status == .Completed {
+        s.state.with { mut v => if !v.subtitles.contains(done.id) { v.subtitles.push(done.id.clone()) } }
+    }
+}
+
+/// Still listed, and not removed or replaced since `ticket` was read.
+fn DownloadsService.holds(s: DownloadsService, id: str, ticket: u64) -> bool {
+    s.state.with { mut v => position(v.items, id).is_some() && ticket_of(v.tickets, id) == ticket }
+}
+
+/// Saves one finished download's missing subtitles. False when none was waiting.
+priv fn DownloadsService.run_subtitles(s: DownloadsService, core: nuvio.core.Core) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        let next: Option<Claim> = s.state.with { mut v =>
+            let chosen: Option<Claim> = .None
+            let at: u64 = 0
+            while chosen.is_none() && at < v.subtitles.len() {
+                let id = v.subtitles[at].clone()
+                // One thread to a download: another may be on this one still.
+                if v.running.contains(id) {
+                    at += 1
+                    continue
+                }
+                let _ = try v.subtitles.remove(at)
+                if position(v.items, id) is .Some(n) {
+                    chosen = .Some(Claim { item: v.items[n].clone(), ticket: ticket_of(v.tickets, id) })
+                    v.running.push(id.clone())
+                }
+            }
+            chosen
+        }
+        let .Some(claim) = next else { return false }
+        let id = claim.item.id.clone()
+        let uri: str = claim.item.local_file_uri.clone() ?? ""
+        let needed = claim.item.status == .Completed && subtitles_needed(claim.item, uri)
+        if needed {
+            save_download_subtitles(s, claim.ticket, claim.item, uri)
+        }
+        s.release(id)
+        if needed { return true }
+    }
 }
 
 /// Downloads one waiting item to its end, pause or failure. False when there was nothing to do.
 /// `changed` is called whenever the list is saved, `stopping` asks whether the engine is closing.
 pub fn DownloadsService.run_next(s: DownloadsService, core: nuvio.core.Core, changed: () -> (), stopping: () -> bool) -> bool
-    needs { http.Client, std.sys.Fs, std.sys.Clock } {
-    let .Some(claim) = s.claim() else { return false }
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(claim) = s.claim() else { return !stopping() && s.run_subtitles(core) }
     let id = claim.item.id.clone()
     let temp = "${downloads_dir(core)}/${claim.item.file_name}.part"
     let attempts = 0u32
