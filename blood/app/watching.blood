@@ -202,7 +202,13 @@ pub fn State.take_play_action(mut s: State, action: std.json.Value) {
     s.mine.play_video = json_str(action, "videoId")
     s.mine.play_label = json_str(action, "label")
     s.mine.resume_ms = json_u64(action, "resumePositionMs")
+    s.follow_play()
+}
+
+/// Shows the season of the episode that is next, until one is picked by hand.
+pub fn State.follow_play(mut s: State) {
     if s.x.season_chosen { return }
+    s.season = first_season(s.details.episodes)
     for i in 0..s.details.episodes.len() {
         if s.details.episodes[i].id == s.mine.play_video { s.season = s.details.episodes[i].season; return }
     }
@@ -372,10 +378,9 @@ fn continue_art(c: Continue, style: str) -> (str, f32, f32) {
 fn continue_copy(mut v: ui.View<Msg>, c: Continue, width: f32) {
     let strong = type_style(mut v, 15.0, FACE_STRONG, TEXT)
     let small = type_style(mut v, 12.0, FACE_TEXT, SUBTLE)
-    let letters = (width / 8.6).to_u64()
-    v.text("title", shorten(c.title, letters), strong)
+    v.text("title", fit_line(mut v, c.title, ui.Font.sized(15.0, FACE_STRONG), width), strong)
     v.text("code", if c.season >= 0i64 && c.episode >= 0i64 { "S${c.season} E${c.episode}" } else if c.kind == "movie" { "Movie" } else { "" }, small)
-    if !c.episode_title.is_empty() { v.text("episode", shorten(c.episode_title, letters), small) }
+    if !c.episode_title.is_empty() { v.text("episode", fit_line(mut v, c.episode_title, ui.Font.sized(12.0, FACE_TEXT), width), small) }
 }
 
 fn continue_card(mut v: ui.View<Msg>, s: State, ix: u64, c: Continue, style: str) {
@@ -411,7 +416,7 @@ fn continue_card(mut v: ui.View<Msg>, s: State, ix: u64, c: Continue, style: str
                 let dark = fill_style(mut v, rgba(0x000000u32, 0.62), 11.0)
                 v.col("copy", ui.Box { gap: 2.0, pad: ui.Insets.all(10.0), style: dark }) { mut v =>
                     continue_copy(mut v, c, w - 20.0)
-                    if !c.next_up && c.progress > 0.0 { progress_bar(mut v, "bar", c.progress.to_f32(), w - 24.0) }
+                    if !c.next_up && c.progress > 0.0 { gap(mut v, "air", 4.0); progress_bar(mut v, "bar", c.progress.to_f32(), w - 24.0) }
                 }
             }
         }

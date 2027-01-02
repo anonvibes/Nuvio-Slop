@@ -18,6 +18,21 @@ pub fn shorten(text: str, limit: u64) -> str {
     out
 }
 
+/// As much of the text as fits on one line `width` points wide.
+pub fn fit_line(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+    let keep = 200u64
+    let out = shorten(text, keep)
+    for _ in 0..12u64 {
+        let size = v.measure_text(out, font)
+        if size <= width || keep < 4u64 { break }
+        // Cut to the share that fits, always at least one letter shorter.
+        let now = chars(out)
+        keep = std.num.min((now.to_f32() * width / size).to_u64(), now - 2u64)
+        out = shorten(text, keep)
+    }
+    out
+}
+
 /// Breaks text into at most `lines` lines of about `width` characters.
 pub fn wrap_lines(text: str, width: u64, lines: u64) -> Vec<str> {
     let out: Vec<str> = []
@@ -126,7 +141,7 @@ pub fn poster_card(mut v: ui.View<Msg>, s: State, ix: u64, item: Media, move msg
                 }
             }
         }
-        v.text("name", shorten(item.name, 23u64), name_style)
+        v.text("name", fit_line(mut v, item.name, ui.Font.sized(14.0, FACE_STRONG), POSTER_W - 4.0), name_style)
         v.text("year", item.release, year_style)
     }
 }

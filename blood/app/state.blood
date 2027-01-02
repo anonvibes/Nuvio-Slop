@@ -178,7 +178,7 @@ fn State.take_search(mut s: State, v: std.json.Value) {
 fn State.take_details(mut s: State, v: std.json.Value) {
     if json_str(v, "requestId") != s.details.request { return }
     s.details = parse_details(v)
-    if !s.x.season_chosen { s.season = first_season(s.details.episodes) }
+    s.follow_play()
     if !s.details.loading && s.extras_request.is_empty() { s.ask_title_watched() }
     s.ask_extras()
 }

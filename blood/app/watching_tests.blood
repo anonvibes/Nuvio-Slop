@@ -72,6 +72,9 @@ test "a show opens on the season that is next, and ticks what was watched" {
     s.apply_reply(id, "details.watched.snapshot", "{\"epoch\":0,\"result\":{\"watched\":false,\"episodes\":[{\"season\":1,\"episode\":1}],\"primaryAction\":{\"label\":\"Play S2E1\",\"videoId\":\"b\"}}}")
     assert s.season == 2u64
     assert s.mine.play_label == "Play S2E1"
+    // The title arriving once more does not go back to season 1.
+    s.apply_event("{\"topic\":\"details\",\"epoch\":0,\"data\":{\"requestId\":\"${s.details.request}\",\"loading\":false,\"media\":{\"id\":\"tt9\",\"type\":\"series\",\"name\":\"Show\"},\"episodes\":[{\"id\":\"a\",\"title\":\"One\",\"season\":1,\"episode\":1},{\"id\":\"b\",\"title\":\"Two\",\"season\":2,\"episode\":1},{\"id\":\"c\",\"title\":\"Three\",\"season\":2,\"episode\":2}]}}")
+    assert s.season == 2u64
     assert s.x.title_watched.has(1i64, 1i64)
     update(mut s, Msg.Extra(ExtraMsg.Menu(MenuFor.Episode(1u64))))
     let words = words_on(s)
