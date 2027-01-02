@@ -62,6 +62,19 @@ pub fn settings_rows(s: State) -> Vec<Row> {
     else { rows_landing(s) }
 }
 
+/// Each page scrolls on its own, so a new one starts at the top. The collection
+/// editor is several pages under one name: folder, catalog list, TMDB source.
+pub fn pane_key(s: State) -> str {
+    let inside = ""
+    if s.x.page == EDIT_PAGE {
+        let e = s.edit_state()
+        if json_bool(e, "showTmdbSourcePicker") { inside = "tmdb" }
+        else if json_bool(e, "showCatalogPicker") { inside = "catalogs" }
+        else if json_bool(e, "showFolderEditor") { inside = "folder" }
+    }
+    "pane:${s.x.page}:${s.settings_tab}:$inside"
+}
+
 pub fn draw_settings(mut v: ui.View<Msg>, s: State) {
     let width = page_w(mut v, s)
     v.row("settings", ui.Box { h: .Fill }) { mut v =>
@@ -77,7 +90,7 @@ pub fn draw_settings(mut v: ui.View<Msg>, s: State) {
         }
         let pane = std.num.min(width - SIDE_W - 60.0, 777.0)
         // Each page scrolls on its own, so a new one starts at the top.
-        v.scroll("pane:${s.x.page}:${s.settings_tab}", ui.Box { h: .Fill }) { mut v =>
+        v.scroll(pane_key(s), ui.Box { h: .Fill }) { mut v =>
             v.row("centre", ui.Box { justify: .Center }) { mut v =>
                 v.col("page", ui.Box { w: .Fixed { pt: pane }, gap: 18.0, pad: ui.Insets { left: 0.0, top: top_pad(s, 122.0), right: 0.0, bottom: 60.0 } }) { mut v =>
                     let heading = type_style(mut v, 30.0, FACE_HEAVY, TEXT)

@@ -65,3 +65,17 @@ test "numbers in the filter are sent as numbers, nonsense is left out" {
     s.x.drafts.insert("cx:withGenres", "18")
     assert s.filters_json() == "{\"withGenres\":\"18\",\"year\":1999}"
 }
+
+test "each part of the editor is its own page, so it opens at the top" {
+    let s = State.new()
+    s.screen = .Settings
+    press(mut s, Act.OpenCollection(""))
+    step(mut s, OPENED)
+    let whole = pane_key(s)
+    press(mut s, edit_act("addFolder", "{}"))
+    step(mut s, OPENED.replace("{\"isNew\"", "{\"showFolderEditor\":true,\"isNew\""))
+    let folder = pane_key(s)
+    press(mut s, edit_act("showCatalogPicker", "{}"))
+    step(mut s, OPENED.replace("{\"isNew\"", "{\"showFolderEditor\":true,\"showCatalogPicker\":true,\"isNew\""))
+    assert pane_key(s) != folder && folder != whole && pane_key(s) != whole
+}
