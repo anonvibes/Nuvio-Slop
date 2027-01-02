@@ -325,3 +325,10 @@ test "a switch that cannot be used is dimmed, a usable one is not" {
     assert switched_off(rows[0u64])
     assert !switched_off(rows[1u64])
 }
+
+test "the banner fits the window, as in the React app" {
+    assert hero_height(1280.0, 800.0) == 691.0
+    assert hero_height(900.0, 600.0) == 504.0
+    assert hero_height(1920.0, 1080.0) == 691.0
+    assert hero_height(2560.0, 1080.0) > 691.0
+}

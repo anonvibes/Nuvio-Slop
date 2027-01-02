@@ -13,6 +13,17 @@ pub const POSTER_RADIUS: f32 = 12.0
 pub const POSTER_GAP: f32 = 11.0
 pub const PAGE_PAD: f32 = 30.0
 pub const HERO_H: f32 = 690.0
+
+/// The banner as the React app sizes it: a share of the window width, kept within
+/// limits, and growing to the window height on very wide screens.
+pub fn hero_height(width: f32, height: f32) -> f32 {
+    let unit = 1.08f32
+    let wide_dp = width / unit
+    let tall_dp = height / unit
+    let wide = std.num.clamp((wide_dp / tall_dp - 16.0 / 9.0) / (16.0 / 9.0), 0.0, 1.0)
+    let base = std.num.clamp(wide_dp * 0.56, 460.0, 640.0)
+    ((base + (std.num.max(base, tall_dp) - base) * wide) * unit).to_u64().to_f32()
+}
 pub const LOGO_W: f32 = 340.0
 pub const LOGO_H: f32 = 130.0
 pub const EPISODE_W: f32 = 284.0

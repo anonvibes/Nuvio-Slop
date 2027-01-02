@@ -88,11 +88,11 @@ pub fn wanted_pictures(s: State, width: f32, height: f32) -> Vec<PictureJob> {
     let per_row = s.per_row + 1u64
     if s.screen == .Home {
         if s.hero_index < s.hero.len() {
-            want(mut jobs, s.hero[s.hero_index].background, width, HERO_H, 0.0, .Hero)
+            want(mut jobs, s.hero[s.hero_index].background, width, hero_height(width + side_w(s), height), 0.0, .Hero)
             want(mut jobs, s.hero[s.hero_index].logo, LOGO_W, LOGO_H, 0.0, .Fit)
             // The banner moves on by itself: have the next picture ready.
             let next = next_hero(s)
-            want(mut jobs, s.hero[next].background, width, HERO_H, 0.0, .Hero)
+            want(mut jobs, s.hero[next].background, width, hero_height(width + side_w(s), height), 0.0, .Hero)
             want(mut jobs, s.hero[next].logo, LOGO_W, LOGO_H, 0.0, .Fit)
         }
         continue_pictures(s, mut jobs, width)

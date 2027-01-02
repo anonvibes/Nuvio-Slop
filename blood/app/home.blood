@@ -18,12 +18,13 @@ pub fn State.hero_expected(s: State) -> bool {
 
 fn hero(mut v: ui.View<Msg>, s: State) {
     let width = page_w(mut v, s)
-    v.stack("hero", ui.Box { h: .Fixed { pt: HERO_H } }) { mut v =>
+    let tall = hero_height(v.vp().w, v.vp().h)
+    v.stack("hero", ui.Box { h: .Fixed { pt: tall } }) { mut v =>
         if s.hero_index >= s.hero.len() { return }
         let item = s.hero_index
-        let _ = picture(mut v, s, "backdrop", s.hero[item].background, width, HERO_H, .Hero)
-        trailer_video(mut v, s, .Banner, width, HERO_H)
-        trailer_wash(mut v, s, .Banner, width, HERO_H)
+        let _ = picture(mut v, s, "backdrop", s.hero[item].background, width, tall, .Hero)
+        trailer_video(mut v, s, .Banner, width, tall)
+        trailer_wash(mut v, s, .Banner, width, tall)
         v.col("text", ui.Box { h: .Fill, justify: .End, gap: 10.0, pad: ui.Insets { left: PAGE_PAD, top: 0.0, right: PAGE_PAD, bottom: 44.0 } }) { mut v =>
             let big = type_style(mut v, 48.0, FACE_HEAVY, TEXT)
             let meta = type_style(mut v, 15.0, FACE_STRONG, SUBTLE)
@@ -69,7 +70,7 @@ pub fn draw_home(mut v: ui.View<Msg>, s: State) {
     v.scroll("home", ui.Box { h: .Fill }) { mut v =>
         // The featured titles come last: their place is kept, so the rows do not jump down under the mouse.
         if !s.hero.is_empty() { hero(mut v, s) }
-        else if s.hero_expected() { gap(mut v, "top", HERO_H) }
+        else if s.hero_expected() { gap(mut v, "top", hero_height(v.vp().w, v.vp().h)) }
         else { gap(mut v, "top", 90.0) }
         if s.shelves.is_empty() {
             let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
