@@ -253,3 +253,19 @@ test "a next episode source that debrid cannot give is followed by the next one,
         assert session.episodes.streams_for.is_some()
     }
 }
+
+test "dismissing the still watching card leaves the player" {
+    let h = new_host()
+    let p = new_recorder()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let driver = Driver.new()
+        moves_begin(app, mut driver, moves_show(), "tt2:1:1")?
+        let found = std.mem.replace(mut driver.session, .None)
+        let session = found.get()?
+        session.still.countdown = .Some(5)
+        assert session.on_control(app, "dismissNextEpisode", 0.0, 1000i64) is .Back
+    }
+}

@@ -66,7 +66,7 @@ fn Session.on_control(mut s: Session, app: nuvio.App, kind: str, value: f64, now
     if s.handle_cue_control(app, kind, value) { return .Stay }
     if s.handle_track_control(app, kind, value) { return .Stay }
     if s.still.handle_control(kind, false) is .Some(effects) { return s.run_still(app, effects, now_ms) }
-    if s.handle_next_control(app, kind, now_ms) { return .Stay }
+    if s.handle_next_control(app, kind, now_ms) is .Some(exit) { return exit }
     if s.sleep.handle_control(mut s.controls, kind, value, s.sleep_context(now_ms)) is .Some(effects) {
         s.run_sleep(app, effects)
         s.push_controls()

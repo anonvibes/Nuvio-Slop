@@ -778,9 +778,10 @@ fn Session.tick_episode_pick(mut s: Session, app: nuvio.App, now_ms: i64)
     s.episode_pick = .Some(move pick)
 }
 
-/// The next-episode card's buttons. False when `kind` is not one of them.
-pub fn Session.handle_next_control(mut s: Session, app: nuvio.App, kind: str, now_ms: i64) -> bool
+/// The next-episode card's buttons. None when `kind` is not one of them; else whether the player is to leave.
+pub fn Session.handle_next_control(mut s: Session, app: nuvio.App, kind: str, now_ms: i64) -> Option<SessionExit>
     needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    let exit: SessionExit = .Stay
     match kind {
         "playNextEpisode" => {
             if s.next.ready_to_play() { s.play_next(app, false, now_ms) }
@@ -788,18 +789,17 @@ pub fn Session.handle_next_control(mut s: Session, app: nuvio.App, kind: str, no
         "dismissNextEpisode" => {
             if s.still.countdown.is_some() {
                 let still = s.still.exit()
-                // The caller reads `still_tick_ms`; leaving is asked for through the session's exit.
-                let _ = s.run_still(app, still, now_ms)
+                exit = s.run_still(app, still, now_ms)
             } else {
                 s.cancel_next()
                 s.next.dismiss_card()
                 s.publish_next(app)
             }
         },
-        _ => return false,
+        _ => return .None,
     }
     s.push_controls()
-    true
+    .Some(move exit)
 }
 
 // ---- still watching -------------------------------------------------------------------------------
