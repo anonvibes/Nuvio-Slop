@@ -106,3 +106,31 @@ test "a guest sees the link the party host shares at the top of that title's lis
         assert shared_row(app, "tt2", .None) is .None
     }
 }
+
+test "a player panel takes what the stream screen already asked an add-on for" {
+    provide { nuvio.streams.QuickJs, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(search_server()), std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        app.content.addons.initialize(app.core)
+        let _ = app.content.addons.add_addon(app.core, app.bridge, "https://one.example/manifest.json")
+        let _ = handle(app, search_call("streams.load", "{\"type\":\"movie\",\"videoId\":\"tt1\",\"manualSelection\":true}"))?
+        while run_one_source(app) {}
+        // The add-on no longer answers: only the shared answer can fill the panel.
+        provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+            app.player.load_streams(.Sources, "movie", "tt1", .None, .None, false, "Film")
+            let worker = nuvio.player_runtime.Worker {}
+            assert worker.run_one(app, true)
+        }
+        let panel = app.player.panel_state(.Sources)
+        assert panel.groups.len() == 1
+        assert panel.groups[0].streams.len() == 2
+        assert panel.groups[0].error.is_none() && !panel.is_any_loading
+        app.streams.lookups.forget("tt1")
+        provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+            app.player.load_streams(.Sources, "movie", "tt1", .None, .None, true, "Film")
+            let worker = nuvio.player_runtime.Worker {}
+            assert worker.run_one(app, true)
+        }
+        assert app.player.panel_state(.Sources).groups[0].error.is_some()
+    }
+}

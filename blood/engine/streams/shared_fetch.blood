@@ -1,0 +1,167 @@
+namespace nuvio.streams
+
+// One lookup of one source for the stream screen and the player's panels (streams_repository.rs
+// `StreamSearchSessions`). Rust shares whole searches; here each source's lookup is shared: asking for
+// one that is running waits for its answer, and one that found something is kept for a quarter of an hour.
+
+const SHARED_TTL_MS: i64 = 15 * 60 * 1000
+const SHARED_LIMIT: u64 = 300
+const SHARED_WAIT_MS: i64 = 70000
+const SHARED_STEP_MS: i64 = 25
+
+enum SharedAnswer {
+    Group { group: AddonStreamGroup },
+    Plugin { results: Vec<PluginRuntimeResult> },
+}
+
+fn copy_answer(a: SharedAnswer) -> SharedAnswer {
+    match a {
+        .Group { group } => .Group { group: group.clone() },
+        .Plugin { results } => {
+            let out: Vec<PluginRuntimeResult> = []
+            for i in 0..results.len() { out.push(results[i].clone()) }
+            .Plugin { results: move out }
+        },
+    }
+}
+
+/// One lookup: running while `answer` is None.
+struct SharedEntry {
+    key: str
+    answer: Option<SharedAnswer> = .None
+    at_ms: i64 = 0i64
+}
+
+pub struct SharedLookups {
+    priv entries: std.sync.Mutex<Vec<SharedEntry>>
+}
+
+pub fn SharedLookups.new() -> SharedLookups {
+    let entries: Vec<SharedEntry> = []
+    SharedLookups { entries: std.sync.Mutex.new(move entries) }
+}
+
+pub fn SharedLookups.close(move s: SharedLookups) {
+    let SharedLookups { entries } = move s
+    let _ = std.sync.Mutex.into_inner(move entries)
+}
+
+enum Claim {
+    /// Nobody has it: the caller looks it up and calls `finish`.
+    Mine,
+    Wait,
+    Ready { answer: SharedAnswer },
+}
+
+fn SharedLookups.claim(s: SharedLookups, key: str, now: i64) -> Claim {
+    s.entries.with { mut entries =>
+        entries.retain { e => e.answer.is_none() || now - e.at_ms < SHARED_TTL_MS }
+        for i in 0..entries.len() {
+            if entries[i].key != key { continue }
+            let claim: Claim = match entries[i].answer {
+                .Some(answer) => .Ready { answer: copy_answer(answer) },
+                .None => .Wait,
+            }
+            return claim
+        }
+        if entries.len() >= SHARED_LIMIT { let _ = try entries.remove(0u64) }
+        entries.push(SharedEntry { key: key.clone() })
+        .Mine
+    }
+}
+
+/// `answer` None forgets the lookup: a failure or an empty answer is asked again.
+fn SharedLookups.finish(s: SharedLookups, key: str, move answer: Option<SharedAnswer>, now: i64) {
+    let carried: Vec<SharedEntry> = [SharedEntry { key: key.clone(), answer: move answer, at_ms: now }]
+    s.entries.with { mut entries =>
+        entries.retain { e => e.key != key }
+        let next: Option<SharedEntry> = try carried.pop()
+        if move next is .Some(entry) {
+            if entry.answer.is_some() { entries.push(move entry) }
+        }
+    }
+}
+
+/// A reload: what was kept for a title is asked again. A lookup still running is left to answer.
+pub fn SharedLookups.forget(s: SharedLookups, video_id: str) {
+    let part = "|$video_id|"
+    s.entries.with { mut entries => entries.retain { e => e.answer.is_none() || !e.key.contains(part) } }
+}
+
+/// The shared answer for `key`, waiting while somebody else looks it up. None: the caller looks it up
+/// itself and reports with `finish`.
+fn SharedLookups.join(s: SharedLookups, key: str) -> Option<SharedAnswer> needs { std.sys.Clock, std.tasks.Tasks } {
+    let until = nuvio.core.now_millis() + SHARED_WAIT_MS
+    loop {
+        let now = nuvio.core.now_millis()
+        match move s.claim(key, now) {
+            .Mine => return .None,
+            .Ready { answer } => return .Some(move answer),
+            .Wait => {},
+        }
+        if now >= until { return .None }
+        try { std.tasks.sleep(std.time.millis(SHARED_STEP_MS))? } catch { std.tasks.Cancelled { .. } => return .None }
+    }
+}
+
+/// An account or profile change starts afresh.
+fn shared_key(app: nuvio.App, profile_id: i32, source: str, kind: str, video_id: str) -> str {
+    "${app.bridge.epoch()}|$profile_id|$kind|$video_id|$source"
+}
+
+/// What one add-on answers for a title.
+pub fn shared_addon_group(app: nuvio.App, profile_id: i32, target: InstalledStreamAddonTarget, kind: str,
+    video_id: str) -> AddonStreamGroup needs { http.Client, std.sys.Clock, std.tasks.Tasks } {
+    let key = shared_key(app, profile_id, "addon ${target.addon_id} ${target.manifest_url}", kind, video_id)
+    if app.streams.lookups.join(key) is .Some(answer) {
+        match move answer {
+            .Group { group } => return move group,
+            _ => {},
+        }
+    }
+    let group = fetch_addon(target, kind, video_id)
+    let keep: Option<SharedAnswer> = .None
+    if group.error.is_none() && !group.streams.is_empty() { keep = .Some(SharedAnswer.Group { group: group.clone() }) }
+    app.streams.lookups.finish(key, move keep, nuvio.core.now_millis())
+    group
+}
+
+/// What one media server answers for a title.
+pub fn shared_server_group(app: nuvio.App, profile_id: i32, source: nuvio.servers.ServerStreamSource, kind: str,
+    video_id: str) -> AddonStreamGroup
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let key = shared_key(app, profile_id, "server ${source.addon_id}", kind, video_id)
+    if app.streams.lookups.join(key) is .Some(answer) {
+        match move answer {
+            .Group { group } => return move group,
+            _ => {},
+        }
+    }
+    let group = app.servers.stream_group(app, profile_id, source)
+    let keep: Option<SharedAnswer> = .None
+    if group.error.is_none() && !group.streams.is_empty() { keep = .Some(SharedAnswer.Group { group: group.clone() }) }
+    app.streams.lookups.finish(key, move keep, nuvio.core.now_millis())
+    group
+}
+
+/// What one plugin provider answers for a title.
+pub fn shared_plugin_results(app: nuvio.App, profile_id: i32, scraper: PluginScraper, video_id: str, kind: str,
+    season: Option<i32>, episode: Option<i32>) -> Result<Vec<PluginRuntimeResult>, str>
+    needs { std.sys.Fs, std.sys.Clock, http.Client, std.tasks.Tasks, QuickJs } {
+    let se: str = match season { .Some(v) => "$v", .None => "" }
+    let ep: str = match episode { .Some(v) => "$v", .None => "" }
+    let key = shared_key(app, profile_id, "plugin ${scraper.id} $se $ep", kind, video_id)
+    if app.streams.lookups.join(key) is .Some(answer) {
+        match move answer {
+            .Plugin { results } => return .Ok(move results),
+            _ => {},
+        }
+    }
+    let found = run_plugin_scraper(app, profile_id, scraper, video_id, kind, season, episode)
+    let keep: Option<SharedAnswer> = .None
+    if found is .Ok(results) {
+        if !results.is_empty() { keep = .Some(copy_answer(SharedAnswer.Plugin { results: results.clone() })) }
+    }
+    app.streams.lookups.finish(key, move keep, nuvio.core.now_millis())
+    found
+}

@@ -54,7 +54,8 @@ pub struct Reply {
 pub enum PanelKind { Sources, EpisodeStreams }
 
 pub enum Job {
-    StreamSearch { panel: PanelKind, serial: u64, kind: str, video_id: str },
+    StreamSearch { panel: PanelKind, serial: u64, kind: str, video_id: str, season: Option<i32>,
+        episode: Option<i32> },
     SkipLookup { generation: u64, seq: u64, settings: nuvio.player_settings.PlayerSettingsUiState,
         request: SkipLookupRequest },
     AddonSubtitles { generation: u64, kind: str, video_id: str,
@@ -439,7 +440,8 @@ pub fn Runtime.load_streams(r: Runtime, panel: PanelKind, kind: str, video_id: s
         }
     }
     if search {
-        r.queue(Job.StreamSearch { panel: panel, serial: serial, kind: kind.clone(), video_id: video_id.clone() })
+        r.queue(Job.StreamSearch { panel: panel, serial: serial, kind: kind.clone(), video_id: video_id.clone(),
+            season: season, episode: episode })
     }
 }
 

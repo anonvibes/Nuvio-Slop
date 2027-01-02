@@ -92,14 +92,17 @@ pub struct Service {
     priv search: std.sync.Mutex<Search>,
     priv listed: std.sync.Mutex<Listed>,
     pub preparer: nuvio.debrid.DirectDebridStreamPreparer,
+    pub lookups: SharedLookups,
 }
 
 pub fn Service.new() -> Service {
-    Service { search: std.sync.Mutex.new(Search {}), listed: std.sync.Mutex.new(Listed {}), preparer: nuvio.debrid.DirectDebridStreamPreparer.new() }
+    Service { search: std.sync.Mutex.new(Search {}), listed: std.sync.Mutex.new(Listed {}), preparer: nuvio.debrid.DirectDebridStreamPreparer.new(),
+        lookups: SharedLookups.new() }
 }
 
 pub fn Service.close(move s: Service) {
-    let Service { search, listed, preparer } = move s
+    let Service { search, listed, preparer, lookups } = move s
+    SharedLookups.close(move lookups)
     let _ = std.sync.Mutex.into_inner(move search)
     let _ = std.sync.Mutex.into_inner(move listed)
     nuvio.debrid.DirectDebridStreamPreparer.close(move preparer)
@@ -685,7 +688,7 @@ pub fn run_one_source(app: nuvio.App) -> bool
     let generation = context.generation
     match move job {
         .Addon { target } => {
-            let group = fetch_addon(target, context.kind, context.video_id)
+            let group = shared_addon_group(app, context.profile_id, target, context.kind, context.video_id)
             let failed = group.error.is_some()
             app.bridge.log("StreamSearch", "Stream response: video=${context.video_id} source=${group.addon_name} count=${group.streams.len()} failed=$failed")
             let checked = with_debrid_availability(app, context.debrid, move group)
@@ -693,14 +696,14 @@ pub fn run_one_source(app: nuvio.App) -> bool
             if apply_group(app, generation, move shown, nuvio.core.now_millis()) { prepare_debrid(app, generation) }
         },
         .Server { source } => {
-            let group = app.servers.stream_group(app, context.profile_id, source)
+            let group = shared_server_group(app, context.profile_id, source, context.kind, context.video_id)
             let shown = present_stream_group(group, context.rules, context.debrid, context.content_title)
             if apply_group(app, generation, move shown, nuvio.core.now_millis()) { prepare_debrid(app, generation) }
         },
         .Plugin { addon_id, addon_name, scraper } => {
             let streams: Vec<StreamItem> = []
             let error: Option<str> = .None
-            match move run_plugin_scraper(app, context.profile_id, scraper, context.video_id, context.kind,
+            match move shared_plugin_results(app, context.profile_id, scraper, context.video_id, context.kind,
                 context.season, context.episode) {
                 .Ok(results) => {
                     for i in 0..results.len() {

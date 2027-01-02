@@ -150,12 +150,14 @@ pub fn Session.publish_tracks(mut s: Session, app: nuvio.App) needs { std.sys.Fs
 
 fn Session.load_sources(mut s: Session, app: nuvio.App, force: bool) {
     if nuvio.content.is_blank(s.active.video_id) { return }
+    if force { app.streams.lookups.forget(s.active.video_id) }
     app.player.load_streams(.Sources, s.args.playing_content_type(), s.active.video_id, s.active.season,
         s.active.episode, force, s.args.title)
 }
 
 pub fn Session.load_episode_streams(mut s: Session, app: nuvio.App, video: nuvio.content.MetaVideo, force: bool) {
     let video_id = episode_video_id(s.args.parent_meta_id, video)
+    if force { app.streams.lookups.forget(video_id) }
     app.player.load_streams(.EpisodeStreams, s.args.playing_content_type(), video_id, video.season,
         video.episode, force, s.args.title)
 }

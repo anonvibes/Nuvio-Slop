@@ -22,7 +22,8 @@ Evidence: `blood test engine/streams` from `blood/` (native), all pass; `blood c
 
 Notes
 - Every listed stream is registered with the player; ids start `s-`.
-- Not ported in the search: sharing one search between screens and player panels (the panels still search add-ons only), lookup cache and parallel library lookups, the 20 s debrid cache-check timeout (requests rely on HTTP timeouts).
+- The player panels ask the same add-ons, plugins and media servers as the stream screen, and the two share each source's lookup (`streams/shared_fetch.blood`: a running one is waited for, one that found streams is kept 15 minutes, and a panel's reload asks again). Rust shares whole searches, and its panels also get debrid preparation; here the panels do not.
+- Not ported in the search: lookup cache and parallel library lookups, the 20 s debrid cache-check timeout (requests rely on HTTP timeouts).
 - Not tested: media-server, debrid and plugin groups inside a search, auto-play timers.
 - `quickjs/nuvio_js.c` is the C face of the engine; `quickjs/scripts.h` is generated from `quickjs/js/` by `gen_scripts.py`. Rebuilding the engine adds about half a minute to a clean build.
 - The two `torrent/debrid` enums are written with the Rust spelling (`CACHED` and so on).
