@@ -477,3 +477,19 @@ test "each section's tab group row is named after the section, not numbered" {
     assert names[0] == "Tab group for Cast"
     assert names[1] == "Tab group for Trailers"
 }
+
+test "a tab group that already holds three sections is not offered to a fourth" {
+    let s = State.new()
+    let items = ""
+    for (key, group) in [("CAST", "1"), ("TRAILERS", "1"), ("DETAILS", "1"), ("PRODUCTION", "null")] {
+        if !items.is_empty() { items.push(",") }
+        items.push("{\"key\":\"$key\",\"title\":\"$key\",\"enabled\":true,\"canBeTabbed\":true,\"tabGroup\":$group}")
+    }
+    s.apply_event("{\"topic\":\"metadataSettings\",\"epoch\":0,\"data\":{\"tabLayout\":true,\"items\":[$items]}}")
+    for row in rows_detail_page(s) {
+        if row is .Pick { title, choices, .. } {
+            if title == "Tab group for PRODUCTION" { assert choices.len() == 3u64 }
+            if title == "Tab group for CAST" { assert choices.len() == 4u64 }
+        }
+    }
+}

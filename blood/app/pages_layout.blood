@@ -414,6 +414,10 @@ pub fn rows_detail_page(s: State) -> Vec<Row> {
             let choices: Vec<Choice> = []
             choice(mut choices, "None", group == 0i64, act_call("metadataSettings.setTabGroup", obj2("section", quoted(key), "groupId", "null")))
             for g in 1i64..4i64 {
+                // The engine refuses a fourth section, so a full group is not offered.
+                let members = 0u64
+                for other in items { if jint(other, "tabGroup", 0i64) == g { members += 1u64 } }
+                if members >= 3u64 && group != g { continue }
                 choice(mut choices, "Group $g", group == g, act_call("metadataSettings.setTabGroup", obj2("section", quoted(key), "groupId", "$g")))
             }
             pick(mut rows, "Tab group for $name", "", move choices)
