@@ -1,0 +1,137 @@
+namespace nuvio.player_runtime
+
+// What `playback.start` tells the player about the source it was given: whether auto play picked it, and
+// whether it is a saved link. Real searches against a stand-in add-on.
+
+const ADDON_MANIFEST: str = "{\"id\":\"a\",\"name\":\"Alpha\",\"description\":\"d\",\"version\":\"1.0.0\",\"resources\":[\"stream\"],\"types\":[\"movie\"],\"catalogs\":[]}"
+
+const ADDON_STREAMS: str = "{\"streams\":[{\"url\":\"https://cdn.example/one.mkv\",\"name\":\"One\"},{\"url\":\"https://cdn.example/two.mkv\",\"name\":\"Two\"}]}"
+
+fn addon_server() -> http.ClientStubConfig {
+    http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://one.example/manifest.json"), 200, ADDON_MANIFEST.clone()))
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://one.example/stream/movie/tt1.json"), 200, ADDON_STREAMS.clone()))
+}
+
+priv fn bridge_call(method: str, params: str) -> nuvio.bridge.Call {
+    let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
+    nuvio.bridge.Call { id: "r1", method: method.clone(), epoch: 0u64, params: move value }
+}
+
+/// The `playback.start` call a screen makes now.
+priv fn playback_call(app: nuvio.App, stream_id: str) -> nuvio.bridge.Call {
+    let call = bridge_call("playback.start", "{\"streamId\":${json_text(stream_id)}}")
+    call.epoch = app.bridge.epoch()
+    call
+}
+
+priv fn title() -> nuvio.content.MetaDetails {
+    nuvio.content.MetaDetails { id: "tt1", type_: "movie", name: "Film" }
+}
+
+priv fn link_key() -> str { nuvio.streams.stream_content_key("movie", "tt1", .Some("tt1"), .None, .None) }
+
+priv fn search(app: nuvio.App, manual: bool)
+    needs { nuvio.streams.QuickJs, std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
+    app.content.addons.initialize(app.core)
+    let _ = app.content.addons.add_addon(app.core, app.bridge, "https://one.example/manifest.json")
+    let _ = nuvio.streams.handle(app, bridge_call("streams.load",
+        "{\"type\":\"movie\",\"videoId\":\"tt1\",\"parentMetaId\":\"tt1\",\"manualSelection\":$manual}"))?
+    while nuvio.streams.run_one_source(app) {}
+}
+
+/// What `playback.start` of `stream` hands the player: (saved link, picked by auto play).
+priv fn started_as(app: nuvio.App, stream: nuvio.streams.StreamItem) -> (bool, bool)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
+    let id = app.player.register_stream(stream.clone(), .Some(title()), .Some("tt1"), "movie", "tt1")
+    let .Player { plan } = prepare_start(app, playback_call(app, id))?
+        else { assert false; return (false, false) }
+    (plan.args.source_from_link_cache, plan.args.source_auto_selected)
+}
+
+priv fn saved_at(app: nuvio.App) -> i64 needs { std.sys.Fs, std.sys.Clock } {
+    let profile = nuvio.watch.active_profile_id(app)
+    if nuvio.streams.valid_stream_link(app.core, profile, link_key(), 3600000i64) is .Some(link) {
+        return link.cached_at_ms
+    }
+    0i64
+}
+
+/// Saves a link for the film, as an earlier start would have, and lets the clock move past it.
+priv fn keep_link(app: nuvio.App) -> i64 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+    let profile = nuvio.watch.active_profile_id(app)
+    let _ = app.player_settings.repository.set_stream_reuse_last_link_enabled(app.core.storage, profile, true)
+    let stream = nuvio.streams.StreamItem { url: .Some("https://cdn.example/saved.mkv"), addon_name: "Alpha",
+        addon_id: "addon:a" }
+    if start_link_entry(stream, true, .None, 0i64) is .Some(entry) {
+        nuvio.streams.save_stream_link(app.core, profile, link_key(), entry)
+    }
+    let at = saved_at(app)
+    let _ = try std.tasks.sleep(std.time.millis(20i64))
+    at
+}
+
+test "a start says when auto play picked the source" {
+    provide { nuvio.streams.QuickJs, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Env.Empty,
+        http.Client.Stub(addon_server()), std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let profile = nuvio.watch.active_profile_id(app)
+        let _ = app.player_settings.repository.set_stream_auto_play_mode(app.core.storage, profile, .FIRST_STREAM)
+        search(app, false)?
+        let shown = app.streams.shown()
+        assert shown.ui.auto_play_stream.is_some()
+        if shown.ui.auto_play_stream is .Some(picked) {
+            assert started_as(app, picked)? == (false, true)
+        }
+        // Another row of the same list is the viewer's own pick.
+        let other = shown.ui.groups[0].streams[1].clone()
+        assert started_as(app, other)? == (false, false)
+    }
+}
+
+test "a start with a saved link says so and leaves the link's age alone" {
+    provide { nuvio.streams.QuickJs, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.sys.Env.Empty,
+        http.Client.Stub(addon_server()), std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let first = keep_link(app)
+        assert first > 0i64
+        search(app, false)?
+        let shown = app.streams.shown()
+        assert shown.ui.auto_play_stream.is_some()
+        if shown.ui.auto_play_stream is .Some(saved) {
+            assert started_as(app, saved)? == (true, true)
+        }
+        assert saved_at(app) == first
+        // A source that is not the saved one is kept for next time.
+        assert started_as(app, shown.ui.groups[0].streams[0].clone())? == (false, false)
+        assert saved_at(app) > first
+    }
+}
+
+test "a saved link handed to the external player is saved again" {
+    provide { nuvio.streams.QuickJs, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.sys.Env.Empty,
+        http.Client.Stub(addon_server()), std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let profile = nuvio.watch.active_profile_id(app)
+        std.sys.Fs.make_dir_all("/apps")?
+        let _ = try std.sys.Fs.write("/apps/My player.exe", std.bytes.of_str(""))
+        let picked = nuvio.player_settings.select_custom_player(app.core.storage, profile, "/apps/My player.exe")
+        let player_id: str = if picked is .Some(player) { player.id.clone() } else { "" }
+        let _ = app.player_settings.repository.set_external_player_id(app.core.storage, profile, .Some(player_id))
+        let _ = app.player_settings.repository.set_external_player_enabled(app.core.storage, profile, true)
+        let first = keep_link(app)
+        search(app, false)?
+        let shown = app.streams.shown()
+        assert shown.ui.auto_play_stream.is_some()
+        if shown.ui.auto_play_stream is .Some(saved) {
+            let id = app.player.register_stream(saved.clone(), .Some(title()), .Some("tt1"), "movie", "tt1")
+            assert prepare_start(app, playback_call(app, id))? is .App { .. }
+        }
+        assert saved_at(app) > first
+    }
+}

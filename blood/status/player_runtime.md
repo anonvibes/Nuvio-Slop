@@ -21,7 +21,7 @@ Nothing here has driven a real player or been run against a real service.
 | session_host.rs | session_host.blood | 4 | messages, headers, saved link, launch arguments, status event done |
 
 | session.rs, session_host.rs (running parts) | driver.blood, session_run.blood, session_moves.blood, session_input.blood, jobs.blood | driver 3 | start, stop, timers, progress, panels, next episode, fallback |
-| the `playback.*` bridge methods | bridge.blood, playback.blood | in driver | start, stop, restoreFromPip, hostFullscreenChanged |
+| the `playback.*` bridge methods | bridge.blood, playback.blood | driver, bridge | start, stop, restoreFromPip, hostFullscreenChanged |
 | crate::native calls | host.blood, native_host.blood | fake in driver_tests | Windows only; not run on Windows |
 
 ## Playing from the screens

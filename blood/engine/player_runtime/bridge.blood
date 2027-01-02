@@ -229,6 +229,11 @@ fn ask_about_rewatch(app: nuvio.App, profile_id: i32, meta: nuvio.content.MetaDe
 fn prepare_record(app: nuvio.App, call: nuvio.bridge.Call, move record: StreamRecord, stream_id: str) -> Launch
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
     fails { nuvio.bridge.BridgeError } {
+    // Read first, as the search moves on and a YouTube address replaces the stream: the player falls back
+    // from, and re-fetches, its own picks.
+    let auto_selected = false
+    if app.streams.shown().ui.auto_play_stream is .Some(picked) { auto_selected = picked == record.stream }
+    let from_link_cache = app.streams.is_reused_link(record.stream)
     // The same check "library.add" makes (Kotlin `KidsBridge.requireMedia`), on the title the stream was
     // listed for.
     let kind: Option<str> = if !record.content_id.is_empty() {
@@ -340,9 +345,14 @@ fn prepare_record(app: nuvio.App, call: nuvio.bridge.Call, move record: StreamRe
     if progress is .Some(p) {
         if p.is_resumable() { resumable = .Some(p.clone()) }
     }
-    // A reused link keeps the time it was first saved; whether this one was reused is not known here.
-    save_link_for_reuse(app, settings, profile_id, playable, found_meta, video_id, season, number)
-    if opens_in_external_player(record.stream, settings.external_player_enabled, needs_debrid) {
+    let leaves = opens_in_external_player(record.stream, settings.external_player_enabled, needs_debrid)
+    // A reused link keeps the time it was first saved, so it still ages out; one handed to the external
+    // player is saved again.
+    let handed_over = leaves && settings.external_player_app is .Some(chosen) && chosen.accepts_headers(request_headers(playable))
+    if !from_link_cache || handed_over {
+        save_link_for_reuse(app, settings, profile_id, playable, found_meta, video_id, season, number)
+    }
+    if leaves {
         let position = if start_from_beginning { 0i64 } else if resumable is .Some(r) { r.last_position_ms } else { 0i64 }
         let external = provide { std.sys.Env.Empty } {
             external_launch(app, profile_id, settings, playable, url, found_meta, video_id, episode, resumable, position)?
@@ -354,7 +364,7 @@ fn prepare_record(app: nuvio.App, call: nuvio.bridge.Call, move record: StreamRe
     let videos: Vec<nuvio.content.MetaVideo> = []
     for i in 0..found_meta.videos.len() { videos.push(copy_video(found_meta.videos[i])) }
     let args = start_playback_args(profile_id, found_meta, playable, url, video_id, episode, resumable,
-        start_from_beginning, false, false)
+        start_from_beginning, from_link_cache, auto_selected)
     // A media server may hold a newer resume point than this device.
     if playable.server_target.is_some() && !start_from_beginning {
         let saved_at: Option<i64> = .None
@@ -385,6 +395,15 @@ fn prepare_record(app: nuvio.App, call: nuvio.bridge.Call, move record: StreamRe
     } }
 }
 
+/// The headers the source asks to be requested with.
+priv fn request_headers(stream: nuvio.streams.StreamItem) -> Option<std.BTreeMap<str, str>> {
+    let .Some(proxy) = stream.behavior_hints.proxy_headers else { return .None }
+    match proxy.request {
+        .Some(headers) => .Some(headers.clone()),
+        .None => .None,
+    }
+}
+
 /// The command that plays `url` in the chosen external player, and what to follow it with. None keeps the
 /// internal player: no player chosen, or the source needs headers that player cannot send.
 priv fn external_launch(app: nuvio.App, profile_id: i32, settings: nuvio.player_settings.PlayerSettingsUiState,
@@ -394,14 +413,7 @@ priv fn external_launch(app: nuvio.App, profile_id: i32, settings: nuvio.player_
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
     fails { nuvio.bridge.BridgeError } {
     let .Some(chosen) = settings.external_player_app else { return .None }
-    let request: Option<std.BTreeMap<str, str>> = if playable.behavior_hints.proxy_headers is .Some(proxy) {
-        match proxy.request {
-            .Some(headers) => .Some(headers.clone()),
-            .None => Option.None,
-        }
-    } else {
-        Option.None
-    }
+    let request = request_headers(playable)
     if !chosen.accepts_headers(request) { return .None }
     let players = nuvio.player_settings.external_players(app.core.storage, profile_id)
     for i in 0..players.len() {
