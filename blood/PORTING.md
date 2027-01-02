@@ -17,3 +17,12 @@ first line `namespace nuvio.<area>` (subfolders: `nuvio.<area>.<sub>`). Rust tes
 - Edit only your own files. Shared branch is `blood`: publish with `git pull --rebase origin blood - Edit only your own files. One branch for everyone: `blood`. `git pull --rebase` then `git push`. Never push `main`.- Edit only your own files. One branch for everyone: `blood`. `git pull --rebase` then `git push`. Never push `main`. git push origin HEAD:blood`. Commit and push small pieces often (every few files). Never push `main`.
 - Commit as anonvibes <anonvibes@users.noreply.github.com>.
 - Order: types and pure logic with their tests first, then services on top of `core/`, then bridge methods.
+
+## Spend the time on code, not on waiting
+
+- While coding, run only what you touched: `blood test engine -k "words in the test name" --dev`. After a failure: `--failed`.
+- Run all tests of the part you changed (engine, app or player) once, just before the commit. Not the other parts.
+- Build only the part you changed, with `--dev`. `--release` is for measuring speed and for the copy the owner opens.
+- One build or test at a time on a computer. Never clear the caches or `target` folders.
+- On Windows leave out `--engine vm`: tests that draw, use files or call Windows are refused there.
+- Search sends a request on every letter on purpose. Do not add a delay.

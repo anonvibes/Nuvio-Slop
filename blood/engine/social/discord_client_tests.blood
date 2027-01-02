@@ -1,8 +1,20 @@
 namespace nuvio.social
 
-// The Discord link against a stand-in on a Unix socket.
+// The Discord link against a stand-in: a named pipe on Windows, as Discord has, and a Unix socket elsewhere.
 
-priv fn frame_out(fd: std.os.Fd, opcode: u8, body: str) needs { std.sys.Fs } {
+priv shareable extern service PipeHost {
+    fn create(@ptr name: [u16], open_mode: u32, pipe_mode: u32, instances: u32, out_size: u32, in_size: u32,
+        timeout_ms: u32, security: u64) -> u64 = "CreateNamedPipeW";
+    fn connect(pipe: u64, overlapped: u64) -> i32 = "ConnectNamedPipe";
+    fn read(pipe: u64, @ptr mut into: [u8], size: u32, mut count: u32, overlapped: u64) -> i32 = "ReadFile";
+    fn write(pipe: u64, @ptr from_: [u8], size: u32, mut count: u32, overlapped: u64) -> i32 = "WriteFile";
+    fn close(pipe: u64) -> i32 = "CloseHandle";
+}
+
+const PIPE_BOTH_WAYS: u32 = 3u32
+const NO_PIPE: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
+priv fn frame_bytes(opcode: u8, body: str) -> Vec<u8> {
     let frame: Vec<u8> = []
     frame.push(opcode)
     for i in 0..3 { frame.push(0u8) }
@@ -11,7 +23,17 @@ priv fn frame_out(fd: std.os.Fd, opcode: u8, body: str) needs { std.sys.Fs } {
     frame.push(0u8)
     frame.push(0u8)
     for i in 0..body.len() { frame.push(body.byte(i)) }
-    let _ = try std.sys.Fs.write_all(fd, frame.view_of())
+    frame
+}
+
+priv fn frame_out(fd: std.os.Fd, opcode: u8, body: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write_all(fd, frame_bytes(opcode, body).view_of())
+}
+
+/// The JSON text behind a frame's eight leading bytes.
+priv fn frame_text(data: [u8]) -> str {
+    if data.len() < 8 { return "" }
+    std.text.from_utf8_lossy(data[8..data.len()])
 }
 
 /// The JSON text of the next frame; each one arrives alone because every frame waits for its answer.
@@ -22,9 +44,43 @@ priv fn frame_in(fd: std.os.Fd) -> str needs { std.sys.Fs } {
         .Ok(count) => {},
         .Err(_) => { return "" },
     }
-    let out = std.bytes.Bytes.new()
-    for i in 8..data.len() { out.push_byte(data.byte(i)) }
-    out.to_str() catch { _ => "" }
+    frame_text(data.view_of())
+}
+
+priv fn pipe_in(pipe: u64) -> str needs { PipeHost } {
+    let data: Vec<u8> = Vec.filled(8192u64, 0u8)
+    let count: u32 = 0u32
+    if PipeHost.read(pipe, mut data.items.slice_mut(0u64, 8192u64), 8192u32, mut count, 0u64) == 0i32 { return "" }
+    frame_text(data.view_of()[0..count.to_u64()])
+}
+
+priv fn pipe_out(pipe: u64, body: str) needs { PipeHost } {
+    let frame = frame_bytes(1u8, body)
+    let count: u32 = 0u32
+    let _ = PipeHost.write(pipe, frame.view_of(), frame.len().to_u32(), mut count, 0u64)
+}
+
+/// The answer to an activity; the first one is refused.
+priv fn activity_answer(request: str, turn: u64) -> str {
+    let refused: str = if turn == 0 { ",\"evt\":\"ERROR\"" } else { "" }
+    "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"${nonce_of(request)}\"$refused}"
+}
+
+/// discord_server on a named pipe.
+priv fn discord_pipe_server(pipe: u64) -> Vec<str> needs { PipeHost } {
+    let seen: Vec<str> = []
+    // 0 also when the client was already there, so the first read decides.
+    let _ = PipeHost.connect(pipe, 0u64)
+    seen.push(pipe_in(pipe))
+    pipe_out(pipe, "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\"}")
+    for turn in 0..4 {
+        let request = pipe_in(pipe)
+        if request.is_empty() { break }
+        pipe_out(pipe, activity_answer(request, turn))
+        seen.push(request)
+    }
+    let _ = PipeHost.close(pipe)
+    seen
 }
 
 priv fn nonce_of(request: str) -> str {
@@ -43,10 +99,8 @@ priv fn discord_server(listener: std.os.Fd) -> Vec<str> needs { std.sys.Fs, std.
             for turn in 0..4 {
                 let request = frame_in(link)
                 if request.is_empty() { break }
-                let refused: str = if turn == 0 { ",\"evt\":\"ERROR\"" } else { "" }
-                let nonce = nonce_of(request)
+                frame_out(link, 1u8, activity_answer(request, turn))
                 seen.push(request)
-                frame_out(link, 1u8, "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"$nonce\"$refused}")
             }
             std.sys.close_quiet(move link)
         },
@@ -55,29 +109,47 @@ priv fn discord_server(listener: std.os.Fd) -> Vec<str> needs { std.sys.Fs, std.
     seen
 }
 
+/// Shows a film, switches the setting off and closes the app, while the link follows along.
+priv fn follow_film(app: nuvio.App, path: str)
+    needs { std.sys.Fs, std.sys.Unix, std.sys.Clock, std.tasks.Tasks } {
+    let paths: Vec<str> = [path.clone()]
+    scope {
+        let client = fork { provide { std.sys.SystemFs } { run_discord_at(app, paths.view_of()) } }
+        std.time.sleep(std.time.millis(700))
+        nuvio.core.BoolSetting { store: DISCORD_STORE, default_value: false }.set_enabled(app.core.storage, false)
+        std.time.sleep(std.time.millis(700))
+        app.bridge.request_shutdown()
+        let _ = client.join()
+    }
+}
+
 test "the Discord link greets, retries a refused activity in plain text and clears when switched off" {
-    let path = "/tmp/nuvio-discord-test-${std.os.current_pid()}"
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.Unix.Live } {
-        let listener = std.sys.Unix.listen(path, 1)?
-        defer provide { std.sys.SystemFs } { std.sys.close_quiet(move listener) }
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.Unix.Live, PipeHost } {
         let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
         defer nuvio.App.close(move app)
-        let setting = nuvio.core.BoolSetting { store: "nuvio_discord_rich_presence", default_value: false }
-        setting.set_enabled(app.core.storage, true)
+        nuvio.core.BoolSetting { store: DISCORD_STORE, default_value: false }.set_enabled(app.core.storage, true)
         app.social.presence.with { mut p => p = .Some(PresenceSnapshot.Player { title: "Film",
             episode_label: .None, poster_url: .Some("https://img.example/p.jpg"), is_playing: true,
             position_ms: 1000i64, duration_ms: 60000i64 }) }
-        let paths: Vec<str> = [path.clone()]
         let seen: Vec<str> = []
-        scope {
-            let server = fork { provide { std.sys.SystemFs } { discord_server(listener) } }
-            let client = fork { provide { std.sys.SystemFs } { run_discord_at(app, paths.view_of()) } }
-            std.time.sleep(std.time.millis(700))
-            setting.set_enabled(app.core.storage, false)
-            std.time.sleep(std.time.millis(700))
-            app.bridge.request_shutdown()
-            let _ = client.join()
-            seen = server.join() catch { _ => [] }
+        if std.os.target() is .Windows {
+            let path = "\\\\.\\pipe\\nuvio-discord-test-${std.os.current_pid()}"
+            let pipe = PipeHost.create(nuvio.core.wide(path).view_of(), PIPE_BOTH_WAYS, 0u32, 1u32, 8192u32, 8192u32, 0u32, 0u64)
+            assert pipe != NO_PIPE
+            scope {
+                let server = fork { discord_pipe_server(pipe) }
+                follow_film(app, path)
+                seen = server.join() catch { _ => [] }
+            }
+        } else {
+            let path = "/tmp/nuvio-discord-test-${std.os.current_pid()}"
+            let listener = std.sys.Unix.listen(path, 1)?
+            defer provide { std.sys.SystemFs } { std.sys.close_quiet(move listener) }
+            scope {
+                let server = fork { provide { std.sys.SystemFs } { discord_server(listener) } }
+                follow_film(app, path)
+                seen = server.join() catch { _ => [] }
+            }
         }
         assert seen.len() == 4
         assert seen[0].contains("\"client_id\":\"1538974392376369212\"")

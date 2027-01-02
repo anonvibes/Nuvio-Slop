@@ -99,12 +99,16 @@ fn receive(
     changed
 }
 
+/// Pictures queued at once. The rest wait, so leaving a screen or typing on drops the ones no longer shown.
+const PICTURES_QUEUED: u64 = 12
+
 /// Sends what the screens asked for: engine calls and missing pictures.
-fn send(mut s: State, pipes: Pipes, mut asked: Set<str>, width: f32, height: f32) {
+fn send(mut s: State, pipes: Pipes, mut asked: Set<str>, answered: u64, width: f32, height: f32) {
     let waiting = std.mem.take(mut s.outbox)
     for request in move waiting { let _ = pipes.requests.send(move request) }
     let jobs = wanted_pictures(s, width, height)
     for job in move jobs {
+        if asked.len() >= answered + PICTURES_QUEUED { break }
         if !asked.contains(job.key) {
             let _ = asked.insert(job.key.clone())
             let _ = pipes.pictures.send(move job)
@@ -198,7 +202,7 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
                 let _ = sh.post_event(ui.engine.EV_SCROLL, 0u32, 0i32, dy)
             } }
         }
-        send(mut s, pipes, mut asked, width, height)
+        send(mut s, pipes, mut asked, answered, width, height)
         let more = r.next(
             mut s,
             { (state: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) -> () =>

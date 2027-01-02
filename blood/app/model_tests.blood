@@ -70,3 +70,60 @@ test "a loaded title asks for its running time and cast once" {
     assert s.runtime == "132 min"
     assert s.cast.len() == 1u64
 }
+
+/// Every word a screen shows, drawn in a window tall enough for all of it.
+fn words_on(s: State) -> str {
+    let scene = ui.Scene.open<Msg>(4096u64, 1280.0, 6000.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { (state: State, mut v: ui.View<Msg>) -> () => draw_app(state, mut v) })
+    let nodes = Vec.new<ui.engine.A11yNode>()
+    let removed = Vec.new<u64>()
+    let bytes = Vec.new<u8>()
+    let _ = scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+fn six_shelves() -> str {
+    let out = "["
+    for i in 1u64..7u64 {
+        if i > 1u64 { out.push(",") }
+        out.push("{\"title\":\"Row number $i\",\"items\":[{\"id\":\"tt$i\",\"type\":\"movie\",\"name\":\"Film $i\",\"poster\":\"https://a.example/$i.jpg\"}]}")
+    }
+    out.push("]")
+    out
+}
+
+test "search shows every row it was given, with pictures" {
+    let s = State.new()
+    s.screen = .Search
+    s.search("matrix")
+    s.apply_event("{\"topic\":\"search\",\"epoch\":0,\"data\":{\"requestId\":\"${s.search_request}\",\"loading\":false,\"shelves\":${six_shelves()}}}")
+    assert s.results.len() == 6u64
+    let words = words_on(s)
+    for i in 1u64..7u64 { assert words.contains("Row number $i") }
+    assert wanted_pictures(s, 1280.0, 800.0).len() == 6u64
+}
+
+test "home shows every row it was given, with pictures" {
+    let s = State.new()
+    s.screen = .Home
+    s.apply_event("{\"topic\":\"home\",\"epoch\":0,\"data\":{\"loading\":false,\"shelves\":${six_shelves()}}}")
+    assert s.shelves.len() == 6u64
+    let words = words_on(s)
+    for i in 1u64..7u64 { assert words.contains("Row number $i") }
+    assert wanted_pictures(s, 1280.0, 800.0).len() == 6u64
+}
+
+test "each letter searches at once and a late answer to an older search is ignored" {
+    let s = State.new()
+    s.search("ma")
+    let older = s.search_request.clone()
+    s.search("mat")
+    assert s.outbox.len() == 2u64
+    s.apply_event("{\"topic\":\"search\",\"epoch\":0,\"data\":{\"requestId\":\"$older\",\"loading\":false,\"shelves\":${six_shelves()}}}")
+    assert s.results.is_empty()
+    assert s.search_loading
+    s.apply_event("{\"topic\":\"search\",\"epoch\":0,\"data\":{\"requestId\":\"${s.search_request}\",\"loading\":false,\"shelves\":${six_shelves()}}}")
+    assert s.results.len() == 6u64
+}

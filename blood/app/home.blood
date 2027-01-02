@@ -52,7 +52,6 @@ pub fn draw_home(mut v: ui.View<Msg>, s: State) {
             }
         }
         for i in 0..s.shelves.len() {
-            if i >= 4u64 { break }
             rail(mut v, s, i, s.shelves[i], shelf_first(s.home_first, i), false)
         }
         gap(mut v, "end", 40.0)

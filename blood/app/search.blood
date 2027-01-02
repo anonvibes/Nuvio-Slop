@@ -25,7 +25,6 @@ pub fn draw_search(mut v: ui.View<Msg>, s: State) {
         let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
         if !s.results.is_empty() {
             for i in 0..s.results.len() {
-                if i >= 4u64 { break }
                 rail(mut v, s, i, s.results[i], shelf_first(s.search_first, i), true)
             }
         } else if s.search_loading {

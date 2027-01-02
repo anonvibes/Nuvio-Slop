@@ -166,33 +166,6 @@ priv fn milliseconds(data: str) -> Option<i64> {
     .Some(std.f64.floor(v * 1000.0 + 0.5).to_i64())
 }
 
-priv fn hex_digit(b: u8) -> Option<u8> {
-    if b >= 48 && b <= 57 { .Some(b - 48) }
-    else if b >= 65 && b <= 70 { .Some(b - 55) }
-    else if b >= 97 && b <= 102 { .Some(b - 87) }
-    else { .None }
-}
-
-priv fn percent_decode(value: str) -> str {
-    let bytes = std.bytes.of_str(value)
-    let out = std.bytes.Bytes.new()
-    let i: u64 = 0
-    while i < bytes.len() {
-        if bytes[i] == 37 && i + 2 < bytes.len() {
-            if hex_digit(bytes[i + 1]) is .Some(high) {
-                if hex_digit(bytes[i + 2]) is .Some(low) {
-                    out.push_byte(high * 16 + low)
-                    i += 3
-                    continue
-                }
-            }
-        }
-        out.push_byte(bytes[i])
-        i += 1
-    }
-    nuvio.core.lossy_text(out.view_of())
-}
-
 priv fn is_file_url(value: str) -> bool { std.text.lower(value).starts_with("file:") }
 
 priv fn event_text(event: std.json.Value, key: str) -> Option<str> {
@@ -256,8 +229,8 @@ pub fn MpvEvents.accept(mut m: MpvEvents, line: str, now_ms: i64) -> bool {
 priv fn MpvEvents.matches_source(m: MpvEvents, path: str) -> bool {
     if path == m.source { return true }
     if is_file_url(m.source) {
-        let expected = percent_decode(m.source)
-        let actual: str = if is_file_url(path) { percent_decode(path) } else { "file://$path" }
+        let expected = nuvio.servers.percent_decode(m.source)
+        let actual: str = if is_file_url(path) { nuvio.servers.percent_decode(path) } else { "file://$path" }
         // "file:///x" and the plain path "/x" name the same file.
         return actual == expected
     }
@@ -307,7 +280,7 @@ pub struct VlcEvents {
 
 pub fn VlcEvents.new(request: ExternalPlayerPlaybackRequest) -> VlcEvents {
     VlcEvents {
-        source: percent_decode(nuvio.content.uni_trim(request.source_url)),
+        source: nuvio.servers.percent_decode(nuvio.content.uni_trim(request.source_url)),
         fallback_duration: request.duration_ms ?? 0,
     }
 }

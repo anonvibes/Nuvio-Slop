@@ -125,3 +125,8 @@ test "monitor_arguments_go_after_the_program" {
     assert command[2] == "--lua-config=cli={host='telnet://127.0.0.1:4212',password='pw'}"
     assert mpv_observations().starts_with("{\"command\":[\"observe_property\",0,\"path\"]}\n")
 }
+
+test "a broken escape or broken text in a file address is kept or marked, as in the Rust engine" {
+    let source = VlcEvents.new(ExternalPlayerPlaybackRequest { source_url: "file:///a%zz%4%e2%82A%ff%" }).source
+    assert source == "file:///a%zz%4\u{FFFD}A\u{FFFD}%"
+}
