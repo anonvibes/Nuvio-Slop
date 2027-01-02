@@ -1,0 +1,165 @@
+namespace nuvioapp
+
+// The larger card shown after the pointer rests on a poster (React `PosterHoverPreview`), without
+// the trailer. `hover_tick` is run by the window loop; all times come from its clock.
+
+const HOVER_CLOSE_NS: u64 = 150_000_000u64
+pub const PREVIEW_W: f32 = 380.0
+const PREVIEW_H: f32 = 460.0
+const PREVIEW_ART_H: f32 = 200.0
+
+pub struct Hovering {
+    item: Media
+    /// Where the poster is on screen.
+    x: f32
+    y: f32
+    w: f32
+    screen: Screen
+    open: bool
+    /// When the pointer arrived; 0 until the next tick.
+    since: u64
+    /// When it left the poster and the card; `gone` until then.
+    gone: bool
+    left_at: u64
+}
+
+pub enum HoverMsg {
+    Over { item: Media, x: f32, y: f32, w: f32 }
+    Left
+    OnCard
+    Close
+    Open
+}
+
+pub fn State.take_hover(mut s: State, move msg: HoverMsg) {
+    match move msg {
+        .Over { item, x, y, w } => {
+            if !s.look.preview { return }
+            if s.hover is .Some(h) {
+                if h.item.id == item.id && h.item.kind == item.kind {
+                    let same = s.hover.take()
+                    if same is .Some(kept) {
+                        let held = move kept
+                        held.gone = false
+                        held.left_at = 0u64
+                        s.hover = .Some(move held)
+                    }
+                    return
+                }
+            }
+            s.hover = .Some(Hovering { item: move item, x, y, w, screen: s.screen, open: false, since: 0u64, gone: false, left_at: 0u64 })
+        },
+        .Left => { if s.hover is .Some(_) { s.set_gone(true) } },
+        .OnCard => { if s.hover is .Some(_) { s.set_gone(false) } },
+        .Close => s.hover = .None,
+        .Open => {
+            if s.hover.take() is .Some(h) { s.open_details(h.item.kind, h.item.id) }
+        },
+    }
+}
+
+fn State.set_gone(mut s: State, gone: bool) {
+    if s.hover.take() is .Some(h) {
+        let next = move h
+        if next.gone != gone { next.left_at = 0u64 }
+        next.gone = gone
+        s.hover = .Some(move next)
+    }
+}
+
+/// Opens or closes the card when its time has come. True when the screen changed.
+pub fn State.hover_tick(mut s: State, now: u64) -> bool {
+    let .Some(h) = s.hover.take() else { return false }
+    let next = move h
+    let busy = next.screen != s.screen || !s.x.menu.is_empty() || !s.look.preview
+    if busy { return next.open }
+    let changed = false
+    if next.since == 0u64 { next.since = now }
+    if next.gone {
+        if next.left_at == 0u64 { next.left_at = now }
+        // A card that never opened goes at once.
+        if !next.open { return false }
+        if now - next.left_at >= HOVER_CLOSE_NS { return true }
+    } else if !next.open && now - next.since >= s.look.preview_delay_ns {
+        next.open = true
+        changed = true
+    }
+    s.hover = .Some(move next)
+    changed
+}
+
+/// Reports the pointer over a poster. Call inside the poster's box.
+pub fn watch_hover(mut v: ui.View<Msg>, item: Media) {
+    let seen = media_copy(item)
+    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave).with(.Wheel)) { move ev =>
+        match ev.kind {
+            .Move => ui.Reply.Send(Msg.Hover(HoverMsg.Over { item: media_copy(seen), x: ev.rect.x, y: ev.rect.y, w: ev.rect.w })),
+            .Leave => ui.Reply.Send(Msg.Hover(HoverMsg.Left)),
+            _ => ui.Reply.Pass,
+        }
+    }
+}
+
+/// Where the card goes: centred on the poster, a little above it, kept inside the window.
+pub fn preview_place(x: f32, y: f32, w: f32, window_w: f32, window_h: f32) -> (f32, f32) {
+    let left = std.num.max(16.0f32, std.num.min(x + (w - PREVIEW_W) / 2.0, window_w - PREVIEW_W - 16.0))
+    let top = std.num.max(16.0f32, std.num.min(y - 24.0, window_h - PREVIEW_H - 16.0))
+    (left, top)
+}
+
+/// The picture on the open card.
+pub fn hover_pictures(s: State, mut jobs: Vec<PictureJob>) {
+    if s.hover is .Some(h) {
+        if h.open { want(mut jobs, h.item.background, PREVIEW_W, PREVIEW_ART_H, 16.0, .Cover) }
+    }
+}
+
+pub fn draw_hover(mut v: ui.View<Msg>, s: State) {
+    let .Some(h) = s.hover else { return }
+    if !h.open || h.screen != s.screen || !s.x.menu.is_empty() { return }
+    let size = v.vp()
+    let (left, top) = preview_place(h.x, h.y, h.w, size.w, size.h)
+    let clear = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("preview", ui.Box { h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 }, style: clear }) { mut v =>
+        let card = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x1E1E20u32)), radius: 16.0, border: .Some(rgb(LINE)), border_w: 1.0 })
+        v.col("card", ui.Box { w: .Fixed { pt: PREVIEW_W }, style: card }) { mut v =>
+            v.on_input_masked(ui.InputMask.of(.Move).with(.Leave).with(.Wheel)) { move ev =>
+                match ev.kind {
+                    .Move => ui.Reply.Send(Msg.Hover(HoverMsg.OnCard)),
+                    .Leave => ui.Reply.Send(Msg.Hover(HoverMsg.Left)),
+                    .Wheel { .. } => ui.Reply.Send(Msg.Hover(HoverMsg.Close)),
+                    _ => ui.Reply.Pass,
+                }
+            }
+            preview_body(mut v, s, h.item)
+        }
+    }
+}
+
+fn preview_body(mut v: ui.View<Msg>, s: State, item: Media) {
+    let _ = picture(mut v, s, "art", item.background, PREVIEW_W, PREVIEW_ART_H, .Cover)
+    v.col("copy", ui.Box { gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        let name = type_style(mut v, 19.0, FACE_HEAVY, TEXT)
+        let muted = type_style(mut v, 13.0, FACE_TEXT, MUTED)
+        v.text("name", fit_line(mut v, item.name, ui.Font.sized(19.0, FACE_HEAVY), PREVIEW_W - 36.0), name)
+        let facts = preview_facts(item)
+        v.text("facts", facts, muted)
+        if !item.genres.is_empty() { v.text("genres", fit_line(mut v, item.genres, ui.Font.sized(13.0, FACE_TEXT), PREVIEW_W - 36.0), muted) }
+        if !item.description.is_empty() { paragraph(mut v, "about", item.description, 50u64, 4u64, 14.0, SUBTLE) }
+        v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            pill(mut v, s, "view", "View Details", 170.0, true, Msg.Hover(HoverMsg.Open))
+            let seen = s.seen(item)
+            small_button(mut v, "seen", if seen { "Watched ✓" } else { "Mark watched" }, 120.0, true, Msg.Extra(ExtraMsg.Do(s.watched_toggle(item))))
+            let saved = s.in_library(item.id)
+            let call = act_call(if saved { "library.remove" } else { "library.add" }, obj2("type", quoted(item.kind), "id", quoted(item.id)))
+            small_button(mut v, "saved", if saved { "Saved ✓" } else { "Save" }, 70.0, true, Msg.Extra(ExtraMsg.Do(call)))
+        }
+    }
+}
+
+pub fn preview_facts(item: Media) -> str {
+    let kind: str = if item.kind == "movie" { "Movie" } else if item.kind == "series" { "Series" } else { item.kind.clone() }
+    if !item.release.is_empty() { kind.push(" · "); kind.push(item.release) }
+    if !item.rating.is_empty() { kind.push(" · IMDb "); kind.push(item.rating) }
+    kind
+}

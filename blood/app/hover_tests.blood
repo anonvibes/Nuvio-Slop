@@ -1,0 +1,45 @@
+namespace nuvioapp
+
+fn hovered(mut s: State, id: str) {
+    let item = Media { id: id.clone(), kind: "movie", name: "Film", poster: "", background: "", logo: "", description: "", release: "2020", rating: "7.1", genres: "", runtime: "" }
+    update(mut s, Msg.Hover(HoverMsg.Over { item: move item, x: 100.0, y: 200.0, w: 150.0 }))
+}
+
+fn is_open(s: State) -> bool { if s.hover is .Some(h) { h.open } else { false } }
+
+test "the preview opens after the delay and closes after the pointer leaves" {
+    let s = State.new()
+    s.screen = .Home
+    s.look.preview_delay_ns = 1000u64
+    hovered(mut s, "tt1")
+    assert !s.hover_tick(5000u64)
+    assert !is_open(s)
+    assert s.hover_tick(6000u64)
+    assert is_open(s)
+    // Moving from the poster onto the card keeps it.
+    update(mut s, Msg.Hover(HoverMsg.Left))
+    update(mut s, Msg.Hover(HoverMsg.OnCard))
+    assert !s.hover_tick(1_000_000_000u64) && is_open(s)
+    update(mut s, Msg.Hover(HoverMsg.Left))
+    assert !s.hover_tick(2_000_000_000u64)
+    assert s.hover_tick(3_000_000_000u64)
+    assert s.hover.is_none()
+}
+
+test "a passing pointer opens nothing, and the setting turns it off" {
+    let s = State.new()
+    s.screen = .Home
+    hovered(mut s, "tt1")
+    update(mut s, Msg.Hover(HoverMsg.Left))
+    assert !s.hover_tick(5u64) && s.hover.is_none()
+    s.look.preview = false
+    hovered(mut s, "tt1")
+    assert s.hover.is_none()
+}
+
+test "the preview card stays inside the window" {
+    let (left, top) = preview_place(1200.0, 700.0, 150.0, 1280.0, 800.0)
+    assert left == 1280.0 - PREVIEW_W - 16.0
+    assert top == 800.0 - 460.0 - 16.0
+    assert preview_facts(Media { id: "a", kind: "series", name: "", poster: "", background: "", logo: "", description: "", release: "2019", rating: "", genres: "", runtime: "" }) == "Series · 2019"
+}

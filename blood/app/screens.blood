@@ -45,6 +45,7 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.PageDown, ui.Mods {}, Msg.Flow(FlowMsg.Scroll(true)))
         v.key(ui.KeyIn.PageUp, ui.Mods {}, Msg.Flow(FlowMsg.Scroll(false)))
         if s.has_menu() { if s.look.side { side_menu(mut v, s) } else { nav_bar(mut v, s) } }
+        draw_hover(mut v, s)
         draw_extra_overlay(mut v, s)
         if !s.notice.is_empty() {
             v.col("notice", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets.all(24.0) }) { mut v =>

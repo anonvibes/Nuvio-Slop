@@ -244,7 +244,7 @@ fn fetch(method: str, params: str, into: str) -> Act {
     Act.Fetch { method: method.clone(), params: params.clone(), into: into.clone() }
 }
 
-fn State.watched_toggle(s: State, m: Media) -> Act {
+pub fn State.watched_toggle(s: State, m: Media) -> Act {
     let params = "{\"id\":${quoted(m.id)},\"type\":${quoted(m.kind)},\"name\":${quoted(m.name)},\"poster\":${quoted(m.poster)},\"releaseInfo\":${quoted(m.release)}}"
     fetch("details.watched.toggle", params, "titleWatched:${m.id}")
 }

@@ -44,6 +44,8 @@ pub enum Msg {
     Flow(FlowMsg)
     /// Settings, library tabs, Discover, calendar and downloads (extra.blood).
     Extra(ExtraMsg)
+    /// The poster preview (hover.blood).
+    Hover(HoverMsg)
 }
 
 /// One call for the engine. `epoch` 0 means "leave it out" (sign-in and profile switches).
@@ -96,6 +98,8 @@ pub struct State {
     /// The window the player draws into, 0 to let the engine open its own.
     host_window: u64
     x: Extra
+    /// The poster under the pointer, and its preview card.
+    hover: Option<Hovering>
 }
 
 @derive(Copy)
@@ -115,7 +119,7 @@ pub fn State.new() -> State {
         extras_request: "", runtime: "", cast: [],
         addons: [], settings_tab: 1u64, version: "", notice: "",
         pictures: Map.new(), per_row: 6u64, mine: Mine.new(), look: Look.new(), host_window: 0u64,
-        x: Extra.new(),
+        x: Extra.new(), hover: .None,
     }
 }
 
@@ -415,6 +419,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .Flow(m) => { if !(m is .Escape && s.extra_escape()) { s.flow(move m) } },
         .Nothing => {},
         .Extra(m) => s.extra_update(m),
+        .Hover(m) => s.take_hover(move m),
     }
 }
 

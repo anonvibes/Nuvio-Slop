@@ -129,6 +129,7 @@ pub fn poster_card(mut v: ui.View<Msg>, s: State, ix: u64, item: Media, move msg
     v.col_at("card", ix, ui.Box { w: .Fixed { pt: s.look.poster_w }, gap: 6.0, style: card }) { mut v =>
         v.on_click(move msg)
         v.on_right_click(Msg.Extra(ExtraMsg.Menu(MenuFor.Poster(media_copy(item)))))
+        watch_hover(mut v, item)
         v.stack("art", ui.Box { w: .Fixed { pt: s.look.poster_w }, h: .Fixed { pt: s.look.poster_h } }) { mut v =>
             if !picture(mut v, s, "poster", card_picture(s.look, item), s.look.poster_w, s.look.poster_h, .Cover) {
                 let blank = fill_style(mut v, rgb(s.look.surface), s.look.poster_r)
