@@ -44,3 +44,9 @@ pub fn ServerEndpoint.of(url: str, key: str) -> ServerEndpoint {
     while clean.ends_with("/") { clean = clean[0..clean.len() - 1].clone() }
     ServerEndpoint { url: clean.clone(), key: key.trim().clone() }
 }
+
+/// The value of a build setting, or the public default when the build has none.
+pub fn setting_or(value: str, fallback: str) -> str {
+    let trimmed = value.trim()
+    if trimmed.is_empty() { fallback.clone() } else { trimmed.clone() }
+}

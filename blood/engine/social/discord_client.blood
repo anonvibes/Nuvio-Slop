@@ -3,7 +3,7 @@ namespace nuvio.social
 // The other half of discord_presence_manager.rs: the link to the Discord app on this computer and the
 // thread that follows the setting. Frames are a little-endian opcode and length, then JSON.
 
-const DISCORD_CLIENT_ID: str = "1538974392376369212"
+const PUBLIC_DISCORD_ID: str = "1538974392376369212"
 const OPCODE_HANDSHAKE: u32 = 0u32
 const OPCODE_FRAME: u32 = 1u32
 const MAX_FRAME_LENGTH: u64 = 1048576
@@ -85,7 +85,7 @@ priv fn json_field(value: std.json.Value, key: str) -> str {
 }
 
 priv fn handshake(fd: std.os.Fd) -> bool needs { std.sys.Fs } {
-    if !write_discord_frame(fd, OPCODE_HANDSHAKE, "{\"v\":1,\"client_id\":\"$DISCORD_CLIENT_ID\"}") { return false }
+    if !write_discord_frame(fd, OPCODE_HANDSHAKE, "{\"v\":1,\"client_id\":\"${nuvio.core.setting_or(nuvio.core.DISCORD_CLIENT_ID, PUBLIC_DISCORD_ID)}\"}") { return false }
     let .Some((opcode, value)) = read_discord_frame(fd) else { return false }
     opcode == OPCODE_FRAME && json_field(value, "evt") == "READY"
 }

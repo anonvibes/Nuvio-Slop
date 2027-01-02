@@ -131,7 +131,7 @@ pub fn draw_party(mut v: ui.View<Msg>, s: State) {
             } else {
                 v.text("how", "Enter the six-character code from whoever started the party.", muted)
                 let field = v.style(ui.Style {
-                    font: ui.Font.sized(20.0, FACE_STRONG), color: .Some(rgb(TEXT)), bg: .Some(rgb(0x101012u32)),
+                    font: ui.Font.sized(20.0, FACE_STRONG), color: .Some(field_ink(s.draft("party:code"))), caret_ink: .Some(rgb(TEXT)), bg: .Some(rgb(0x101012u32)),
                     border: .Some(rgb(0x3A3F44u32)), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(14.0, 11.0),
                 })
                 v.field("field", "ABC 123", s.draft("party:code"), ui.FieldSpec { w: .Fixed { pt: 412.0 }, h: .Fixed { pt: 50.0 }, style: field },
@@ -175,6 +175,7 @@ pub fn rows_collections(s: State) -> Vec<Row> {
         let name = c.title.clone()
         for k in 0..i { if s.x.collections[k].title == c.title { name = "${c.title} (${i + 1u64})" } }
         let choices: Vec<Choice> = []
+        choice(mut choices, "Edit", false, Act.OpenCollection(c.id.clone()))
         if i > 0u64 { choice(mut choices, "Move up", false, act_call("collections.move", "{\"from\":$i,\"to\":${i - 1u64}}")) }
         if i + 1u64 < count { choice(mut choices, "Move down", false, act_call("collections.move", "{\"from\":$i,\"to\":${i + 1u64}}")) }
         choice(mut choices, "Delete…", false, Act.AskRemoveCollection { id: c.id.clone(), title: c.title.clone() })
@@ -182,6 +183,7 @@ pub fn rows_collections(s: State) -> Vec<Row> {
         if c.pinned { about.push(" · Pinned") }
         rows.push(Row.Pick { title: move name, note: about, value: "", choices, keep: false })
     }
+    button_row(mut rows, "New collection", "Folders of titles for your Home page.", "Create", Act.OpenCollection(""))
     head(mut rows, "COPY & IMPORT")
     button_row(mut rows, "Copy collections", "Puts all your collections on the clipboard as text (JSON).", "Copy", fetch("collections.export", "{}", "collectionsText"))
     input(mut rows, "Import collections", "Paste that text here. It replaces the collections you have now.", "collections:json", "Paste here", "Import", Act.CheckImport)

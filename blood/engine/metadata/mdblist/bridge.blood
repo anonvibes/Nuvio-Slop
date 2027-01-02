@@ -5,7 +5,6 @@ namespace nuvio.metadata.mdblist
 
 /// Rust builds this in from local.properties; core has no such build setting yet, so signing in answers
 /// MISSING_CLIENT_ID until the core owner adds one.
-const MDBLIST_CLIENT_ID: str = ""
 const MDBLIST_TOPIC: str = "mdblist"
 
 pub struct MdbListSyncStatus {
@@ -31,7 +30,7 @@ pub fn MdbListAccount.new(client_id: str) -> MdbListAccount {
     MdbListAccount { client: MdbListClient.new(client_id), status: std.sync.Mutex.new(MdbListSyncStatus {}) }
 }
 
-pub fn MdbListAccount.compiled() -> MdbListAccount { MdbListAccount.new(MDBLIST_CLIENT_ID) }
+pub fn MdbListAccount.compiled() -> MdbListAccount { MdbListAccount.new(nuvio.core.MDBLIST_CLIENT_ID.trim().clone()) }
 
 pub fn MdbListAccount.close(move a: MdbListAccount) {
     let MdbListAccount { client, status } = move a

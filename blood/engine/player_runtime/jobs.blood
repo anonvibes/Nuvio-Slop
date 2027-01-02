@@ -7,7 +7,9 @@ const IDLE_STEP_MS: i64 = 40
 
 /// What one job thread keeps between jobs.
 pub struct Worker {
-    pub skip: nuvio.player_runtime.skip.SkipIntroRepository = nuvio.player_runtime.skip.SkipIntroRepository {}
+    pub skip: nuvio.player_runtime.skip.SkipIntroRepository = nuvio.player_runtime.skip.SkipIntroRepository {
+        api: nuvio.player_runtime.skip.SkipIntroApi { intro_db_url: nuvio.core.INTRODB_API_URL },
+    }
     pub guides: ParentalGuideCache = ParentalGuideCache {}
 }
 

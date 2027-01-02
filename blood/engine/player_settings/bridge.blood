@@ -497,8 +497,14 @@ priv fn reply_after_change(app: nuvio.App, before: str) -> str needs { std.sys.F
     after
 }
 
+/// IntroDB is asked whether it knows the key.
+fn intro_key_accepted(key: str) -> bool needs { http.Client, std.sys.Clock } {
+    let api = nuvio.player_runtime.skip.SkipIntroApi { intro_db_url: nuvio.core.INTRODB_API_URL }
+    api.verify_intro_db_api_key(key)
+}
+
 pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
-    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
     if call.method == "playbackSettings.snapshot" { return playback_settings_snapshot(app) }
     // Neither the on-device speech model nor the file picker is part of this build: say so.
     if call.method == "playbackSettings.speechModel" {
@@ -544,8 +550,9 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
             }
         } else if key == "introDbApiKey" {
             let previous: str = settings_state(app, profile_id).intro_db_api_key.clone()
-            // Checking a new key needs the skip-intro service, which is not ported.
-            if !value.is_empty() && value != previous { fail not_ported() }
+            if !value.is_empty() && value != previous && !intro_key_accepted(value) {
+                fail nuvio.bridge.BridgeError.of("INVALID_API_KEY", "Invalid API Key or connection failed")
+            }
             provide { std.sys.Env.Empty } {
                 let _ = app.player_settings.repository.set_intro_db_api_key(app.core.storage, profile_id, value)
             }

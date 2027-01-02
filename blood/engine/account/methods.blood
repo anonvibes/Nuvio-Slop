@@ -3,7 +3,7 @@ namespace nuvio.account
 // The account methods the screens call (account/bridge.rs and the session half of the runtime).
 
 const NOT_YET: str = "This is not available in this build yet"
-const SUPPORTERS_WALL_URL: str = "https://nuvio.tv/api/supporters/wall"
+const PUBLIC_SUPPORTERS_WALL: str = "https://nuvio.tv/api/supporters/wall"
 
 pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     match method {
@@ -592,7 +592,7 @@ fn about_reply(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock, std.sys
     app.account.state.with { mut st =>
         about_snapshot_json(
             nuvio.core.display_version_code(), nuvio.core.based_on_version_name(), code,
-            st.membership, "", "",
+            st.membership, nuvio.core.DONATE_URL.trim(), nuvio.core.CONTRIBUTIONS_URL.trim(),
         )
     }
 }
@@ -824,14 +824,13 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         put_key(mut out, "items")
         out.push_str("[")
         if kind == "contributors" {
-            // No contributions address is compiled into this build.
-            let items = fetch_contributors("")?
+            let items = fetch_contributors(nuvio.core.CONTRIBUTIONS_URL.trim())?
             for i in 0..items.len() {
                 if i > 0 { out.push_str(",") }
                 out.push_str(contributor_to_json(items[i]))
             }
         } else if kind == "supporters" {
-            let items = fetch_supporters(SUPPORTERS_WALL_URL)?
+            let items = fetch_supporters(nuvio.core.setting_or(nuvio.core.SUPPORTERS_WALL_URL, PUBLIC_SUPPORTERS_WALL))?
             for i in 0..items.len() {
                 if i > 0 { out.push_str(",") }
                 out.push_str(supporter_to_json(items[i]))

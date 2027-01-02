@@ -60,6 +60,8 @@ pub struct Extra {
     /// The profile that was last asked "Continue watching?".
     resume_for: u64
     rails: Vec<Rail>
+    /// Steps of the collection editor that wait for the one before them.
+    steps: Vec<EditStep>
 }
 
 pub enum ExtraMsg {
@@ -122,6 +124,10 @@ pub enum Act {
     CheckImport
     Company(u64)
     SavePlugin
+    /// A collection to edit, "" for a new one.
+    OpenCollection(str)
+    Edit { action: str, params: str }
+    ClearCover
     ResumeAnswer(bool)
 }
 
@@ -133,7 +139,7 @@ pub fn Extra.new() -> Extra {
         continuing: [], upcoming: [], streams_from: .Details,
         continue_style: "wide", continue_click: "", continue_visible: true, collections: [], rules: Map.new(), rating: Rating.new(),
         page_title: "", page_from: .Home, catalog_items: [], remembered: "", offered: "",
-        clip: "", companies: [], company_kind: "", company: Company { name: "", tmdb: 0i64 }, company_from: "", trail: [], resume_for: 0u64, rails: [],
+        clip: "", companies: [], company_kind: "", company: Company { name: "", tmdb: 0i64 }, company_from: "", trail: [], resume_for: 0u64, rails: [], steps: [],
     }
 }
 
@@ -220,6 +226,7 @@ fn page_topics(page: str, category: u64) -> Vec<str> {
     if page == "downloads" { return ["downloads"] }
     if page == "advanced" { return ["advanced", "profiles"] }
     if page == "appearance/streams" { return ["debrid", "streams"] }
+    if page == EDIT_PAGE { return [] }
     if page == "appearance/collections" { return ["collections"] }
     if page.starts_with("appearance") { return ["appearance", "about"] }
     if page == "playback" { return ["playbackSettings", "plugins"] }
@@ -279,6 +286,7 @@ pub fn State.extra_escape(mut s: State) -> bool {
         return true
     }
     if s.screen != .Settings || s.x.page.is_empty() { return false }
+    if s.x.page == EDIT_PAGE { s.edit_back(); return true }
     s.x.page = parent_page(s.x.page)
     s.refresh_screen()
     true
@@ -300,7 +308,7 @@ pub fn State.extra_entered(mut s: State, screen: Screen) {
 }
 
 pub fn State.extra_topic(mut s: State, topic: str, data: std.json.Value) {
-    if !s.take_watching(topic, data) && !s.take_browse(topic, data) && !s.take_sources(topic, data) && !s.take_together(topic, data) && !s.take_setup(topic, data) { s.x.data.insert(topic.clone(), data.clone()) }
+    if !s.take_watching(topic, data) && !s.take_browse(topic, data) && !s.take_sources(topic, data) && !s.take_together(topic, data) && !s.take_setup(topic, data) && !s.take_edit(topic, data) { s.x.data.insert(topic.clone(), data.clone()) }
 }
 
 pub fn State.extra_reply(mut s: State, id: str, method: str, result: std.json.Value) {
@@ -317,7 +325,7 @@ pub fn State.extra_reply(mut s: State, id: str, method: str, result: std.json.Va
                     if s.x.shown.len() > 100u64 { let _ = s.x.shown.remove(0u64) ?? "" }
                 }
             }
-            if !s.take_watching(topic, result) && !s.take_browse(topic, result) && !s.take_sources(topic, result) && !s.take_together(topic, result) && !s.take_setup(topic, result) { s.x.data.insert(move topic, result.clone()) }
+            if !s.take_watching(topic, result) && !s.take_browse(topic, result) && !s.take_sources(topic, result) && !s.take_together(topic, result) && !s.take_setup(topic, result) && !s.take_edit(topic, result) { s.x.data.insert(move topic, result.clone()) }
         }
         return
     }
@@ -329,6 +337,7 @@ pub fn State.extra_failed(mut s: State, id: str) -> bool {
     let _ = s.x.changes.remove(id.clone())
     match s.x.asked.remove(id.clone()) {
         .Some(topic) => {
+            s.edit_failed(topic)
             if topic.starts_with("quality:") { s.x.menu.clear() }
             quiet_topic(topic)
         },
@@ -459,6 +468,13 @@ fn State.act(mut s: State, act: Act) {
         .PartyPlay => s.party_play(),
         .Copy(text) => { s.x.clip = text.clone(); s.notice = COPIED },
         .AskRemoveCollection { id, title } => s.ask_remove_collection(id, title),
+        .OpenCollection(id) => s.open_collection(id),
+        .Edit { action, params } => s.edit(action, params),
+        .ClearCover => {
+            s.drop(["cf:coverImageUrl", "cf:coverEmoji"])
+            s.edit("updateFolder", "{\"field\":\"clearCover\"}")
+            s.x.drafts.insert("cf:for", "")
+        },
         .SavePlugin => s.save_plugin(),
         .ResumeAnswer(yes) => s.resume_answer(yes),
         .CheckImport => s.check_import(),
@@ -483,7 +499,7 @@ pub fn State.extra_update(mut s: State, move msg: ExtraMsg) {
         .Do(act) => {
             s.x.menu.clear()
             // A choice made in the pop-up closes it, unless the row keeps it open.
-            let closes = (act is .Call || act is .Local) && !s.x.picker.is_empty() && !s.picker_stays()
+            let closes = (act is .Call || act is .Local || act is .Edit) && !s.x.picker.is_empty() && !s.picker_stays()
             // The delete question closes with its answer.
             if act is .Call { let _ = s.x.drafts.remove("downloads:delete") }
             if closes { s.x.picker = "" }
@@ -501,6 +517,7 @@ pub fn State.extra_update(mut s: State, move msg: ExtraMsg) {
         },
         .Back => {
             if s.x.page == "downloads" && !s.draft("filter:return").is_empty() { s.go(.Downloads); return }
+            if s.x.page == EDIT_PAGE { s.edit_back(); return }
             s.x.page = parent_page(s.x.page)
             s.x.picker = ""
             s.refresh_screen()

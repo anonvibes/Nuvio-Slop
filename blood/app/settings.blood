@@ -20,8 +20,8 @@ fn side_item(mut v: ui.View<Msg>, s: State, ix: u64, label: str, glyph: str) {
 }
 
 fn page_title(page: str, category: u64) -> str {
-    let pages = ["account", "tracking", "appearance", "appearance/home", "appearance/continue-watching", "appearance/posters", "appearance/hover-preview", "appearance/streams", "details", "playback", "data-saver", "content", "content/addons", "content/plugins", "integrations", "integrations/servers", "integrations/tmdb", "integrations/mdblist", "integrations/debrid", "advanced", "community", "licenses", "downloads"]
-    let titles = ["Account", "Tracking", "Layout", "Home Layout", "Continue Watching", "Poster Card Style", "Hover Preview", "Streams", "Details page", "Playback", "Data Saver", "Content & Discovery", "Addons", "Plugins", "Integrations", "Media servers", "TMDB Enrichment", "MDBList Ratings", "Connected Services", "Advanced", "Supporters & Contributors", "Licenses & Attribution", "Download filter"]
+    let pages = ["account", "tracking", "appearance", "appearance/home", "appearance/continue-watching", "appearance/posters", "appearance/hover-preview", "appearance/streams", "appearance/collections", "appearance/collections/edit", "content/plugins/one", "details", "playback", "data-saver", "content", "content/addons", "content/plugins", "integrations", "integrations/servers", "integrations/tmdb", "integrations/mdblist", "integrations/debrid", "advanced", "community", "licenses", "downloads"]
+    let titles = ["Account", "Tracking", "Layout", "Home Layout", "Continue Watching", "Poster Card Style", "Hover Preview", "Streams", "Collections", "Collection", "Plugin settings", "Details page", "Playback", "Data Saver", "Content & Discovery", "Addons", "Plugins", "Integrations", "Media servers", "TMDB Enrichment", "MDBList Ratings", "Connected Services", "Advanced", "Supporters & Contributors", "Licenses & Attribution", "Download filter"]
     for i in 0..pages.len() {
         if pages[i] == page { return titles[i].clone() }
     }
@@ -42,6 +42,7 @@ pub fn settings_rows(s: State) -> Vec<Row> {
     else if page == "appearance/hover-preview" { rows_hover(s) }
     else if page == "appearance/streams" { rows_streams(s) }
     else if page == "appearance/collections" { rows_collections(s) }
+    else if page == EDIT_PAGE { rows_collection_edit(s) }
     else if page == "details" { rows_detail_page(s) }
     else if page == "playback" { rows_playback(s) }
     else if page == "data-saver" { rows_data_saver(s) }

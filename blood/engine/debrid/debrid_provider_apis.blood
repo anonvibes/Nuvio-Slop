@@ -3,7 +3,7 @@ namespace nuvio.debrid
 // `DebridProviderApis` and the device sign-in answers of direct_debrid_resolver.rs.
 
 // Kotlin `PremiumizeConfig.CLIENT_ID` (public default from composeApp/build.gradle.kts).
-pub const PREMIUMIZE_CLIENT_ID: str = "350574336"
+pub const PUBLIC_PREMIUMIZE_ID: str = "350574336"
 
 @derive(std.Eq, std.Json)
 @std.Json(rename_all: "camelCase")
@@ -146,7 +146,7 @@ pub fn premiumize_device_authorization_token_result(response: DebridApiResponse<
 pub struct DebridProviderApis {
     pub torbox: TorboxApiClient = TorboxApiClient {},
     pub premiumize: PremiumizeApiClient = PremiumizeApiClient {},
-    pub premiumize_client_id: str = PREMIUMIZE_CLIENT_ID,
+    pub premiumize_client_id: str = nuvio.core.setting_or(nuvio.core.PREMIUMIZE_CLIENT_ID, PUBLIC_PREMIUMIZE_ID),
 }
 
 /// Whether Kotlin `apiFor(providerId)` has an implementation; returns the canonical id.

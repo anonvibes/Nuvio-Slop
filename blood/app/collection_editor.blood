@@ -1,0 +1,322 @@
+namespace nuvioapp
+
+// Making or changing a collection: its name, its folders, and where each folder's titles come from.
+// The engine holds the edit; typed text is sent before the next step, one call at a time.
+
+pub const EDIT_PAGE: str = "appearance/collections/edit"
+
+pub struct EditStep {
+    method: str
+    params: str
+}
+
+fn State.edit_state(s: State) -> std.json.Value { s.topic("collectionEditor") }
+
+/// Queues a step after the text typed since the last one.
+pub fn State.edit(mut s: State, action: str, params: str) {
+    s.notice = ""
+    if action != "cancel" && action != "cancelFolder" && action != "open" { s.edit_typed() }
+    s.x.steps.push(EditStep { method: "collections.editor.$action", params: params.clone() })
+    s.next_edit()
+}
+
+fn State.edit_text(mut s: State, draft: str, saved: str, action: str, before: str) {
+    let .Some(now) = s.x.drafts.lookup(draft.clone()) else { return }
+    if now != saved { s.x.steps.push(EditStep { method: "collections.editor.$action", params: "$before${quoted(now)}}" }) }
+}
+
+fn State.edit_typed(mut s: State) {
+    let e = s.edit_state()
+    s.edit_text("ce:title", json_str(e, "title"), "setTitle", "{\"title\":")
+    s.edit_text("ce:backdrop", json_str(e, "backdropImageUrl"), "setBackdrop", "{\"url\":")
+    let f = jsub(e, "editingFolder")
+    if !f.is_null() {
+        for name in folder_fields() { s.edit_text("cf:$name", json_str(f, name), "updateFolder", "{\"field\":${quoted(name)},\"value\":") }
+    }
+    if json_bool(e, "showTmdbSourcePicker") {
+        s.edit_text("ct:title", json_str(e, "tmdbTitleInput"), "tmdb.setTitle", "{\"value\":")
+        s.edit_text("ct:input", json_str(e, "tmdbInput"), "tmdb.setInput", "{\"value\":")
+        if json_str(e, "tmdbBuilderMode") == "DISCOVER" { s.x.steps.push(EditStep { method: "collections.editor.tmdb.setFilters", params: obj("filters", s.filters_json()) }) }
+    }
+}
+
+fn State.next_edit(mut s: State) {
+    for topic in s.x.asked.values() { if topic == "editStep" || topic == "editSaved" { return } }
+    if s.x.steps.is_empty() { return }
+    let .Ok(step) = try s.x.steps.remove(0u64) else { return }
+    s.ask(step.method, step.params, if step.method == "collections.editor.save" { "editSaved" } else { "editStep" })
+}
+
+/// A step that failed stops the ones after it.
+pub fn State.edit_failed(mut s: State, topic: str) { if topic == "editStep" || topic == "editSaved" { s.x.steps = [] } }
+
+fn folder_fields() -> Vec<str> { ["title", "coverImageUrl", "focusGifUrl", "coverEmoji"] }
+
+/// Fills the text fields when another collection, folder or source is opened.
+fn State.load_edit(mut s: State, e: std.json.Value) {
+    let id = json_str(e, "collectionId")
+    if s.draft("ce:for") != id {
+        s.x.drafts.insert("ce:for", id)
+        s.x.drafts.insert("ce:title", json_str(e, "title"))
+        s.x.drafts.insert("ce:backdrop", json_str(e, "backdropImageUrl"))
+    }
+    let f = jsub(e, "editingFolder")
+    let folder = json_str(f, "id")
+    if s.draft("cf:for") != folder {
+        s.x.drafts.insert("cf:for", folder)
+        for name in folder_fields() { s.x.drafts.insert("cf:$name", json_str(f, name)) }
+    }
+    let source = if json_bool(e, "showTmdbSourcePicker") { json_str(e, "tmdbBuilderMode") } else { "" }
+    if s.draft("ct:for") != source {
+        s.x.drafts.insert("ct:for", source)
+        s.x.drafts.insert("ct:title", json_str(e, "tmdbTitleInput"))
+        s.x.drafts.insert("ct:input", json_str(e, "tmdbInput"))
+        let filters = jsub(e, "tmdbFilters")
+        for (key, _) in filter_fields() {
+            let v = jsub(filters, key)
+            s.x.drafts.insert("cx:$key", if v.is_str() { v.as_str() ?? "" } else if v.is_null() { "" } else { v.encode() })
+        }
+    }
+}
+
+pub fn State.take_edit(mut s: State, topic: str, v: std.json.Value) -> bool {
+    if topic == "collectionEditor" || topic == "editStep" {
+        // An answer to an older step must not undo what was just typed, so only the fields of something new are filled.
+        s.load_edit(v)
+        s.x.data.insert("collectionEditor", v.clone())
+        if topic == "editStep" { s.next_edit() }
+        return true
+    }
+    if topic == "editSaved" {
+        let _ = s.x.data.remove("collectionEditor")
+        s.x.collections = parse_collections(v)
+        s.x.page = "appearance/collections"
+        s.x.picker = ""
+        return true
+    }
+    false
+}
+
+/// Opens a collection for editing; "" starts a new one.
+pub fn State.open_collection(mut s: State, id: str) {
+    s.drop(["ce:for", "cf:for", "ct:for", "ce:title", "ce:backdrop"])
+    let _ = s.x.data.remove("collectionEditor")
+    s.x.steps = []
+    s.x.page = EDIT_PAGE
+    s.x.picker = ""
+    s.edit("open", if id.is_empty() { "{\"collectionId\":null}" } else { obj("collectionId", quoted(id)) })
+}
+
+/// Back inside the editor: closes the innermost part. False when the editor itself was left.
+pub fn State.edit_back(mut s: State) {
+    let e = s.edit_state()
+    s.x.picker = ""
+    if json_bool(e, "showTmdbSourcePicker") { s.edit("hideTmdbPicker", "{}") }
+    else if json_bool(e, "showCatalogPicker") { s.edit("hideCatalogPicker", "{}") }
+    else if json_bool(e, "showFolderEditor") { s.edit("cancelFolder", "{}") }
+    else {
+        s.edit("cancel", "{}")
+        s.x.page = "appearance/collections"
+        s.refresh_screen()
+    }
+}
+
+fn edit_act(action: str, params: str) -> Act { Act.Edit { action: action.clone(), params: params.clone() } }
+
+fn enabled(on: bool) -> str { "{\"enabled\":$on}" }
+
+fn sources_of(folder: std.json.Value) -> Vec<std.json.Value> {
+    let out = jlist(folder, "sources")
+    if out.is_empty() { jlist(folder, "catalogSources") } else { out }
+}
+
+fn same_catalog(a: std.json.Value, b: std.json.Value) -> bool {
+    json_str(a, "addonId") == json_str(b, "addonId") && json_str(a, "type") == json_str(b, "type") && json_str(a, "catalogId") == json_str(b, "catalogId")
+}
+
+fn folder_source(e: std.json.Value, source: std.json.Value) -> str {
+    let provider = json_str(source, "provider")
+    let title = json_str(source, "title")
+    if provider == "tmdb" { return "TMDB · ${if title.is_empty() { json_str(source, "tmdbSourceType") } else { title }}" }
+    if provider == "trakt" { return "${if title.is_empty() { "Trakt list" } else { title }} · no longer supported" }
+    for c in jlist(e, "availableCatalogs") { if same_catalog(c, source) { return "${json_str(c, "addonName")} · ${json_str(c, "catalogName")}" } }
+    "${json_str(source, "addonId")} · ${json_str(source, "catalogId")}"
+}
+
+pub fn rows_collection_edit(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let e = s.edit_state()
+    if e.is_null() { note(mut rows, "Loading collection editor…"); return rows }
+    if json_bool(e, "showTmdbSourcePicker") { return rows_tmdb_source(s, e) }
+    if json_bool(e, "showCatalogPicker") { return rows_catalog_choice(e) }
+    if json_bool(e, "showFolderEditor") { return rows_folder(e) }
+    head(mut rows, if json_bool(e, "isNew") { "NEW COLLECTION" } else { "EDIT COLLECTION" })
+    input(mut rows, "Collection name", "", "ce:title", "Collection name", "", Act.Nothing)
+    input(mut rows, "Backdrop image", "", "ce:backdrop", "Backdrop image URL (optional)", "", Act.Nothing)
+    let pinned = json_bool(e, "pinToTop")
+    toggle(mut rows, "Pin above catalogs", "Show this collection above all regular home catalogs.", pinned, edit_act("setPinToTop", enabled(!pinned)))
+    let views: Vec<Choice> = []
+    let mode = json_str(e, "viewMode")
+    choice(mut views, "Tabs", mode == "TABBED_GRID", edit_act("setViewMode", "{\"mode\":\"TABBED_GRID\"}"))
+    choice(mut views, "Rows", mode == "ROWS", edit_act("setViewMode", "{\"mode\":\"ROWS\"}"))
+    pick(mut rows, "View mode", "", move views)
+    let all = json_bool(e, "showAllTab")
+    toggle(mut rows, "Show “All” tab", "Combine all catalogs into one tab.", all, edit_act("setShowAllTab", enabled(!all)))
+    head(mut rows, "FOLDERS")
+    let folders = jlist(e, "folders")
+    for i in 0..folders.len() {
+        let id = json_str(folders[i], "id")
+        let choices: Vec<Choice> = []
+        choice(mut choices, "Edit", false, edit_act("editFolder", obj("id", quoted(id))))
+        if i > 0u64 { choice(mut choices, "Move up", false, edit_act("moveFolder", "{\"from\":$i,\"to\":${i - 1u64}}")) }
+        if i + 1u64 < folders.len() { choice(mut choices, "Move down", false, edit_act("moveFolder", "{\"from\":$i,\"to\":${i + 1u64}}")) }
+        choice(mut choices, "Delete", false, edit_act("removeFolder", obj("id", quoted(id))))
+        let shape = json_str(folders[i], "tileShape")
+        let words = if shape == "landscape" { "Wide" } else if shape == "square" { "Square" } else { "Poster" }
+        rows.push(Row.Pick { title: "${i + 1u64}. ${json_str(folders[i], "title")}", note: "${sources_of(folders[i]).len()} source(s) · $words", value: "", choices, keep: false })
+    }
+    button_row(mut rows, if folders.is_empty() { "No folders yet" } else { "Another folder" }, "A folder holds the titles of one or more catalogs.", "Add folder", edit_act("addFolder", "{\"title\":\"New Folder\"}"))
+    head(mut rows, "")
+    let named = !s.draft("ce:title").trim().is_empty()
+    button_row(mut rows, "Keep this collection", if named { "Going back without saving drops the changes." } else { "Give it a name first." },
+        if json_bool(e, "isNew") { "Create" } else { "Save" }, if named { edit_act("save", "{}") } else { Act.Nothing })
+    rows
+}
+
+fn genre_row(mut rows: Vec<Row>, title: str, catalog: std.json.Value, index: u64, now: str) {
+    let genres = jstrs(catalog, "genreOptions")
+    if genres.is_empty() { return }
+    let choices: Vec<Choice> = []
+    if !json_bool(catalog, "genreRequired") { choice(mut choices, "All genres", now.is_empty(), edit_act("setCatalogGenre", "{\"index\":$index,\"genre\":null}")) }
+    for g in genres { choice(mut choices, g, g == now, edit_act("setCatalogGenre", "{\"index\":$index,\"genre\":${quoted(g)}}")) }
+    pick(mut rows, title, "", move choices)
+}
+
+fn rows_folder(e: std.json.Value) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let f = jsub(e, "editingFolder")
+    head(mut rows, "EDIT FOLDER")
+    input(mut rows, "Folder name", "", "cf:title", "Folder name", "", Act.Nothing)
+    input(mut rows, "Cover image", "", "cf:coverImageUrl", "https://…", "", Act.Nothing)
+    input(mut rows, "Cover emoji", "Used instead of a picture.", "cf:coverEmoji", "Optional", "", Act.Nothing)
+    input(mut rows, "Focus GIF", "", "cf:focusGifUrl", "https://…", "", Act.Nothing)
+    button_row(mut rows, "Clear cover", "", "Clear", Act.ClearCover)
+    let shape = json_str(f, "tileShape")
+    let shapes: Vec<Choice> = []
+    let values: Vec<str> = ["poster", "landscape", "square"]
+    let names: Vec<str> = ["Poster", "Landscape", "Square"]
+    for i in 0..3u64 { choice(mut shapes, names[i], values[i] == shape, edit_act("updateFolder", "{\"field\":\"tileShape\",\"value\":${quoted(values[i])}}")) }
+    pick(mut rows, "Tile shape", "", move shapes)
+    let hidden = json_bool(f, "hideTitle")
+    toggle(mut rows, "Hide folder title", "", hidden, edit_act("updateFolder", "{\"field\":\"hideTitle\",\"enabled\":${!hidden}}"))
+    let phone = jbool_or(f, "mobileFocusGifEnabled", true)
+    toggle(mut rows, "Play the focus GIF on phones", "", phone, edit_act("updateFolder", "{\"field\":\"mobileFocusGifEnabled\",\"enabled\":${!phone}}"))
+    head(mut rows, "SOURCES")
+    let sources = sources_of(f)
+    for i in 0..sources.len() {
+        button_row(mut rows, folder_source(e, sources[i]), json_str(sources[i], "genre"), "Remove", edit_act("removeSource", obj("index", "$i")))
+        for c in jlist(e, "availableCatalogs") { if same_catalog(c, sources[i]) { genre_row(mut rows, "Genre of source ${i + 1u64}", c, i, json_str(sources[i], "genre")) } }
+    }
+    button_row(mut rows, "Add-on catalog", "Pick from the catalogs of your add-ons.", "Choose", edit_act("showCatalogPicker", "{}"))
+    button_row(mut rows, "TMDB source", "A studio, network, film series, person or your own filter.", "Choose", edit_act("showTmdbPicker", "{}"))
+    head(mut rows, "")
+    button_row(mut rows, "Done with this folder", "Going back instead drops the changes.", "Done", edit_act("saveFolder", "{}"))
+    rows
+}
+
+fn rows_catalog_choice(e: std.json.Value) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let sources = sources_of(jsub(e, "editingFolder"))
+    let catalogs = jlist(e, "availableCatalogs")
+    head(mut rows, "ADD-ON CATALOGS")
+    if catalogs.is_empty() { note(mut rows, "Your add-ons offer no catalogs.") }
+    for i in 0..catalogs.len() {
+        let at = sources.len()
+        for k in 0..sources.len() { if same_catalog(catalogs[i], sources[k]) { at = k } }
+        let on = at < sources.len()
+        toggle(mut rows, json_str(catalogs[i], "catalogName"), "${json_str(catalogs[i], "addonName")} · ${json_str(catalogs[i], "type")}", on, edit_act("toggleCatalog", obj("catalog", catalogs[i].encode())))
+        if on { genre_row(mut rows, "Genre of ${json_str(catalogs[i], "catalogName")} (${json_str(catalogs[i], "type")})", catalogs[i], at, json_str(sources[at], "genre")) }
+    }
+    head(mut rows, "")
+    button_row(mut rows, "Back to the folder", "", "Done", edit_act("hideCatalogPicker", "{}"))
+    rows
+}
+
+fn filter_fields() -> Vec<(str, str)> {
+    [("withGenres", "Genres"), ("withoutGenres", "Exclude genres"), ("releaseDateGte", "Release date from"), ("releaseDateLte", "Release date to"),
+        ("voteAverageGte", "Rating at least"), ("voteAverageLte", "Rating at most"), ("voteCountGte", "Vote count at least"),
+        ("withOriginalLanguage", "Language"), ("withOriginCountry", "Country"), ("withKeywords", "Keyword IDs"), ("withoutKeywords", "Exclude keywords"),
+        ("withCompanies", "Company IDs"), ("withoutCompanies", "Exclude companies"), ("withNetworks", "Network IDs"), ("year", "Year"),
+        ("watchRegion", "Watch region"), ("withWatchProviders", "Provider IDs"), ("withoutWatchProviders", "Exclude providers")]
+}
+
+/// The filter as the engine reads it; a number that is not one is left out.
+fn State.filters_json(s: State) -> str {
+    let parts: Vec<str> = []
+    for (key, _) in filter_fields() {
+        let typed = s.draft("cx:$key").trim().clone()
+        if typed.is_empty() { continue }
+        if key == "voteAverageGte" || key == "voteAverageLte" {
+            let n: Option<f64> = try std.num.parse_f64(typed)
+            if n is .Some(x) { parts.push("${quoted(key)}:${std.json.Value.from_f64(x).encode()}") }
+        } else if key == "voteCountGte" || key == "year" {
+            let n: Option<i64> = try std.text.parse_i64(typed)
+            if n is .Some(x) { parts.push("${quoted(key)}:$x") }
+        } else { parts.push("${quoted(key)}:${quoted(typed)}") }
+    }
+    "{${std.text.join(parts, ",")}}"
+}
+
+fn rows_tmdb_source(s: State, e: std.json.Value) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let mode = json_str(e, "tmdbBuilderMode")
+    let media = json_str(e, "tmdbMediaType")
+    head(mut rows, "ADD TMDB SOURCE")
+    let modes: Vec<str> = ["PRESETS", "LIST", "PRODUCTION", "NETWORK", "COLLECTION", "PERSON", "DIRECTOR", "DISCOVER"]
+    let names: Vec<str> = ["Ready-made", "List", "Production company", "Network", "Film series", "Person", "Director", "My own filter"]
+    let kinds: Vec<Choice> = []
+    for i in 0..modes.len() { choice(mut kinds, names[i], modes[i] == mode, edit_act("tmdb.setMode", obj("mode", quoted(modes[i])))) }
+    pick(mut rows, "Kind of source", "", move kinds)
+    if mode == "PRESETS" {
+        let presets = jlist(e, "tmdbPresets")
+        for i in 0..presets.len() { button_row(mut rows, json_str(presets[i], "label"), "", "Add", edit_act("tmdb.addPreset", obj("index", "$i"))) }
+    } else {
+        input(mut rows, "Source title", "", "ct:title", "Optional display name", "", Act.Nothing)
+        let types: Vec<Choice> = []
+        let both = json_bool(e, "tmdbMediaBoth")
+        choice(mut types, "Movies", media == "MOVIE" && !both, edit_act("tmdb.setMediaType", "{\"value\":\"MOVIE\"}"))
+        choice(mut types, "Series", media == "TV" && !both, edit_act("tmdb.setMediaType", "{\"value\":\"TV\"}"))
+        choice(mut types, "Both", both, edit_act("tmdb.setMediaBoth", enabled(true)))
+        pick(mut rows, "Media type", "", move types)
+        let sorts: Vec<str> = ["original", "popularity.desc", "vote_average.desc", "vote_count.desc", "primary_release_date.desc", "first_air_date.desc"]
+        let labels: Vec<str> = ["Original order", "Most popular", "Best rated", "Most votes", "Newest films", "Newest series"]
+        let orders: Vec<Choice> = []
+        for i in 0..sorts.len() { choice(mut orders, labels[i], sorts[i] == json_str(e, "tmdbSortBy"), edit_act("tmdb.setSort", obj("value", quoted(sorts[i])))) }
+        pick(mut rows, "Sort", "", move orders)
+        if mode == "DISCOVER" {
+            head(mut rows, "FILTER")
+            for (key, label) in filter_fields() { input(mut rows, label, "", "cx:$key", "", "", Act.Nothing) }
+        } else {
+            let search = if mode == "PRODUCTION" || mode == "NETWORK" { "tmdb.searchCompanies" } else if mode == "COLLECTION" { "tmdb.searchCollections" } else { "" }
+            input(mut rows, if search.is_empty() { "TMDB ID or address" } else { "Name or TMDB ID" }, "", "ct:input", if search.is_empty() { "ID" } else { "ID or search phrase" },
+                if search.is_empty() { "" } else { "Search" }, if search.is_empty() { Act.Nothing } else { edit_act(search, "{}") })
+        }
+        let error = json_str(e, "tmdbSearchError")
+        if !error.is_empty() { note(mut rows, error) }
+        let found = jlist(e, "tmdbCompanyResults")
+        let series = jlist(e, "tmdbCollectionResults")
+        if !found.is_empty() || !series.is_empty() { head(mut rows, "FOUND") }
+        for c in found { found_row(mut rows, e, c, if mode == "NETWORK" { "NETWORK" } else { "COMPANY" }) }
+        for c in series { found_row(mut rows, e, c, "COLLECTION") }
+        head(mut rows, "")
+        button_row(mut rows, "Add what is filled in above", "", "Add source", edit_act("tmdb.addInput", "{}"))
+    }
+    head(mut rows, "")
+    button_row(mut rows, "Back to the folder", "", "Done", edit_act("hideTmdbPicker", "{}"))
+    rows
+}
+
+fn found_row(mut rows: Vec<Row>, e: std.json.Value, c: std.json.Value, kind: str) {
+    let source = "{\"provider\":\"tmdb\",\"tmdbSourceType\":${quoted(kind)},\"title\":${quoted(json_str(c, "name"))},\"tmdbId\":${jint(c, "id", 0i64)},\"mediaType\":${quoted(std.text.lower(json_str(e, "tmdbMediaType")))},\"sortBy\":${quoted(json_str(e, "tmdbSortBy"))}}"
+    button_row(mut rows, json_str(c, "name"), json_str(c, "originCountry"), "Add", edit_act("tmdb.addSource", obj("source", source)))
+}

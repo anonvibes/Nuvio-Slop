@@ -170,6 +170,7 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
     let step = 0u64
     let opened = false
     let answered = 0u64
+    let last_poll = std.sys.Clock.now()
     let last_change = std.sys.Clock.now()
     let started = last_change
     let width = options.width
@@ -187,6 +188,10 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
             s.mine.step = 0i32
             // A Tab key press (code 9), so the toolkit's own focus order is used.
             let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => { let _ = sh.post_event(ui.engine.EV_KEY, shift, 9i32, 0i32) } }
+        }
+        if std.sys.Clock.now() - last_poll > 5_000_000_000u64 {
+            last_poll = std.sys.Clock.now()
+            let _ = s.poll_trackers()
         }
         if !s.x.clip.is_empty() {
             let text = std.mem.take(mut s.x.clip)

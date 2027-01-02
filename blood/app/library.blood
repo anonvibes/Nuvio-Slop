@@ -378,7 +378,7 @@ fn cloud_tab(mut v: ui.View<Msg>, s: State, width: f32) {
     let wide = std.num.min(width - 2.0 * PAGE_PAD, 860.0)
     v.col("files", ui.Box { gap: 14.0, pad: ui.Insets.xy(PAGE_PAD, 4.0) }) { mut v =>
         let field = v.style(ui.Style {
-            font: ui.Font.sized(15.0, FACE_TEXT), color: .Some(rgb(TEXT)), bg: .Some(rgb(0x1C1C1Fu32)),
+            font: ui.Font.sized(15.0, FACE_TEXT), color: .Some(field_ink(s.draft("cloud:q"))), caret_ink: .Some(rgb(TEXT)), bg: .Some(rgb(0x1C1C1Fu32)),
             border: .Some(rgb(LINE)), border_w: 1.0, radius: 12.0, pad: ui.Insets.xy(14.0, 11.0),
         })
         v.field("search", "Search cloud library", s.draft("cloud:q"), ui.FieldSpec { w: .Fixed { pt: wide }, h: .Fixed { pt: 44.0 }, style: field },

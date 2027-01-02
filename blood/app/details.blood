@@ -46,8 +46,8 @@ fn cast_row(mut v: ui.View<Msg>, s: State) {
                             v.text("i", initials_of(s.mine.cast[i].name), initials)
                         }
                     }
-                    v.text("n", shorten(s.mine.cast[i].name, 16u64), name)
-                    v.text("r", shorten(s.mine.cast[i].role, 18u64), role)
+                    v.text("n", fit_line(mut v, s.mine.cast[i].name, ui.Font.sized(14.0, FACE_TEXT), 110.0), name)
+                    v.text("r", fit_line(mut v, s.mine.cast[i].role, ui.Font.sized(12.0, FACE_TEXT), 110.0), role)
                 }
             }
         }

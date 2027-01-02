@@ -79,3 +79,6 @@ pub fn font_set(folder: str) -> ui.app.FontSet {
 }
 
 pub const ICON_CALENDAR: str = "\u{E787}"
+
+/// Ink of a text field: an empty one shows its hint, dimmed.
+pub fn field_ink(typed: str) -> ui.Color { rgb(if typed.is_empty() { 0x6E757Cu32 } else { TEXT }) }

@@ -1,0 +1,67 @@
+namespace nuvioapp
+
+const OPENED: str = "{\"isNew\":true,\"collectionId\":\"c9\",\"title\":\"\",\"viewMode\":\"TABBED_GRID\",\"showAllTab\":true,\"folders\":[],\"availableCatalogs\":[{\"addonId\":\"a\",\"addonName\":\"Cine\",\"type\":\"movie\",\"catalogId\":\"top\",\"catalogName\":\"Top\",\"genreOptions\":[\"Drama\"]}]}"
+
+fn step(mut s: State, json: str) {
+    let id = ""
+    for k in s.x.asked.keys() { id = k.clone() }
+    s.extra_reply(id, "collections.editor", parsed(json))
+}
+
+test "typed text is sent before the next step, one call at a time" {
+    let s = State.new()
+    s.screen = .Settings
+    press(mut s, Act.OpenCollection(""))
+    assert sent(s, "collections.editor.open") == "{\"collectionId\":null}"
+    step(mut s, OPENED)
+    s.x.drafts.insert("ce:title", "Mine")
+    press(mut s, edit_act("addFolder", "{\"title\":\"New Folder\"}"))
+    assert sent(s, "collections.editor.setTitle") == "{\"title\":\"Mine\"}"
+    assert sent(s, "collections.editor.addFolder") == "(none)"
+    step(mut s, OPENED.replace("\"title\":\"\"", "\"title\":\"Mine\""))
+    assert sent(s, "collections.editor.addFolder") == "{\"title\":\"New Folder\"}"
+}
+
+test "a folder's catalog can be switched on, and Back closes one part at a time" {
+    let s = State.new()
+    s.screen = .Settings
+    press(mut s, Act.OpenCollection(""))
+    step(mut s, OPENED)
+    let folder = "\"showFolderEditor\":true,\"editingFolder\":{\"id\":\"f\",\"title\":\"New Folder\",\"sources\":[]},"
+    press(mut s, edit_act("addFolder", "{}"))
+    step(mut s, OPENED.replace("{\"isNew\"", "{$folder\"isNew\""))
+    assert s.draft("cf:title") == "New Folder"
+    press(mut s, edit_act("showCatalogPicker", "{}"))
+    step(mut s, OPENED.replace("{\"isNew\"", "{$folder\"showCatalogPicker\":true,\"isNew\""))
+    let wanted = ""
+    for r in settings_rows(s) { if r is .Toggle { act, .. } { if act is .Edit { params, .. } { wanted = params.clone() } } }
+    assert wanted.contains("\"catalogId\":\"top\"")
+    update(mut s, Msg.Extra(ExtraMsg.Back))
+    assert sent(s, "collections.editor.hideCatalogPicker") == "{}"
+    assert s.x.page == EDIT_PAGE
+}
+
+test "saving returns to the list, a failed step drops the rest" {
+    let s = State.new()
+    s.screen = .Settings
+    press(mut s, Act.OpenCollection(""))
+    step(mut s, OPENED)
+    s.x.drafts.insert("ce:title", "Mine")
+    press(mut s, edit_act("save", "{}"))
+    let id = ""
+    for k in s.x.asked.keys() { id = k.clone() }
+    let _ = s.extra_failed(id)
+    assert s.x.steps.is_empty()
+    press(mut s, edit_act("save", "{}"))
+    step(mut s, OPENED.replace("\"title\":\"\"", "\"title\":\"Mine\""))
+    step(mut s, "{\"items\":[]}")
+    assert s.x.page == "appearance/collections"
+}
+
+test "numbers in the filter are sent as numbers, nonsense is left out" {
+    let s = State.new()
+    s.x.drafts.insert("cx:year", "1999")
+    s.x.drafts.insert("cx:voteCountGte", "many")
+    s.x.drafts.insert("cx:withGenres", "18")
+    assert s.filters_json() == "{\"withGenres\":\"18\",\"year\":1999}"
+}

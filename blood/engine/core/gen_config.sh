@@ -3,10 +3,11 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
+props=${NUVIO_LOCAL_PROPERTIES:-$root/local.properties}
 value() {
   local v=""
-  if [ -f "$root/local.properties" ]; then
-    v=$(grep -E "^[[:space:]]*$1[[:space:]]*[=:]" "$root/local.properties" | head -1 | sed -E "s/^[^=:]*[=:][[:space:]]*//; s/\r$//; s/\\\\([:=])/\1/g") || true
+  if [ -f "$props" ]; then
+    v=$(grep -E "^[[:space:]]*$1[[:space:]]*[=:]" "$props" | head -1 | sed -E "s/^[^=:]*[=:][[:space:]]*//; s/\r$//; s/\\\\([:=])/\1/g") || true
   fi
   [ -n "$v" ] || v=${!1:-}
   v=${v//\\/\\\\}; v=${v//\"/\\\"}; v=${v//\$/\\\$}
@@ -27,6 +28,13 @@ desktop_code=$(value NUVIO_DESKTOP_VERSION_CODE); [ -n "$desktop_code" ] || desk
   echo "pub const TMDB_API_KEY: str = \"$(value TMDB_API_KEY)\""
   echo "pub const SIMKL_CLIENT_ID: str = \"$(value SIMKL_CLIENT_ID)\""
   echo "pub const SIMKL_APP_NAME: str = \"$(value SIMKL_APP_NAME)\""
+  echo "pub const MDBLIST_CLIENT_ID: str = \"$(value MDBLIST_CLIENT_ID)\""
+  echo "pub const INTRODB_API_URL: str = \"$(value INTRODB_API_URL)\""
+  echo "pub const PREMIUMIZE_CLIENT_ID: str = \"$(value PREMIUMIZE_CLIENT_ID)\""
+  echo "pub const DISCORD_CLIENT_ID: str = \"$(value NUVIO_DISCORD_CLIENT_ID)\""
+  echo "pub const CONTRIBUTIONS_URL: str = \"$(value CONTRIBUTIONS_URL)\""
+  echo "pub const SUPPORTERS_WALL_URL: str = \"$(value SUPPORTERS_WALL_URL)\""
+  echo "pub const DONATE_URL: str = \"$(value DONATIONS_DONATE_URL)\""
   echo "pub const VERSION_NAME: str = \"$version\""
   echo "pub const DESKTOP_VERSION_NAME: str = \"$desktop_name\""
   echo "pub const DESKTOP_VERSION_CODE: i32 = ${desktop_code}i32"

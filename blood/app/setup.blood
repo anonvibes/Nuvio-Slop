@@ -178,6 +178,14 @@ pub fn State.resume_trackers(mut s: State) {
     if json_str(jsub(s.topic("mdblist"), "account"), "mode") == "awaiting_approval" { s.change("mdblist.resume", "{}") }
 }
 
+/// A tracker only notices the approval when it is asked. True when something was sent.
+pub fn State.poll_trackers(mut s: State) -> bool {
+    if s.screen != .Settings || s.x.page != "tracking" || s.x.changes.len() > 0u64 { return false }
+    let before = s.outbox.len()
+    s.resume_trackers()
+    s.outbox.len() > before
+}
+
 // One plugin's own settings.
 
 fn State.take_plugin_settings(mut s: State, v: std.json.Value) {
