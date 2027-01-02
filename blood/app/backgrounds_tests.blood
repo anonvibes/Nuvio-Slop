@@ -1,0 +1,29 @@
+namespace nuvioapp
+
+fn catalogue() -> std.json.Value {
+    parsed("{\"activeProfile\":2,\"items\":[{\"id\":1},{\"id\":2,\"backgroundId\":\"aurora\"}],\"backgrounds\":[{\"id\":\"aurora\",\"name\":\"Aurora\",\"url\":\"http://127.0.0.1:1/a\"}]}")
+}
+
+test "the chooser shows the current profile's background" {
+    let s = State.new()
+    assert(chooser_background(s) == "")
+    s.x.data.insert("profiles", catalogue())
+    assert(chooser_background(s) == "http://127.0.0.1:1/a")
+}
+
+test "a chosen background or link is saved, and a link wins" {
+    let s = State.new()
+    s.mine.edit_id = 2u64
+    assert(s.background_params() == "")
+    s.load_avatar(parsed("{\"id\":2,\"backgroundId\":\"aurora\"}"))
+    assert(s.background_params() == ",\"backgroundId\":\"aurora\",\"backgroundUrl\":null")
+    update(mut s, Msg.Extra(ExtraMsg.Draft { key: "background:url", text: "https://example.com/b.jpg" }))
+    assert(s.background_params() == ",\"backgroundId\":null,\"backgroundUrl\":\"https://example.com/b.jpg\"")
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Local { key: "background:id", value: "" })))
+    s.screen = .Editor
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Local { key: "background:id", value: "aurora" })))
+    assert(s.background_params() == ",\"backgroundId\":\"aurora\",\"backgroundUrl\":null")
+    s.mine.edit_id = 0u64
+    s.forget_copy()
+    assert(s.background_params() == "")
+}

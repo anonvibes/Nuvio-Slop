@@ -350,11 +350,7 @@ fn ordered_definitions(plan: HomePlan) -> Vec<HomeCatalogDefinition> {
     for d in plan.definitions {
         let at = out.len()
         while at > 0 && preference_order(plan, d.key) < preference_order(plan, out[at - 1].key) { at -= 1 }
-        let next: Vec<HomeCatalogDefinition> = []
-        for i in 0..at { next.push(out[i].clone()) }
-        next.push(d.clone())
-        for i in at..out.len() { next.push(out[i].clone()) }
-        out = move next
+        try { out.insert(at, d.clone())? } catch { std.NotFound { .. } => {} }
     }
     out
 }
@@ -392,11 +388,7 @@ fn enabled_hero_collections(plan: HomePlan, collections: Vec<Collection>) -> Vec
         let order = preference_order(plan, key)
         let at = out.len()
         while at > 0 && order < preference_order(plan, "collection_${out[at - 1].id}") { at -= 1 }
-        let next: Vec<Collection> = []
-        for i in 0..at { next.push(out[i].clone()) }
-        next.push(c.clone())
-        for i in at..out.len() { next.push(out[i].clone()) }
-        out = move next
+        try { out.insert(at, c.clone())? } catch { std.NotFound { .. } => {} }
     }
     out
 }
@@ -571,11 +563,7 @@ pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on
         let key = d.cache_key()
         let at = cache_keys.len()
         while at > 0 && key < cache_keys[at - 1] { at -= 1 }
-        let next: Vec<str> = []
-        for i in 0..at { next.push(cache_keys[i].clone()) }
-        next.push(key.clone())
-        for i in at..cache_keys.len() { next.push(cache_keys[i].clone()) }
-        cache_keys = move next
+        try { cache_keys.insert(at, key.clone())? } catch { std.NotFound { .. } => {} }
     }
     let joined = ""
     for i in 0..cache_keys.len() {

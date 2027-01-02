@@ -103,23 +103,26 @@ pub fn first_letter(name: str) -> str {
 pub fn draw_profiles(mut v: ui.View<Msg>, s: State) {
     let brand = type_style(mut v, 24.0, FACE_HEAVY, TEXT)
     let question = type_style(mut v, 36.0, FACE_HEAVY, TEXT)
-    v.col("chooser", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 46.0 }) { mut v =>
-        v.col("heading", ui.Box { align: .Center, gap: 40.0 }) { mut v =>
-            v.text("brand", "Nuvio-Slop", brand)
-            v.text("who", if s.mine.managing { "Manage profiles" } else { "Who's watching?" }, question)
-        }
-        v.row("people", ui.Box { w: .Hug, gap: 30.0 }) { mut v =>
-            for i in 0..s.profiles.len() { avatar(mut v, s, i) }
-            if (s.mine.managing || s.profiles.is_empty()) && s.profiles.len() < 6u64 {
-                let name = type_style(mut v, 18.0, FACE_STRONG, MUTED)
-                v.col("add", ui.Box { w: .Fixed { pt: 140.0 }, gap: 16.0, align: .Center }) { mut v =>
-                    avatar_circle(mut v, s, "circle", "", "+", SUBTLE, AVATAR, Msg.Flow(FlowMsg.NewProfile))
-                    v.text("name", "Add Profile", name)
+    v.stack("behind", ui.Box { h: .Fill }) { mut v =>
+    draw_chooser_background(mut v, s)
+        v.col("chooser", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 46.0 }) { mut v =>
+            v.col("heading", ui.Box { align: .Center, gap: 40.0 }) { mut v =>
+                v.text("brand", "Nuvio-Slop", brand)
+                v.text("who", if s.mine.managing { "Manage profiles" } else { "Who's watching?" }, question)
+            }
+            v.row("people", ui.Box { w: .Hug, gap: 30.0 }) { mut v =>
+                for i in 0..s.profiles.len() { avatar(mut v, s, i) }
+                if (s.mine.managing || s.profiles.is_empty()) && s.profiles.len() < 6u64 {
+                    let name = type_style(mut v, 18.0, FACE_STRONG, MUTED)
+                    v.col("add", ui.Box { w: .Fixed { pt: 140.0 }, gap: 16.0, align: .Center }) { mut v =>
+                        avatar_circle(mut v, s, "circle", "", "+", SUBTLE, AVATAR, Msg.Flow(FlowMsg.NewProfile))
+                        v.text("name", "Add Profile", name)
+                    }
                 }
             }
-        }
-        if !s.profiles.is_empty() {
-            pill(mut v, s, "manage", if s.mine.managing { "Done" } else { "Manage Profiles" }, 186.0, s.mine.managing, Msg.Flow(FlowMsg.ToggleManage))
+            if !s.profiles.is_empty() {
+                pill(mut v, s, "manage", if s.mine.managing { "Done" } else { "Manage Profiles" }, 186.0, s.mine.managing, Msg.Flow(FlowMsg.ToggleManage))
+            }
         }
     }
     draw_pin(mut v, s)
@@ -154,6 +157,7 @@ pub fn draw_editor(mut v: ui.View<Msg>, s: State) {
             }
             v.col("link", ui.Box { w: .Fixed { pt: 560.0 }, gap: 14.0 }) { mut v => draw_rows(mut v, s, rows_picture(s), 560.0) }
             draw_avatar_choices(mut v, s)
+            draw_background_choices(mut v, s)
             if !creating {
                 let locked = s.profile_locked(s.mine.edit_id)
                 v.text("sec", if locked { "This profile is protected with a PIN." } else { "Add a PIN to lock this profile." }, note)

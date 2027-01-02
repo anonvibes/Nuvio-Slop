@@ -5,19 +5,29 @@ namespace nuvioapp
 const CHOICE: f32 = 64.0
 const CHOICES_PER_ROW: u64 = 7
 
-/// The address of a catalogue picture, "" when the list is not here or does not have it.
-fn avatar_address(s: State, id: str) -> str {
+// These run on every pass of the main loop while a profile page is up, so they look into the profile
+// list where it is instead of copying it.
+
+/// `field` of the entry with this `id` in one of the profile list's catalogues, "" when there is none.
+fn catalogue_field(s: State, list: str, id: str, field: str) -> str {
     if id.is_empty() { return "" }
-    for a in jlist(s.topic("profiles"), "avatars") { if json_str(a, "id") == id { return json_str(a, "url") } }
+    let .Some(topic) = s.x.data.get_view("profiles") else { return "" }
+    let .Some(entries) = topic.get_view(list) else { return "" }
+    for i in 0..entries.len() {
+        if entries.at_view(i) is .Some(entry) && json_str(entry, "id") == id { return json_str(entry, field) }
+    }
     ""
 }
 
 /// The picture of a saved profile, "" when it has none.
 pub fn profile_picture(s: State, id: u64) -> str {
-    for p in jlist(s.topic("profiles"), "items") {
+    let .Some(topic) = s.x.data.get_view("profiles") else { return "" }
+    let .Some(items) = topic.get_view("items") else { return "" }
+    for i in 0..items.len() {
+        let .Some(p) = items.at_view(i) else { continue }
         if json_u64(p, "id") != id { continue }
         let own = json_str(p, "avatarUrl")
-        return if own.is_empty() { avatar_address(s, json_str(p, "avatarId")) } else { own }
+        return if own.is_empty() { catalogue_field(s, "avatars", json_str(p, "avatarId"), "url") } else { own }
     }
     ""
 }
@@ -25,7 +35,7 @@ pub fn profile_picture(s: State, id: u64) -> str {
 /// The picture chosen on the profile page.
 pub fn edited_picture(s: State) -> str {
     let own = s.draft("avatar:url").trim().clone()
-    if own.is_empty() { avatar_address(s, s.draft("avatar:id")) } else { own }
+    if own.is_empty() { catalogue_field(s, "avatars", s.draft("avatar:id"), "url") } else { own }
 }
 
 pub fn avatar_pictures(s: State, mut jobs: Vec<PictureJob>) {
@@ -33,7 +43,11 @@ pub fn avatar_pictures(s: State, mut jobs: Vec<PictureJob>) {
         for p in s.profiles { want(mut jobs, profile_picture(s, p.id), AVATAR, AVATAR, AVATAR / 2.0, .Cover) }
     } else if s.screen == .Editor {
         want(mut jobs, edited_picture(s), EDIT_AVATAR, EDIT_AVATAR, EDIT_AVATAR / 2.0, .Cover)
-        for a in jlist(s.topic("profiles"), "avatars") { want(mut jobs, json_str(a, "url"), CHOICE, CHOICE, CHOICE / 2.0, .Cover) }
+        let .Some(topic) = s.x.data.get_view("profiles") else { return }
+        let .Some(entries) = topic.get_view("avatars") else { return }
+        for i in 0..entries.len() {
+            if entries.at_view(i) is .Some(a) { want(mut jobs, json_str(a, "url"), CHOICE, CHOICE, CHOICE / 2.0, .Cover) }
+        }
     }
 }
 
@@ -69,6 +83,8 @@ pub fn State.load_avatar(mut s: State, item: std.json.Value) {
     s.x.drafts.insert("avatar:loaded", "yes")
     s.x.drafts.insert("avatar:id", json_str(item, "avatarId"))
     s.x.drafts.insert("avatar:url", json_str(item, "avatarUrl"))
+    s.x.drafts.insert("background:id", json_str(item, "backgroundId"))
+    s.x.drafts.insert("background:url", json_str(item, "backgroundUrl"))
 }
 
 /// Follows a choice on the profile page: a catalogue picture and a link exclude each other.
@@ -79,6 +95,8 @@ pub fn State.editor_choice(mut s: State, key: str, value: str) {
             let color = json_str(a, "color")
             if json_str(a, "id") == value && !color.is_empty() { s.mine.edit_color = color }
         }
+    } else if key == "background:id" {
+        let _ = s.x.drafts.remove("background:url")
     } else if key == "copy:from" {
         let _ = s.x.data.remove("copyAddons")
         let _ = s.x.drafts.remove("copy:failed")
@@ -88,7 +106,7 @@ pub fn State.editor_choice(mut s: State, key: str, value: str) {
 
 pub fn State.forget_copy(mut s: State) {
     let gone: Vec<str> = []
-    for key in s.x.drafts.keys() { if key.starts_with("avatar:") || key.starts_with("copy:") { gone.push(key.clone()) } }
+    for key in s.x.drafts.keys() { if key.starts_with("avatar:") || key.starts_with("background:") || key.starts_with("copy:") { gone.push(key.clone()) } }
     s.drop(gone)
     let _ = s.x.data.remove("copyAddons")
 }
@@ -163,6 +181,8 @@ fn State.copied_urls(s: State) -> Vec<str> {
 pub fn State.copy_missing(s: State) -> str {
     let link = s.draft("avatar:url").trim().clone()
     if !link.is_empty() && !link.starts_with("http://") && !link.starts_with("https://") { return "The picture link must start with http:// or https://." }
+    let backdrop = s.draft("background:url").trim().clone()
+    if !backdrop.is_empty() && !backdrop.starts_with("http://") && !backdrop.starts_with("https://") { return "The background link must start with http:// or https://." }
     if !s.draft("copy:settings").is_empty() && s.draft("copy:settingsFrom").is_empty() && s.mine.edit_id == 0u64 { return "Choose the profile to copy settings from." }
     if s.draft("copy:on").is_empty() { return "" }
     if s.draft("copy:from").is_empty() { return "Choose the profile to copy add-ons from." }
@@ -180,6 +200,7 @@ pub fn State.copy_params(s: State) -> str {
         let id = s.draft("avatar:id")
         out.push(",\"avatarUrl\":${if link.is_empty() { "null" } else { quoted(link) }},\"avatarId\":${if id.is_empty() || !link.is_empty() { "null" } else { quoted(id) }}")
     }
+    out.push(s.background_params())
     let kids = !s.draft("kids:on").is_empty()
     let copying = !s.draft("copy:on").is_empty()
     if s.mine.edit_id != 1u64 { out.push(",\"kidsEnabled\":$kids") }

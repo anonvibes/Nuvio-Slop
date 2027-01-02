@@ -102,11 +102,11 @@ pub fn State.home_rows(s: State) -> Vec<HomeRow> {
 /// True when the topic is kept here instead of in `x.data`.
 pub fn State.take_browse(mut s: State, topic: str, v: std.json.Value) -> bool {
     if topic == "collections" { s.x.collections = parse_collections(v) }
-    else if topic == "appearance" { s.x.rules = parse_rules(v); s.take_look(v, s.topic("settings").clone()); return false }
+    else if topic == "appearance" { s.x.rules = parse_rules(v); s.take_look(v, s.topic("settings")); return false }
     else if topic == "profiles" { s.open_remembered(v); return false }
     else if topic == "advanced" { s.x.controller = jbool_or(v, "controllerInputEnabled", true); return false }
     else if topic == "metadataSettings" { s.x.related.order = parse_sections(v); s.x.related.groups = parse_groups(v); return false }
-    else if topic == "settings" { s.take_look(s.topic("appearance").clone(), v); return false }
+    else if topic == "settings" { s.take_look(s.topic("appearance"), v); return false }
     else if topic == "catalog" { s.x.catalog_items = parse_media_list(v, "items") }
     else if topic.starts_with("rating:") {
         if topic[7u64..topic.len()] != s.details_id { return true }

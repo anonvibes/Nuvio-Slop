@@ -21,12 +21,6 @@ fn title_case(text: str) -> str {
     out
 }
 
-/// `{"colors":[c,c,c]}`, a solid custom theme.
-fn solid_theme(color: str) -> str {
-    let c = quoted(color)
-    "{\"colors\":[$c,$c,$c]}"
-}
-
 pub fn rows_appearance(s: State) -> Vec<Row> {
     let rows: Vec<Row> = []
     let a = s.topic("appearance")
@@ -43,17 +37,12 @@ pub fn rows_appearance(s: State) -> Vec<Row> {
     }
     if theme == "custom" { choice(mut themes, "Custom", true, Act.Nothing) }
     pick(mut rows, "Theme", "", move themes)
-    let custom: Vec<Choice> = []
     let current = jstrs(a, "customThemeColors")
-    let colors = ["#FF6B6B", "#FFB37A", "#D45C00", "#22D37C", "#4DE3FF", "#3185F5", "#B75AFF", "#EC70A9", "#FFFFFF"]
-    let names = ["Coral", "Peach", "Orange", "Green", "Cyan", "Blue", "Violet", "Pink", "White"]
-    for i in 0..colors.len() {
-        let on = theme == "custom" && current.len() > 1u64 && current[1] == colors[i]
-        choice(mut custom, "${names[i]}  ${colors[i]}", on, act_call("appearance.setCustomTheme", solid_theme(colors[i])))
-    }
-    pick(mut rows, "Custom solid theme", "Choose a solid accent colour for your own theme.", move custom)
+    let used = if current.len() > 1u64 { current[1].clone() } else { "#EC70A9" }
+    button_row(mut rows, "Custom solid theme", "Choose a solid accent colour for your own theme.", "Edit", Act.Theme { step: "open", hex: used })
 
     head(mut rows, "DISPLAY")
+    zoom_row(mut rows, s.x.zoom)
     enabled_toggle(mut rows, "AMOLED Black", "Use pure black backgrounds for OLED screens.", "appearance.setAmoled", jbool_or(a, "amoledEnabled", true))
     let layout = json_str(a, "navigationLayout")
     let navs: Vec<Choice> = []
@@ -184,13 +173,7 @@ pub fn rows_continue_watching(s: State) -> Vec<Row> {
     head(mut rows, "VISIBILITY")
     enabled_toggle(mut rows, "Show Continue Watching", "Display the Continue Watching shelf on the Home screen.", "continueWatching.setVisible", jbool_or(cw, "visible", true))
     head(mut rows, "POSTER CARD STYLE")
-    let styles: Vec<Choice> = []
-    let values = ["card", "wide", "poster"]
-    let labels = ["Card (TV-style landscape card)", "Wide (info-dense horizontal card)", "Poster (artwork-first poster card)"]
-    for i in 0..values.len() {
-        choice(mut styles, labels[i], style == values[i], act_call("continueWatching.setStyle", obj("style", quoted(values[i]))))
-    }
-    pick(mut rows, "Card style", "", move styles)
+    rows.push(Row.Preview(Sample.Styles { current: style.clone() }))
     head(mut rows, "NEXT UP BEHAVIOR")
     let thumbnails = jbool_or(cw, "useEpisodeThumbnails", true)
     if style != "poster" { enabled_toggle(mut rows, "Prefer Episode Thumbnails in Continue Watching", "Prefer episode thumbnails when available.", "continueWatching.setUseEpisodeThumbnails", thumbnails) }
@@ -242,6 +225,7 @@ pub fn rows_posters(s: State) -> Vec<Row> {
     let width = jint(card, "widthDp", 126i64)
     let radius = jint(card, "cornerRadiusDp", 12i64)
     head(mut rows, "POSTER CARD STYLE")
+    rows.push(Row.Preview(Sample.Poster { width, radius }))
     info(mut rows, "Card size", "$width × ${jint(card, "heightDp", 189i64)} dp, corner radius $radius dp")
     presets(mut rows, "Width", "posters.setCardStyle", "widthDp", width, ["Compact", "Dense", "Standard", "Balanced", "Comfort", "Large"], [104i64, 112i64, 120i64, 126i64, 134i64, 140i64])
     presets(mut rows, "Corner radius", "posters.setCardStyle", "cornerRadiusDp", radius, ["Sharp", "Subtle", "Classic", "Rounded", "Pill"], [0i64, 4i64, 8i64, 12i64, 16i64])
@@ -340,6 +324,7 @@ pub fn rows_streams(s: State) -> Vec<Row> {
     }
     if badges.is_null() { note(mut rows, "Loading…"); return rows }
     head(mut rows, "BADGES")
+    rows.push(Row.Preview(badge_sample(badges)))
     enabled_toggle(mut rows, "File size badges", "Show each stream's file size when available.", "streams.badges.setFileSizeEnabled", jbool_or(badges, "showFileSize", true))
     let placement = json_str(badges, "placement")
     let spots: Vec<Choice> = []

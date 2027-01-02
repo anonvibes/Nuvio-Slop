@@ -1,0 +1,28 @@
+namespace nuvioapp
+
+fn first(query: str) -> str {
+    let found = search_settings(query)
+    if found.is_empty() { "" } else { found[0].title.clone() }
+}
+
+test "settings search finds rows by words, synonyms and near misses" {
+    assert(first("  PAUSE\toverlay ") == "Pause Overlay")
+    assert(first("how do i change the theme colour").len() > 0u64)
+    assert(first("captions size") == "Subtitle size")
+    assert(first("gamepad") == "Controller Input")
+    assert(first("discort presence") == "Discord Rich Presence")
+    assert(search_settings("audio qqqq").is_empty())
+    assert(search_settings("   ").is_empty())
+}
+
+test "a settings search result opens its page" {
+    let rows = rows_search("hover preview")
+    assert(rows.len() > 1u64)
+    match rows[1] {
+        .Link { title, act, .. } => {
+            assert(title == "Hover Preview")
+            assert(act is .Page(_))
+        },
+        _ => assert(false),
+    }
+}

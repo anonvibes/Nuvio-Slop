@@ -106,6 +106,7 @@ fn send(mut s: State, pipes: Pipes, mut desk: PictureDesk, width: f32, height: f
     let waiting = std.mem.take(mut s.outbox)
     for request in move waiting { let _ = pipes.requests.send(move request) }
     let jobs = wanted_pictures(s, width - side_w(s), height)
+    background_pictures(s, mut jobs, width, height)
     let now = std.sys.Clock.now()
     for job in move jobs { if desk.wanted(job.key, now) { let _ = pipes.pictures.send(move job) } }
 }
@@ -162,6 +163,7 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
     r.set_fonts(font_set(font_folder()))
     r.set_idle_wait_ms(30u64)
     let s = State.new()
+    s.x.zoom = load_zoom(options.data)
     let desk = PictureDesk.new()
     let in_front = true
     let was_inside = false
@@ -239,6 +241,13 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
             last_poll = std.sys.Clock.now()
             let _ = s.poll_trackers()
         }
+        if s.x.zoom_changed && opened {
+            s.x.zoom_changed = false
+            let milli = s.x.zoom * 10u64
+            let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => { let _ = sh.set_ui_scale(milli) } }
+            if !shooting { save_zoom(options.data, s.x.zoom) }
+            r.invalidate_all()
+        }
         if !s.x.clip.is_empty() {
             let text = std.mem.take(mut s.x.clip)
             let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => { let _ = sh.clipboard_write(text) } }
@@ -289,6 +298,7 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
             }
             opened = true
             if !shooting { s.host_window = own_window() }
+            if s.x.zoom != 100u64 { s.x.zoom_changed = true }
             r.invalidate_all()
         }
         if !more { break }

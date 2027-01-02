@@ -1,0 +1,91 @@
+namespace nuvioapp
+
+// The custom solid theme: a hex field and preset colours with a live sample, saved on request.
+
+const THEME_OPEN: str = "theme:open"
+const THEME_HEX: str = "theme:hex"
+
+fn swatches() -> Vec<str> { ["#FF6B6B", "#FFB37A", "#D45C00", "#22D37C", "#4DE3FF", "#3185F5", "#B75AFF", "#EC70A9", "#FFFFFF"] }
+
+/// `typed` as "#RRGGBB", or "" while it is not six hex digits.
+pub fn hex_color(typed: str) -> str {
+    let trimmed = typed.trim()
+    let bare = if trimmed.starts_with("#") { trimmed[1u64..trimmed.len()].clone() } else { trimmed.clone() }
+    let full = "#$bare"
+    // No colour reads as the fallback and as another one too.
+    if parse_color(full, 0u32) != parse_color(full, 1u32) { return "" }
+    std.text.ascii_upper_str(full)
+}
+
+/// `{"colors":[c,c,c]}`, a solid custom theme.
+fn solid_theme(color: str) -> str {
+    let c = quoted(color)
+    "{\"colors\":[$c,$c,$c]}"
+}
+
+/// `step` is "open" (with the colour in use), "save" or "close".
+pub fn State.theme_editor(mut s: State, step: str, hex: str) {
+    if step == "open" {
+        s.x.drafts.insert(THEME_OPEN.clone(), "yes")
+        s.x.drafts.insert(THEME_HEX.clone(), hex.clone())
+        return
+    }
+    if step == "save" {
+        let color = hex_color(s.draft(THEME_HEX))
+        if color.is_empty() { return }
+        s.notice = ""
+        s.change("appearance.setCustomTheme", solid_theme(color))
+    }
+    let _ = s.x.drafts.remove(THEME_OPEN)
+    let _ = s.x.drafts.remove(THEME_HEX)
+}
+
+pub fn State.theme_editing(s: State) -> bool { !s.draft(THEME_OPEN).is_empty() }
+
+pub fn draw_theme_editor(mut v: ui.View<Msg>, s: State) {
+    let typed = s.draft(THEME_HEX)
+    let color = hex_color(typed)
+    let shade = v.style(ui.Style { bg: .Some(rgba(0x000000u32, 0.7)), overlay: true })
+    let close = Msg.Extra(ExtraMsg.Do(Act.Theme { step: "close", hex: "" }))
+    v.col("theme-shade", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.on_click(close.clone())
+        v.key(ui.KeyIn.Escape, ui.Mods {}, close)
+        let card = v.style(ui.Style { bg: .Some(rgb(0x1E1E20u32)), radius: 22.0, border: .Some(rgb(LINE)), border_w: 1.0 })
+        v.col("card", ui.Box { w: .Fixed { pt: 480.0 }, gap: 16.0, pad: ui.Insets.all(22.0), style: card }) { mut v =>
+            v.on_click(Msg.Nothing)
+            let head = type_style(mut v, 21.0, FACE_HEAVY, TEXT)
+            v.text("title", "Custom solid theme", head)
+            let shown = parse_color(color, 0x333333u32)
+            let sample = fill_style(mut v, rgb(shown), 14.0)
+            v.row("sample", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, justify: .Center, style: sample }) { mut v =>
+                // Dark words on a light colour, light words on a dark one.
+                let light = ((shown >> 16u32) & 255u32) * 3u32 + ((shown >> 8u32) & 255u32) * 6u32 + (shown & 255u32) > 1500u32
+                let ink = type_style(mut v, 16.0, FACE_STRONG, if light { 0x111111u32 } else { TEXT })
+                v.text("t", if color.is_empty() { "Enter a six-digit hex colour" } else { color }, ink)
+            }
+            v.row("swatches", ui.Box { gap: 10.0 }) { mut v =>
+                let list = swatches()
+                for i in 0..list.len() {
+                    let chip = v.style(ui.Style {
+                        bg: .Some(rgb(parse_color(list[i], 0u32))), corners: .Capsule,
+                        border: .Some(rgb(if list[i] == color { TEXT } else { 0x1E1E20u32 })), border_w: 3.0,
+                    })
+                    v.col_at("swatch", i, ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 }, style: chip }) { mut v =>
+                        v.on_click(Msg.Extra(ExtraMsg.Draft { key: THEME_HEX, text: list[i].clone() }))
+                        gap(mut v, "s", 0.0)
+                    }
+                }
+            }
+            let field = v.style(ui.Style {
+                font: ui.Font.sized(16.0, FACE_TEXT), color: .Some(field_ink(typed)), caret_ink: .Some(rgb(TEXT)), bg: .Some(rgb(0x101012u32)),
+                border: .Some(rgb(0x3A3F44u32)), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(14.0, 11.0),
+            })
+            v.field("hex", "#RRGGBB", typed, ui.FieldSpec { w: .Fixed { pt: 436.0 }, h: .Fixed { pt: 44.0 }, style: field },
+                { move text => Msg.Extra(ExtraMsg.Draft { key: THEME_HEX, text }) })
+            v.row("end", ui.Box { justify: .End, gap: 12.0 }) { mut v =>
+                small_button(mut v, "cancel", "Cancel", 100.0, true, Msg.Extra(ExtraMsg.Do(Act.Theme { step: "close", hex: "" })))
+                small_button(mut v, "save", "Save", 100.0, !color.is_empty(), Msg.Extra(ExtraMsg.Do(Act.Theme { step: "save", hex: "" })))
+            }
+        }
+    }
+}

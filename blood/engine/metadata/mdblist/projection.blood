@@ -92,11 +92,7 @@ fn by_number(list: [EpisodeMappingEntry]) -> Vec<EpisodeMappingEntry> {
     for entry in list {
         let at = out.len()
         while at > 0 && comes_before(entry, out[at - 1]) { at -= 1 }
-        let next: Vec<EpisodeMappingEntry> = []
-        for i in 0..at { next.push(out[i].clone()) }
-        next.push(entry.clone())
-        for i in at..out.len() { next.push(out[i].clone()) }
-        out = move next
+        try { out.insert(at, entry.clone())? } catch { std.NotFound { .. } => {} }
     }
     out
 }
@@ -264,11 +260,7 @@ fn newest_first(list: [nuvio.watch.WatchedItem]) -> Vec<nuvio.watch.WatchedItem>
     for item in list {
         let at = out.len()
         while at > 0 && out[at - 1].marked_at_epoch_ms < item.marked_at_epoch_ms { at -= 1 }
-        let next: Vec<nuvio.watch.WatchedItem> = []
-        for i in 0..at { next.push(out[i].clone()) }
-        next.push(item.clone())
-        for i in at..out.len() { next.push(out[i].clone()) }
-        out = move next
+        try { out.insert(at, item.clone())? } catch { std.NotFound { .. } => {} }
     }
     out
 }
@@ -278,11 +270,7 @@ fn latest_first(list: [nuvio.watch.WatchProgressEntry]) -> Vec<nuvio.watch.Watch
     for item in list {
         let at = out.len()
         while at > 0 && out[at - 1].last_updated_epoch_ms < item.last_updated_epoch_ms { at -= 1 }
-        let next: Vec<nuvio.watch.WatchProgressEntry> = []
-        for i in 0..at { next.push(out[i].clone()) }
-        next.push(item.clone())
-        for i in at..out.len() { next.push(out[i].clone()) }
-        out = move next
+        try { out.insert(at, item.clone())? } catch { std.NotFound { .. } => {} }
     }
     out
 }

@@ -132,20 +132,13 @@ pub fn select_copied_addons(rows: Vec<nuvio.content.AddonRow>, urls: Vec<str>, k
         if seen.insert(rows[i].url.clone()) {
             out.push(nuvio.content.AddonRow {
                 url: rows[i].url.clone(),
-                name: copy_text(rows[i].name),
+                name: copy_opt(rows[i].name),
                 enabled: rows[i].enabled,
                 sort_order: rows[i].sort_order,
             })
         }
     }
     out
-}
-
-fn copy_text(value: Option<str>) -> Option<str> {
-    match value {
-        .Some(s) => .Some(s.clone()),
-        .None => .None,
-    }
 }
 
 // ---- What the screens are sent -------------------------------------------------------------------

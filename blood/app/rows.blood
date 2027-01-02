@@ -31,6 +31,8 @@ pub enum Row {
     Input { title: str, note: str, key: str, hint: str, label: str, act: Act }
     /// A title with its value, nothing to click.
     Info { title: str, value: str }
+    /// A live sample of what the settings below it change.
+    Preview(Sample)
 }
 
 pub fn head(mut rows: Vec<Row>, text: str) { rows.push(Row.Head(text.clone())) }
@@ -163,6 +165,11 @@ fn draw_row(mut v: ui.View<Msg>, s: State, ix: u64, row: Row, width: f32) {
     }
     let inner = width - 2.0 * ROW_PAD
     if row is .Input { draw_input(mut v, s, ix, row, width); return }
+    if row is .Preview(_) {
+        let .Preview(sample) = row else { return }
+        v.col_at("row", ix, ui.Box { w: .Fixed { pt: width } }) { mut v => draw_sample(mut v, s, sample, width) }
+        return
+    }
     v.row_at("row", ix, shape) { mut v =>
         match row {
             .Toggle { title, note, on, act } => {
