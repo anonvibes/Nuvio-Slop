@@ -386,6 +386,8 @@ pub fn State.extra_failed(mut s: State, id: str) -> bool {
     let _ = s.x.changes.remove(id.clone())
     match s.x.asked.remove(id.clone()) {
         .Some(topic) => {
+            // A studio that is no longer on the page has nothing to say.
+            if topic.starts_with("company:") && topic != s.company_topic() { return true }
             s.edit_failed(topic)
             // A lost connection is not the end of the code: ask again after the usual wait.
             if topic == "debridPoll" { s.mine.debrid_next = -1i64 }

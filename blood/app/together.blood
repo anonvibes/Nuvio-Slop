@@ -284,10 +284,13 @@ fn State.show_company(mut s: State, kind: str, c: Company) {
     for i in 0..8u64 { keys.push("company:$i") }
     for k in keys { let _ = s.x.offsets.remove(k.clone()) }
     s.screen = .Company
-    s.ask("details.entity", "{\"kind\":${quoted(kind)},\"entityId\":${c.tmdb},\"name\":${quoted(c.name)},\"sourceType\":${quoted(s.x.company_from)}}", "company")
     s.x.company_kind = kind.clone()
     s.x.company = Company { name: c.name.clone(), tmdb: c.tmdb }
+    s.ask("details.entity", "{\"kind\":${quoted(kind)},\"entityId\":${c.tmdb},\"name\":${quoted(c.name)},\"sourceType\":${quoted(s.x.company_from)}}", s.company_topic())
 }
+
+/// Whose page an answer is for: it may come after another studio has been opened.
+pub fn State.company_topic(s: State) -> str { "company:${s.x.company_kind}:${s.x.company.tmdb}" }
 
 pub fn State.show_person(mut s: State, id: u64) {
     s.mine.person_id = id
@@ -439,7 +442,10 @@ pub fn draw_company(mut v: ui.View<Msg>, s: State) {
 
 /// Answers for this file. True when the topic has been dealt with.
 pub fn State.take_together(mut s: State, topic: str, v: std.json.Value) -> bool {
-    if topic == "company" { s.take_company(v); return true }
+    if topic.starts_with("company:") {
+        if topic == s.company_topic() { s.take_company(v) }
+        return true
+    }
     if topic.starts_with("companyPage:") { s.take_company_page(topic, v); return true }
     if topic == "partyJoined" { s.take_party(v, true); return true }
     if topic == "partyLeft" { s.take_party(v, false); return true }

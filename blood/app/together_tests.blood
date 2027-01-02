@@ -91,3 +91,23 @@ test "Back walks through titles, people and studios to where it began" {
     update(mut s, Msg.Back)
     assert s.screen == .Search
 }
+
+test "a late answer for one studio does not fill another's page" {
+    let s = State.new()
+    s.show_company("company", Company { name: "X", tmdb: 6i64 })
+    let first = s.outbox[s.outbox.len() - 1u64].id.clone()
+    s.show_company("company", Company { name: "Y", tmdb: 7i64 })
+    let second = s.outbox[s.outbox.len() - 1u64].id.clone()
+    s.apply_reply(second, "details.entity", "{\"epoch\":0,\"result\":{\"rails\":[{\"mediaType\":\"movie\",\"railType\":\"popular\",\"items\":[{\"id\":\"tty\",\"type\":\"movie\",\"name\":\"Of Y\"}]}]}}")
+    s.apply_reply(first, "details.entity", "{\"epoch\":0,\"result\":{\"rails\":[{\"mediaType\":\"movie\",\"railType\":\"popular\",\"items\":[{\"id\":\"ttx\",\"type\":\"movie\",\"name\":\"Of X\"}]}]}}")
+    assert s.screen == .Company && s.x.company.name == "Y"
+    assert s.x.rails.len() == 1u64 && s.x.rails[0].items[0].id == "tty"
+
+    // A network may carry a studio's number, and a late refusal is nobody's business either.
+    s.show_company("company", Company { name: "X", tmdb: 6i64 })
+    let late = s.outbox[s.outbox.len() - 1u64].id.clone()
+    s.show_company("network", Company { name: "N", tmdb: 6i64 })
+    s.apply_reply(late, "details.entity", "{\"epoch\":0,\"error\":{\"code\":\"x\",\"message\":\"Old studio failed\"}}")
+    assert s.notice.is_empty()
+    assert s.topic("company").is_null() && s.x.rails.is_empty()
+}
