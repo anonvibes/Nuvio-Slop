@@ -282,8 +282,7 @@ pub fn Session.handle_party_control(mut s: Session, app: nuvio.App, kind: str, v
                 let meta_id = json_text(p.media.meta_id)
                 let video: str = p.media.video_id ?? p.media.meta_id
                 let video_id = json_text(video)
-                app.player.publish_with(app.bridge, "openParty",
-                    "{\"metaType\":$meta_type,\"metaId\":$meta_id,\"videoId\":$video_id}")
+                s.open_party = "{\"metaType\":$meta_type,\"metaId\":$meta_id,\"videoId\":$video_id}"
                 exit = .Back
             }
         },

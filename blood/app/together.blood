@@ -296,13 +296,13 @@ fn State.show_company(mut s: State, kind: str, c: Company) {
     for i in 0..8u64 { keys.push("company:$i") }
     for k in keys { let _ = s.x.offsets.remove(k.clone()) }
     s.screen = .Company
-    s.x.company_kind = kind.clone()
+    s.x.page_kind = kind.clone()
     s.x.company = Company { name: c.name.clone(), tmdb: c.tmdb }
     s.ask("details.entity", "{\"kind\":${quoted(kind)},\"entityId\":${c.tmdb},\"name\":${quoted(c.name)},\"sourceType\":${quoted(s.x.company_from)}}", s.company_topic())
 }
 
 /// Whose page an answer is for: it may come after another studio has been opened.
-pub fn State.company_topic(s: State) -> str { "company:${s.x.company_kind}:${s.x.company.tmdb}" }
+pub fn State.company_topic(s: State) -> str { "company:${s.x.page_kind}:${s.x.company.tmdb}" }
 
 pub fn State.show_person(mut s: State, id: u64) {
     s.mine.person_id = id
@@ -330,7 +330,7 @@ pub fn State.remember_title(mut s: State) {
 pub fn State.remember_page(mut s: State) {
     if s.screen == .Person { s.x.trail.push(Stop.Person(s.mine.person_id)) }
     else if s.screen == .Company {
-        s.x.trail.push(Stop.Studio { kind: s.x.company_kind.clone(), name: s.x.company.name.clone(), tmdb: s.x.company.tmdb, from: s.x.company_from.clone() })
+        s.x.trail.push(Stop.Studio { kind: s.x.page_kind.clone(), name: s.x.company.name.clone(), tmdb: s.x.company.tmdb, from: s.x.company_from.clone() })
     } else if s.screen != .Details { s.x.trail = [] }
 }
 
@@ -379,7 +379,7 @@ pub fn State.more_titles(mut s: State, key: str, needed: u64) {
     for i in 0..s.x.rails.len() {
         if key != "company:$i" || !s.x.rails[i].more || s.x.rails[i].busy || s.x.rails[i].items.len() >= needed { continue }
         s.x.rails[i].busy = true
-        let params = "{\"kind\":${quoted(s.x.company_kind)},\"entityId\":${s.x.company.tmdb},\"mediaType\":${quoted(s.x.rails[i].media)},\"railType\":${quoted(s.x.rails[i].which)},\"page\":${s.x.rails[i].page + 1i64}}"
+        let params = "{\"kind\":${quoted(s.x.page_kind)},\"entityId\":${s.x.company.tmdb},\"mediaType\":${quoted(s.x.rails[i].media)},\"railType\":${quoted(s.x.rails[i].which)},\"page\":${s.x.rails[i].page + 1i64}}"
         s.ask("details.entity.page", params, "companyPage:${s.x.company.tmdb}:$i")
     }
 }
@@ -420,7 +420,7 @@ pub fn draw_company(mut v: ui.View<Msg>, s: State) {
                     v.text("wait", if s.extra_busy() { "Loading…" } else { "This page could not be loaded." }, muted)
                     return
                 }
-                let facts = if s.x.company_kind == "network" { "Network" } else { "Production Company" }
+                let facts = if s.x.page_kind == "network" { "Network" } else { "Production Company" }
                 let place = json_str(header, "secondaryLabel")
                 if !place.is_empty() { facts.push(" · "); facts.push(place) }
                 let country = json_str(header, "originCountry")

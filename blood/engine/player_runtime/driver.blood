@@ -56,6 +56,8 @@ pub struct Session {
     pub party: PartyPlayerState = PartyPlayerState {}
     pub party_sync: PartySyncLoop = PartySyncLoop {}
     pub party_tick_ms: i64 = 0i64
+    /// The party's title to open, sent with the closing "stopped" (JSON; empty: none).
+    pub open_party: str = ""
     /// The controls page was last told about a party.
     pub had_party: bool = false
 }
@@ -240,7 +242,9 @@ pub fn Driver.request_back(mut d: Driver, app: nuvio.App) needs { PlayerHost, st
     app.player.clear_panel(.EpisodeStreams)
     app.player.set_active(false)
     app.player.set_status("stopped", "idle")
-    app.player.publish(app.bridge)
+    // One event: a separate one before this would be dropped as out of date on a Kids profile.
+    if current.open_party.is_empty() { app.player.publish(app.bridge) }
+    else { app.player.publish_with(app.bridge, "openParty", current.open_party) }
 }
 
 // ---- the tick -------------------------------------------------------------------------------

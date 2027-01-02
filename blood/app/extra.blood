@@ -63,6 +63,7 @@ pub struct Extra {
     /// The studios or networks of the title, and the one whose page is open.
     companies: Vec<Company>
     company_kind: str
+    page_kind: str
     company: Company
     company_from: str
     /// Titles, people and studios gone through, for Back.
@@ -184,7 +185,7 @@ pub fn Extra.new() -> Extra {
         continuing: [], upcoming: [], streams_from: .Details,
         continue_style: "wide", continue_click: "", continue_visible: true, collections: [], rules: Map.new(), related: Related.new(), launched: false, rating: Rating.new(),
         page_title: "", page_from: .Home, catalog_items: [], remembered: "", offered: "",
-        clip: "", companies: [], company_kind: "", company: Company { name: "", tmdb: 0i64 }, company_from: "", trail: [], resume_for: 0u64, rails: [], steps: [], statuses: Map.new(), custom: Map.new(), custom_asked: Set.new(), art_asked: Set.new(), art_pattern: "", art_screens: [], asked_more: "", controller: true, art_due: true, zoom: 100u64, zoom_changed: false,
+        clip: "", companies: [], company_kind: "", page_kind: "", company: Company { name: "", tmdb: 0i64 }, company_from: "", trail: [], resume_for: 0u64, rails: [], steps: [], statuses: Map.new(), custom: Map.new(), custom_asked: Set.new(), art_asked: Set.new(), art_pattern: "", art_screens: [], asked_more: "", controller: true, art_due: true, zoom: 100u64, zoom_changed: false,
     }
 }
 
