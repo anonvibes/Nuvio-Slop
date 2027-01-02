@@ -42,6 +42,8 @@ the decoding; 1-2% once stopped. Not light: converting full-HD pictures in memor
 - At interface size 200% the profile chooser cuts off "Manage Profiles" (it does not scroll) and the Home
   description wraps unevenly.
 - The contributors list on the Community page says it could not be loaded: its address did not answer from this PC.
+- A hosted watch party stayed on "Reconnecting" for over half a minute: its live connection was not made. A plain
+  connection test from this PC was refused by the server too, so the cause is not settled.
 - Nothing else known. Stop and closing the window now have a channel of their own; the place in a film is saved every
   15 seconds and survives closing the app in the middle of it.
 
@@ -63,14 +65,15 @@ the decoding; 1-2% once stopped. Not light: converting full-HD pictures in memor
   with the account server unreachable, an external player (mpv, set to open no window).
 - Seen in the real window in a further pass (throwaway account): Plugins (no repository installed), Community,
   Licenses, About, theme editor, interface size 75 and 200, hover preview card (only with the button held),
-  custom posters, tab groups on a series page, long row names in a 900-wide window, Home following a renamed row,
-  "Forgot PIN" with a wrong password, the debrid code (nobody signed in), joining a watch party with a wrong code.
+  custom posters, the two tab buttons of a tab group on a series page (switching between them: tests only), long row names in a 900-wide window, Home following a renamed row,
+  "Forgot PIN" with a wrong password, the debrid code (nobody signed in), joining a watch party with a wrong code, hosting a party from the player (code shown, then left).
 - Still not seen in a real window: the mouse Back button, picture-in-picture (its window would show on screen),
   a game controller, no internet at all (only the account server was cut off, so the "Try again" line on Home is
-  covered by a test only), people pages, hosting a watch party.
+  covered by a test only), people pages, a second person in a watch party.
 - Tests only, because this PC or account cannot show them: "No player was found" (mpv is registered here),
   the wait after too many wrong PINs (the server asked for none after repeated tries), profile backgrounds
-  (the throwaway account has none to offer).
+  (the throwaway account has none to offer), that a full tab group is not offered, and choosing a profile by clicking
+  the name under its picture.
 - A posted mouse move does not bring the faded title page back (same before this pass), so the test driver
   clicks the button's place instead. Whether a real mouse wakes it was not checked in this pass.
 - Closing the player with its own X was not tried.
