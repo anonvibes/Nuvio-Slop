@@ -15,7 +15,7 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
     let page = fill_style(mut v, rgb(s.look.bg), 0.0)
     v.stack("app", ui.Box { h: .Fill, style: page }) { mut v =>
         v.col("page", ui.Box { h: .Fill, pad: ui.Insets { left: side_w(s), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            match s.screen {
+            if s.mine.pip { draw_pip(mut v, s) } else { match s.screen {
                 .Connecting => draw_connecting(mut v),
                 .SignedOut => draw_signed_out(mut v, s),
                 .Profiles => draw_profiles(mut v, s),
@@ -32,7 +32,7 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
                 .Catalog => draw_catalog(mut v, s),
                 .Folder => draw_folder(mut v, s),
                 .Company => draw_company(mut v, s),
-            }
+            } }
         }
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
         v.key(ui.KeyIn.F { n: 11u8 }, ui.Mods {}, Msg.Flow(FlowMsg.Fullscreen))
@@ -45,7 +45,7 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Flow(FlowMsg.Scroll(false)))
         v.key(ui.KeyIn.PageDown, ui.Mods {}, Msg.Flow(FlowMsg.Scroll(true)))
         v.key(ui.KeyIn.PageUp, ui.Mods {}, Msg.Flow(FlowMsg.Scroll(false)))
-        if s.has_menu() { if s.look.side { side_menu(mut v, s) } else { nav_bar(mut v, s) } }
+        if s.has_menu() && !s.mine.pip { if s.look.side { side_menu(mut v, s) } else { nav_bar(mut v, s) } }
         draw_hover(mut v, s)
         draw_extra_overlay(mut v, s)
         if !s.notice.is_empty() {

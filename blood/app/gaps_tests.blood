@@ -1,0 +1,99 @@
+namespace nuvioapp
+
+// The smaller things React does that the app was missing, driven through the drawn window.
+
+struct Shown { s: State }
+
+impl ui.App<Msg> for Shown {
+    fn draw(p: Self, mut v: ui.View<Msg>) { draw_app(p.s, mut v) }
+    fn on(mut p: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { update(mut p.s, msg.clone()) }
+}
+
+/// Clicks the middle of the last thing drawn with exactly these words (the last one is on top).
+fn click_on(mut p: Shown, words: str) -> bool {
+    let scene = ui.Scene.open<Msg>(4096u64, 1280.0, 3000.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(p.s, mut shell, ui.OutlineText {}, { (state: State, mut v: ui.View<Msg>) -> () => draw_app(state, mut v) })
+    let nodes = Vec.new<ui.engine.A11yNode>()
+    let removed = Vec.new<u64>()
+    let bytes = Vec.new<u8>()
+    let _ = scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    let found = false
+    let x = 0.0
+    let y = 0.0
+    for i in 0..nodes.len() {
+        let from = nodes[i].label_at.to_u64()
+        let to = from + nodes[i].label_len.to_u64()
+        if std.text.from_utf8_lossy(bytes.view_of()[from..to]) == words {
+            found = true
+            x = nodes[i].w / 2.0
+            y = nodes[i].h / 2.0
+            // Places are given inside the parent, so add up the way to the window.
+            let at = i
+            while true {
+                x += nodes[at].x
+                y += nodes[at].y
+                let up = nodes[at].parent
+                let next = at
+                for j in 0..nodes.len() { if nodes[j].id == up { next = j } }
+                if next == at { break }
+                at = next
+            }
+        }
+    }
+    if found {
+        scene.input(mut p, ui.Input.Down { x, y })
+        scene.input(mut p, ui.Input.Up { x, y })
+    }
+    found
+}
+
+fn calls_to(s: State, method: str) -> u64 {
+    let n = 0u64
+    for r in s.outbox { if r.method == method { n += 1u64 } }
+    n
+}
+
+fn params_of(s: State, method: str) -> str {
+    let out = ""
+    for r in s.outbox { if r.method == method { out = r.params.clone() } }
+    out
+}
+
+fn stream_page(row: str) -> Shown {
+    let p = Shown { s: State.new() }
+    p.s.screen = .Streams
+    p.s.mine.kind = "movie"
+    p.s.mine.video_id = "tt1"
+    p.s.load_streams(false)
+    p.s.apply_event("{\"topic\":\"streams\",\"epoch\":0,\"data\":{\"requestId\":\"${p.s.mine.streams_request}\",\"loading\":false,\"groups\":[{\"id\":\"g\",\"name\":\"G\",\"streams\":[$row]}]}}")
+    p
+}
+
+test "a stream's menu copies its link, and greys the choice out when there is none" {
+    let p = stream_page("{\"id\":\"s-1\",\"name\":\"One\",\"playable\":true,\"url\":\"https://files.example/one.mkv\"}")
+    update(mut p.s, Msg.Extra(ExtraMsg.Menu(MenuFor.Stream { group: 0u64, ix: 0u64 })))
+    assert click_on(mut p, "Copy stream link")
+    assert p.s.x.clip == "https://files.example/one.mkv"
+    let bare = stream_page("{\"id\":\"s-1\",\"name\":\"One\",\"playable\":true,\"url\":null}")
+    update(mut bare.s, Msg.Extra(ExtraMsg.Menu(MenuFor.Stream { group: 0u64, ix: 0u64 })))
+    assert click_on(mut bare, "Copy stream link")
+    assert bare.s.x.clip.is_empty()
+}
+
+test "a film in picture-in-picture can be brought back with its button" {
+    let p = stream_page("{\"id\":\"s-1\",\"name\":\"One\",\"playable\":true}")
+    p.s.mine.player_on = true
+    p.s.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"state\":\"playing\",\"active\":true,\"isInPip\":true}}")
+    assert click_on(mut p, "Restore to main player")
+    assert calls_to(p.s, "playback.restoreFromPip") == 1u64
+    assert p.s.flow_error(p.s.mine.restore_request.clone(), "x", "no")
+    assert p.s.mine.restore_failed
+    // Escape brings it back too, and never stops the film.
+    p.s.flow(.Escape)
+    assert calls_to(p.s, "playback.restoreFromPip") == 2u64
+    assert calls_to(p.s, "playback.stop") == 0u64
+    p.s.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"state\":\"playing\",\"active\":true,\"isInPip\":false}}")
+    assert !p.s.mine.pip
+}

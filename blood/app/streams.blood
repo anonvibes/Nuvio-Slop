@@ -88,6 +88,17 @@ fn player_cover(mut v: ui.View<Msg>, s: State) {
     }
 }
 
+/// In place of the page while the film is in its small window.
+pub fn draw_pip(mut v: ui.View<Msg>, s: State) {
+    let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
+    let black = fill_style(mut v, rgb(s.look.bg), 0.0)
+    v.col("pip", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 18.0, style: black }) { mut v =>
+        v.text("n", "Video playing in Picture-in-Picture", muted)
+        pill(mut v, s, "restore", "Restore to main player", 240.0, true, Msg.Flow(FlowMsg.RestoreFromPip))
+        if s.mine.restore_failed { error_line_wide(mut v, "error", "Could not restore the player. Please try again.") }
+    }
+}
+
 /// One chip per provider that found something or is still looking, over as many lines as they need.
 fn provider_chips(mut v: ui.View<Msg>, s: State, width: f32) {
     let font = ui.Font.sized(14.0, FACE_STRONG)

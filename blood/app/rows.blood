@@ -318,7 +318,7 @@ pub fn draw_choices(mut v: ui.View<Msg>, title: str, choices: Vec<Choice>) {
                     })
                     v.row_at("choice", i, ui.Box { h: .Fixed { pt: 48.0 }, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: line }) { mut v =>
                         v.on_click(click(choices[i].act))
-                        let text = type_style(mut v, 15.0, FACE_STRONG, TEXT)
+                        let text = type_style(mut v, 15.0, FACE_STRONG, if choices[i].act is .Nothing { MUTED } else { TEXT })
                         v.text("l", shorten(choices[i].label, 46u64), text)
                         v.space()
                         if choices[i].on { icon(mut v, "on", ICON_CHECK, 14.0, TEXT) }
