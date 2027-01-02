@@ -146,6 +146,9 @@ pub fn rows_home_layout(s: State) -> Vec<Row> {
             let shown = if custom.is_empty() { json_str(item, "defaultTitle") } else { custom }
             input(mut rows, "Display Name", "Now: $shown", "home:$key", "Display name", "Save",
                 Act.Save { key: "home:$key", method: "homePreferences.setCustomTitle", before: "{\"key\":${quoted(key)},\"title\":", after: "}" })
+            if !custom.is_empty() {
+                button_row(mut rows, "Own name", "", "Clear", act_call("homePreferences.setCustomTitle", obj2("key", quoted(key), "title", quoted(""))))
+            }
         }
     }
     rows

@@ -21,3 +21,23 @@ test "Cancel closes the Disconnect question without disconnecting" {
     assert p.s.x.picker.is_empty()
     assert calls_to(p.s, "simkl.disconnect") == 0u64
 }
+
+test "a saved key can be cleared, and there is no Clear without one" {
+    let p = settings_page("integrations/mdblist", 0u64)
+    p.s.apply_event("{\"topic\":\"mdblist\",\"epoch\":0,\"data\":{\"hasApiKey\":false}}")
+    assert !click_on(mut p, "Clear")
+    p.s.apply_event("{\"topic\":\"mdblist\",\"epoch\":0,\"data\":{\"hasApiKey\":true}}")
+    assert click_on(mut p, "Clear")
+    assert params_of(p.s, "mdblist.set") == "{\"key\":\"apiKey\",\"value\":\"\"}"
+    let t = settings_page("integrations/tmdb", 0u64)
+    t.s.apply_event("{\"topic\":\"tmdb\",\"epoch\":0,\"data\":{\"hasApiKey\":true}}")
+    assert click_on(mut t, "Clear")
+    assert params_of(t.s, "tmdb.set") == "{\"key\":\"apiKey\",\"value\":\"\"}"
+}
+
+test "a Home row's own name can be cleared" {
+    let p = settings_page("appearance/home", 0u64)
+    p.s.apply_event("{\"topic\":\"appearance\",\"epoch\":0,\"data\":{\"home\":{\"items\":[{\"key\":\"a\",\"title\":\"Mine\",\"customTitle\":\"Mine\",\"defaultTitle\":\"Popular\",\"addonName\":\"Cine\",\"enabled\":true,\"order\":0}]}}}")
+    assert click_on(mut p, "Clear")
+    assert params_of(p.s, "homePreferences.setCustomTitle") == "{\"key\":\"a\",\"title\":\"\"}"
+}

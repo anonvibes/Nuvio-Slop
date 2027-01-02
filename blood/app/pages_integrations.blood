@@ -18,6 +18,8 @@ pub fn rows_integrations() -> Vec<Row> {
 fn key_input(mut rows: Vec<Row>, title: str, about: str, draft: str, saved: bool, method: str, before: str) {
     let full = if saved { "$about A key is saved; type a new one to replace it." } else { about.clone() }
     input(mut rows, title, full, draft, title, "Save", Act.Save { key: draft.clone(), method: method.clone(), before: before.clone(), after: "}" })
+    // Save stays off for an empty box, so taking a key away has its own button.
+    if saved { button_row(mut rows, "Saved $title", "", "Clear", act_call(method, "$before\"\"}")) }
 }
 
 pub fn rows_tmdb(s: State) -> Vec<Row> {
