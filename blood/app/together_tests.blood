@@ -1,0 +1,93 @@
+namespace nuvioapp
+
+fn sent(s: State, method: str) -> str {
+    let found = "(none)"
+    for r in s.outbox { if r.method == method { found = r.params.clone() } }
+    found
+}
+
+fn answer(mut s: State, method: str, json: str) {
+    let id = ""
+    for r in s.outbox { if r.method == method { id = r.id.clone() } }
+    s.extra_reply(id, method, std.json.Value.parse(json) catch { std.json.Bad { .. } => null_value() })
+}
+
+fn press(mut s: State, act: Act) { update(mut s, Msg.Extra(ExtraMsg.Do(act.clone()))) }
+
+test "a typed party code is tidied" {
+    assert party_code("ab c-234x") == "ABC234"
+    assert party_code("o0i1é") == ""
+}
+
+test "joining a party opens what it is watching, a wrong code says so" {
+    let s = State.new()
+    press(mut s, Act.Party)
+    assert s.draft("party:open") == "yes"
+    press(mut s, fetch("party.join", "{}", "partyJoined"))
+    answer(mut s, "party.join", "{\"available\":true,\"canUse\":true,\"error\":\"NotFound\",\"party\":null}")
+    assert s.draft("party:error").contains("does not match")
+    assert s.draft("party:open") == "yes"
+    press(mut s, fetch("party.join", "{}", "partyJoined"))
+    answer(mut s, "party.join", "{\"available\":true,\"canUse\":true,\"error\":null,\"party\":{\"code\":\"ABC234\",\"media\":{\"metaType\":\"movie\",\"metaId\":\"tt1\",\"videoId\":\"tt1\",\"title\":\"A Film\"}}}")
+    assert s.screen == .Streams
+    assert s.draft("party:open") == ""
+}
+
+test "a collection is deleted and imported only after a second yes" {
+    let s = State.new()
+    s.x.collections = [CollectionRow { id: "c1", title: "One", pinned: false, folders: [] }, CollectionRow { id: "c2", title: "One", pinned: false, folders: [] }]
+    press(mut s, Act.AskRemoveCollection { id: "c1", title: "One" })
+    assert sent(s, "collections.remove") == "(none)"
+    assert s.x.menu.len() == 2u64
+    let yes = s.x.menu[0].act.clone()
+    press(mut s, yes)
+    assert sent(s, "collections.remove") == "{\"id\":\"c1\"}"
+    s.x.drafts.insert("collections:json", " [] ")
+    press(mut s, Act.CheckImport)
+    answer(mut s, "collections.validateImport", "{\"valid\":false,\"error\":\"Broken\"}")
+    assert s.notice == "Broken"
+    press(mut s, Act.CheckImport)
+    answer(mut s, "collections.validateImport", "{\"valid\":true}")
+    assert sent(s, "collections.import") == "(none)"
+    let replace = s.x.menu[0].act.clone()
+    press(mut s, replace)
+    assert sent(s, "collections.import") == "{\"json\":\"[]\",\"confirmed\":true}"
+}
+
+test "the copied text goes to the clipboard" {
+    let s = State.new()
+    press(mut s, fetch("collections.export", "{}", "collectionsText"))
+    answer(mut s, "collections.export", "{\"json\":\"[1]\"}")
+    assert s.x.clip == "[1]"
+}
+
+test "a show has networks, a film studios" {
+    let v = std.json.Value.parse("{\"networks\":[{\"name\":\"N\",\"tmdbId\":5}],\"productionCompanies\":[{\"name\":\"P\",\"tmdbId\":6}]}") catch { std.json.Bad { .. } => null_value() }
+    let (a, shows) = companies_of(v, "series")
+    let (b, films) = companies_of(v, "movie")
+    assert a == "network" && shows[0].tmdb == 5i64
+    assert b == "company" && films[0].name == "P"
+}
+
+test "Back walks through titles, people and studios to where it began" {
+    let s = State.new()
+    s.screen = .Search
+    s.open_details("movie", "tt1")
+    s.x.companies = [Company { name: "P", tmdb: 6i64 }]
+    press(mut s, Act.Company(0u64))
+    assert s.screen == .Company
+    s.open_details("movie", "tt2")
+    s.remember_title()
+    s.show_person(7u64)
+    s.open_details("movie", "tt3")
+    update(mut s, Msg.Back)
+    assert s.screen == .Person && s.mine.person_id == 7u64
+    s.go_back()
+    assert s.screen == .Details && s.details_id == "tt2"
+    update(mut s, Msg.Back)
+    assert s.screen == .Company && s.x.company.name == "P"
+    s.go_back()
+    assert s.screen == .Details && s.details_id == "tt1"
+    update(mut s, Msg.Back)
+    assert s.screen == .Search
+}

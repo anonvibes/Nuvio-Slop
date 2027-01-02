@@ -389,25 +389,10 @@ pub fn rows_tracking(s: State) -> Vec<Row> {
     let rows: Vec<Row> = []
     let simkl = s.topic("simkl")
     head(mut rows, "SERVICES")
-    if !simkl.is_null() {
-        if json_bool(simkl, "connected") {
-            let user = json_str(simkl, "username")
-            info(mut rows, "Simkl", if user.is_empty() { "Connected" } else { "Connected as $user" })
-            button_row(mut rows, "Sync now", "", "Sync", act_call("simkl.sync", "{}"))
-            button_row(mut rows, "Disconnect Simkl", "", "Disconnect", act_call("simkl.disconnect", "{}"))
-        } else if json_str(simkl, "mode") == "awaiting_approval" {
-            let code = json_str(simkl, "pendingPinUserCode")
-            let url = json_str(simkl, "pendingPinVerificationUrl")
-            info(mut rows, "Simkl code", if code.is_empty() { "Getting a code…" } else { code })
-            if !url.is_empty() { button_row(mut rows, "Open the sign-in page", url, "Open", open_url(url)) }
-            button_row(mut rows, "Cancel", "", "Cancel", act_call("simkl.cancel", "{}"))
-        } else {
-            button_row(mut rows, "Simkl", "Sign in to keep your watch history and lists with Simkl.", "Connect", act_call("simkl.connect", "{}"))
-        }
-        let error = json_str(simkl, "error")
-        if !error.is_empty() { note(mut rows, error) }
-    }
+    tracker_rows(mut rows, simkl, "Simkl", "simkl", "pendingPinUserCode", "pendingPinVerificationUrl")
+    tracker_rows(mut rows, jsub(s.topic("mdblist"), "account"), "MDBList", "mdblist", "userCode", "verificationUrl")
     button_row(mut rows, "Visit simkl.com", "", "Open", open_url("https://simkl.com"))
+    button_row(mut rows, "Visit mdblist.com", "", "Open", open_url("https://mdblist.com"))
     let t = s.topic("trackingSettings")
     if t.is_null() { note(mut rows, "Loading settings…"); return rows }
     head(mut rows, "DATA SOURCES")
@@ -460,6 +445,7 @@ pub fn rows_plugins(s: State) -> Vec<Row> {
         let on = json_bool(scrapers[i], "enabled")
         toggle(mut rows, json_str(scrapers[i], "name"), json_str(scrapers[i], "description"), on,
             act_call("plugins.toggleScraper", obj2("id", quoted(id), "enabled", "${!on}")))
+        if json_bool(scrapers[i], "hasSettings") { button_row(mut rows, "Settings of this provider", "", "Open", Act.Fetch { method: "plugins.scraperSettings", params: obj("id", quoted(id)), into: "pluginSettings" }) }
         let result = s.topic("pluginTest:$id")
         let found = if result.is_null() { "" } else { "${jint(result, "resultCount", 0i64)} results" }
         button_row(mut rows, "Test this provider", found, "Test", Act.Fetch { method: "plugins.testScraper", params: obj("id", quoted(id)), into: "pluginTest:$id" })

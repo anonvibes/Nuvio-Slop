@@ -48,6 +48,18 @@ pub struct Extra {
     remembered: str
     /// What the download list on screen is for.
     offered: str
+    /// Text on its way to the clipboard.
+    clip: str
+    /// The studios or networks of the title, and the one whose page is open.
+    companies: Vec<Company>
+    company_kind: str
+    company: Company
+    company_from: str
+    /// Titles, people and studios gone through, for Back.
+    trail: Vec<Stop>
+    /// The profile that was last asked "Continue watching?".
+    resume_for: u64
+    rails: Vec<Rail>
 }
 
 pub enum ExtraMsg {
@@ -103,6 +115,14 @@ pub enum Act {
     PlayRandom { video: str, manual: bool, restart: bool }
     /// The stream list of one episode.
     Choose(u64)
+    Party
+    PartyPlay
+    Copy(str)
+    AskRemoveCollection { id: str, title: str }
+    CheckImport
+    Company(u64)
+    SavePlugin
+    ResumeAnswer(bool)
 }
 
 pub fn Extra.new() -> Extra {
@@ -113,6 +133,7 @@ pub fn Extra.new() -> Extra {
         continuing: [], upcoming: [], streams_from: .Details,
         continue_style: "wide", continue_click: "", continue_visible: true, collections: [], rules: Map.new(), rating: Rating.new(),
         page_title: "", page_from: .Home, catalog_items: [], remembered: "", offered: "",
+        clip: "", companies: [], company_kind: "", company: Company { name: "", tmdb: 0i64 }, company_from: "", trail: [], resume_for: 0u64, rails: [],
     }
 }
 
@@ -199,6 +220,7 @@ fn page_topics(page: str, category: u64) -> Vec<str> {
     if page == "downloads" { return ["downloads"] }
     if page == "advanced" { return ["advanced", "profiles"] }
     if page == "appearance/streams" { return ["debrid", "streams"] }
+    if page == "appearance/collections" { return ["collections"] }
     if page.starts_with("appearance") { return ["appearance", "about"] }
     if page == "playback" { return ["playbackSettings", "plugins"] }
     if page == "details" { return ["metadataSettings"] }
@@ -209,7 +231,7 @@ fn page_topics(page: str, category: u64) -> Vec<str> {
     if page == "integrations/tmdb" { return ["tmdb"] }
     if page == "integrations/mdblist" { return ["mdblist"] }
     if page == "integrations/debrid" { return ["debrid"] }
-    if page == "tracking" { return ["trackingSettings", "simkl"] }
+    if page == "tracking" { return ["trackingSettings", "simkl", "mdblist"] }
     if page == "community" { return ["about"] }
     []
 }
@@ -220,6 +242,7 @@ fn State.screen_topics(s: State) -> Vec<str> {
     else if s.screen == .Search { ["discover", "searchHistory"] }
     else if s.screen == .Calendar { ["calendar"] }
     else if s.screen == .Downloads { ["downloads"] }
+    else if s.screen == .SignedOut { ["authOptions"] }
     else { [] }
 }
 
@@ -245,10 +268,12 @@ pub fn State.refresh_screen(mut s: State) {
 pub fn State.extra_escape(mut s: State) -> bool {
     if !s.x.menu.is_empty() { s.x.menu.clear(); return true }
     if !s.x.picker.is_empty() { s.x.picker = ""; return true }
-    let open: Vec<str> = ["random:open", "downloads:delete"]
+    let open: Vec<str> = ["party:open", "random:open", "downloads:delete"]
     for key in open {
         if s.x.drafts.remove(key.clone()) is .Some(_) { return true }
     }
+    if s.screen == .Home && s.x.data.remove("resumePrompt") is .Some(_) { return true }
+    if s.screen == .SignedOut && s.x.drafts.remove("auth:open") is .Some(_) { return true }
     if s.screen == .Downloads && !s.draft("downloads:show").is_empty() {
         let _ = s.x.drafts.remove("downloads:show")
         return true
@@ -264,7 +289,7 @@ pub fn State.extra_entered(mut s: State, screen: Screen) {
     s.x.menu.clear()
     if screen == .Home { s.ask_home() }
     if screen == .Settings { s.x.page = "" }
-    let passing: Vec<str> = ["random:open", "downloads:delete", "downloads:show", "filter:return", "cloud:item"]
+    let passing: Vec<str> = ["party:open", "random:open", "downloads:delete", "downloads:show", "filter:return", "cloud:item"]
     for key in passing { let _ = s.x.drafts.remove(key.clone()) }
     s.refresh_screen()
     // Discover loads its catalogs when asked to, not by itself.
@@ -275,7 +300,7 @@ pub fn State.extra_entered(mut s: State, screen: Screen) {
 }
 
 pub fn State.extra_topic(mut s: State, topic: str, data: std.json.Value) {
-    if !s.take_watching(topic, data) && !s.take_browse(topic, data) && !s.take_sources(topic, data) { s.x.data.insert(topic.clone(), data.clone()) }
+    if !s.take_watching(topic, data) && !s.take_browse(topic, data) && !s.take_sources(topic, data) && !s.take_together(topic, data) && !s.take_setup(topic, data) { s.x.data.insert(topic.clone(), data.clone()) }
 }
 
 pub fn State.extra_reply(mut s: State, id: str, method: str, result: std.json.Value) {
@@ -292,7 +317,7 @@ pub fn State.extra_reply(mut s: State, id: str, method: str, result: std.json.Va
                     if s.x.shown.len() > 100u64 { let _ = s.x.shown.remove(0u64) ?? "" }
                 }
             }
-            if !s.take_watching(topic, result) && !s.take_browse(topic, result) && !s.take_sources(topic, result) { s.x.data.insert(move topic, result.clone()) }
+            if !s.take_watching(topic, result) && !s.take_browse(topic, result) && !s.take_sources(topic, result) && !s.take_together(topic, result) && !s.take_setup(topic, result) { s.x.data.insert(move topic, result.clone()) }
         }
         return
     }
@@ -388,6 +413,7 @@ fn State.act(mut s: State, act: Act) {
             s.x.page = page.clone()
             s.x.picker = ""
             s.notice = ""
+            if page == "tracking" { s.resume_trackers() }
             s.refresh_screen()
         },
         .Show(screen) => s.go(screen),
@@ -429,6 +455,14 @@ fn State.act(mut s: State, act: Act) {
         .Browse => s.play_title(false, true),
         .Shuffle => s.shuffle_menu(),
         .PlayRandom { video, manual, restart } => s.play_random(video, manual, restart),
+        .Party => s.open_party(),
+        .PartyPlay => s.party_play(),
+        .Copy(text) => { s.x.clip = text.clone(); s.notice = COPIED },
+        .AskRemoveCollection { id, title } => s.ask_remove_collection(id, title),
+        .SavePlugin => s.save_plugin(),
+        .ResumeAnswer(yes) => s.resume_answer(yes),
+        .CheckImport => s.check_import(),
+        .Company(i) => s.open_company(i),
         .Choose(i) => s.play_episode(i, false, true),
         .Resume { video, beginning } => s.resume_continue(video, beginning),
     }
@@ -437,6 +471,7 @@ fn State.act(mut s: State, act: Act) {
 /// Where the back arrow of a settings sub-page leads.
 pub fn parent_page(page: str) -> str {
     if page == "tracking" { return "" }
+    if page == "content/plugins/one" { return "content/plugins" }
     let parts = page.split("/")
     if parts.len() < 2u64 { return "" }
     parts[0].clone()
@@ -461,6 +496,7 @@ pub fn State.extra_update(mut s: State, move msg: ExtraMsg) {
             else {
                 let _ = s.x.drafts.remove("downloads:delete")
                 let _ = s.x.drafts.remove("random:open")
+                let _ = s.x.drafts.remove("party:open")
             }
         },
         .Back => {
@@ -477,6 +513,7 @@ pub fn State.extra_update(mut s: State, move msg: ExtraMsg) {
             let first = s.x.offsets.lookup(key.clone()) ?? 0u64
             let next = if forward { first + step } else if first > step { first - step } else { 0u64 }
             s.x.offsets.insert(key.clone(), next)
+            if key.starts_with("company:") { s.more_titles(key, next + 2u64 * step) }
         },
         .Random(kind) => s.random(kind),
     }
@@ -499,6 +536,8 @@ pub fn State.extra_steer(mut s: State, screen: str, page: str) {
         let c = s.x.collections[0]
         let (collection, folder, title) = (c.id.clone(), c.folders[0].id.clone(), c.folders[0].title.clone())
         s.open_folder(collection, folder, title)
+    } else if screen == "party" {
+        s.open_party()
     } else if screen == "calendar" {
         update(mut s, Msg.Go(.Calendar))
     } else if screen == "downloads" {

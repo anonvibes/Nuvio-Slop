@@ -1,0 +1,280 @@
+namespace nuvioapp
+
+// Smaller pages that settle something: sign-in with a code or on another server, kids profiles,
+// tracker sign-in, one plugin's own settings, and "Continue watching?" after a start.
+
+fn State.drop(mut s: State, keys: Vec<str>) { for k in keys { let _ = s.x.drafts.remove(k.clone()) } }
+
+// Sign-in options, under the sign-in form.
+
+fn server_problem(code: str) -> str {
+    if code == "InvalidUrl" { "Enter a valid web address for the server." }
+    else if code == "OfficialServer" { "That is the official server. Use \"Use official server\" to switch back to it." }
+    else if code == "ConnectionFailed" { "Could not reach the server. Check the address and that the server is running." }
+    else if code == "HttpError" { "The server answered with an error. Check the address." }
+    else if code == "ResponseTooLarge" { "The server answer is too large to be a Nuvio server." }
+    else if code == "InvalidDocument" { "That address does not look like a Nuvio server." }
+    else if code == "UnsupportedVersion" { "This server needs a different version of the app." }
+    else if code == "WrongService" { "That server is not for this app." }
+    else if code == "NotSelfHosted" { "That server does not say it is self-hosted." }
+    else if code == "MissingConfiguration" { "The server setup is incomplete. Ask its administrator." }
+    else if code == "UnsupportedAuthentication" { "The server offers no sign-in method this app supports." }
+    else if code == "SessionClear" { "Could not sign out safely. The server was not changed." }
+    else if code == "Save" { "Could not save the server settings." }
+    else if code == "Restart" { "The server was saved. Restart the app to finish." }
+    else { "Could not connect to that server." }
+}
+
+pub fn rows_sign_in(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let a = s.topic("authOptions")
+    if a.is_null() { return rows }
+    if s.draft("auth:open").is_empty() {
+        link(mut rows, "More ways to sign in", "Use a code from another device, or your own server.", "", Act.Local { key: "auth:open", value: "yes" })
+        return rows
+    }
+    let active = jsub(a, "active")
+    let device = jsub(a, "device")
+    if json_bool(active, "deviceLogin") {
+        let status = json_str(device, "status")
+        let code = json_str(device, "code")
+        let url = json_str(device, "verificationUrl")
+        head(mut rows, "SIGN IN WITH A DEVICE")
+        if status == "idle" || status.is_empty() {
+            button_row(mut rows, "Use a device code", "Approve the sign-in on a phone or computer where you are already signed in.", "Get a code", act_call("authOptions.deviceStart", "{}"))
+        } else {
+            let error = json_str(device, "error")
+            let words = if status == "starting" { "Requesting a device code…" }
+                else if status == "failed" { if error.is_empty() || error == "Expired" { "Device sign-in could not be completed. Try requesting a new device code." } else { error } }
+                else if json_bool(device, "completing") { "Signing in…" }
+                else { "Enter this code on the verification page to sign in." }
+            if code.is_empty() { info(mut rows, words, "") }
+            else { button_row(mut rows, code, words, "Copy", Act.Copy(code.clone())) }
+            if !url.is_empty() { button_row(mut rows, "Verification page", url, "Open", open_url(url)) }
+            if status == "failed" { button_row(mut rows, "Try again", "", "New code", act_call("authOptions.deviceStart", "{}")) }
+            button_row(mut rows, "Cancel device sign-in", "", "Cancel", act_call("authOptions.deviceCancel", "{}"))
+        }
+    }
+    head(mut rows, "SERVER")
+    info(mut rows, if json_bool(active, "custom") { "Custom server" } else { "Official server" }, shorten(json_str(active, "url"), 40u64))
+    let found = jsub(a, "discovered")
+    if found.is_null() {
+        input(mut rows, "Connect to custom server", "Enter the Backend URL provided by your server administrator.", "auth:url", "https://backend.example.com", "Check server",
+            Act.Save { key: "auth:url", method: "authOptions.discoverServer", before: "{\"url\":", after: "}" })
+    } else {
+        button_row(mut rows, shorten(json_str(found, "url"), 44u64), "Connecting signs you out of the current server. Only connect to a server you own or trust: its operator can receive your account details and see the data you sync.",
+            "I trust this server", act_call("authOptions.connectServer", "{}"))
+        if !json_bool(found, "secure") { info(mut rows, "This server uses unencrypted HTTP: others on the network may read your details.", "") }
+        button_row(mut rows, "Keep the current server", "", "Cancel", act_call("authOptions.resetDiscovery", "{}"))
+    }
+    if json_bool(active, "custom") { button_row(mut rows, "Use official server", "Signs you out of the custom server.", "Switch", act_call("authOptions.useOfficialServer", "{}")) }
+    let error = json_str(a, "error")
+    if !error.is_empty() { note(mut rows, server_problem(error)) }
+    rows
+}
+
+// Kids profiles, in the profile editor.
+
+const KIDS_SERVICE: str = "https://kids-screen.vercel.app"
+
+/// What the profile list says about the profile being edited.
+pub fn State.load_kids(mut s: State, item: std.json.Value) {
+    let on = json_bool(item, "kidsEnabled")
+    let rating = json_str(item, "kidsMaxRating")
+    s.x.drafts.insert("kids:was", if on { "yes" } else { "" })
+    s.x.drafts.insert("kids:on", if on { "yes" } else { "" })
+    s.x.drafts.insert("kids:rating", if rating.is_empty() { "G" } else { rating.clone() })
+    s.x.drafts.insert("kids:wasRating", if rating.is_empty() { "G" } else { rating })
+    s.x.drafts.insert("kids:service", json_str(item, "kidsServiceUrl"))
+}
+
+pub fn State.forget_kids(mut s: State) { s.drop(["kids:was", "kids:on", "kids:rating", "kids:wasRating", "kids:service", "kids:key"]) }
+
+pub fn rows_kids(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    if s.mine.edit_id == 1u64 { return rows }
+    let on = !s.draft("kids:on").is_empty()
+    head(mut rows, "KIDS PROFILE")
+    toggle(mut rows, "Kids account", "Use KidsScreen for catalogs and search, and check ratings everywhere.", on, Act.Local { key: "kids:on", value: if on { "" } else { "yes" } })
+    if !on { return rows }
+    let now = s.draft("kids:rating")
+    let values: Vec<str> = ["G", "PG", "PG-13"]
+    let names: Vec<str> = ["G — General audiences", "PG — Parental guidance", "PG-13 — Teens"]
+    let choices: Vec<Choice> = []
+    for i in 0..values.len() { choice(mut choices, names[i], values[i] == now || (now.is_empty() && i == 0u64), Act.Local { key: "kids:rating", value: values[i].clone() }) }
+    pick(mut rows, "Maximum age rating", "Unrated titles and TV-14/TV-MA series are hidden.", move choices)
+    let kept = !s.draft("kids:was").is_empty()
+    input(mut rows, "TMDB API key", if kept { "A key is saved. Enter another one only to replace it." } else { "Needed once. KidsScreen checks it and keeps it encrypted." }, "kids:key", "Your personal TMDB API key", "", Act.Nothing)
+    rows
+}
+
+fn State.kids_changed(s: State) -> bool {
+    let on = s.draft("kids:on")
+    on != s.draft("kids:was") || (!on.is_empty() && (s.draft("kids:rating") != s.draft("kids:wasRating") || !s.draft("kids:key").trim().is_empty()))
+}
+
+/// Why the profile cannot be saved yet, "" when it can.
+pub fn State.kids_missing(s: State) -> str {
+    if s.mine.edit_id != 1u64 && !s.draft("kids:on").is_empty() && s.draft("kids:was").is_empty() && s.draft("kids:key").trim().is_empty() {
+        "Enter your TMDB API key to set up this kids profile."
+    } else { "" }
+}
+
+/// The profile itself is saved; its kids setting goes second. True when that is on its way.
+pub fn State.save_kids(mut s: State, method: str, result: std.json.Value) -> bool {
+    if (method != "profiles.create" && method != "profiles.update") || s.mine.edit_id == 1u64 || !s.kids_changed() { return false }
+    if s.mine.edit_id == 0u64 {
+        for item in jlist(result, "items") {
+            let id = json_u64(item, "id")
+            let known = false
+            for p in s.profiles { if p.id == id { known = true } }
+            if !known { s.mine.edit_id = id }
+        }
+        if s.mine.edit_id == 0u64 {
+            s.mine.edit_error = "The profile was saved. Open it again to finish the kids setup."
+            return true
+        }
+    }
+    let service = s.draft("kids:service")
+    if service.is_empty() { service = KIDS_SERVICE }
+    let rating = s.draft("kids:rating")
+    if rating.is_empty() { rating = "G" }
+    s.mine.edit_request = s.call("profiles.kids.configure", "{\"id\":${s.mine.edit_id},\"enabled\":${!s.draft("kids:on").is_empty()},\"maxRating\":${quoted(rating)},\"serviceUrl\":${quoted(service)},\"apiKey\":${quoted(s.draft("kids:key").trim())}}")
+    true
+}
+
+// Trackers.
+
+/// One tracker's account: `name` is "Simkl" or "MDBList", `method` its calls' first word.
+pub fn tracker_rows(mut rows: Vec<Row>, v: std.json.Value, name: str, method: str, code_key: str, url_key: str) {
+    if v.is_null() { return }
+    if json_bool(v, "connected") {
+        let user = json_str(v, "username")
+        info(mut rows, name, if user.is_empty() { "Connected" } else { "Connected as $user" })
+        let syncing = json_bool(v, "isSyncing")
+        button_row(mut rows, "Sync $name now", "", if syncing { "Syncing…" } else { "Sync" }, if syncing { Act.Nothing } else { act_call("$method.sync", "{}") })
+        let sure: Vec<Choice> = []
+        choice(mut sure, "Disconnect", false, act_call("$method.disconnect", "{}"))
+        choice(mut sure, "Cancel", false, Act.Nothing)
+        rows.push(Row.Pick { title: "Disconnect $name", note: "", value: "", choices: sure, keep: false })
+    } else if json_str(v, "mode") == "awaiting_approval" {
+        let code = json_str(v, code_key)
+        let url = json_str(v, url_key)
+        if code.is_empty() { info(mut rows, "$name code", "Getting a code…") }
+        else { button_row(mut rows, code, "Enter this code on the $name page to finish signing in.", "Copy", Act.Copy(code.clone())) }
+        if !url.is_empty() { button_row(mut rows, "$name sign-in page", url, "Open", open_url(url)) }
+        button_row(mut rows, "Cancel the $name sign-in", "", "Cancel", act_call("$method.cancel", "{}"))
+    } else if jbool_or(v, "credentialsConfigured", true) {
+        button_row(mut rows, name, "Sign in to keep your watch history and lists with $name.", "Connect", act_call("$method.connect", "{}"))
+    } else { info(mut rows, name, "Not set up in this build") }
+    let error = json_str(v, "error")
+    if json_bool(v, "revokeFailed") { note(mut rows, "$name was disconnected here, but it could not be told. Remove the app on its website too.") }
+    else if !error.is_empty() { note(mut rows, "$name: $error") }
+}
+
+/// A sign-in left waiting is picked up again when the page opens.
+pub fn State.resume_trackers(mut s: State) {
+    if json_str(s.topic("simkl"), "mode") == "awaiting_approval" { s.change("simkl.resume", "{}") }
+    if json_str(jsub(s.topic("mdblist"), "account"), "mode") == "awaiting_approval" { s.change("mdblist.resume", "{}") }
+}
+
+// One plugin's own settings.
+
+fn State.take_plugin_settings(mut s: State, v: std.json.Value) {
+    let have = jsub(v, "settings")
+    for field in jlist(v, "layout") {
+        let key = json_str(field, "key")
+        if key.is_empty() { continue }
+        let now = jsub(have, key)
+        let kind = json_str(field, "type")
+        let text = if kind == "toggle" { if now.as_bool() ?? (jsub(field, "defaultValue").as_bool() ?? false) { "yes" } else { "" } }
+            else if now.is_str() { now.as_str() ?? "" }
+            else if kind == "select" { json_str(field, "defaultValue") } else { "" }
+        s.x.drafts.insert("plugin:$key", text)
+    }
+    s.x.data.insert("pluginSettings", v.clone())
+    s.x.page = "content/plugins/one"
+    s.x.picker = ""
+}
+
+pub fn rows_plugin_settings(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let v = s.topic("pluginSettings")
+    head(mut rows, json_str(v, "name"))
+    for field in jlist(v, "layout") {
+        let kind = json_str(field, "type")
+        let key = json_str(field, "key")
+        let label = json_str(field, "label")
+        let about = json_str(field, "description")
+        if kind == "header" { head(mut rows, label); continue }
+        if kind == "info" { note(mut rows, label); continue }
+        if key.is_empty() { continue }
+        if label.is_empty() { label = key.clone() }
+        let draft = "plugin:$key"
+        let now = s.draft(draft)
+        if kind == "toggle" { toggle(mut rows, label, about, !now.is_empty(), Act.Local { key: draft, value: if now.is_empty() { "yes" } else { "" } }) }
+        else if kind == "select" {
+            let choices: Vec<Choice> = []
+            for o in jlist(field, "options") { choice(mut choices, json_str(o, "label"), json_str(o, "value") == now, Act.Local { key: draft.clone(), value: json_str(o, "value") }) }
+            pick(mut rows, label, about, move choices)
+        } else if kind == "text" { input(mut rows, label, about, draft, json_str(field, "placeholder"), "", Act.Nothing) }
+    }
+    head(mut rows, "")
+    button_row(mut rows, "Save these settings", "", "Save", Act.SavePlugin)
+    rows
+}
+
+pub fn State.save_plugin(mut s: State) {
+    let v = s.topic("pluginSettings")
+    let parts: Vec<str> = []
+    for field in jlist(v, "layout") {
+        let key = json_str(field, "key")
+        let kind = json_str(field, "type")
+        if key.is_empty() { continue }
+        let now = s.draft("plugin:$key")
+        if kind == "toggle" { parts.push("${quoted(key)}:${!now.is_empty()}") }
+        else if kind == "select" || kind == "text" { parts.push("${quoted(key)}:${quoted(now)}") }
+        let _ = s.x.drafts.remove("plugin:$key")
+    }
+    s.x.page = "content/plugins"
+    s.change("plugins.saveScraperSettings", "{\"id\":${quoted(json_str(v, "id"))},\"settings\":{${std.text.join(parts, ",")}}}")
+}
+
+// "Continue watching?" after the app was closed in the middle of something.
+
+/// Asked once for each profile that is opened.
+pub fn State.ask_resume(mut s: State) {
+    if s.active_profile == 0u64 || s.active_profile == s.x.resume_for { return }
+    s.x.resume_for = s.active_profile
+    s.ask("home.resumePrompt.consume", "{}", "resumePrompt")
+}
+
+pub fn State.resume_answer(mut s: State, yes: bool) {
+    if s.x.data.remove("resumePrompt") is .Some(v) { if yes { s.play_card(parse_continue(v), false) } }
+}
+
+pub fn draw_resume(mut v: ui.View<Msg>, s: State) {
+    let c = parse_continue(s.topic("resumePrompt"))
+    dialog(mut v, "resume") { mut v =>
+        let big = type_style(mut v, 20.0, FACE_HEAVY, TEXT)
+        let strong = type_style(mut v, 16.0, FACE_STRONG, TEXT)
+        let muted = type_style(mut v, 14.0, FACE_TEXT, MUTED)
+        v.text("q", "Continue watching?", big)
+        let _ = picture(mut v, s, "poster", strip_url(c), 130.0, 195.0, .Cover)
+        v.text("title", fit_line(mut v, c.title, ui.Font.sized(16.0, FACE_STRONG), 300.0), strong)
+        if c.season >= 0i64 { v.text("which", fit_line(mut v, "S${c.season} E${c.episode} · ${c.episode_title}", ui.Font.sized(14.0, FACE_TEXT), 300.0), muted) }
+        if c.progress > 0.0 { progress_bar(mut v, "bar", c.progress.to_f32(), 300.0) }
+        v.row("b", ui.Box { w: .Hug, gap: 12.0 }) { mut v =>
+            pill(mut v, "no", "Dismiss", 130.0, false, click(Act.ResumeAnswer(false)))
+            pill(mut v, "yes", "Resume", 130.0, true, click(Act.ResumeAnswer(true)))
+        }
+    }
+}
+
+/// Answers for this file. True when the topic has been dealt with.
+pub fn State.take_setup(mut s: State, topic: str, v: std.json.Value) -> bool {
+    if topic == "pluginSettings" { s.take_plugin_settings(v); return true }
+    if topic == "servers" && json_str(jsub(v, "signIn"), "step") == "CONNECTED" { let _ = s.call("servers.signIn.acknowledge", "{}") }
+    if topic == "resumePrompt" && v.is_null() { let _ = s.x.data.remove("resumePrompt"); return true }
+    false
+}

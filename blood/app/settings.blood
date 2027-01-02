@@ -41,12 +41,14 @@ pub fn settings_rows(s: State) -> Vec<Row> {
     else if page == "appearance/posters" { rows_posters(s) }
     else if page == "appearance/hover-preview" { rows_hover(s) }
     else if page == "appearance/streams" { rows_streams(s) }
+    else if page == "appearance/collections" { rows_collections(s) }
     else if page == "details" { rows_detail_page(s) }
     else if page == "playback" { rows_playback(s) }
     else if page == "data-saver" { rows_data_saver(s) }
     else if page == "content" { rows_content(s) }
     else if page == "content/addons" { rows_addons(s) }
     else if page == "content/plugins" { rows_plugins(s) }
+    else if page == "content/plugins/one" { rows_plugin_settings(s) }
     else if page == "integrations" { rows_integrations() }
     else if page == "integrations/servers" { rows_servers(s) }
     else if page == "integrations/tmdb" { rows_tmdb(s) }

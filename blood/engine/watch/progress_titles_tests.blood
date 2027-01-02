@@ -1,0 +1,42 @@
+namespace nuvio.watch
+
+// Against a stand-in add-on; no account.
+
+const FILM_MANIFEST: str = "{\"id\":\"m\",\"name\":\"Meta\",\"description\":\"d\",\"version\":\"1.0.0\",\"resources\":[\"meta\"],\"types\":[\"movie\"],\"catalogs\":[]}"
+const FILM_META: str = "{\"meta\":{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Frozen\",\"poster\":\"https://a.example/p.jpg\",\"background\":\"https://a.example/b.jpg\"}}"
+
+fn bare(id: str) -> WatchProgressEntry {
+    WatchProgressEntry { content_type: "movie", parent_meta_id: id.clone(), parent_meta_type: "movie", video_id: id.clone(),
+        title: id.clone(), last_position_ms: 600000i64, duration_ms: 6000000i64, last_updated_epoch_ms: 1000i64 }
+}
+
+test "progress from another device gets its name and pictures, and an unknown title is not asked for ever" {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("") })
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/manifest.json" }, 200u16, FILM_MANIFEST))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/meta/movie/tt1.json" }, 200u16, FILM_META))
+    provide { http.Client.Stub(config), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        app.content.addons.initialize(app.core)
+        let _ = app.content.addons.add_addon(app.core, app.bridge, "https://meta.example/manifest.json")
+        app.watch.progress.ensure_loaded(app.core, 1)
+        app.watch.progress.apply_external(app.core, 1, [bare("tt1"), bare("tt404")])
+        fill_in_titles(app, 1, { => })
+        let named = app.watch.progress.progress_for_video("tt1", .None, .None, .None)
+        assert named is .Some(_)
+        if named is .Some(e) {
+            assert e.title == "Frozen"
+            assert e.poster == .Some("https://a.example/p.jpg")
+            assert e.last_position_ms == 600000i64
+        }
+        fill_in_titles(app, 1, { => })
+        fill_in_titles(app, 1, { => })
+        assert app.watch.progress.untitled(nuvio.core.now_millis()).is_empty()
+        // Ten minutes later it is asked again, in case the add-on was down.
+        assert app.watch.progress.untitled(nuvio.core.now_millis() + 600001i64).len() == 1
+        // Saved, so the next start shows the name at once.
+        app.watch.progress.clear_local_state()
+        app.watch.progress.ensure_loaded(app.core, 1)
+        assert app.watch.progress.untitled(nuvio.core.now_millis()).len() == 1
+    }
+}

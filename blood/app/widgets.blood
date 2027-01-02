@@ -211,5 +211,6 @@ pub fn nav_bar(mut v: ui.View<Msg>, s: State) {
             nav_item(mut v, s, 3u64, .Settings, ICON_SETTINGS, "Settings", labels)
         }
         round_button(mut v, "who", ICON_PEOPLE, 48.0, Msg.Go(.Profiles))
+        party_button(mut v, s)
     }
 }

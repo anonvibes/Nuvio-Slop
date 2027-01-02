@@ -1,0 +1,130 @@
+namespace nuvio.watch
+
+// Port of resolve_remote_metadata in engine-rs/src/watch/watch_progress_repository.rs: progress that
+// came from another device has only ids, so its name and pictures are asked of the add-ons.
+
+priv const TITLE_LOOKUPS: u64 = 4
+priv const TITLE_LIMIT: u64 = 64
+priv const TITLE_MAX_ATTEMPTS: i64 = 3
+priv const TITLE_BACKOFF_MS: i64 = 600000
+
+pub struct TitleFailure {
+    pub attempts: i64,
+    pub at: i64,
+}
+
+fn ProgressState.title_backed_off(s: ProgressState, video_id: str, now: i64) -> bool {
+    match s.title_failures.lookup(video_id.clone()) {
+        .Some(f) => f.attempts >= TITLE_MAX_ATTEMPTS && now - f.at < TITLE_BACKOFF_MS,
+        .None => false,
+    }
+}
+
+// The titles still without a name or picture, each once, newest first.
+fn ProgressService.untitled(p: ProgressService, now: i64) -> Vec<WatchProgressMetadataKey> {
+    let missing: Vec<WatchProgressEntry> = []
+    let all = p.entries()
+    for e in all {
+        if !needs_remote_metadata_enrichment(e) { continue }
+        if (p.state.with { mut s => s.title_backed_off(e.video_id, now) }) { continue }
+        missing.push(e.clone())
+    }
+    let out: Vec<WatchProgressMetadataKey> = []
+    let shown = continue_watching_entries(missing.view_of(), TITLE_LIMIT)
+    for e in shown {
+        let key = metadata_key(e)
+        let known = false
+        for o in out { if o == key { known = true } }
+        if !known { out.push(move key) }
+    }
+    out
+}
+
+// Puts a title's details on all its entries. False when nothing changed.
+fn ProgressService.apply_title(p: ProgressService, generation: i64, key: WatchProgressMetadataKey,
+    meta: Option<nuvio.content.MetaDetails>, now: i64) -> bool {
+    p.state.with { mut s =>
+        let changed = false
+        if s.generation == generation {
+            let rows = entries_by_key(s.entries)
+            for e in rows {
+                if metadata_key(e) != key { continue }
+                match meta {
+                    .Some(m) => {
+                        let _ = s.title_failures.remove(e.video_id.clone())
+                        let filled = enrich_watch_progress_entry(e, m)
+                        if filled != e {
+                            s.entries.insert(resolved_progress_key(e), move filled)
+                            changed = true
+                        }
+                    },
+                    .None => {
+                        if !needs_remote_metadata_enrichment(e) { continue }
+                        let before: i64 = match s.title_failures.lookup(e.video_id.clone()) {
+                            .Some(f) => if now - f.at < TITLE_BACKOFF_MS { f.attempts } else { 0i64 },
+                            .None => 0i64,
+                        }
+                        s.title_failures.insert(e.video_id.clone(), TitleFailure { attempts: before + 1i64, at: now })
+                    },
+                }
+            }
+        }
+        changed
+    }
+}
+
+// Whether someone asked for another look; the run is over when nobody did.
+fn ProgressService.next_title_run(p: ProgressService) -> bool {
+    p.state.with { mut s =>
+        let more = s.titles_wanted
+        s.titles_wanted = false
+        if !more { s.titles_running = false }
+        more
+    }
+}
+
+// Looks up titles[at..end] at the same time. True when something changed.
+fn fill_batch(app: nuvio.App, generation: i64, titles: Vec<WatchProgressMetadataKey>, at: u64, end: u64) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let hits: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    scope {
+        let lookups: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for i in at..end {
+            lookups.push_linear(fork {
+                let meta = app.content.details.fetch(app, titles[i].meta_type, titles[i].meta_id, true)
+                if app.watch.progress.apply_title(generation, titles[i], meta, nuvio.core.now_millis()) { hits.with { mut n => n += 1u64 } }
+            })
+        }
+        lookups.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
+    std.sync.Mutex.into_inner(move hits) > 0u64
+}
+
+/// Names and pictures for progress that lacks them, four titles at a time. `each` runs after every
+/// batch that changed something. One run at a time: a call made meanwhile makes that run look again.
+pub fn fill_in_titles(app: nuvio.App, profile_id: i32, each: () -> ())
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let mine = app.watch.progress.state.with { mut s =>
+        s.titles_wanted = true
+        let free = !s.titles_running
+        s.titles_running = true
+        free
+    }
+    if !mine { return }
+    while app.watch.progress.next_title_run() {
+        let generation = app.watch.progress.state.with { mut s => s.generation }
+        let titles = app.watch.progress.untitled(nuvio.core.now_millis())
+        let any = false
+        loop (at: u64 = 0u64) {
+            if at >= titles.len() || app.bridge.shutdown_requested() { break }
+            let end = std.num.min(at + TITLE_LOOKUPS, titles.len())
+            let changed = fill_batch(app, generation, titles, at, end)
+            if (app.watch.progress.state.with { mut s => s.generation != generation }) { break }
+            if changed { any = true; each() }
+            continue(end)
+        }
+        if any {
+            app.watch.progress.state.with { mut s => if s.generation == generation && s.profile_id == profile_id { save_progress(app.core.storage, s) } }
+        }
+    }
+}

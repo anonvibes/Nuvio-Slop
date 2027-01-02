@@ -2,6 +2,7 @@ namespace nuvioapp
 
 /// The whole window for the current state.
 pub fn draw_app(s: State, mut v: ui.View<Msg>) {
+    let good = s.notice == DOWNLOAD_STARTED || s.notice == COPIED
     let page = fill_style(mut v, rgb(BG), 0.0)
     v.stack("app", ui.Box { h: .Fill, style: page }) { mut v =>
         match s.screen {
@@ -20,6 +21,7 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
             .Downloads => draw_downloads(mut v, s),
             .Catalog => draw_catalog(mut v, s),
             .Folder => draw_folder(mut v, s),
+            .Company => draw_company(mut v, s),
         }
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
         v.key(ui.KeyIn.Backspace, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
@@ -37,8 +39,8 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
         if !s.notice.is_empty() {
             v.col("notice", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
                 let style = v.style(ui.Style {
-                    font: ui.Font.sized(14.0, FACE_STRONG), color: .Some(rgb(TEXT)), bg: .Some(rgb(if s.notice == DOWNLOAD_STARTED { RAISED } else { 0x3A1820u32 })),
-                    border: .Some(rgb(if s.notice == DOWNLOAD_STARTED { LINE } else { DANGER })), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(16.0, 10.0),
+                    font: ui.Font.sized(14.0, FACE_STRONG), color: .Some(rgb(TEXT)), bg: .Some(rgb(if good { RAISED } else { 0x3A1820u32 })),
+                    border: .Some(rgb(if good { LINE } else { DANGER })), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(16.0, 10.0),
                 })
                 v.text("t", shorten(s.notice, 110u64), style)
             }

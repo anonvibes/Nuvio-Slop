@@ -182,7 +182,7 @@ pub fn State.take_watching(mut s: State, topic: str, v: std.json.Value) -> bool 
 }
 
 /// Calls whose failure is not worth a message: the row or the ticks simply stay as they were.
-pub fn quiet_topic(topic: str) -> bool { topic == "homeWatched" || topic == "playbackSettings" || topic == "autoplay" || topic.starts_with("shuffle:") || topic == "homeExtras" || topic == "collections" || topic == "appearance" || topic.starts_with("titleWatched:") || (topic.starts_with("rating:")) }
+pub fn quiet_topic(topic: str) -> bool { topic == "homeWatched" || topic == "party" || topic == "resumePrompt" || topic == "playbackSettings" || topic == "autoplay" || topic.starts_with("shuffle:") || topic == "homeExtras" || topic == "collections" || topic == "appearance" || topic.starts_with("titleWatched:") || (topic.starts_with("rating:")) }
 
 pub fn State.ask(mut s: State, method: str, params: str, into: str) {
     let id = s.call(method, params)
@@ -201,6 +201,8 @@ pub fn State.ask_home(mut s: State) {
     s.ask("home.extras.snapshot", "{}", "homeExtras")
     s.ask("home.extras.refresh", "{}", "homeExtras")
     s.ask("collections.snapshot", "{}", "collections")
+    s.ask("party.snapshot", "{}", "party")
+    s.ask_resume()
     s.ask("appearance.snapshot", "{}", "appearance")
 }
 
@@ -333,6 +335,10 @@ pub fn State.select_continue(mut s: State, video: str) {
 /// Opens the sources of a card without going through its title page; Back returns to Home.
 pub fn State.resume_continue(mut s: State, video: str, from_beginning: bool) {
     let .Some(c) = s.continue_card(video) else { return }
+    s.play_card(c, from_beginning)
+}
+
+pub fn State.play_card(mut s: State, c: Continue, from_beginning: bool) {
     if c.kind == "cloud" {
         s.change("cloud.play", "{\"itemKey\":${quoted(c.id)},\"videoId\":${quoted(c.video)},\"startFromBeginning\":$from_beginning}")
         return

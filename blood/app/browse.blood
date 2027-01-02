@@ -362,6 +362,8 @@ pub fn browse_pictures(s: State, mut jobs: Vec<PictureJob>, width: f32) {
                 want(mut jobs, c.folders[i].image, w, h, POSTER_RADIUS, .Cover)
             }
         }
+    } else if s.screen == .Company {
+        for i in 0..s.x.rails.len() { want_row(mut jobs, s.x.rails[i].items, s.x.offsets.lookup("company:$i") ?? 0u64, s.per_row + 1u64) }
     } else if s.screen == .Catalog { want_row(mut jobs, s.x.catalog_items, 0u64, s.x.catalog_items.len()) }
     else if s.screen == .Folder {
         let f = s.topic("folderDetail")

@@ -424,6 +424,9 @@ pub fn load_profile_data(app: nuvio.App)
     app.home.home.refresh(app, false, { => publish(app, "home") })
     if overtaken(app, epoch) { return }
     app.home.home.load_hero_metas(app, { => publish(app, "home") })
+    if overtaken(app, epoch) { return }
+    // What was watched on other devices, with names, pictures and the next episodes.
+    let _ = nuvio.home.refreshed(app)
 }
 
 // ---- the sign-in changed -------------------------------------------------------------------------

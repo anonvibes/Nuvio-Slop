@@ -97,6 +97,7 @@ pub fn rows_appearance(s: State) -> Vec<Row> {
     link(mut rows, "Poster Card Style", "Tune card width and corner radius.", GLYPH_CARD, Act.Page("appearance/posters"))
     link(mut rows, "Hover Preview", "Configure poster hover cards and their opening delay.", ICON_PLAY, Act.Page("appearance/hover-preview"))
     head(mut rows, "STREAMS")
+    link(mut rows, "Collections", "Order, copy, import, or delete your collections.", GLYPH_CARD, Act.Page("appearance/collections"))
     link(mut rows, "Streams", "Stream result display and badge URL rules.", GLYPH_NETWORK, Act.Page("appearance/streams"))
     head(mut rows, "DETAIL PAGE")
     link(mut rows, "Detail Page", "Settings for the detail and episode screens.", GLYPH_CARD, Act.Page("details"))

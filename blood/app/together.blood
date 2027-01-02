@@ -1,0 +1,443 @@
+namespace nuvioapp
+
+// Watch party, managing collections, and the page of a studio or TV network.
+
+// Watch party.
+
+const CODE_LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+/// What was typed, as a party code: capitals, no spaces, six at most.
+pub fn party_code(typed: str) -> str {
+    let up = std.text.upper(typed)
+    let out = ""
+    for i in 0..up.len() {
+        if !up.is_char_boundary(i) || !up.is_char_boundary(i + 1u64) { continue }
+        let c = up[i..i + 1u64]
+        if out.len() < 6u64 && CODE_LETTERS.contains(c) { out.push(c) }
+    }
+    out
+}
+
+fn party_problem(error: str) -> str {
+    if error == "NotFound" { "That code does not match a watch party. Check it and try again." }
+    else if error == "Full" { "This watch party is full." }
+    else if error == "Removed" { "You were removed from that watch party." }
+    else if error == "Ended" { "That watch party has ended." }
+    else if error == "RateLimited" { "Too many attempts. Wait a moment and try again." }
+    else if error == "SignInRequired" { "Sign in to your Nuvio account to join a watch party." }
+    else if error == "Unavailable" { "Watch party is unavailable right now." }
+    else if error == "Network" { "Could not reach the server. Check your connection." }
+    else { "Could not join that watch party." }
+}
+
+/// Opens the film or episode the party is watching.
+pub fn State.party_play(mut s: State) {
+    let m = jsub(jsub(s.topic("party"), "party"), "media")
+    if m.is_null() { return }
+    let _ = s.x.drafts.remove("party:open")
+    let season = jint(m, "season", -1i64)
+    let episode = jint(m, "episode", -1i64)
+    s.mine.kind = json_str(m, "metaType")
+    s.mine.title_id = json_str(m, "metaId")
+    s.mine.video_id = json_str(m, "videoId")
+    s.mine.season = std.num.max(season, 0i64).to_u64()
+    s.mine.episode = std.num.max(episode, 0i64).to_u64()
+    s.mine.heading = json_str(m, "title")
+    s.mine.subheading = if season >= 0i64 { "S${season} E${episode} · ${json_str(m, "episodeTitle")}" } else { "" }
+    s.mine.backdrop = json_str(m, "poster")
+    s.mine.logo = ""
+    s.mine.filter = ""
+    s.mine.from_beginning = false
+    if s.screen != .Streams { s.x.streams_from = s.screen }
+    s.screen = .Streams
+    s.mine.auto.manual = false
+    s.load_streams()
+}
+
+fn State.open_party(mut s: State) {
+    let _ = s.x.drafts.remove("party:error")
+    s.x.drafts.insert("party:open", "yes")
+    s.ask("party.snapshot", "{}", "party")
+}
+
+fn State.take_party(mut s: State, v: std.json.Value, joining: bool) {
+    let error = json_str(v, "error")
+    s.x.data.insert("party", v.clone())
+    if !error.is_empty() { s.x.drafts.insert("party:error", party_problem(error)); return }
+    if joining && !jsub(v, "party").is_null() {
+        let _ = s.x.drafts.remove("party:code")
+        s.party_play()
+    }
+}
+
+pub fn party_button(mut v: ui.View<Msg>, s: State) {
+    let p = s.topic("party")
+    if !json_bool(p, "available") { return }
+    let inside = !jsub(p, "party").is_null() || !jsub(p, "resumable").is_null()
+    v.stack("party", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 } }) { mut v =>
+        round_button(mut v, "b", "\u{E902}", 48.0, click(Act.Party))
+        if inside {
+            v.row("dot", ui.Box { justify: .End, pad: ui.Insets.all(4.0) }) { mut v =>
+                let green = fill_style(mut v, rgb(0x3DDC84u32), 5.0)
+                v.col("d", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: green }) { mut v => }
+            }
+        }
+    }
+}
+
+pub fn draw_party(mut v: ui.View<Msg>, s: State) {
+    let snapshot = s.topic("party")
+    let party = jsub(snapshot, "party")
+    let held = jsub(snapshot, "resumable")
+    let busy = s.extra_busy()
+    let shade = v.style(ui.Style { bg: .Some(rgba(0x000000u32, 0.75)), overlay: true })
+    v.col("shade", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.on_click(Msg.Extra(ExtraMsg.Close))
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
+        let card = v.style(ui.Style { bg: .Some(rgb(0x1E1E20u32)), radius: 22.0, border: .Some(rgb(LINE)), border_w: 1.0 })
+        v.col("card", ui.Box { w: .Fixed { pt: 460.0 }, gap: 16.0, pad: ui.Insets.all(24.0), style: card }) { mut v =>
+            v.on_click(Msg.Nothing)
+            let head = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
+            let strong = type_style(mut v, 16.0, FACE_STRONG, TEXT)
+            let muted = type_style(mut v, 14.0, FACE_TEXT, MUTED)
+            let code = type_style(mut v, 28.0, FACE_HEAVY, TEXT)
+            v.text("title", "Watch party", head)
+            if !json_bool(snapshot, "canUse") {
+                paragraph(mut v, "sign", "Sign in to your Nuvio account to create or join a watch party.", 54u64, 2u64, 14.0, MUTED)
+            } else if !party.is_null() {
+                let m = jsub(party, "media")
+                let name = json_str(m, "title")
+                let season = jint(m, "season", -1i64)
+                if season >= 0i64 { name.push(" · S${season}E${jint(m, "episode", 0i64)}") }
+                v.text("what", shorten(name, 44u64), strong)
+                let state = if json_bool(party, "connected") { "Connected" } else { "Reconnecting…" }
+                v.text("state", "$state · ${jint(party, "memberCount", 0i64)}/${jint(party, "maxMembers", 0i64)} watching", muted)
+                let members = jlist(party, "members")
+                for i in 0..std.num.min(members.len(), 12u64) {
+                    let line = json_str(members[i], "name")
+                    if json_bool(members[i], "isSelf") { line.push(" (you)") }
+                    if json_bool(members[i], "isHost") { line.push(" · host") }
+                    v.text("m$i", shorten(line, 44u64), muted)
+                }
+                v.row("code", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                    v.text("c", json_str(party, "displayCode"), code)
+                    small_button(mut v, "copy", "Copy code", 110.0, true, click(Act.Copy(json_str(party, "code"))))
+                }
+            } else if !held.is_null() {
+                v.text("still", "You are still in this watch party", strong)
+                let name = json_str(held, "title")
+                if !name.is_empty() { v.text("what", shorten(name, 44u64), muted) }
+                v.text("c", json_str(held, "displayCode"), code)
+            } else {
+                v.text("how", "Enter the six-character code from whoever started the party.", muted)
+                let field = v.style(ui.Style {
+                    font: ui.Font.sized(20.0, FACE_STRONG), color: .Some(rgb(TEXT)), bg: .Some(rgb(0x101012u32)),
+                    border: .Some(rgb(0x3A3F44u32)), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(14.0, 11.0),
+                })
+                v.field("field", "ABC 123", s.draft("party:code"), ui.FieldSpec { w: .Fixed { pt: 412.0 }, h: .Fixed { pt: 50.0 }, style: field },
+                    { move text => Msg.Extra(ExtraMsg.Draft { key: "party:code", text: party_code(text) }) })
+            }
+            let error = s.draft("party:error")
+            if !error.is_empty() { paragraph(mut v, "error", error, 54u64, 2u64, 14.0, DANGER) }
+            v.row("end", ui.Box { justify: .End, gap: 10.0 }) { mut v =>
+                small_button(mut v, "close", "Close", 90.0, true, Msg.Extra(ExtraMsg.Close))
+                if !json_bool(snapshot, "canUse") { return }
+                if !party.is_null() {
+                    let host = json_bool(party, "isHost")
+                    small_button(mut v, "leave", if host { "End party" } else { "Leave" }, 110.0, !busy, click(fetch(if host { "party.end" } else { "party.leave" }, "{}", "partyLeft")))
+                    small_button(mut v, "watch", "Watch with the party", 180.0, true, click(Act.PartyPlay))
+                } else if !held.is_null() {
+                    small_button(mut v, "leave", "Leave", 90.0, !busy, click(fetch("party.leave", "{}", "partyLeft")))
+                    small_button(mut v, "rejoin", "Rejoin", 100.0, !busy, click(fetch("party.rejoin", "{}", "partyLeft")))
+                } else {
+                    let typed = s.draft("party:code")
+                    small_button(mut v, "join", if busy { "Joining…" } else { "Join" }, 100.0, typed.len() == 6u64 && !busy,
+                        click(fetch("party.join", obj("code", quoted(typed)), "partyJoined")))
+                }
+            }
+        }
+    }
+}
+
+// Collections.
+
+pub fn rows_collections(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let folders = 0u64
+    for c in s.x.collections { folders += c.folders.len() }
+    info(mut rows, "${s.x.collections.len()} collection(s)", "$folders folder(s)")
+    if s.x.collections.is_empty() { note(mut rows, "No collections yet.") }
+    else { head(mut rows, "YOUR COLLECTIONS") }
+    let count = s.x.collections.len()
+    for i in 0..count {
+        let c = s.x.collections[i]
+        // The open list is found by its title, so two alike get a number.
+        let name = c.title.clone()
+        for k in 0..i { if s.x.collections[k].title == c.title { name = "${c.title} (${i + 1u64})" } }
+        let choices: Vec<Choice> = []
+        if i > 0u64 { choice(mut choices, "Move up", false, act_call("collections.move", "{\"from\":$i,\"to\":${i - 1u64}}")) }
+        if i + 1u64 < count { choice(mut choices, "Move down", false, act_call("collections.move", "{\"from\":$i,\"to\":${i + 1u64}}")) }
+        choice(mut choices, "Delete…", false, Act.AskRemoveCollection { id: c.id.clone(), title: c.title.clone() })
+        let about = "${c.folders.len()} folder(s)"
+        if c.pinned { about.push(" · Pinned") }
+        rows.push(Row.Pick { title: move name, note: about, value: "", choices, keep: false })
+    }
+    head(mut rows, "COPY & IMPORT")
+    button_row(mut rows, "Copy collections", "Puts all your collections on the clipboard as text (JSON).", "Copy", fetch("collections.export", "{}", "collectionsText"))
+    input(mut rows, "Import collections", "Paste that text here. It replaces the collections you have now.", "collections:json", "Paste here", "Import", Act.CheckImport)
+    rows
+}
+
+fn State.check_import(mut s: State) {
+    s.ask("collections.validateImport", obj("json", quoted(s.draft("collections:json").trim())), "collectionsCheck")
+}
+
+fn State.take_import_check(mut s: State, v: std.json.Value) {
+    if !json_bool(v, "valid") {
+        let why = json_str(v, "error")
+        s.notice = if why.is_empty() { "That text is not a list of collections." } else { why }
+        return
+    }
+    s.x.menu_title = "Replace your collections?"
+    let rows: Vec<Choice> = []
+    choice(mut rows, "Replace them", false, act_call("collections.import", "{\"json\":${quoted(s.draft("collections:json").trim())},\"confirmed\":true}"))
+    choice(mut rows, "Cancel", false, Act.Nothing)
+    s.x.menu = move rows
+    let _ = s.x.drafts.remove("collections:json")
+}
+
+fn State.ask_remove_collection(mut s: State, id: str, title: str) {
+    s.x.picker = ""
+    s.x.menu_title = "Delete “$title”? No undo."
+    let rows: Vec<Choice> = []
+    choice(mut rows, "Delete", false, act_call("collections.remove", obj("id", quoted(id))))
+    choice(mut rows, "Cancel", false, Act.Nothing)
+    s.x.menu = move rows
+}
+
+// Studios and TV networks.
+
+pub struct Company {
+    name: str
+    tmdb: i64
+}
+
+/// A show's networks, or a film's studios; the other one when there are none.
+pub fn companies_of(v: std.json.Value, kind: str) -> (str, Vec<Company>) {
+    let series = kind != "movie"
+    let networks = jlist(v, "networks")
+    let studios = jlist(v, "productionCompanies")
+    let use_networks = !networks.is_empty() && (series || studios.is_empty())
+    let out: Vec<Company> = []
+    let source = if use_networks { networks } else { studios }
+    for c in source { if out.len() < 6u64 { out.push(Company { name: json_str(c, "name"), tmdb: jint(c, "tmdbId", 0i64) }) } }
+    (if use_networks && series { "network" } else { "company" }, out)
+}
+
+pub fn company_row(mut v: ui.View<Msg>, s: State) {
+    if s.x.companies.is_empty() { return }
+    let heading = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
+    v.col("companies", ui.Box { gap: 14.0 }) { mut v =>
+        v.text("h", if s.x.company_kind == "network" { "Networks" } else { "Production" }, heading)
+        v.row("chips", ui.Box { gap: 10.0 }) { mut v =>
+            let font = ui.Font.sized(14.0, FACE_STRONG)
+            let left = v.vp().w - 66.0
+            for i in 0..s.x.companies.len() {
+                let name = fit_line(mut v, s.x.companies[i].name, font, 240.0)
+                let w = v.measure_text(name, font) + 36.0
+                if w > left { break }
+                left -= w + 10.0
+                // Its page needs the TMDB number, which the engine only has with a TMDB key.
+                small_button(mut v, "c$i", name, w, s.x.companies[i].tmdb != 0i64, click(Act.Company(i)))
+            }
+        }
+    }
+}
+
+fn State.take_companies(mut s: State, v: std.json.Value) {
+    let kind = match s.details.media { .Some(m) => m.kind.clone(), .None => "movie" }
+    let (what, found) = companies_of(v, kind)
+    s.x.company_kind = move what
+    s.x.companies = move found
+}
+
+fn State.open_company(mut s: State, ix: u64) {
+    if ix >= s.x.companies.len() { return }
+    let c = Company { name: s.x.companies[ix].name.clone(), tmdb: s.x.companies[ix].tmdb }
+    s.x.company_from = match s.details.media { .Some(m) => m.kind.clone(), .None => "movie" }
+    s.remember_title()
+    s.show_company(s.x.company_kind.clone(), c)
+}
+
+fn State.show_company(mut s: State, kind: str, c: Company) {
+    let _ = s.x.data.remove("company")
+    s.x.rails = []
+    let keys: Vec<str> = []
+    for i in 0..8u64 { keys.push("company:$i") }
+    for k in keys { let _ = s.x.offsets.remove(k.clone()) }
+    s.screen = .Company
+    s.ask("details.entity", "{\"kind\":${quoted(kind)},\"entityId\":${c.tmdb},\"name\":${quoted(c.name)},\"sourceType\":${quoted(s.x.company_from)}}", "company")
+    s.x.company_kind = kind.clone()
+    s.x.company = Company { name: c.name.clone(), tmdb: c.tmdb }
+}
+
+pub fn State.show_person(mut s: State, id: u64) {
+    s.mine.person_id = id
+    s.mine.person = .None
+    s.mine.person_error = ""
+    s.screen = .Person
+    s.mine.person_request = s.call("details.person", "{\"personId\":$id}")
+}
+
+// The way back through titles, people and studios.
+
+pub enum Stop {
+    Title { kind: str, id: str, back: Screen }
+    Person(u64)
+    Studio { kind: str, name: str, tmdb: i64, from: str }
+}
+
+/// Leaving the title page for a person or studio.
+pub fn State.remember_title(mut s: State) {
+    let kind = match s.details.media { .Some(m) => m.kind.clone(), .None => "" }
+    s.x.trail.push(Stop.Title { kind, id: s.details_id.clone(), back: s.back })
+}
+
+/// A title is being opened: from a person or studio that page is kept, from anywhere else the way starts anew.
+pub fn State.remember_page(mut s: State) {
+    if s.screen == .Person { s.x.trail.push(Stop.Person(s.mine.person_id)) }
+    else if s.screen == .Company {
+        s.x.trail.push(Stop.Studio { kind: s.x.company_kind.clone(), name: s.x.company.name.clone(), tmdb: s.x.company.tmdb, from: s.x.company_from.clone() })
+    } else if s.screen != .Details { s.x.trail = [] }
+}
+
+/// Back to the last page on the way.
+pub fn State.last_page(mut s: State) {
+    match try s.x.trail.pop() {
+        .Err(_) => s.go(.Home),
+        .Ok(stop) => match stop {
+            .Title { kind, id, back } => {
+                s.screen = .Details
+                s.open_details(kind, id)
+                s.back = back
+            },
+            .Person(id) => s.show_person(id),
+            .Studio { kind, name, tmdb, from } => {
+                s.x.company_from = from.clone()
+                s.show_company(kind, Company { name: name.clone(), tmdb })
+            },
+        },
+    }
+}
+
+/// One row of a studio's page; `page` is the last one loaded.
+pub struct Rail {
+    media: str
+    which: str
+    page: i64
+    more: bool
+    busy: bool
+    items: Vec<Media>
+}
+
+fn State.take_company(mut s: State, v: std.json.Value) {
+    s.x.rails = []
+    for r in jlist(v, "rails") {
+        s.x.rails.push(Rail { media: json_str(r, "mediaType"), which: json_str(r, "railType"), page: jint(r, "currentPage", 1i64), more: json_bool(r, "hasMore"), busy: false, items: parse_media_list(r, "items") })
+    }
+    s.x.data.insert("company", v.clone())
+}
+
+/// Fetches the next page of row `key` ("company:N") when fewer than `needed` titles are there.
+pub fn State.more_titles(mut s: State, key: str, needed: u64) {
+    for i in 0..s.x.rails.len() {
+        if key != "company:$i" || !s.x.rails[i].more || s.x.rails[i].busy || s.x.rails[i].items.len() >= needed { continue }
+        s.x.rails[i].busy = true
+        let params = "{\"kind\":${quoted(s.x.company_kind)},\"entityId\":${s.x.company.tmdb},\"mediaType\":${quoted(s.x.rails[i].media)},\"railType\":${quoted(s.x.rails[i].which)},\"page\":${s.x.rails[i].page + 1i64}}"
+        s.ask("details.entity.page", params, "companyPage:${s.x.company.tmdb}:$i")
+    }
+}
+
+fn State.take_company_page(mut s: State, topic: str, v: std.json.Value) {
+    for i in 0..s.x.rails.len() {
+        if topic != "companyPage:${s.x.company.tmdb}:$i" { continue }
+        s.x.rails[i].busy = false
+        s.x.rails[i].page += 1i64
+        s.x.rails[i].more = json_bool(v, "hasMore")
+        for m in parse_media_list(v, "items") {
+            let known = false
+            for old in s.x.rails[i].items { if old.id == m.id && old.kind == m.kind { known = true } }
+            if !known { s.x.rails[i].items.push(m.clone()) }
+        }
+    }
+}
+
+fn rail_title(rail: Rail) -> str {
+    let kind = if rail.media == "movie" { "Movies" } else { "Series" }
+    let which = rail.which.clone()
+    let name = if which == "popular" { "Popular" } else if which == "top_rated" { "Top Rated" } else if which == "recent" { "Recent" } else { which }
+    "$kind • $name"
+}
+
+pub fn draw_company(mut v: ui.View<Msg>, s: State) {
+    let width = v.vp().w
+    let answer = s.topic("company")
+    let header = jsub(answer, "header")
+    v.stack("company", ui.Box { h: .Fill }) { mut v =>
+        v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            v.col("body", ui.Box { gap: 22.0, pad: ui.Insets { left: 40.0, top: 90.0, right: 40.0, bottom: 60.0 } }) { mut v =>
+                let big = type_style(mut v, 40.0, FACE_HEAVY, TEXT)
+                let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
+                let heading = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
+                v.text("name", shorten(s.x.company.name, 44u64), big)
+                if answer.is_null() {
+                    v.text("wait", if s.extra_busy() { "Loading…" } else { "This page could not be loaded." }, muted)
+                    return
+                }
+                let facts = if s.x.company_kind == "network" { "Network" } else { "Production Company" }
+                let place = json_str(header, "secondaryLabel")
+                if !place.is_empty() { facts.push(" · "); facts.push(place) }
+                let country = json_str(header, "originCountry")
+                if !country.is_empty() { facts.push(" · "); facts.push(country) }
+                v.text("facts", facts, muted)
+                let about = json_str(header, "description")
+                if !about.is_empty() { paragraph(mut v, "about", about, 110u64, 6u64, 15.0, SUBTLE) }
+                if s.x.rails.is_empty() { v.text("none", "No titles found.", muted) }
+                let fits = std.num.max(((width - 80.0 + POSTER_GAP) / (POSTER_W + POSTER_GAP)).to_u64(), 1u64)
+                for r in 0..s.x.rails.len() {
+                    let count = s.x.rails[r].items.len()
+                    if count == 0u64 { continue }
+                    let key = "company:$r"
+                    let first = s.x.offsets.lookup(key.clone()) ?? 0u64
+                    v.col_at("rail", r, ui.Box { gap: 12.0 }) { mut v =>
+                        v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.text("h", rail_title(s.x.rails[r]), heading)
+                            v.space()
+                            if first > 0u64 { round_button(mut v, "back", ICON_PREVIOUS, 34.0, Msg.Extra(ExtraMsg.Page { key: key.clone(), forward: false, step: fits })) }
+                            if first + fits < count { round_button(mut v, "more", ICON_NEXT, 34.0, Msg.Extra(ExtraMsg.Page { key: key.clone(), forward: true, step: fits })) }
+                        }
+                        v.row("cards", ui.Box { gap: POSTER_GAP }) { mut v =>
+                            for i in first..std.num.min(count, first + fits) { poster_card(mut v, s, i, s.x.rails[r].items[i], open_media(s.x.rails[r].items[i])) }
+                        }
+                    }
+                }
+            }
+        }
+        v.row("backrow", ui.Box { pad: ui.Insets.all(24.0) }) { mut v =>
+            round_button(mut v, "back", ICON_BACK, 44.0, Msg.Flow(FlowMsg.Escape))
+        }
+    }
+}
+
+/// Answers for this file. True when the topic has been dealt with.
+pub fn State.take_together(mut s: State, topic: str, v: std.json.Value) -> bool {
+    if topic == "company" { s.take_company(v); return true }
+    if topic.starts_with("companyPage:") { s.take_company_page(topic, v); return true }
+    if topic == "partyJoined" { s.take_party(v, true); return true }
+    if topic == "partyLeft" { s.take_party(v, false); return true }
+    if topic == "collectionsText" { s.x.clip = json_str(v, "json"); s.notice = COPIED; return true }
+    if topic == "collectionsCheck" { s.take_import_check(v); return true }
+    false
+}
+
+pub const COPIED: str = "Copied."

@@ -1,0 +1,99 @@
+namespace nuvioapp
+
+fn parsed(text: str) -> std.json.Value { std.json.Value.parse(text) catch { std.json.Bad { .. } => null_value() } }
+
+test "a kids profile needs a key once, and is set up after the profile is saved" {
+    let s = State.new()
+    s.profiles = [Profile { id: 1u64, name: "Main", color: 0u32, locked: false }]
+    s.open_editor(0u64)
+    s.mine.edit_name = "Ann"
+    press(mut s, Act.Local { key: "kids:on", value: "yes" })
+    s.flow(.SaveProfile)
+    assert sent(s, "profiles.create") == "(none)"
+    assert s.mine.edit_error.contains("TMDB API key")
+    s.x.drafts.insert("kids:key", " k ")
+    s.flow(.SaveProfile)
+    let id = s.mine.edit_request.clone()
+    s.flow_reply(id, "profiles.create", parsed("{\"items\":[{\"id\":1},{\"id\":3}]}"))
+    assert s.screen == .Editor
+    assert sent(s, "profiles.kids.configure") == "{\"id\":3,\"enabled\":true,\"maxRating\":\"G\",\"serviceUrl\":\"https://kids-screen.vercel.app\",\"apiKey\":\"k\"}"
+    let second = s.mine.edit_request.clone()
+    s.flow_reply(second, "profiles.kids.configure", parsed("{}"))
+    assert s.screen == .Profiles
+    assert s.draft("kids:key") == ""
+}
+
+test "a profile whose kids setting is untouched is saved in one go" {
+    let s = State.new()
+    s.profiles = [Profile { id: 2u64, name: "Kid", color: 0u32, locked: false }]
+    s.open_editor(2u64)
+    s.load_kids(parsed("{\"id\":2,\"kidsEnabled\":true,\"kidsMaxRating\":\"PG\"}"))
+    s.flow(.SaveProfile)
+    let id = s.mine.edit_request.clone()
+    s.flow_reply(id, "profiles.update", parsed("{}"))
+    assert s.screen == .Profiles
+    assert sent(s, "profiles.kids.configure") == "(none)"
+}
+
+test "Continue watching is asked once and plays what it showed" {
+    let s = State.new()
+    s.screen = .Home
+    s.active_profile = 1u64
+    s.ask_home()
+    let first = s.outbox.len()
+    answer(mut s, "home.resumePrompt.consume", "{\"parentMetaId\":\"tt1\",\"parentMetaType\":\"movie\",\"videoId\":\"tt1\",\"title\":\"A Film\"}")
+    s.ask_home()
+    let asked = 0u64
+    for r in s.outbox { if r.method == "home.resumePrompt.consume" { asked += 1u64 } }
+    assert first > 0u64 && asked == 1u64
+    press(mut s, Act.ResumeAnswer(true))
+    assert s.screen == .Streams && s.mine.title_id == "tt1"
+    assert s.topic("resumePrompt").is_null()
+}
+
+test "a plugin's settings are shown, changed and sent back" {
+    let s = State.new()
+    s.screen = .Settings
+    press(mut s, fetch("plugins.scraperSettings", "{}", "pluginSettings"))
+    answer(mut s, "plugins.scraperSettings", "{\"id\":\"p\",\"name\":\"P\",\"settings\":{\"a\":true},\"layout\":[{\"type\":\"header\",\"label\":\"H\"},{\"type\":\"toggle\",\"key\":\"a\"},{\"type\":\"toggle\",\"key\":\"b\",\"defaultValue\":true},{\"type\":\"text\",\"key\":\"t\"}]}")
+    assert s.x.page == "content/plugins/one"
+    press(mut s, Act.Local { key: "plugin:a", value: "" })
+    s.x.drafts.insert("plugin:t", "x\"y")
+    press(mut s, Act.SavePlugin)
+    assert sent(s, "plugins.saveScraperSettings") == "{\"id\":\"p\",\"settings\":{\"a\":false,\"b\":true,\"t\":\"x\\\"y\"}}"
+    assert s.x.page == "content/plugins"
+    assert parent_page("content/plugins/one") == "content/plugins"
+}
+
+test "the sign-in options open, and a device code is shown" {
+    let s = State.new()
+    s.screen = .SignedOut
+    s.x.data.insert("authOptions", parsed("{\"active\":{\"url\":\"https://x\",\"custom\":false,\"deviceLogin\":true},\"discovered\":null,\"error\":\"InvalidUrl\",\"device\":{\"status\":\"waiting\",\"code\":\"AB-12\",\"verificationUrl\":\"https://v\"}}"))
+    assert rows_sign_in(s).len() == 1u64
+    press(mut s, Act.Local { key: "auth:open", value: "yes" })
+    let code = false
+    let problem = false
+    for r in rows_sign_in(s) {
+        if r is .Button { title, .. } { if title == "AB-12" { code = true } }
+        if r is .Note(text) { if text.contains("valid web address") { problem = true } }
+    }
+    assert code && problem
+    assert s.extra_escape()
+    assert rows_sign_in(s).len() == 1u64
+}
+
+test "paging near the end of a studio's row fetches the next page once" {
+    let s = State.new()
+    s.x.companies = [Company { name: "P", tmdb: 6i64 }]
+    s.x.company_kind = "company"
+    press(mut s, Act.Company(0u64))
+    answer(mut s, "details.entity", "{\"rails\":[{\"mediaType\":\"movie\",\"railType\":\"popular\",\"currentPage\":1,\"hasMore\":true,\"items\":[{\"id\":\"a\",\"type\":\"movie\"},{\"id\":\"b\",\"type\":\"movie\"}]}]}")
+    update(mut s, Msg.Extra(ExtraMsg.Page { key: "company:0", forward: true, step: 1u64 }))
+    update(mut s, Msg.Extra(ExtraMsg.Page { key: "company:0", forward: false, step: 1u64 }))
+    let asked = 0u64
+    for r in s.outbox { if r.method == "details.entity.page" { asked += 1u64 } }
+    assert asked == 1u64
+    answer(mut s, "details.entity.page", "{\"hasMore\":false,\"items\":[{\"id\":\"b\",\"type\":\"movie\"},{\"id\":\"c\",\"type\":\"movie\"}]}")
+    assert s.x.rails[0].items.len() == 3u64
+    assert !s.x.rails[0].more && s.x.rails[0].page == 2i64
+}

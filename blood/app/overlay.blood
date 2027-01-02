@@ -14,6 +14,8 @@ pub fn draw_extra_overlay(mut v: ui.View<Msg>, s: State) {
             }
         }
     }
+    if !s.draft("party:open").is_empty() { draw_party(mut v, s); return }
+    if s.screen == .Home && !s.topic("resumePrompt").is_null() { draw_resume(mut v, s); return }
     let doomed = s.draft("downloads:delete")
     if s.screen == .Downloads && !doomed.is_empty() { draw_delete(mut v, s, doomed) }
     if !s.draft("random:open").is_empty() { draw_random(mut v, s) }
@@ -24,6 +26,8 @@ fn State.filter_source(s: State) -> Vec<Row> {
     if s.screen == .Settings { settings_rows(s) }
     else if s.screen == .Library { library_rows(s) }
     else if s.screen == .Search { discover_rows(s) }
+    else if s.screen == .SignedOut { rows_sign_in(s) }
+    else if s.screen == .Editor { rows_kids(s) }
     else { [] }
 }
 
@@ -64,6 +68,7 @@ fn extra_pictures(s: State, mut jobs: Vec<PictureJob>) {
             if is_episode(item) { want(mut jobs, shot_art(item), SHOT_W, SHOT_H, 8.0, .Cover) }
         }
     }
+    if s.screen == .Home && !s.topic("resumePrompt").is_null() { want(mut jobs, strip_url(parse_continue(s.topic("resumePrompt"))), 130.0, 195.0, 10.0, .Cover) }
     if !s.draft("random:open").is_empty() {
         want(mut jobs, json_str(jsub(s.topic("random"), "item"), "poster"), 130.0, 195.0, 10.0, .Cover)
     }

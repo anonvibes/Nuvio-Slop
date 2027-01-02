@@ -187,6 +187,7 @@ pub fn draw_details(mut v: ui.View<Msg>, s: State) {
                         episode_list(mut v, s)
                         cast_row(mut v, s)
                         trailer_row(mut v, s)
+                        company_row(mut v, s)
                     },
                 }
             }

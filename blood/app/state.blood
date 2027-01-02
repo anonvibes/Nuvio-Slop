@@ -20,6 +20,7 @@ pub enum Screen {
     Downloads
     Catalog
     Folder
+    Company
 }
 
 pub enum Msg {
@@ -132,6 +133,7 @@ fn quoted(text: str) -> str {
 }
 
 fn State.open_details(mut s: State, kind: str, id: str) {
+    s.remember_page()
     if s.screen != .Details { s.back = s.screen }
     s.screen = .Details
     s.details = Details.empty()
@@ -140,6 +142,7 @@ fn State.open_details(mut s: State, kind: str, id: str) {
     s.x.season_chosen = false
     s.x.title_watched = TitleWatched.new()
     s.x.rating = Rating.new()
+    s.x.companies = []
     s.extras_request = ""
     s.runtime = ""
     s.cast.clear()
@@ -151,6 +154,7 @@ fn State.open_details(mut s: State, kind: str, id: str) {
 
 fn State.go(mut s: State, screen: Screen) {
     s.screen = screen
+    s.x.trail = []
     s.notice = ""
     if screen == .Home && s.shelves.is_empty() { let _ = s.call("home.refresh", "{\"force\":false}") }
     s.extra_entered(screen)
@@ -199,6 +203,7 @@ fn State.ask_extras(mut s: State) {
 fn State.take_extras(mut s: State, v: std.json.Value) {
     s.runtime = json_str(v, "runtime")
     s.cast = parse_cast(v)
+    s.take_companies(v)
     s.flow_extras(v)
 }
 
@@ -339,7 +344,7 @@ pub fn update(mut s: State, move msg: Msg) {
                 set_first(mut s.search_first, shelf, next)
             }
         },
-        .Back => { s.screen = s.back; if s.screen == .Home { s.ask_home() } },
+        .Back => { if s.back == .Person || s.back == .Company { s.last_page(); return }; s.screen = s.back; if s.screen == .Home { s.ask_home() } },
         .ToggleLibrary => {
             if s.details.media is .Some(m) {
                 let method = if s.in_library(m.id) { "library.remove" } else { "library.add" }

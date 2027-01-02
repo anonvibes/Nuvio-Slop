@@ -1,8 +1,8 @@
 namespace nuvio.watch
 
 // The service part of engine-rs/src/watch/watch_progress_repository.rs for Nuvio Sync: load, save,
-// record playback, remove, pull and push. Tracking providers are not a progress source here, and
-// titles are not filled in from add-ons (blood/status/watch.md). Server calls happen on the calling
+// record playback, remove, pull and push. Tracking providers are not a progress source here
+// (blood/status/watch.md). Server calls happen on the calling
 // thread.
 
 pub const WATCH_PROGRESS_STORE: str = "nuvio_watch_progress"
@@ -30,6 +30,10 @@ pub struct ProgressState {
     pub delta_cursor_event_id: i64 = 0,
     pub delta_initialized: bool = false,
     pub recent_writes: Vec<RecentWrite> = [],
+    // progress_titles.blood: videos no add-on could name, and whether a run is on.
+    pub title_failures: Map<str, TitleFailure> = [],
+    pub titles_running: bool = false,
+    pub titles_wanted: bool = false,
 }
 
 pub struct ProgressService {
@@ -116,6 +120,8 @@ pub fn ProgressService.ensure_loaded(p: ProgressService, core: nuvio.core.Core, 
     p.state.with { mut s =>
         if !s.has_loaded || s.profile_id != profile_id {
             let next = progress_state_from(core.storage, profile_id, s.generation + 1)
+            next.titles_running = s.titles_running
+            next.titles_wanted = s.titles_wanted
             let _ = std.mem.replace(mut s, move next)
         }
     }
@@ -123,7 +129,7 @@ pub fn ProgressService.ensure_loaded(p: ProgressService, core: nuvio.core.Core, 
 
 pub fn ProgressService.clear_local_state(p: ProgressService) {
     p.state.with { mut s =>
-        let next = ProgressState { generation: s.generation + 1 }
+        let next = ProgressState { generation: s.generation + 1, titles_running: s.titles_running, titles_wanted: s.titles_wanted }
         let _ = std.mem.replace(mut s, move next)
     }
 }

@@ -431,11 +431,12 @@ pub fn home_extras_json(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock
 }
 
 // Sends what is on this computer at once, then again with Up next worked out.
-fn refreshed(app: nuvio.App) -> str needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub fn refreshed(app: nuvio.App) -> str needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let profile_id = nuvio.watch.active_profile_id(app)
     ensure_watch_loaded(app, profile_id)
     app.bridge.emit(HOME_EXTRAS_TOPIC, home_extras_json(app))
     let epoch = app.bridge.epoch()
+    nuvio.watch.fill_in_titles(app, profile_id, { => app.bridge.emit(HOME_EXTRAS_TOPIC, home_extras_json(app)) })
     let cards = resolve_up_next(app, profile_id, preferences_of(app, profile_id))
     if app.bridge.epoch() == epoch {
         app.home.extras.with { mut s =>
@@ -529,7 +530,7 @@ fn mark_watched(app: nuvio.App, call: nuvio.bridge.Call, profile_id: i32)
 }
 
 pub fn handle_extras(app: nuvio.App, call: nuvio.bridge.Call) -> str
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
     if call.method == "home.extras.snapshot" { return home_extras_json(app) }
     if call.method == "home.resumePrompt.consume" { return consume_resume_prompt(app) }
     let profile_id = nuvio.watch.active_profile_id(app)

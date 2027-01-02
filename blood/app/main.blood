@@ -188,6 +188,10 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
             // A Tab key press (code 9), so the toolkit's own focus order is used.
             let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => { let _ = sh.post_event(ui.engine.EV_KEY, shift, 9i32, 0i32) } }
         }
+        if !s.x.clip.is_empty() {
+            let text = std.mem.take(mut s.x.clip)
+            let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => { let _ = sh.clipboard_write(text) } }
+        }
         if r.window(ui.app.MAIN) is .Some(info) {
             if info.w > 0.0 { width = info.w; height = info.h }
         }

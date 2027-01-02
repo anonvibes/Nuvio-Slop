@@ -59,6 +59,7 @@ pub fn draw_signed_out(mut v: ui.View<Msg>, s: State) {
             let other = if s.mine.signup { "Already have an account? Sign in" } else { "Don't have an account? Sign up" }
             text_link(mut v, "switch", other, Msg.Flow(FlowMsg.ToggleSignup))
             pill(mut v, "guest", "Continue without an account", 360.0, false, Msg.Guest)
+            v.col("more", ui.Box { w: .Fixed { pt: 560.0 }, gap: 14.0 }) { mut v => draw_rows(mut v, s, rows_sign_in(s), 560.0) }
         }
     }
 }
@@ -166,6 +167,7 @@ pub fn draw_editor(mut v: ui.View<Msg>, s: State) {
                     if locked { pill(mut v, "clear", "Remove PIN", 150.0, false, Msg.Flow(FlowMsg.RemovePin)) }
                 }
             }
+            v.col("kids", ui.Box { w: .Fixed { pt: 560.0 }, gap: 14.0 }) { mut v => draw_rows(mut v, s, rows_kids(s), 560.0) }
             error_line(mut v, "error", s.mine.edit_error)
             v.row("buttons", ui.Box { w: .Hug, gap: 12.0 }) { mut v =>
                 let words = if !s.mine.edit_request.is_empty() { "Saving…" } else if creating { "Create profile" } else { "Save" }
