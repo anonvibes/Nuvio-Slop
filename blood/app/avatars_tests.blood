@@ -1,0 +1,60 @@
+namespace nuvioapp
+
+fn two_profiles() -> State {
+    let s = State.new()
+    s.profiles = [Profile { id: 1u64, name: "Main", color: 0u32, locked: false }, Profile { id: 2u64, name: "Ann", color: 0u32, locked: false }]
+    s
+}
+
+const CATALOGUE: str = "{\"items\":[{\"id\":1,\"avatarId\":\"b\"},{\"id\":2,\"avatarId\":\"a\",\"avatarUrl\":\"https://x/own.png\"}],\"avatars\":[{\"id\":\"a\",\"color\":\"#112233\",\"url\":\"https://x/a.png\"},{\"id\":\"b\",\"url\":\"https://x/b.png\"}]}"
+
+test "a saved link wins over the catalogue picture, and editing keeps the picture" {
+    let s = two_profiles()
+    s.open_editor(2u64)
+    let id = s.mine.profiles_request.clone()
+    s.flow_reply(id, "profiles.snapshot", parsed(CATALOGUE))
+    assert profile_picture(s, 1u64) == "https://x/b.png"
+    assert profile_picture(s, 2u64) == "https://x/own.png"
+    s.flow(.SaveProfile)
+    assert sent(s, "profiles.update").contains("\"avatarUrl\":\"https://x/own.png\",\"avatarId\":null")
+}
+
+test "picking a catalogue picture drops the link and takes its colour" {
+    let s = two_profiles()
+    s.open_editor(2u64)
+    let id = s.mine.profiles_request.clone()
+    s.flow_reply(id, "profiles.snapshot", parsed(CATALOGUE))
+    press(mut s, Act.Local { key: "avatar:id", value: "a" })
+    assert edited_picture(s) == "https://x/a.png"
+    assert s.mine.edit_color == "#112233"
+    s.flow(.SaveProfile)
+    assert sent(s, "profiles.update").contains("\"avatarUrl\":null,\"avatarId\":\"a\"")
+}
+
+test "saving before the profile list arrives leaves the picture alone" {
+    let s = two_profiles()
+    s.open_editor(2u64)
+    s.flow(.SaveProfile)
+    assert !sent(s, "profiles.update").contains("avatar\"") && !sent(s, "profiles.update").contains("avatarId")
+}
+
+test "a new profile copies the add-ons left ticked, and is never made twice" {
+    let s = two_profiles()
+    s.open_editor(0u64)
+    s.mine.edit_name = "Kim"
+    press(mut s, Act.Local { key: "copy:on", value: "yes" })
+    s.flow(.SaveProfile)
+    assert s.mine.edit_error == "Choose the profile to copy add-ons from."
+    press(mut s, Act.Local { key: "copy:from", value: "1" })
+    assert sent(s, "profiles.addons.snapshot") == "{\"id\":1}"
+    s.x.data.insert("copyAddons", parsed("[{\"url\":\"https://one/manifest.json\",\"name\":\"One\",\"enabled\":true},{\"url\":\"https://two/manifest.json\",\"name\":\"Two\",\"enabled\":true}]"))
+    press(mut s, Act.Local { key: "copy:skip:https://one/manifest.json", value: "yes" })
+    s.flow(.SaveProfile)
+    let made = sent(s, "profiles.create")
+    assert made.contains("\"addonCopyProfileId\":1,\"addonCopyUrls\":[\"https://two/manifest.json\"]")
+    assert made.contains("\"usesPrimaryAddons\":false")
+    let id = s.mine.edit_request.clone()
+    assert s.flow_error(id, "PROFILE_CREATED_ADDON_COPY_FAILED", "Profile was created, but add-ons could not be copied.")
+    s.flow(.SaveProfile)
+    assert s.mine.edit_request.is_empty()
+}

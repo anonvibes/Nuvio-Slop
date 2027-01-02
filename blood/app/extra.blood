@@ -338,6 +338,7 @@ pub fn State.extra_failed(mut s: State, id: str) -> bool {
     match s.x.asked.remove(id.clone()) {
         .Some(topic) => {
             s.edit_failed(topic)
+            if topic == "copyAddons" { s.x.drafts.insert("copy:failed", s.draft("copy:from")) }
             if topic.starts_with("quality:") { s.x.menu.clear() }
             quiet_topic(topic)
         },
@@ -436,6 +437,7 @@ fn State.act(mut s: State, act: Act) {
         .Local { key, value } => {
             if value.is_empty() { let _ = s.x.drafts.remove(key.clone()) }
             else { s.x.drafts.insert(key.clone(), value.clone()) }
+            if s.screen == .Editor { s.editor_choice(key, value) }
         },
         .Filter => {
             s.go(.Settings)

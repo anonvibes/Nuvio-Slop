@@ -2,7 +2,6 @@ namespace nuvio.account
 
 // The account methods the screens call (account/bridge.rs and the session half of the runtime).
 
-const NOT_YET: str = "This is not available in this build yet"
 const PUBLIC_SUPPORTERS_WALL: str = "https://nuvio.tv/api/supporters/wall"
 
 pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
@@ -281,10 +280,9 @@ fn create_profile(app: nuvio.App, call: nuvio.bridge.Call) -> str
     let plugins = flag_param(call, "usesPrimaryPlugins") ?? false
     let allowlist = list_param(call, "primaryAddonsAllowlist")?
     let addon_source = profile_index_param(call, "addonSyncProfileId")?
-    // Copying add-ons or settings needs services that are not ported: refuse before anything is made.
-    if profile_index_param(call, "addonCopyProfileId")?.is_some() || profile_index_param(call, "settingsCopyProfileId")?.is_some() {
-        fail nuvio.bridge.BridgeError.failed(NOT_YET)
-    }
+    let copied = prepare_addon_copy(app, call, .None, addon_source)?
+    let settings_source = profile_index_param(call, "settingsCopyProfileId")?
+    if settings_source is .Some(from) { let _ = require_profile(app, from)? }
     check_link(app, .None, addon_source)?
     let before: Vec<i32> = []
     let _ = pull_account_profiles(app)
@@ -351,7 +349,39 @@ fn create_profile(app: nuvio.App, call: nuvio.bridge.Call) -> str
         }
     }
     if addon_source.is_some() { set_link(app, index, addon_source)? }
+    if copied is .Some(rows) {
+        let written = try app.content.addons.save_independent_profile_addons(app.core, index, rows.view_of(), app.account.is_anonymous())
+        if written is .Err(_) {
+            fail nuvio.bridge.BridgeError.of("PROFILE_CREATED_ADDON_COPY_FAILED",
+                "Profile was created, but add-ons could not be copied. Open All profiles and edit ${made.name} to retry")
+        }
+    }
+    if !app.account.is_anonymous() {
+        // A new profile starts with the open profile's settings, or with the ones asked for.
+        let active = app.account.active_profile_id()
+        let from = settings_source ?? active
+        let seeded = from != index && seed_settings(app.core, active, from, index)
+        if !seeded && from != active && from != index {
+            fail nuvio.bridge.BridgeError.of("PROFILE_CREATED_SETTINGS_COPY_FAILED",
+                "Profile was created, but settings could not be copied. Open All profiles and edit ${made.name} to adjust them")
+        }
+    }
     profiles_reply(app)
+}
+
+/// The add-ons picked from another profile, None when nothing is to be copied.
+fn prepare_addon_copy(app: nuvio.App, call: nuvio.bridge.Call, target: Option<i32>, live_source: Option<i32>) -> Option<Vec<nuvio.content.AddonRow>>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
+    let .Some(source) = profile_index_param(call, "addonCopyProfileId")? else { return .None }
+    let _ = require_profile(app, source)?
+    if target == Option.Some(source) || live_source.is_some() {
+        fail invalid("Choose a different profile and turn off Sync all add-ons to copy")
+    }
+    let .Some(urls) = list_param(call, "addonCopyUrls")? else { fail invalid("Select the add-ons to copy") }
+    if target.is_some() && urls.is_empty() { fail invalid("Select at least one add-on to import") }
+    let kids = flag_param(call, "kidsEnabled") ?? false
+    if target is .Some(index) && require_profile(app, index)?.kids_enabled { kids = true }
+    .Some(select_copied_addons(addon_rows_of(app, source)?, urls.clone(), kids)?)
 }
 
 fn update_profile(app: nuvio.App, call: nuvio.bridge.Call) -> str
@@ -363,7 +393,7 @@ fn update_profile(app: nuvio.App, call: nuvio.bridge.Call) -> str
     } else {
         profile.addon_sync_profile_id
     }
-    if profile_index_param(call, "addonCopyProfileId")?.is_some() { fail nuvio.bridge.BridgeError.failed(NOT_YET) }
+    let copied = prepare_addon_copy(app, call, .Some(index), addon_source)?
     if addon_source != profile.addon_sync_profile_id { check_link(app, .Some(index), addon_source)? }
     let wanted = copy_profile(profile)
     if text_param(call, "name") is .Some(name) { wanted.name = valid_profile_name(name)? }
@@ -391,6 +421,10 @@ fn update_profile(app: nuvio.App, call: nuvio.bridge.Call) -> str
     }
     if !stored { fail nuvio.bridge.BridgeError.of("PROFILE_UPDATE_FAILED", "Profile changes were not saved") }
     if has_param(call, "addonSyncProfileId") { set_link(app, index, addon_source)? }
+    if copied is .Some(rows) {
+        // What the profile already has keeps its place and its settings.
+        save_addon_rows(app, index, nuvio.content.merge_addon_import(addon_rows_of(app, index)?, rows.clone()).view_of())?
+    }
     profiles_reply(app)
 }
 

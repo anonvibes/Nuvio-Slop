@@ -33,7 +33,7 @@ priv fn loose_text(call: nuvio.bridge.Call, key: str) -> Option<str> {
     }
 }
 
-priv fn addon_rows_of(app: nuvio.App, id: i32) -> Vec<nuvio.content.AddonRow>
+pub fn addon_rows_of(app: nuvio.App, id: i32) -> Vec<nuvio.content.AddonRow>
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
     let read = try app.content.addons.read_profile_addon_snapshot(app.core, id, app.account.is_anonymous())
     match move read {
@@ -42,7 +42,7 @@ priv fn addon_rows_of(app: nuvio.App, id: i32) -> Vec<nuvio.content.AddonRow>
     }
 }
 
-priv fn save_addon_rows(app: nuvio.App, id: i32, rows: [nuvio.content.AddonRow])
+pub fn save_addon_rows(app: nuvio.App, id: i32, rows: [nuvio.content.AddonRow])
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
     let saved = try app.content.addons.save_independent_profile_addons(app.core, id, rows, app.account.is_anonymous())
     if saved is .Err(e) { fail nuvio.bridge.BridgeError.failed(e.message) }

@@ -174,6 +174,32 @@ fn push_settings_blob(core: nuvio.core.Core, profile_id: i32, blob: std.json.Val
     }
 }
 
+/// One-time copy of one profile's settings onto another; the saved keys stay behind. False when it could not be done.
+pub fn seed_settings(core: nuvio.core.Core, active: i32, source: i32, target: i32) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if source == target { return false }
+    if source == active {
+        let .Some(own) = export_settings_blob(core, active) else { return false }
+        return push_settings_blob(core, target, own)
+    }
+    let places: Vec<i32> = if source == 1 { [1] } else { [source, 1] }
+    for id in places {
+        let asked = try core.supabase.rpc("sync_pull_profile_settings_blob",
+            "{\"p_profile_id\":$id,\"p_platform\":${std.json.encode(DESKTOP_SYNC_PLATFORM.clone())}}")
+        let answer = match move asked {
+            .Ok(v) => v,
+            .Err(_) => return false,
+        }
+        let row: Option<std.json.Value> = first_row(answer) catch { _ => return false }
+        let .Some(found) = move row else { continue }
+        let .Some(settings) = field_of(found, "settings_json") else { continue }
+        if settings.is_null() { continue }
+        let .Some(blob) = normalize_blob(settings) else { return false }
+        return push_settings_blob(core, target, blob)
+    }
+    false
+}
+
 fn save_synced_record(core: nuvio.core.Core, profile_id: i32, user_id: str, blob: std.json.Value)
     needs { std.sys.Fs, std.sys.Clock } {
     put_stored_text(core, "nuvio_tmdb_settings", "synced_profile_settings", profile_id, "$user_id\n${blob.encode()}")

@@ -78,7 +78,6 @@ pub struct Mine {
     edit_id: u64
     edit_name: str
     edit_color: str
-    edit_shared_addons: bool
     edit_request: str
     edit_error: str
     profiles_request: str
@@ -131,7 +130,7 @@ pub fn Mine.new() -> Mine {
         signup: false, email: "", password: "", show_password: false, auth_request: "", auth_error: "",
         managing: false, pin_mode: .Closed, pin_profile: 0u64, pin: "", pin_current: "", pin_request: "",
         pin_error: "", account_password: "", edit_id: 0u64, edit_name: "", edit_color: "#1E88E5",
-        edit_shared_addons: false, edit_request: "", edit_error: "", profiles_request: "", confirm_delete: false,
+        edit_request: "", edit_error: "", profiles_request: "", confirm_delete: false,
         play_video: "", play_label: "", resume_ms: 0u64, trailers: [], cast: [],
         kind: "", title_id: "", video_id: "", season: 0u64, episode: 0u64, heading: "", subheading: "",
         backdrop: "", logo: "", streams_request: "", streams_loading: false, groups: [], filter: "",
@@ -152,7 +151,6 @@ pub enum FlowMsg {
     NewProfile
     EditName(str)
     EditColor(u64)
-    ToggleSharedAddons
     SaveProfile
     CancelEdit
     AskDelete
@@ -280,11 +278,11 @@ fn State.open_editor(mut s: State, id: u64) {
     s.mine.edit_id = id
     s.mine.edit_name = ""
     s.mine.edit_color = "#1E88E5"
-    s.mine.edit_shared_addons = id != 1u64 && id != 0u64
     s.mine.edit_error = ""
     s.mine.edit_request = ""
     s.mine.confirm_delete = false
     s.forget_kids()
+    s.forget_copy()
     for i in 0..s.profiles.len() {
         if s.profiles[i].id == id {
             s.mine.edit_name = s.profiles[i].name.clone()
@@ -293,17 +291,20 @@ fn State.open_editor(mut s: State, id: u64) {
     }
     s.screen = .Editor
     s.notice = ""
-    // The session list does not say whether add-ons are shared; the profile list does.
-    if id != 0u64 { s.mine.profiles_request = s.call("profiles.snapshot", "{}") }
+    // The session list does not know the kids setting or the picture; the profile list does.
+    s.mine.profiles_request = s.call("profiles.snapshot", "{}")
 }
 
 fn State.save_profile(mut s: State) {
     let name = s.mine.edit_name.trim().clone()
     if name.is_empty() || !s.mine.edit_request.is_empty() { return }
+    // A profile that was made but not finished must not be made twice.
+    if !s.draft("copy:made").is_empty() { return }
     s.mine.edit_error = s.kids_missing()
+    if s.mine.edit_error.is_empty() { s.mine.edit_error = s.copy_missing() }
     if !s.mine.edit_error.is_empty() { return }
-    let shared = if s.mine.edit_id == 1u64 { "" } else { ",\"usesPrimaryAddons\":${s.mine.edit_shared_addons}" }
-    let body = "\"name\":${quoted(name)},\"avatarColorHex\":${quoted(s.mine.edit_color)}$shared"
+    let more = s.copy_params()
+    let body = "\"name\":${quoted(name)},\"avatarColorHex\":${quoted(s.mine.edit_color)}$more"
     s.mine.edit_request = if s.mine.edit_id == 0u64 { s.call("profiles.create", "{$body}") }
         else { s.call("profiles.update", "{\"id\":${s.mine.edit_id},$body}") }
 }
@@ -311,6 +312,8 @@ fn State.save_profile(mut s: State) {
 fn State.leave_editor(mut s: State) {
     s.screen = .Profiles
     s.forget_kids()
+    s.forget_copy()
+    s.ask("profiles.snapshot", "{}", "profiles")
     s.mine.edit_request = ""
     s.mine.confirm_delete = false
 }
@@ -484,7 +487,6 @@ pub fn State.flow(mut s: State, move msg: FlowMsg) {
             let colors = profile_colors()
             if i < colors.len() { s.mine.edit_color = colors[i].clone() }
         },
-        .ToggleSharedAddons => s.mine.edit_shared_addons = !s.mine.edit_shared_addons,
         .SaveProfile => s.save_profile(),
         .CancelEdit => s.leave_editor(),
         .AskDelete => s.mine.confirm_delete = true,
@@ -573,6 +575,7 @@ pub fn State.flow_error(mut s: State, id: str, code: str, message: str) -> bool 
     } else if id == s.mine.edit_request {
         s.mine.edit_request = ""
         s.mine.edit_error = message.clone()
+        if code.starts_with("PROFILE_CREATED_") { s.x.drafts.insert("copy:made", "yes") }
     } else if id == s.mine.play_request {
         s.mine.play_request = ""
         s.mine.playing = ""
@@ -630,10 +633,11 @@ pub fn State.flow_reply(mut s: State, id: str, method: str, result: std.json.Val
         s.leave_editor()
         let _ = s.call("session.snapshot", "{}")
     } else if id == s.mine.profiles_request {
+        s.x.data.insert("profiles", result.clone())
         if result.get_view("items") is .Some(list) {
             for i in 0..list.len() {
                 if list.at_view(i) is .Some(item) {
-                    if json_u64(item, "id") == s.mine.edit_id { s.mine.edit_shared_addons = json_bool(item, "usesPrimaryAddons"); s.load_kids(item) }
+                    if json_u64(item, "id") == s.mine.edit_id { s.load_kids(item); s.load_avatar(item) }
                 }
             }
         }

@@ -1,0 +1,190 @@
+namespace nuvioapp
+
+// Profile pictures, and starting a profile with another one's add-ons or settings.
+
+const CHOICE: f32 = 64.0
+const CHOICES_PER_ROW: u64 = 7
+
+/// The address of a catalogue picture, "" when the list is not here or does not have it.
+fn avatar_address(s: State, id: str) -> str {
+    if id.is_empty() { return "" }
+    for a in jlist(s.topic("profiles"), "avatars") { if json_str(a, "id") == id { return json_str(a, "url") } }
+    ""
+}
+
+/// The picture of a saved profile, "" when it has none.
+pub fn profile_picture(s: State, id: u64) -> str {
+    for p in jlist(s.topic("profiles"), "items") {
+        if json_u64(p, "id") != id { continue }
+        let own = json_str(p, "avatarUrl")
+        return if own.is_empty() { avatar_address(s, json_str(p, "avatarId")) } else { own }
+    }
+    ""
+}
+
+/// The picture chosen on the profile page.
+pub fn edited_picture(s: State) -> str {
+    let own = s.draft("avatar:url").trim().clone()
+    if own.is_empty() { avatar_address(s, s.draft("avatar:id")) } else { own }
+}
+
+pub fn avatar_pictures(s: State, mut jobs: Vec<PictureJob>) {
+    if s.screen == .Profiles {
+        for p in s.profiles { want(mut jobs, profile_picture(s, p.id), AVATAR, AVATAR, AVATAR / 2.0, .Cover) }
+    } else if s.screen == .Editor {
+        want(mut jobs, edited_picture(s), EDIT_AVATAR, EDIT_AVATAR, EDIT_AVATAR / 2.0, .Cover)
+        for a in jlist(s.topic("profiles"), "avatars") { want(mut jobs, json_str(a, "url"), CHOICE, CHOICE, CHOICE / 2.0, .Cover) }
+    }
+}
+
+/// The catalogue, as rows of round pictures.
+pub fn draw_avatar_choices(mut v: ui.View<Msg>, s: State) {
+    let list = jlist(s.topic("profiles"), "avatars")
+    if list.is_empty() { return }
+    let chosen = if s.draft("avatar:url").trim().is_empty() { s.draft("avatar:id") } else { "" }
+    let rows = (list.len() + CHOICES_PER_ROW - 1u64) / CHOICES_PER_ROW
+    v.col("avatars", ui.Box { w: .Hug, gap: 12.0 }) { mut v =>
+        for r in 0..rows {
+            v.row_at("line", r, ui.Box { w: .Hug, gap: 12.0 }) { mut v =>
+                for i in (r * CHOICES_PER_ROW)..std.num.min(list.len(), (r + 1u64) * CHOICES_PER_ROW) {
+                    let id = json_str(list[i], "id")
+                    let members = json_bool(list[i], "memberOnly")
+                    let ring = v.style(ui.Style {
+                        bg: .Some(rgb(parse_color(json_str(list[i], "color"), SURFACE))), corners: .Circle, border_w: 3.0,
+                        border: .Some(if id == chosen { rgb(TEXT) } else { rgba(0x000000u32, 0.0) }),
+                        hover_opacity: .Some(if members { 0.35 } else { 0.8 }), opacity: if members { 0.35 } else { 1.0 }, pressed_border: .Some(rgb(SUBTLE)),
+                    })
+                    v.col_at("pick", i, ui.Box { w: .Fixed { pt: CHOICE }, h: .Fixed { pt: CHOICE }, style: ring }) { mut v =>
+                        if !members { v.on_click(Msg.Extra(ExtraMsg.Do(Act.Local { key: "avatar:id", value: id }))) }
+                        let _ = picture(mut v, s, "p", json_str(list[i], "url"), CHOICE, CHOICE, .Cover)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the profile list says about the profile being edited.
+pub fn State.load_avatar(mut s: State, item: std.json.Value) {
+    s.x.drafts.insert("avatar:loaded", "yes")
+    s.x.drafts.insert("avatar:id", json_str(item, "avatarId"))
+    s.x.drafts.insert("avatar:url", json_str(item, "avatarUrl"))
+}
+
+/// Follows a choice on the profile page: a catalogue picture and a link exclude each other.
+pub fn State.editor_choice(mut s: State, key: str, value: str) {
+    if key == "avatar:id" {
+        let _ = s.x.drafts.remove("avatar:url")
+        for a in jlist(s.topic("profiles"), "avatars") {
+            let color = json_str(a, "color")
+            if json_str(a, "id") == value && !color.is_empty() { s.mine.edit_color = color }
+        }
+    } else if key == "copy:from" {
+        let _ = s.x.data.remove("copyAddons")
+        let _ = s.x.drafts.remove("copy:failed")
+        s.ask("profiles.addons.snapshot", "{\"id\":$value}", "copyAddons")
+    }
+}
+
+pub fn State.forget_copy(mut s: State) {
+    let gone: Vec<str> = []
+    for key in s.x.drafts.keys() { if key.starts_with("avatar:") || key.starts_with("copy:") { gone.push(key.clone()) } }
+    s.drop(gone)
+    let _ = s.x.data.remove("copyAddons")
+}
+
+fn source_choices(s: State, key: str) -> Vec<Choice> {
+    let choices: Vec<Choice> = []
+    for p in s.profiles {
+        if p.id != s.mine.edit_id { choice(mut choices, p.name, s.draft(key) == "${p.id}", Act.Local { key: key.clone(), value: "${p.id}" }) }
+    }
+    choices
+}
+
+fn switch_act(s: State, key: str) -> Act { Act.Local { key: key.clone(), value: if s.draft(key).is_empty() { "yes" } else { "" } } }
+
+pub fn rows_picture(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    input(mut rows, "Custom picture link", "Paste an image link, or leave this empty and pick a picture below.", "avatar:url", "https://example.com/avatar.png", "", Act.Nothing)
+    rows
+}
+
+pub fn rows_copy(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let creating = s.mine.edit_id == 0u64
+    let sources = source_choices(s, "copy:from")
+    if sources.is_empty() { return rows }
+    let kids = !s.draft("kids:on").is_empty()
+    head(mut rows, if creating { "START FROM ANOTHER PROFILE" } else { "IMPORT ADD-ONS" })
+    let on = !s.draft("copy:on").is_empty()
+    toggle(mut rows, if creating { "Copy add-ons from another profile" } else { "Import add-ons from another profile" },
+        if creating { "Copied once. Later changes are not followed." } else { "Only new add-ons are added. What is here stays as it is." }, on, switch_act(s, "copy:on"))
+    if on {
+        pick(mut rows, "Copy from", "", move sources)
+        if !s.draft("copy:from").is_empty() {
+            let list = s.topic("copyAddons")
+            if s.draft("copy:failed") == s.draft("copy:from") {
+                button_row(mut rows, "Could not load its add-ons", "", "Try again", Act.Local { key: "copy:from", value: s.draft("copy:from") })
+            } else if list.is_null() { info(mut rows, "Loading add-ons…", "") }
+            else if list.len() == 0u64 { info(mut rows, "This profile has no add-ons.", "") }
+            else {
+                for i in 0..list.len() {
+                    let .Some(a) = list.at_view(i) else { continue }
+                    if json_bool(a, "recommended") { continue }
+                    let blocked = kids && json_bool(a, "kidsConflicting")
+                    let skip = "copy:skip:${json_str(a, "url")}"
+                    toggle(mut rows, json_str(a, "name"), if blocked { "Not for kids profiles: conflicts with KidsScreen" } else if json_bool(a, "enabled") { "On" } else { "Switched off in that profile" },
+                        !blocked && s.draft(skip).is_empty(), if blocked { Act.Nothing } else { switch_act(s, skip) })
+                }
+            }
+        }
+    }
+    if creating {
+        let settings = !s.draft("copy:settings").is_empty()
+        toggle(mut rows, "Copy settings from another profile", "Off starts with the settings of the profile now open. Saved keys are never copied.", settings, switch_act(s, "copy:settings"))
+        if settings { pick(mut rows, "Copy settings from", "", source_choices(s, "copy:settingsFrom")) }
+    }
+    rows
+}
+
+fn State.copied_urls(s: State) -> Vec<str> {
+    let urls: Vec<str> = []
+    let list = s.topic("copyAddons")
+    let kids = !s.draft("kids:on").is_empty()
+    for i in 0..list.len() {
+        let .Some(a) = list.at_view(i) else { continue }
+        let url = json_str(a, "url")
+        if s.draft("copy:skip:$url").is_empty() && !(kids && json_bool(a, "kidsConflicting")) { urls.push(url) }
+    }
+    urls
+}
+
+/// Why the profile cannot be saved yet, "" when it can.
+pub fn State.copy_missing(s: State) -> str {
+    let link = s.draft("avatar:url").trim().clone()
+    if !link.is_empty() && !link.starts_with("http://") && !link.starts_with("https://") { return "The picture link must start with http:// or https://." }
+    if !s.draft("copy:settings").is_empty() && s.draft("copy:settingsFrom").is_empty() && s.mine.edit_id == 0u64 { return "Choose the profile to copy settings from." }
+    if s.draft("copy:on").is_empty() { return "" }
+    if s.draft("copy:from").is_empty() { return "Choose the profile to copy add-ons from." }
+    if s.topic("copyAddons").is_null() { return "Its add-ons are still loading." }
+    if s.mine.edit_id != 0u64 && s.copied_urls().is_empty() { return "Choose at least one add-on to import." }
+    ""
+}
+
+/// The picture and copy parts of the save request, each with a comma in front.
+pub fn State.copy_params(s: State) -> str {
+    let out = ""
+    let creating = s.mine.edit_id == 0u64
+    if creating || !s.draft("avatar:loaded").is_empty() {
+        let link = s.draft("avatar:url").trim().clone()
+        let id = s.draft("avatar:id")
+        out.push(",\"avatarUrl\":${if link.is_empty() { "null" } else { quoted(link) }},\"avatarId\":${if id.is_empty() || !link.is_empty() { "null" } else { quoted(id) }}")
+    }
+    let kids = !s.draft("kids:on").is_empty()
+    let copying = !s.draft("copy:on").is_empty()
+    if s.mine.edit_id != 1u64 { out.push(",\"kidsEnabled\":$kids") }
+    if creating || copying || kids { out.push(",\"usesPrimaryAddons\":false,\"addonSyncProfileId\":null") }
+    if copying { out.push(",\"addonCopyProfileId\":${s.draft("copy:from")},\"addonCopyUrls\":${std.json.encode(s.copied_urls())}") }
+    if creating && !s.draft("copy:settings").is_empty() { out.push(",\"settingsCopyProfileId\":${s.draft("copy:settingsFrom")}") }
+    out
+}

@@ -44,6 +44,7 @@ fn State.picker_stays(s: State) -> bool {
 
 /// The pictures these screens draw.
 fn extra_pictures(s: State, mut jobs: Vec<PictureJob>) {
+    avatar_pictures(s, mut jobs)
     if s.screen == .Library {
         if s.x.library_tab == 1u64 {
             let watched = s.topic("watched")

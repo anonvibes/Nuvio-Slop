@@ -336,6 +336,26 @@ pub fn is_managed_subtitles_url(url: str) -> bool {
     is_configured_open_subtitles_pro_url(url) || is_legacy_subtitles_url(url)
 }
 
+/// A profile's list with the new ones added at the end; what it already has keeps its place and its settings.
+pub fn merge_addon_import(existing: Vec<AddonRow>, imported: Vec<AddonRow>) -> Vec<AddonRow> {
+    let first = existing.clone()
+    first.sort_by { a, b => a.sort_order.cmp(b.sort_order) }
+    let second = imported.clone()
+    second.sort_by { a, b => a.sort_order.cmp(b.sort_order) }
+    for row in second { first.push(row.clone()) }
+    let seen: Set<str> = Set.new()
+    let out: Vec<AddonRow> = []
+    for row in first {
+        let url = ensure_manifest_suffix(row.url)
+        if !seen.insert(url.clone()) { continue }
+        let copy = row.clone()
+        copy.url = url
+        copy.sort_order = out.len().to_i32()
+        out.push(move copy)
+    }
+    out
+}
+
 pub fn is_kids_conflicting_addon(row: AddonRow) -> bool {
     let name: str = row.name.clone() ?? ""
     let identity = "$name ${row.url}".lower()

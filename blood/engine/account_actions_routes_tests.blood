@@ -83,3 +83,29 @@ test "account actions: a sign-in by code reaches a session" {
         assert nuvio.account.session_json(app).contains("u@example.test")
     }
 }
+
+test "account actions: a new profile starts with the add-ons picked from another" {
+    provide { http.Client.Stub(signed_in_stub()), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks,
+        nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.Some("http://127.0.0.1:1"))?)
+        defer App.close(move app)
+        let _ = call_method(app, "session.guest", "{}")
+        let _ = call_method(app, "profiles.create", "{\"name\":\"Main\"}")
+        let rows: Vec<nuvio.content.AddonRow> = [nuvio.content.AddonRow { url: "https://one.example/manifest.json", name: .Some("One"), enabled: true, sort_order: 0 },
+            nuvio.content.AddonRow { url: "https://two.example/manifest.json", name: .Some("Two"), enabled: false, sort_order: 1 }]
+        nuvio.account.save_addon_rows(app, 1, rows.view_of())?
+        assert call_method(app, "profiles.create", "{\"name\":\"Ann\",\"addonCopyProfileId\":1,\"addonCopyUrls\":[\"https://gone.example/manifest.json\"]}")
+            == "error: Source add-ons changed. Reload the selection and try again"
+        let made = call_method(app, "profiles.create", "{\"name\":\"Ann\",\"avatarId\":null,\"addonCopyProfileId\":1,\"addonCopyUrls\":[\"https://two.example/manifest.json\"]}")
+        assert made.contains("\"name\":\"Ann\"")
+        let copied = call_method(app, "profiles.addons.snapshot", "{\"id\":2}")
+        assert copied.contains("two.example") && !copied.contains("one.example") && copied.contains("\"enabled\":false")
+        // Importing adds what is new and leaves what is there.
+        let merged = call_method(app, "profiles.update", "{\"id\":2,\"addonCopyProfileId\":1,\"addonCopyUrls\":[\"https://two.example/manifest.json\",\"https://one.example/manifest.json\"]}")
+        assert !merged.starts_with("error")
+        let after = call_method(app, "profiles.addons.snapshot", "{\"id\":2}")
+        assert after.find("two.example")? < after.find("one.example")?
+        assert call_method(app, "profiles.update", "{\"id\":2,\"addonCopyProfileId\":2,\"addonCopyUrls\":[\"https://two.example/manifest.json\"]}")
+            == "error: Choose a different profile and turn off Sync all add-ons to copy"
+    }
+}
