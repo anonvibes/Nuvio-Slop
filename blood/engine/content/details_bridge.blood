@@ -283,11 +283,7 @@ fn extras_json(app: nuvio.App, meta: MetaDetails) -> str needs { std.sys.Fs, std
     for t in meta.trailers {
         let at = trailers.len()
         while at > 0 && original_trailer_before(t, trailers[at - 1]) { at -= 1 }
-        let next: Vec<MetaTrailer> = []
-        for i in 0..at { next.push(trailers[i].clone()) }
-        next.push(t.clone())
-        for i in at..trailers.len() { next.push(trailers[i].clone()) }
-        trailers = move next
+        try { trailers.insert(at, t.clone())? } catch { std.NotFound { .. } => {} }
     }
     let trailer_cards: Vec<TrailerCard> = []
     for t in trailers {
@@ -374,11 +370,7 @@ fn ordered(items: [nuvio.home.MetaPreview], before: fn(nuvio.home.MetaPreview, n
     for item in items {
         let at = out.len()
         while at > 0 && before(item, out[at - 1]) { at -= 1 }
-        let next: Vec<nuvio.home.MetaPreview> = []
-        for i in 0..at { next.push(out[i].clone()) }
-        next.push(item.clone())
-        for i in at..out.len() { next.push(out[i].clone()) }
-        out = move next
+        try { out.insert(at, item.clone())? } catch { std.NotFound { .. } => {} }
     }
     out
 }

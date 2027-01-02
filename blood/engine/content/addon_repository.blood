@@ -168,11 +168,7 @@ fn normalized_rows(rows: [AddonRow]) -> Vec<AddonRow> {
     for row in rows {
         let at = sorted.len()
         while at > 0 && sorted[at - 1].sort_order > row.sort_order { at -= 1 }
-        let next: Vec<AddonRow> = []
-        for i in 0..at { next.push(sorted[i].clone()) }
-        next.push(row.clone())
-        for i in at..sorted.len() { next.push(sorted[i].clone()) }
-        sorted = move next
+        try { sorted.insert(at, row.clone())? } catch { std.NotFound { .. } => {} }
     }
     let seen: Set<str> = Set.new()
     let out: Vec<AddonRow> = []

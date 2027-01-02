@@ -7,23 +7,17 @@ const TILE_W: f32 = 176.0
 const TILE_H: f32 = 99.0
 const TILES_PER_ROW: u64 = 3
 
-/// The address of a catalogue background, "" when the list is not here or does not have it.
-fn background_address(s: State, id: str) -> str {
-    if id.is_empty() { return "" }
-    for b in jlist(s.topic("profiles"), "backgrounds") { if json_str(b, "id") == id { return json_str(b, "url") } }
-    ""
-}
-
 /// The background of the profile last in use (else the first one), "" for the plain page.
 pub fn chooser_background(s: State) -> str {
-    let list = s.topic("profiles")
-    let items = jlist(list, "items")
-    if items.is_empty() { return "" }
-    let active = json_u64(list, "activeProfile")
+    let .Some(topic) = s.x.data.get_view("profiles") else { return "" }
+    let .Some(items) = topic.get_view("items") else { return "" }
+    if items.len() == 0u64 { return "" }
+    let active = json_u64(topic, "activeProfile")
     let at = 0u64
-    for i in 0..items.len() { if json_u64(items[i], "id") == active { at = i } }
-    let own = json_str(items[at], "backgroundUrl")
-    if own.is_empty() { background_address(s, json_str(items[at], "backgroundId")) } else { own }
+    for i in 0..items.len() { if items.at_view(i) is .Some(p) && json_u64(p, "id") == active { at = i } }
+    let .Some(shown) = items.at_view(at) else { return "" }
+    let own = json_str(shown, "backgroundUrl")
+    if own.is_empty() { catalogue_field(s, "backgrounds", json_str(shown, "backgroundId"), "url") } else { own }
 }
 
 /// The window size rounded, so that resizing does not fetch the picture again for every point.
@@ -36,7 +30,11 @@ pub fn background_pictures(s: State, mut jobs: Vec<PictureJob>, width: f32, heig
         let (w, h) = backdrop_size(width, height)
         want(mut jobs, chooser_background(s), w, h, 0.0, .Cover)
     } else if s.screen == .Editor {
-        for b in jlist(s.topic("profiles"), "backgrounds") { want(mut jobs, json_str(b, "url"), TILE_W, TILE_H, 10.0, .Cover) }
+        let .Some(topic) = s.x.data.get_view("profiles") else { return }
+        let .Some(entries) = topic.get_view("backgrounds") else { return }
+        for i in 0..entries.len() {
+            if entries.at_view(i) is .Some(b) { want(mut jobs, json_str(b, "url"), TILE_W, TILE_H, 10.0, .Cover) }
+        }
     }
 }
 

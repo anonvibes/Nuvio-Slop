@@ -285,6 +285,7 @@ pub fn State.apply_topic(mut s: State, topic: str, data: std.json.Value) {
 
 /// One `/events` frame: `{"topic","epoch","revision","data"}`.
 pub fn State.apply_event(mut s: State, text: str) {
+    s.x.art_due = true
     let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
     let .Some(frame) = move parsed else { return }
     let epoch = json_u64(frame, "epoch")
@@ -295,6 +296,7 @@ pub fn State.apply_event(mut s: State, text: str) {
 
 /// One `/rpc` reply to the call `id` of `method`.
 pub fn State.apply_reply(mut s: State, id: str, method: str, text: str) {
+    s.x.art_due = true
     let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
     let .Some(reply) = move parsed else {
         s.notice = "The engine sent an answer that could not be read."
@@ -369,6 +371,7 @@ fn set_first(mut firsts: Vec<u64>, shelf: u64, value: u64) {
 }
 
 pub fn update(mut s: State, move msg: Msg) {
+    s.x.art_due = true
     match msg {
         .Go(screen) => s.go(screen),
         .Guest => { let _ = s.call("session.guest", "{}") },
@@ -430,6 +433,7 @@ pub fn update(mut s: State, move msg: Msg) {
 /// The search box changed.
 pub fn State.search(mut s: State, text: str) {
     if text == s.query { return }
+    s.x.art_due = true
     s.query = text.clone()
     s.results = []
     s.search_first.clear()

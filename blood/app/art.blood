@@ -96,8 +96,17 @@ fn State.ask_custom(mut s: State, screen: str, kind: str, id: str, shape: str) -
     true
 }
 
-/// Asks for whatever art the screen still needs. Called before pictures are fetched.
+/// Asks for whatever art the screen still needs. Called before pictures are fetched, on every pass of the
+/// main loop: it copies the screen's titles, so it only looks again after something changed.
 pub fn State.ask_art(mut s: State) {
+    if !s.x.art_due { return }
+    let waiting = s.outbox.len()
+    s.ask_missing_art()
+    // A round that asked for something may have stopped at its limit.
+    s.x.art_due = s.outbox.len() > waiting
+}
+
+fn State.ask_missing_art(mut s: State) {
     if s.screen == .Library && s.x.library_tab == 1u64 { s.ask_watched_art() }
     if s.x.art_pattern.is_empty() { return }
     let asked = 0u64

@@ -5,19 +5,29 @@ namespace nuvioapp
 const CHOICE: f32 = 64.0
 const CHOICES_PER_ROW: u64 = 7
 
-/// The address of a catalogue picture, "" when the list is not here or does not have it.
-fn avatar_address(s: State, id: str) -> str {
+// These run on every pass of the main loop while a profile page is up, so they look into the profile
+// list where it is instead of copying it.
+
+/// `field` of the entry with this `id` in one of the profile list's catalogues, "" when there is none.
+fn catalogue_field(s: State, list: str, id: str, field: str) -> str {
     if id.is_empty() { return "" }
-    for a in jlist(s.topic("profiles"), "avatars") { if json_str(a, "id") == id { return json_str(a, "url") } }
+    let .Some(topic) = s.x.data.get_view("profiles") else { return "" }
+    let .Some(entries) = topic.get_view(list) else { return "" }
+    for i in 0..entries.len() {
+        if entries.at_view(i) is .Some(entry) && json_str(entry, "id") == id { return json_str(entry, field) }
+    }
     ""
 }
 
 /// The picture of a saved profile, "" when it has none.
 pub fn profile_picture(s: State, id: u64) -> str {
-    for p in jlist(s.topic("profiles"), "items") {
+    let .Some(topic) = s.x.data.get_view("profiles") else { return "" }
+    let .Some(items) = topic.get_view("items") else { return "" }
+    for i in 0..items.len() {
+        let .Some(p) = items.at_view(i) else { continue }
         if json_u64(p, "id") != id { continue }
         let own = json_str(p, "avatarUrl")
-        return if own.is_empty() { avatar_address(s, json_str(p, "avatarId")) } else { own }
+        return if own.is_empty() { catalogue_field(s, "avatars", json_str(p, "avatarId"), "url") } else { own }
     }
     ""
 }
@@ -25,7 +35,7 @@ pub fn profile_picture(s: State, id: u64) -> str {
 /// The picture chosen on the profile page.
 pub fn edited_picture(s: State) -> str {
     let own = s.draft("avatar:url").trim().clone()
-    if own.is_empty() { avatar_address(s, s.draft("avatar:id")) } else { own }
+    if own.is_empty() { catalogue_field(s, "avatars", s.draft("avatar:id"), "url") } else { own }
 }
 
 pub fn avatar_pictures(s: State, mut jobs: Vec<PictureJob>) {
@@ -33,7 +43,11 @@ pub fn avatar_pictures(s: State, mut jobs: Vec<PictureJob>) {
         for p in s.profiles { want(mut jobs, profile_picture(s, p.id), AVATAR, AVATAR, AVATAR / 2.0, .Cover) }
     } else if s.screen == .Editor {
         want(mut jobs, edited_picture(s), EDIT_AVATAR, EDIT_AVATAR, EDIT_AVATAR / 2.0, .Cover)
-        for a in jlist(s.topic("profiles"), "avatars") { want(mut jobs, json_str(a, "url"), CHOICE, CHOICE, CHOICE / 2.0, .Cover) }
+        let .Some(topic) = s.x.data.get_view("profiles") else { return }
+        let .Some(entries) = topic.get_view("avatars") else { return }
+        for i in 0..entries.len() {
+            if entries.at_view(i) is .Some(a) { want(mut jobs, json_str(a, "url"), CHOICE, CHOICE, CHOICE / 2.0, .Cover) }
+        }
     }
 }
 

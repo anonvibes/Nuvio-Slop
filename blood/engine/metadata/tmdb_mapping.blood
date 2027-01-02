@@ -220,11 +220,7 @@ pub fn map_person_credits(
             // Keeps equal ratings in the order TMDB sent them.
             let at = usable.len()
             while at > 0 && voted(usable[at - 1]) < voted(c) { at -= 1 }
-            let next: Vec<TmdbPersonCredit> = []
-            for i in 0..at { next.push(usable[i].clone()) }
-            next.push(c.clone())
-            for i in at..usable.len() { next.push(usable[i].clone()) }
-            usable = move next
+            try { usable.insert(at, c.clone())? } catch { std.NotFound { .. } => {} }
         }
     }
     let seen: Set<i32> = Set.new()
@@ -484,11 +480,7 @@ pub fn map_collection(parts: [TmdbCollectionPart]) -> Vec<nuvio.home.MetaPreview
     for part in parts {
         let at = sorted.len()
         while at > 0 && release_order(sorted[at - 1]) > release_order(part) { at -= 1 }
-        let next: Vec<TmdbCollectionPart> = []
-        for i in 0..at { next.push(sorted[i].clone()) }
-        next.push(part.clone())
-        for i in at..sorted.len() { next.push(sorted[i].clone()) }
-        sorted = move next
+        try { sorted.insert(at, part.clone())? } catch { std.NotFound { .. } => {} }
     }
     let items: Vec<nuvio.home.MetaPreview> = []
     for part in sorted {
@@ -606,20 +598,12 @@ pub fn arrange_trailers(all: [nuvio.content.MetaTrailer], language: str) -> Vec<
         for trailer in category.trailers {
             let at = list.len()
             while at > 0 && trailer_before(trailer, list[at - 1], preferred) { at -= 1 }
-            let next: Vec<nuvio.content.MetaTrailer> = []
-            for i in 0..at { next.push(list[i].clone()) }
-            next.push(trailer.clone())
-            for i in at..list.len() { next.push(list[i].clone()) }
-            list = move next
+            try { list.insert(at, trailer.clone())? } catch { std.NotFound { .. } => {} }
         }
         let arranged = TrailerCategory { name: category.name.clone(), trailers: move list }
         let at = order.len()
         while at > 0 && category_before(arranged, order[at - 1]) { at -= 1 }
-        let next: Vec<TrailerCategory> = []
-        for i in 0..at { next.push(order[i].clone()) }
-        next.push(arranged.clone())
-        for i in at..order.len() { next.push(order[i].clone()) }
-        order = move next
+        try { order.insert(at, arranged.clone())? } catch { std.NotFound { .. } => {} }
     }
     let out: Vec<nuvio.content.MetaTrailer> = []
     for category in order {
