@@ -147,12 +147,12 @@ fn preview_body(mut v: ui.View<Msg>, s: State, item: Media) {
         if !item.genres.is_empty() { v.text("genres", fit_line(mut v, item.genres, ui.Font.sized(13.0, FACE_TEXT), PREVIEW_W - 36.0), muted) }
         if !item.description.is_empty() { paragraph(mut v, "about", item.description, 50u64, 4u64, 14.0, SUBTLE) }
         v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            pill(mut v, s, "view", "View Details", 170.0, true, Msg.Hover(HoverMsg.Open))
+            pill(mut v, s, "view", "View Details", 140.0, true, Msg.Hover(HoverMsg.Open))
             let seen = s.seen(item)
-            small_button(mut v, "seen", if seen { "Watched ✓" } else { "Mark watched" }, 120.0, true, Msg.Extra(ExtraMsg.Do(s.watched_toggle(item))))
+            small_button(mut v, "seen", if seen { "Watched ✓" } else { "Mark watched" }, 108.0, true, Msg.Extra(ExtraMsg.Do(s.watched_toggle(item))))
             let saved = s.in_library(item.id)
             let call = act_call(if saved { "library.remove" } else { "library.add" }, obj2("type", quoted(item.kind), "id", quoted(item.id)))
-            small_button(mut v, "saved", if saved { "Saved ✓" } else { "Save" }, 70.0, true, Msg.Extra(ExtraMsg.Do(call)))
+            small_button(mut v, "saved", if saved { "Saved ✓" } else { "Save" }, 84.0, true, Msg.Extra(ExtraMsg.Do(call)))
         }
     }
 }

@@ -1,0 +1,14 @@
+namespace nuvioapp
+
+test "the report says which page is open and when it is ready" {
+    let s = film_page()
+    assert report_line(s, false).starts_with("{\"page\":\"Details\",\"ready\":false,")
+    let id = s.extras_request.clone()
+    s.apply_reply(id, "details.extras", "{\"epoch\":0,\"result\":{\"primaryAction\":{\"label\":\"Play\",\"videoId\":\"tt1\"}}}")
+    s.outbox.clear()
+    s.x.asked = Map.new()
+    assert page_ready(s, false)
+    assert !page_ready(s, true)
+    let read: Option<std.json.Value> = try std.json.decode<std.json.Value>(report_line(s, false))
+    assert read.is_some()
+}

@@ -1,0 +1,53 @@
+namespace nuvioapp
+
+// What the app is showing, in one line for the automatic checks. Written only when
+// NUVIO_APP_REPORT names a file; it holds counts and page names, never account details.
+
+fn page_name(screen: Screen) -> str {
+    match screen {
+        .Connecting => "Connecting",
+        .SignedOut => "SignedOut",
+        .Profiles => "Profiles",
+        .Home => "Home",
+        .Search => "Search",
+        .Library => "Library",
+        .Settings => "Settings",
+        .Details => "Details",
+        .Editor => "Editor",
+        .Streams => "Streams",
+        .Person => "Person",
+        .Calendar => "Calendar",
+        .Downloads => "Downloads",
+        .Catalog => "Catalog",
+        .Folder => "Folder",
+        .Company => "Company",
+    }
+}
+
+/// Nothing the page shows is still on its way.
+pub fn page_ready(s: State, pictures_coming: bool) -> bool {
+    if pictures_coming || s.extra_busy() || !s.outbox.is_empty() { return false }
+    match s.screen {
+        .Connecting => false,
+        // One slow server can keep the engine "loading" long after every row is on screen.
+        .Home => !s.shelves.is_empty(),
+        .Search => !s.search_loading,
+        .Details => !s.details.loading && (s.x.related.filled || s.details.media.is_none()),
+        .Streams => !s.mine.streams_loading,
+        _ => true,
+    }
+}
+
+pub fn report_line(s: State, pictures_coming: bool) -> str {
+    let sources = 0u64
+    for i in 0..s.mine.groups.len() { sources += s.mine.groups[i].streams.len() }
+    let results = 0u64
+    for i in 0..s.results.len() { results += s.results[i].items.len() }
+    let name = if s.details.media is .Some(m) { m.name.clone() } else { "" }
+    let out = "{\"page\":\"${page_name(s.screen)}\",\"ready\":${page_ready(s, pictures_coming)},\"rows\":${s.shelves.len()},\"results\":$results"
+    out.push(",\"title\":${quoted(name)},\"id\":${quoted(s.details_id)},\"episodes\":${s.details.episodes.len()},\"sources\":$sources")
+    out.push(",\"resumeMs\":${s.mine.resume_ms},\"film\":${s.mine.player_on},\"inside\":${s.mine.inside},\"preview\":${s.hover is .Some(_)}")
+    out.push(",\"homeLoading\":${s.home_loading},\"pictures\":$pictures_coming,\"asked\":${s.x.asked.len()}")
+    out.push(",\"menu\":${s.x.menu.len()},\"library\":${s.library.len()},\"playError\":${quoted(s.mine.play_error)},\"notice\":${quoted(s.notice)}}")
+    out
+}

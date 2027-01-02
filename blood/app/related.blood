@@ -30,12 +30,14 @@ pub struct Related {
     /// The title as its card showed it, until the engine answers.
     known: Option<Media>
     videos: Map<str, EpisodeFacts>
+    /// The engine's second answer about this title has arrived.
+    filled: bool
     /// Today, counted in days from 1970; 0 until the window knows.
     today: i64
 }
 
 pub fn Related.new() -> Related {
-    Related { age: "", release: "", scores: [], facts: [], series: false, set_name: "", set_items: [], similar: [], similar_from: "", trail: [], order: [], groups: Map.new(), show: TitleLook.parse(null_value()), videos: Map.new(), today: 0i64, known: .None }
+    Related { age: "", release: "", scores: [], facts: [], series: false, set_name: "", set_items: [], similar: [], similar_from: "", trail: [], order: [], groups: Map.new(), show: TitleLook.parse(null_value()), videos: Map.new(), filled: false, today: 0i64, known: .None }
 }
 
 pub const SECTIONS: [str; 7] = ["EPISODES", "PRODUCTION", "CAST", "TRAILERS", "DETAILS", "COLLECTION", "MORE_LIKE_THIS"]
@@ -63,6 +65,7 @@ fn State.clear_related(mut s: State) {
     s.x.related.release = ""
     s.x.related.scores = []
     s.x.related.videos = Map.new()
+    s.x.related.filled = false
     s.x.related.set_items = []
     s.x.related.similar = []
     for key in ["cast", "trailers", "set", "similar", "episodes"] { let _ = s.x.offsets.remove(key.clone()) }
@@ -123,6 +126,7 @@ fn State.take_related(mut s: State, v: std.json.Value) {
     }
     s.x.related.scores = parse_scores(v)
     s.x.related.videos = parse_episode_facts(v)
+    s.x.related.filled = true
     s.x.related.series = !s.details.episodes.is_empty()
     s.x.related.set_name = json_str(v, "collectionName")
     s.x.related.set_items = parse_media_list(v, "collectionItems")
