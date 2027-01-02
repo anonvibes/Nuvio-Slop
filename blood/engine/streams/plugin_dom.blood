@@ -1,0 +1,816 @@
+namespace nuvio.streams
+
+// Port of plugin_dom.rs (DomBridge): jsoup-style CSS selectors over the parsed page, and the documents
+// and element ids handed to the plugin.
+
+const MAX_CACHED_DOCUMENTS: u64 = 8
+
+enum Pseudo {
+    Contains(str)
+    ContainsOwn(str)
+    Matches(regex.Matcher)
+    MatchesOwn(regex.Matcher)
+    Has(Vec<Complex>)
+    Not(Vec<Complex>)
+    Is(Vec<Complex>)
+    Eq(i64)
+    Lt(i64)
+    Gt(i64)
+    Nth(Step)
+    OnlyChild
+    OnlyOfType
+    Empty
+    Root
+}
+
+struct Step {
+    a: i64
+    b: i64
+    from_end: bool
+    of_type: bool
+}
+
+struct AttrTest {
+    /// '=' '^' '$' '*' '!' '|'
+    op: u32
+    value: str
+}
+
+enum Simple {
+    Tag(str)
+    Id(str)
+    Class(str)
+    Attr(AttrMatch)
+    AttrRegex(AttrPattern)
+    AttrPrefix(str)
+    Pseudo(Pseudo)
+}
+
+struct AttrMatch {
+    name: str
+    check: Option<AttrTest> = .None
+}
+
+struct AttrPattern {
+    name: str
+    pattern: regex.Matcher
+}
+
+struct Compound {
+    /// The combinator to the previous compound; the first one is only used by `:has`.
+    combinator: u32
+    simples: Vec<Simple>
+}
+
+struct Complex {
+    parts: Vec<Compound>
+}
+
+struct Parser {
+    chars: Vec<u32>
+    at: u64
+}
+
+fn code_points(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in text.chars() {
+        let u: u32 = c
+        out.push(u)
+    }
+    out
+}
+
+fn Parser.peek(p: Parser) -> u32 {
+    if p.at < p.chars.len() { p.chars[p.at] } else { 0u32 }
+}
+
+fn Parser.done(p: Parser) -> bool { p.at >= p.chars.len() }
+
+fn is_space_code(u: u32) -> bool { u == 32 || (u >= 9 && u <= 13) || u == 160 }
+
+fn is_name_code(u: u32) -> bool {
+    if u == 0 { return false }
+    if u == '-' || u == '_' || u == '|' { return true }
+    let text = ""
+    std.text.push_scalar(mut text, u)
+    for c in text.chars() { return std.text.is_alphanumeric(c) }
+    false
+}
+
+fn skip_space(mut p: Parser) -> bool {
+    let start = p.at
+    while p.at < p.chars.len() && is_space_code(p.chars[p.at]) { p.at += 1 }
+    p.at > start
+}
+
+fn ident(mut p: Parser) -> str {
+    let out = ""
+    while p.at < p.chars.len() {
+        let c = p.chars[p.at]
+        if c == '\\' {
+            p.at += 1
+            if p.at < p.chars.len() { std.text.push_scalar(mut out, p.chars[p.at]) }
+            p.at += 1
+        } else if is_name_code(c) {
+            std.text.push_scalar(mut out, c)
+            p.at += 1
+        } else {
+            break
+        }
+    }
+    out
+}
+
+/// The text up to the matching close character, the opening one already read.
+fn balanced(mut p: Parser, open: u32, close: u32) -> Option<str> {
+    let depth: u64 = 1
+    let quote: u32 = 0
+    let out = ""
+    while p.at < p.chars.len() {
+        let c = p.chars[p.at]
+        p.at += 1
+        if c == '\\' {
+            if p.at >= p.chars.len() { return .None }
+            std.text.push_scalar(mut out, c)
+            std.text.push_scalar(mut out, p.chars[p.at])
+            p.at += 1
+            continue
+        }
+        if quote != 0 {
+            if c == quote { quote = 0u32 }
+        } else if c == '"' || c == '\'' {
+            quote = c
+        } else if c == open {
+            depth += 1
+        } else if c == close {
+            depth -= 1
+            if depth == 0 { return .Some(out) }
+        }
+        std.text.push_scalar(mut out, c)
+    }
+    .None
+}
+
+fn selector_list(text: str) -> Option<Vec<Complex>> {
+    let p = Parser { chars: code_points(text), at: 0u64 }
+    let out: Vec<Complex> = []
+    loop {
+        let .Some(one) = parse_complex(mut p) else { return .None }
+        out.push(move one)
+        if p.peek() != ',' { break }
+        p.at += 1
+    }
+    if !p.done() { return .None }
+    .Some(move out)
+}
+
+fn is_combinator(c: u32) -> bool { c == '>' || c == '+' || c == '~' }
+
+fn parse_complex(mut p: Parser) -> Option<Complex> {
+    let parts: Vec<Compound> = []
+    let _ = skip_space(mut p)
+    let combinator: u32 = ' '
+    loop {
+        if is_combinator(p.peek()) {
+            combinator = p.peek()
+            p.at += 1
+            let _ = skip_space(mut p)
+        }
+        let .Some(simples) = parse_compound(mut p) else { return .None }
+        if simples.len() == 0 { return .None }
+        parts.push(Compound { combinator, simples: move simples })
+        let spaced = skip_space(mut p)
+        if p.done() || p.peek() == ',' { return .Some(Complex { parts: move parts }) }
+        if is_combinator(p.peek()) {
+            combinator = ' '
+        } else if spaced {
+            combinator = ' '
+        } else {
+            return .None
+        }
+    }
+    .None
+}
+
+fn parse_compound(mut p: Parser) -> Option<Vec<Simple>> {
+    let out: Vec<Simple> = []
+    loop {
+        let c = p.peek()
+        if c == '*' {
+            p.at += 1
+            out.push(Simple.Tag("*"))
+        } else if c == '#' {
+            p.at += 1
+            out.push(Simple.Id(ident(mut p)))
+        } else if c == '.' {
+            p.at += 1
+            out.push(Simple.Class(ident(mut p)))
+        } else if c == '[' {
+            p.at += 1
+            let .Some(body) = balanced(mut p, '[', ']') else { return .None }
+            let .Some(found_test) = attribute_test(body) else { return .None }
+            out.push(move found_test)
+        } else if c == ':' {
+            p.at += 1
+            let name = std.text.lower(ident(mut p))
+            let arg: Option<str> = .None
+            if p.peek() == '(' {
+                p.at += 1
+                let .Some(inner) = balanced(mut p, '(', ')') else { return .None }
+                arg = .Some(move inner)
+            }
+            let .Some(found) = pseudo_of(name, arg) else { return .None }
+            out.push(Simple.Pseudo(move found))
+        } else if c == '\\' || (is_name_code(c) && c != '|') {
+            out.push(Simple.Tag(std.text.lower(ident(mut p).replace("|", ":"))))
+        } else {
+            break
+        }
+    }
+    .Some(move out)
+}
+
+fn unquote(value: str) -> str {
+    let v: str = std.text.trim(value)
+    let bytes = std.bytes.of_str(v)
+    if bytes.len() >= 2 && (bytes[0] == '"' || bytes[0] == '\'') && bytes[bytes.len() - 1] == bytes[0] {
+        return v[1u64..v.len() - 1u64].clone()
+    }
+    v
+}
+
+fn compiled(pattern: str) -> Option<regex.Matcher> {
+    let built = try unicode_regex(pattern)
+    match move built {
+        .Ok(matcher) => .Some(move matcher),
+        .Err(_) => .None,
+    }
+}
+
+fn attribute_test(text: str) -> Option<Simple> {
+    let body: str = std.text.trim(text)
+    let bytes = std.bytes.of_str(body)
+    let eq = std.bytes.find_byte(bytes, 0u64, bytes.len(), '=')
+    if body.starts_with("^") && eq == bytes.len() {
+        return .Some(Simple.AttrPrefix(std.text.lower(body[1u64..body.len()])))
+    }
+    if eq == bytes.len() { return .Some(Simple.Attr(AttrMatch { name: std.text.lower(body) })) }
+    let name_end = eq
+    let op: u32 = '='
+    if name_end > 0 {
+        let last = bytes[name_end - 1]
+        if last == '^' || last == '$' || last == '*' || last == '~' || last == '!' || last == '|' {
+            op = last.to_u32()
+            name_end -= 1
+        }
+    }
+    let name = std.text.lower(std.text.trim(body[0u64..name_end]))
+    let value = unquote(body[eq + 1u64..body.len()])
+    if op == '~' {
+        let .Some(matcher) = compiled(value) else { return .None }
+        return .Some(Simple.AttrRegex(AttrPattern { name: move name, pattern: move matcher }))
+    }
+    .Some(Simple.Attr(AttrMatch { name: move name, check: .Some(AttrTest { op, value: move value }) }))
+}
+
+fn parse_whole(text: str) -> Option<i64> {
+    let read: Option<i64> = try std.num.parse_i64(std.text.trim(text))
+    read
+}
+
+fn nth_of(arg: str) -> Option<(i64, i64)> {
+    let packed = std.text.lower(std.text.join(std.text.split_whitespace(arg), ""))
+    if packed == "odd" { return .Some((2i64, 1i64)) }
+    if packed == "even" { return .Some((2i64, 0i64)) }
+    let bytes = std.bytes.of_str(packed)
+    let n = std.bytes.find_byte(bytes, 0u64, bytes.len(), 'n')
+    if n == bytes.len() {
+        let .Some(b) = parse_whole(packed) else { return .None }
+        return .Some((0i64, b))
+    }
+    let first: str = packed[0u64..n].clone()
+    let rest: str = packed[n + 1u64..packed.len()].clone()
+    let a: i64 = 1
+    if first == "-" {
+        a = -1i64
+    } else if !first.is_empty() && first != "+" {
+        let .Some(v) = parse_whole(first) else { return .None }
+        a = v
+    }
+    let b: i64 = 0
+    if !rest.is_empty() {
+        let digits: str = if rest.starts_with("+") { rest[1u64..rest.len()].clone() } else { rest.clone() }
+        let .Some(v) = parse_whole(digits) else { return .None }
+        b = v
+    }
+    .Some((a, b))
+}
+
+fn nth_step(arg: str, from_end: bool, of_type: bool) -> Option<Pseudo> {
+    let .Some(pair) = nth_of(arg) else { return .None }
+    let (a, b) = pair
+    .Some(Pseudo.Nth(Step { a, b, from_end, of_type }))
+}
+
+fn fixed_step(from_end: bool, of_type: bool) -> Pseudo { Pseudo.Nth(Step { a: 0i64, b: 1i64, from_end, of_type }) }
+
+fn pseudo_of(name: str, arg: Option<str>) -> Option<Pseudo> {
+    if name == "first-child" { return .Some(fixed_step(false, false)) }
+    if name == "last-child" { return .Some(fixed_step(true, false)) }
+    if name == "first-of-type" { return .Some(fixed_step(false, true)) }
+    if name == "last-of-type" { return .Some(fixed_step(true, true)) }
+    if name == "only-child" { return .Some(Pseudo.OnlyChild) }
+    if name == "only-of-type" { return .Some(Pseudo.OnlyOfType) }
+    if name == "empty" { return .Some(Pseudo.Empty) }
+    if name == "root" { return .Some(Pseudo.Root) }
+    let .Some(text) = arg else { return .None }
+    if name == "contains" { return .Some(Pseudo.Contains(std.text.lower(normalize_text(unquote(text))))) }
+    if name == "containsown" { return .Some(Pseudo.ContainsOwn(std.text.lower(normalize_text(unquote(text))))) }
+    if name == "matches" || name == "matchesown" {
+        let .Some(matcher) = compiled(text) else { return .None }
+        return .Some(if name == "matches" { Pseudo.Matches(move matcher) } else { Pseudo.MatchesOwn(move matcher) })
+    }
+    if name == "has" || name == "not" || name == "is" {
+        let .Some(list) = selector_list(text) else { return .None }
+        if name == "has" { return .Some(Pseudo.Has(move list)) }
+        if name == "not" { return .Some(Pseudo.Not(move list)) }
+        return .Some(Pseudo.Is(move list))
+    }
+    if name == "eq" || name == "lt" || name == "gt" {
+        let .Some(n) = parse_whole(text) else { return .None }
+        if name == "eq" { return .Some(Pseudo.Eq(n)) }
+        if name == "lt" { return .Some(Pseudo.Lt(n)) }
+        return .Some(Pseudo.Gt(n))
+    }
+    if name == "nth-child" { return nth_step(text, false, false) }
+    if name == "nth-last-child" { return nth_step(text, true, false) }
+    if name == "nth-of-type" { return nth_step(text, false, true) }
+    if name == "nth-last-of-type" { return nth_step(text, true, true) }
+    .None
+}
+
+// ---- the tree ------------------------------------------------------------------------------------
+
+fn is_element(doc: HtmlDocument, at: u64) -> bool {
+    !doc.nodes[at].tag.is_empty() && doc.nodes[at].tag != "!"
+}
+
+fn parent_element(doc: HtmlDocument, at: u64) -> Option<u64> {
+    if at == 0 { .None } else { .Some(doc.nodes[at].parent) }
+}
+
+fn element_children(doc: HtmlDocument, at: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..doc.nodes[at].children.len() {
+        let child = doc.nodes[at].children[i]
+        if is_element(doc, child) { out.push(child) }
+    }
+    out
+}
+
+/// The element siblings before `at` (nearest last) and after it.
+fn siblings_of(doc: HtmlDocument, at: u64) -> (Vec<u64>, Vec<u64>) {
+    let before: Vec<u64> = []
+    let after: Vec<u64> = []
+    let .Some(parent) = parent_element(doc, at) else { return (move before, move after) }
+    let seen = false
+    for i in 0..doc.nodes[parent].children.len() {
+        let child = doc.nodes[parent].children[i]
+        if child == at {
+            seen = true
+        } else if is_element(doc, child) {
+            if seen { after.push(child) } else { before.push(child) }
+        }
+    }
+    (move before, move after)
+}
+
+fn previous_sibling(doc: HtmlDocument, at: u64) -> Option<u64> {
+    let (before, after) = siblings_of(doc, at)
+    if before.len() == 0 { .None } else { .Some(before[before.len() - 1]) }
+}
+
+fn following_sibling(doc: HtmlDocument, at: u64) -> Option<u64> {
+    let (before, after) = siblings_of(doc, at)
+    if after.len() == 0 { .None } else { .Some(after[0]) }
+}
+
+/// `root` and the elements under it, in document order.
+fn walk(doc: HtmlDocument, at: u64, mut out: Vec<u64>) {
+    out.push(at)
+    for i in 0..doc.nodes[at].children.len() {
+        let child = doc.nodes[at].children[i]
+        if is_element(doc, child) { walk(doc, child, mut out) }
+    }
+}
+
+const BLOCK_TAGS: str = " address article aside blockquote body br caption center dd div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 head header hr html li main nav ol p pre section table tbody td tfoot th thead tr ul "
+
+fn collect_text(doc: HtmlDocument, at: u64, mut out: str) {
+    if doc.nodes[at].tag == "script" || doc.nodes[at].tag == "style" { return }
+    for i in 0..doc.nodes[at].children.len() {
+        let child = doc.nodes[at].children[i]
+        if doc.nodes[child].tag.is_empty() {
+            std.text.push(mut out, doc.nodes[child].text)
+        } else if is_element(doc, child) {
+            let block = in_list(BLOCK_TAGS, doc.nodes[child].tag)
+            if block { std.text.push(mut out, " ") }
+            collect_text(doc, child, mut out)
+            if block { std.text.push(mut out, " ") }
+        }
+    }
+}
+
+/// Runs of white space become one space, as `split_whitespace().join(" ")` does.
+fn normalize_text(text: str) -> str { std.text.join(std.text.split_whitespace(text), " ") }
+
+fn element_text(doc: HtmlDocument, at: u64) -> str {
+    let out = ""
+    collect_text(doc, at, mut out)
+    normalize_text(out)
+}
+
+fn own_text(doc: HtmlDocument, at: u64) -> str {
+    let out = ""
+    for i in 0..doc.nodes[at].children.len() {
+        let child = doc.nodes[at].children[i]
+        if doc.nodes[child].tag.is_empty() { std.text.push(mut out, doc.nodes[child].text) }
+    }
+    normalize_text(out)
+}
+
+fn attribute_of(doc: HtmlDocument, at: u64, name: str) -> Option<str> {
+    for i in 0..doc.nodes[at].attrs.len() {
+        if std.text.eq_ignore_ascii_case(doc.nodes[at].attrs[i].0, name) { return .Some(doc.nodes[at].attrs[i].1.clone()) }
+    }
+    .None
+}
+
+// ---- matching ------------------------------------------------------------------------------------
+
+fn attr_matches(doc: HtmlDocument, at: u64, wanted: AttrMatch) -> bool {
+    let actual = attribute_of(doc, at, wanted.name)
+    let .Some(test_rule) = wanted.check else { return actual.is_some() }
+    let expected = std.text.lower(std.text.trim(test_rule.value))
+    if test_rule.op == '!' {
+        let had: str = actual ?? ""
+        return std.text.lower(std.text.trim(had)) != expected
+    }
+    let .Some(raw) = actual else { return false }
+    let value = std.text.lower(raw)
+    if test_rule.op == '=' { return std.text.trim(value) == expected }
+    if test_rule.op == '^' { return value.starts_with(expected) }
+    if test_rule.op == '$' { return value.ends_with(expected) }
+    if test_rule.op == '*' { return value.contains(expected) }
+    if test_rule.op == '|' { return value == expected || value.starts_with("$expected-") }
+    false
+}
+
+/// The place of `at` among its siblings, from 1.
+fn sibling_index(doc: HtmlDocument, at: u64, from_end: bool, of_type: bool) -> i64 {
+    let (before, after) = siblings_of(doc, at)
+    let n: i64 = 1
+    if from_end {
+        for i in 0..after.len() {
+            if !of_type || doc.nodes[after[i]].tag == doc.nodes[at].tag { n += 1 }
+        }
+    } else {
+        for i in 0..before.len() {
+            if !of_type || doc.nodes[before[i]].tag == doc.nodes[at].tag { n += 1 }
+        }
+    }
+    n
+}
+
+fn any_complex(doc: HtmlDocument, at: u64, list: [Complex], root: u64) -> bool {
+    for i in 0..list.len() {
+        if matches_complex(doc, at, list[i], root) { return true }
+    }
+    false
+}
+
+fn any_relative(doc: HtmlDocument, at: u64, list: [Complex]) -> bool {
+    for i in 0..list.len() {
+        if has_relative(doc, at, list[i]) { return true }
+    }
+    false
+}
+
+fn matches_simple(doc: HtmlDocument, at: u64, simple: Simple, root: u64) -> bool {
+    match simple {
+        .Tag(tag) => tag == "*" || std.text.eq_ignore_ascii_case(doc.nodes[at].tag, tag),
+        .Id(id) => attribute_of(doc, at, "id") == .Some(id.clone()),
+        .Class(class) => {
+            let classes: str = attribute_of(doc, at, "class") ?? ""
+            let found = false
+            for one in std.text.split_whitespace(classes) {
+                if std.text.eq_ignore_ascii_case(one, class) { found = true }
+            }
+            found
+        },
+        .Attr(wanted) => attr_matches(doc, at, wanted),
+        .AttrRegex(wanted) => {
+            let found = false
+            for i in 0..doc.nodes[at].attrs.len() {
+                if std.text.eq_ignore_ascii_case(doc.nodes[at].attrs[i].0, wanted.name)
+                    && regex.is_match(wanted.pattern, doc.nodes[at].attrs[i].1) { found = true }
+            }
+            found
+        },
+        .AttrPrefix(prefix) => {
+            let found = false
+            for i in 0..doc.nodes[at].attrs.len() {
+                if std.text.lower(doc.nodes[at].attrs[i].0).starts_with(prefix) { found = true }
+            }
+            found
+        },
+        .Pseudo(pseudo) => matches_pseudo(doc, at, pseudo, root),
+    }
+}
+
+fn matches_pseudo(doc: HtmlDocument, at: u64, pseudo: Pseudo, root: u64) -> bool {
+    match pseudo {
+        .Contains(text) => std.text.lower(element_text(doc, at)).contains(text),
+        .ContainsOwn(text) => std.text.lower(own_text(doc, at)).contains(text),
+        .Matches(matcher) => regex.is_match(matcher, element_text(doc, at)),
+        .MatchesOwn(matcher) => regex.is_match(matcher, own_text(doc, at)),
+        .Not(list) => !any_complex(doc, at, list, root),
+        .Is(list) => any_complex(doc, at, list, root),
+        .Has(list) => any_relative(doc, at, list),
+        .Eq(n) => sibling_index(doc, at, false, false) - 1 == n,
+        .Lt(n) => at != root && sibling_index(doc, at, false, false) - 1 < n,
+        .Gt(n) => sibling_index(doc, at, false, false) - 1 > n,
+        .Nth(step) => {
+            let index = sibling_index(doc, at, step.from_end, step.of_type)
+            if step.a == 0 { index == step.b } else { (index - step.b) % step.a == 0 && (index - step.b) / step.a >= 0 }
+        },
+        .OnlyChild => previous_sibling(doc, at).is_none() && following_sibling(doc, at).is_none() && at != 0,
+        .OnlyOfType => sibling_index(doc, at, false, true) == 1 && sibling_index(doc, at, true, true) == 1,
+        .Empty => {
+            let empty = true
+            for i in 0..doc.nodes[at].children.len() {
+                let child = doc.nodes[at].children[i]
+                if is_element(doc, child) { empty = false }
+                if doc.nodes[child].tag.is_empty() && !std.text.trim(doc.nodes[child].text).is_empty() { empty = false }
+            }
+            empty
+        },
+        .Root => at == root,
+    }
+}
+
+/// Matches `parts[..count]` ending at `at`; `anchor` is the `:has` element a leading combinator refers to.
+fn matches_from(doc: HtmlDocument, at: u64, complex: Complex, count: u64, root: u64, anchor: Option<u64>) -> bool {
+    if count == 0 { return true }
+    let last = count - 1
+    for i in 0..complex.parts[last].simples.len() {
+        if !matches_simple(doc, at, complex.parts[last].simples[i], root) { return false }
+    }
+    let combinator = complex.parts[last].combinator
+    if last == 0 {
+        let .Some(held) = anchor else { return true }
+        if combinator == '>' { return parent_element(doc, at) == .Some(held) }
+        if combinator == '+' { return previous_sibling(doc, at) == .Some(held) }
+        if combinator == '~' {
+            let (before, after) = siblings_of(doc, at)
+            for i in 0..before.len() {
+                if before[i] == held { return true }
+            }
+            return false
+        }
+        let up = at
+        while up != 0 {
+            up = doc.nodes[up].parent
+            if up == held { return true }
+        }
+        return false
+    }
+    if combinator == '>' {
+        if at == root { return false }
+        let .Some(p) = parent_element(doc, at) else { return false }
+        return matches_from(doc, p, complex, last, root, anchor)
+    }
+    if combinator == '+' {
+        let .Some(p) = previous_sibling(doc, at) else { return false }
+        return matches_from(doc, p, complex, last, root, anchor)
+    }
+    if combinator == '~' {
+        let (before, after) = siblings_of(doc, at)
+        for i in 0..before.len() {
+            if matches_from(doc, before[i], complex, last, root, anchor) { return true }
+        }
+        return false
+    }
+    let current = at
+    while current != root && current != 0 {
+        current = doc.nodes[current].parent
+        if matches_from(doc, current, complex, last, root, anchor) { return true }
+    }
+    false
+}
+
+fn matches_complex(doc: HtmlDocument, at: u64, complex: Complex, root: u64) -> bool {
+    matches_from(doc, at, complex, complex.parts.len(), root, .None)
+}
+
+fn has_relative(doc: HtmlDocument, anchor: u64, complex: Complex) -> bool {
+    let first = complex.parts[0].combinator
+    let sibling = first == '+' || first == '~'
+    let scope: u64 = if sibling { parent_element(doc, anchor) ?? anchor } else { anchor }
+    let all: Vec<u64> = []
+    walk(doc, scope, mut all)
+    for i in 0..all.len() {
+        if all[i] != anchor && matches_from(doc, all[i], complex, complex.parts.len(), scope, .Some(anchor)) { return true }
+    }
+    false
+}
+
+/// The root and its descendants that match, in document order. None for a bad selector.
+pub fn select_nodes(doc: HtmlDocument, root: u64, selector: str) -> Option<Vec<u64>> {
+    let .Some(list) = selector_list(selector) else { return .None }
+    let all: Vec<u64> = []
+    walk(doc, root, mut all)
+    let out: Vec<u64> = []
+    for i in 0..all.len() {
+        if any_complex(doc, all[i], list, root) { out.push(all[i]) }
+    }
+    .Some(move out)
+}
+
+// ---- what the plugin holds -----------------------------------------------------------------------
+
+struct LoadedDocument {
+    id: str
+    doc: HtmlDocument
+}
+
+struct NodeRef {
+    doc: str
+    node: u64
+}
+
+pub struct DomBridge {
+    priv documents: Vec<LoadedDocument> = []
+    priv elements: Map<str, NodeRef> = Map.new()
+    priv counter: u64 = 0u64
+}
+
+fn id_array(ids: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for i in 0..ids.len() { out.push(std.json.encode(ids[i].clone())) }
+    "[${std.text.join(out, ",")}]"
+}
+
+fn DomBridge.document_at(d: DomBridge, id: str) -> Option<u64> {
+    for i in 0..d.documents.len() {
+        if d.documents[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The document's index and the node an element id stands for.
+fn DomBridge.element(d: DomBridge, id: str) -> Option<(u64, u64)> {
+    let found: Option<NodeRef> = try d.elements.get(id.clone())
+    let .Some(held) = move found else { return .None }
+    let .Some(at) = d.document_at(held.doc) else { return .None }
+    .Some((at, held.node))
+}
+
+pub fn DomBridge.load(mut d: DomBridge, html_text: str) -> str {
+    let id = "doc_${d.counter}_0"
+    d.counter += 1
+    d.documents.push(LoadedDocument { id: id.clone(), doc: parse_html(html_text) })
+    while d.documents.len() > MAX_CACHED_DOCUMENTS {
+        let dropped: Option<LoadedDocument> = try d.documents.remove(0u64)
+        if dropped is .Some(old) {
+            let gone: str = old.id.clone()
+            d.elements.retain({ key, held => held.doc != gone })
+        }
+    }
+    id
+}
+
+fn remember(mut d: DomBridge, prefix: str, doc: str, nodes: [u64]) -> str {
+    let ids: Vec<str> = []
+    for i in 0..nodes.len() {
+        let id = "$prefix:$i:NodeId(${nodes[i]})"
+        d.elements.insert(id.clone(), NodeRef { doc: doc.clone(), node: nodes[i] })
+        ids.push(id)
+    }
+    id_array(ids)
+}
+
+fn hand_out(mut d: DomBridge, doc_id: str, doc: str, nodes: [u64]) -> str {
+    let ids: Vec<str> = []
+    for i in 0..nodes.len() {
+        let id = "$doc_id:node:${d.counter}"
+        d.counter += 1
+        d.elements.insert(id.clone(), NodeRef { doc: doc.clone(), node: nodes[i] })
+        ids.push(id)
+    }
+    id_array(ids)
+}
+
+pub fn DomBridge.select_in_document(mut d: DomBridge, doc_id: str, selector: str) -> str {
+    let .Some(at) = d.document_at(doc_id) else { return "[]" }
+    if selector.is_empty() { return "[]" }
+    let .Some(found) = select_nodes(d.documents[at].doc, 0u64, selector) else { return "[]" }
+    remember(mut d, doc_id, doc_id, found)
+}
+
+pub fn DomBridge.find(mut d: DomBridge, doc_id: str, element_id: str, selector: str) -> str {
+    let .Some(pair) = d.element(element_id) else { return "[]" }
+    let (at, node) = pair
+    let .Some(found) = select_nodes(d.documents[at].doc, node, selector) else { return "[]" }
+    let owner: str = d.documents[at].id.clone()
+    remember(mut d, "$doc_id:find", owner, found)
+}
+
+pub fn DomBridge.text(d: DomBridge, element_ids: str) -> str {
+    let out: Vec<str> = []
+    for id in std.text.split(element_ids, ",") {
+        if id.is_empty() { continue }
+        if d.element(id) is .Some(pair) {
+            let (at, node) = pair
+            out.push(element_text(d.documents[at].doc, node))
+        }
+    }
+    std.text.join(out, " ")
+}
+
+pub fn DomBridge.document_html(d: DomBridge, doc_id: str) -> str {
+    let .Some(at) = d.document_at(doc_id) else { return "" }
+    outer_html_of(d.documents[at].doc, 0u64)
+}
+
+pub fn DomBridge.outer_html(d: DomBridge, element_id: str) -> str {
+    let .Some(pair) = d.element(element_id) else { return "" }
+    let (at, node) = pair
+    outer_html_of(d.documents[at].doc, node)
+}
+
+pub fn DomBridge.inner_html(d: DomBridge, element_id: str) -> str {
+    let .Some(pair) = d.element(element_id) else { return "" }
+    let (at, node) = pair
+    inner_html_of(d.documents[at].doc, node)
+}
+
+pub fn DomBridge.matches(d: DomBridge, doc_id: str, element_id: str, selector: str) -> bool {
+    let .Some(pair) = d.element(element_id) else { return false }
+    let (at, node) = pair
+    if d.documents[at].id != doc_id { return false }
+    let .Some(found) = select_nodes(d.documents[at].doc, 0u64, selector) else { return false }
+    for i in 0..found.len() {
+        if found[i] == node { return true }
+    }
+    false
+}
+
+pub fn DomBridge.children(mut d: DomBridge, doc_id: str, element_id: str) -> str {
+    let .Some(pair) = d.element(element_id) else { return "[]" }
+    let (at, node) = pair
+    let found = element_children(d.documents[at].doc, node)
+    let owner: str = d.documents[at].id.clone()
+    hand_out(mut d, doc_id, owner, found)
+}
+
+pub fn DomBridge.parents(mut d: DomBridge, doc_id: str, element_ids: str) -> str {
+    let owner: str = doc_id.clone()
+    let nodes: Vec<u64> = []
+    for id in std.text.split(element_ids, ",") {
+        let .Some(pair) = d.element(id) else { continue }
+        let (at, node) = pair
+        let .Some(p) = parent_element(d.documents[at].doc, node) else { continue }
+        let known = false
+        for i in 0..nodes.len() {
+            if nodes[i] == p { known = true }
+        }
+        if !known {
+            nodes.push(p)
+            owner = d.documents[at].id.clone()
+        }
+    }
+    hand_out(mut d, doc_id, owner, nodes)
+}
+
+pub fn DomBridge.attr(d: DomBridge, element_id: str, name: str) -> str {
+    let value = ""
+    if d.element(element_id) is .Some(pair) {
+        let (at, node) = pair
+        value = attribute_of(d.documents[at].doc, node, name) ?? ""
+    }
+    if value.is_empty() { "__UNDEFINED__" } else { value }
+}
+
+/// `next` / `prev` element sibling.
+pub fn DomBridge.sibling(mut d: DomBridge, doc_id: str, element_id: str, forward: bool) -> str {
+    let .Some(pair) = d.element(element_id) else { return "__NONE__" }
+    let (at, node) = pair
+    let found = if forward { following_sibling(d.documents[at].doc, node) } else { previous_sibling(d.documents[at].doc, node) }
+    let .Some(next) = found else { return "__NONE__" }
+    let side: str = if forward { "next" } else { "prev" }
+    let id = "$doc_id:$side:NodeId($next)"
+    let owner: str = d.documents[at].id.clone()
+    d.elements.insert(id.clone(), NodeRef { doc: move owner, node: next })
+    id
+}

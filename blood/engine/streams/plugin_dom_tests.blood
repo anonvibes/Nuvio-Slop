@@ -1,0 +1,46 @@
+namespace nuvio.streams
+
+const PAGE: str = "<!doctype html><html><head><title>T &amp; U</title><style>.a > b {}</style></head><body><div id=main class='List big'><ul><li><a href=\"/one?x=1&amp;y=2\">First  link</a><li class=sel><a href=/two data-q='1080p'>Second</a></ul><p>Intro<div class=card><span>Size:</span> 1.4 GB</div><table><tr><td>a</td><td>b</td></tr></table></div><script>var x = '<p>';</script></body></html>"
+
+fn count(selector: str) -> u64 {
+    let page = parse_html(PAGE)
+    let .Some(found) = select_nodes(page, 0u64, selector) else { return 99u64 }
+    found.len()
+}
+
+test "a page is parsed with implied ends, and jsoup selectors find what they should" {
+    assert count("li") == 2
+    assert count("#main.list ul > li a[href]") == 2
+    assert count("li.sel a") == 1
+    assert count("li:first-child + li") == 1
+    assert count("li:eq(1) a") == 1
+    assert count("a[href^=/one]") == 1
+    assert count("a[href$=two], a[data-q~=\\d+p]") == 1
+    assert count("li:has(a:contains(second))") == 1
+    assert count("div:containsOwn(1.4 GB)") == 1
+    assert count("ul li:not(.sel)") == 1
+    assert count("table > tbody > tr td:nth-of-type(2)") == 1
+    assert count("p div") == 0
+    assert count("script p") == 0
+    assert count("li:nonsense") == 99
+}
+
+test "the plugin reads text, attributes and markup through element ids" {
+    let d = DomBridge {}
+    let doc = d.load(PAGE)
+    let ids = d.select_in_document(doc, "a")
+    assert ids.contains(":0:NodeId(")
+    let first: str = std.text.split(ids, "\"")[1].clone()
+    assert d.text(first) == "First link"
+    assert d.attr(first, "HREF") == "/one?x=1&y=2"
+    assert d.attr(first, "missing") == "__UNDEFINED__"
+    assert d.outer_html(first) == "<a href=\"/one?x=1&amp;y=2\">First  link</a>"
+    assert d.inner_html(first) == "First  link"
+    assert d.matches(doc, first, "li a")
+    assert d.sibling(doc, first, true) == "__NONE__"
+    let up = d.parents(doc, first)
+    let li: str = std.text.split(up, "\"")[1].clone()
+    assert d.sibling(doc, li, true) != "__NONE__"
+    assert d.text(li) == "First link"
+    assert d.document_html(doc).starts_with("<html><head><title>T &amp; U</title>")
+}

@@ -24,12 +24,13 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     if nuvio.streams.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.social.party_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.servers.method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.streams.plugins_method_options(method) is .Some(o) { return .Some(o) }
     .None
 }
 
 /// Runs a method; the answer is the "result" JSON text. Called only when `method_options` knows it.
 pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks, nuvio.streams.QuickJs }
     fails { nuvio.bridge.BridgeError } {
     if nuvio.account.method_options(call.method).is_some() { return nuvio.account.handle(app, call)? }
     if nuvio.player_settings.method_options(call.method).is_some() { return nuvio.player_settings.handle(app, call)? }
@@ -50,6 +51,7 @@ pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
     if nuvio.metadata.metadata_settings_method_options(call.method).is_some() { return nuvio.metadata.metadata_settings_handle(app, call)? }
     if nuvio.content.calendar_method_options(call.method).is_some() { return nuvio.content.calendar_handle(app) }
     if nuvio.metadata.mdblist.mdblist_method_options(call.method).is_some() { return nuvio.metadata.mdblist.mdblist_handle(app, call)? }
+    if nuvio.streams.plugins_method_options(call.method).is_some() { return nuvio.streams.plugins_handle(app, call)? }
     fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
 }
 
@@ -75,6 +77,7 @@ pub fn snapshot(app: App, topic: str) -> Option<str>
         "appearance" => .Some(nuvio.social.appearance_topic(app)),
         "dataSaver" => .Some(nuvio.social.data_saver_topic(app)),
         "party" => .Some(nuvio.social.party_topic(app)),
+        "plugins" => .Some(nuvio.streams.plugins_snapshot_json(app)),
         "searchHistory" => .Some(nuvio.home.search_history_topic(app)),
         "catalog" => .Some(nuvio.home.catalog_json(app)),
         "discover" => .Some(nuvio.home.discover_json(app)),

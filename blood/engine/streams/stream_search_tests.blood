@@ -35,7 +35,7 @@ fn listed(payload: str) -> Vec<str> {
 }
 
 test "a search lists what an add-on has, without addresses, and each row can be played" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(search_server()), std.tasks.PoolTasks } {
+    provide { nuvio.streams.QuickJs, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(search_server()), std.tasks.PoolTasks } {
         let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
         defer nuvio.App.close(move app)
         app.content.addons.initialize(app.core)
@@ -87,5 +87,22 @@ test "a kids profile cannot search a title that cannot be checked" {
         let call = search_call("streams.load", "{\"type\":\"movie\",\"videoId\":\"tt1\"}")
         let refused = try nuvio.filter_request(app, move call)
         assert refused is .Err(_)
+    }
+}
+
+test "a guest sees the link the party host shares at the top of that title's list" {
+    provide { nuvio.streams.QuickJs, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let media = nuvio.social.PartyMedia { type_: "movie", meta_id: "tt1", meta_type: "movie", title: "Film" }
+        let key = media.key()
+        app.social.party.with { mut r =>
+            r.party = .Some(nuvio.social.ActiveParty { id: "p", code: "c", member_id: "me", host_member_id: .Some("h"),
+                members: [], presence: Map.new(), media: media.clone(), max_members: 4i32, connected: true,
+                host_only: false, sharing: false })
+            r.shared_stream = .Some(nuvio.social.PartyStream { media_key: key.clone(), url: "https://cdn.example/s.mkv", name: .Some("Host pick") })
+        }
+        assert shared_row(app, "tt1", .Some("tt1")) is .Some(_)
+        assert shared_row(app, "tt2", .None) is .None
     }
 }

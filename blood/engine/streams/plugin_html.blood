@@ -1,0 +1,390 @@
+namespace nuvio.streams
+
+// A forgiving HTML parser for the plugins' page scraping, in place of the `scraper` crate (html5ever)
+// that plugin_dom.rs uses. It covers what real pages lean on: void elements, raw text elements, implied
+// end tags, html/head/body and tbody. It does not repair misnested formatting tags the way browsers do.
+
+/// `tag` is "" for text and "!" for a comment; `text` holds their content. Node 0 is `<html>`.
+pub struct HtmlNode {
+    pub tag: str
+    pub text: str = ""
+    pub attrs: Vec<(str, str)> = []
+    pub parent: u64 = 0u64
+    pub children: Vec<u64> = []
+}
+
+pub struct HtmlDocument {
+    pub nodes: Vec<HtmlNode>
+}
+
+struct Builder {
+    doc: HtmlDocument
+    /// Open elements, outermost first.
+    open: Vec<u64>
+    head: u64 = 0u64
+    body: u64 = 0u64
+}
+
+fn in_list(list: str, name: str) -> bool { list.contains(" $name ") }
+
+const VOID_TAGS: str = " area base basefont bgsound br col embed hr img input keygen link meta param source track wbr "
+const RAW_TAGS: str = " script style xmp iframe noembed noframes "
+const ESCAPABLE_TAGS: str = " textarea title "
+const HEAD_TAGS: str = " base basefont bgsound link meta noframes script style template title noscript "
+const CLOSES_PARAGRAPH: str = " address article aside blockquote center details dialog dir div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr li main menu nav ol p pre section summary table ul dd dt "
+
+fn add_node(mut b: Builder, parent: u64, move node: HtmlNode) -> u64 {
+    let at = b.doc.nodes.len()
+    let placed = move node
+    placed.parent = parent
+    b.doc.nodes.push(move placed)
+    b.doc.nodes[parent].children.push(at)
+    at
+}
+
+fn Builder.current(b: Builder) -> u64 {
+    if b.open.len() == 0 { 0u64 } else { b.open[b.open.len() - 1] }
+}
+
+/// Closes the innermost open element named in `names`, looking no further out than one in `stops`.
+fn close_open(mut b: Builder, names: str, stops: str) {
+    let at = b.open.len()
+    while at > 0 {
+        at -= 1
+        let node = b.open[at]
+        if in_list(names, b.doc.nodes[node].tag) {
+            b.open.truncate(at)
+            return
+        }
+        if in_list(stops, b.doc.nodes[node].tag) { return }
+    }
+}
+
+fn enter_body(mut b: Builder) {
+    if b.head == 0 { b.head = add_node(mut b, 0u64, HtmlNode { tag: "head" }) }
+    if b.body == 0 {
+        b.body = add_node(mut b, 0u64, HtmlNode { tag: "body" })
+        b.open.truncate(0u64)
+        b.open.push(b.body)
+    }
+}
+
+/// Where an element or text goes, opening head or body as needed.
+fn place_for(mut b: Builder, tag: str) -> u64 {
+    if b.body == 0 {
+        if in_list(HEAD_TAGS, tag) {
+            if b.head == 0 { b.head = add_node(mut b, 0u64, HtmlNode { tag: "head" }) }
+            // Inside a head element such as noscript, or the head itself.
+            if b.open.len() > 0 { return b.current() }
+            return b.head
+        }
+        if b.open.len() > 0 && tag.is_empty() { return b.current() }
+        enter_body(mut b)
+    }
+    if b.open.len() == 0 { b.body } else { b.current() }
+}
+
+fn start_tag(mut b: Builder, tag: str, move attrs: Vec<(str, str)>, closed: bool) -> u64 {
+    if tag == "html" || tag == "body" {
+        if tag == "body" { enter_body(mut b) }
+        let target: u64 = if tag == "html" { 0u64 } else { b.body }
+        for i in 0..attrs.len() {
+            let (name, value) = attrs[i].clone()
+            let known = false
+            for j in 0..b.doc.nodes[target].attrs.len() {
+                if b.doc.nodes[target].attrs[j].0 == name { known = true }
+            }
+            if !known { b.doc.nodes[target].attrs.push((move name, move value)) }
+        }
+        return 0u64
+    }
+    if tag == "head" {
+        if b.head == 0 && b.body == 0 {
+            b.head = add_node(mut b, 0u64, HtmlNode { tag: "head", attrs: move attrs })
+        }
+        return 0u64
+    }
+    if b.body != 0 {
+        if in_list(CLOSES_PARAGRAPH, tag) { close_open(mut b, " p ", " body button table td th object marquee caption ") }
+        if tag == "li" { close_open(mut b, " li ", " ul ol body table td th ") }
+        if tag == "dt" || tag == "dd" { close_open(mut b, " dt dd ", " dl body table td th ") }
+        if tag == "option" || tag == "optgroup" { close_open(mut b, " option ", " select body ") }
+        if tag == "tr" { close_open(mut b, " tr ", " table tbody thead tfoot body ") }
+        if tag == "td" || tag == "th" { close_open(mut b, " td th ", " tr table body ") }
+        if tag == "tbody" || tag == "thead" || tag == "tfoot" { close_open(mut b, " tbody thead tfoot ", " table body ") }
+    }
+    let parent = place_for(mut b, tag)
+    // A row straight inside a table belongs to a tbody; a cell outside a row gets one.
+    if tag == "tr" && b.doc.nodes[parent].tag == "table" {
+        parent = add_node(mut b, parent, HtmlNode { tag: "tbody" })
+        b.open.push(parent)
+    }
+    if (tag == "td" || tag == "th") && in_list(" table tbody thead tfoot ", b.doc.nodes[parent].tag) {
+        if b.doc.nodes[parent].tag == "table" {
+            parent = add_node(mut b, parent, HtmlNode { tag: "tbody" })
+            b.open.push(parent)
+        }
+        parent = add_node(mut b, parent, HtmlNode { tag: "tr" })
+        b.open.push(parent)
+    }
+    let node = add_node(mut b, parent, HtmlNode { tag: tag.clone(), attrs: move attrs })
+    if !closed && !in_list(VOID_TAGS, tag) { b.open.push(node) }
+    node
+}
+
+fn end_tag(mut b: Builder, tag: str) {
+    if tag == "html" || tag == "body" { return }
+    if tag == "head" {
+        if b.body == 0 { b.open.truncate(0u64) }
+        return
+    }
+    if tag == "br" {
+        let _ = start_tag(mut b, "br", [], true)
+        return
+    }
+    let headings = " h1 h2 h3 h4 h5 h6 "
+    let at = b.open.len()
+    while at > 0 {
+        at -= 1
+        let name: str = b.doc.nodes[b.open[at]].tag.clone()
+        if name == tag || (in_list(headings, tag) && in_list(headings, name)) {
+            if name != "body" { b.open.truncate(at) }
+            return
+        }
+        // A stray end tag does not reach out of a table cell.
+        if (name == "td" || name == "th" || name == "table") && tag != "table" && tag != "tr" && tag != "tbody"
+            && tag != "thead" && tag != "tfoot" { return }
+    }
+}
+
+fn add_text(mut b: Builder, move text: str) {
+    if text.is_empty() { return }
+    let blank = std.text.trim(text).is_empty()
+    if b.body == 0 && b.open.len() == 0 {
+        // White space before the body stays out of the way.
+        if blank {
+            if b.head != 0 { let _ = add_node(mut b, 0u64, HtmlNode { tag: "", text: move text }) }
+            return
+        }
+    }
+    let parent = place_for(mut b, "")
+    let count = b.doc.nodes[parent].children.len()
+    if count > 0 {
+        let last = b.doc.nodes[parent].children[count - 1]
+        if b.doc.nodes[last].tag.is_empty() {
+            std.text.push(mut b.doc.nodes[last].text, text)
+            return
+        }
+    }
+    let _ = add_node(mut b, parent, HtmlNode { tag: "", text: move text })
+}
+
+fn text_between(source: str, from: u64, to: u64) -> str { source[from..to].clone() }
+
+fn is_name_end(c: u8) -> bool { std.text.is_ascii_space(c) || c == '/' || c == '>' }
+
+/// The position of `needle` at or after `from`, or the end.
+fn find_from(bytes: [u8], from: u64, needle: str) -> u64 {
+    let want = std.bytes.of_str(needle)
+    let at = from
+    while at + want.len() <= bytes.len() {
+        let hit = true
+        for i in 0..want.len() {
+            if std.text.is_ascii_upper(bytes[at + i]) {
+                if bytes[at + i] + 32u8 != want[i] { hit = false }
+            } else if bytes[at + i] != want[i] {
+                hit = false
+            }
+            if !hit { break }
+        }
+        if hit { return at }
+        at += 1
+    }
+    bytes.len()
+}
+
+struct Tag {
+    name: str
+    attrs: Vec<(str, str)> = []
+    closed: bool = false
+    /// Just past the `>`.
+    end: u64
+}
+
+/// The tag whose name starts at `from`.
+fn read_tag(source: str, from: u64) -> Tag {
+    let bytes = std.bytes.of_str(source)
+    let at = from
+    while at < bytes.len() && !is_name_end(bytes[at]) { at += 1 }
+    let tag = Tag { name: std.text.lower(text_between(source, from, at)), end: at }
+    loop {
+        while at < bytes.len() && (std.text.is_ascii_space(bytes[at]) || bytes[at] == '/') {
+            tag.closed = bytes[at] == '/'
+            at += 1
+        }
+        if at >= bytes.len() { break }
+        if bytes[at] == '>' {
+            at += 1
+            break
+        }
+        tag.closed = false
+        let start = at
+        at += 1
+        while at < bytes.len() && !is_name_end(bytes[at]) && bytes[at] != '=' { at += 1 }
+        let name = std.text.lower(text_between(source, start, at))
+        while at < bytes.len() && std.text.is_ascii_space(bytes[at]) { at += 1 }
+        let value = ""
+        if at < bytes.len() && bytes[at] == '=' {
+            at += 1
+            while at < bytes.len() && std.text.is_ascii_space(bytes[at]) { at += 1 }
+            if at < bytes.len() && (bytes[at] == '"' || bytes[at] == '\'') {
+                let quote = bytes[at]
+                at += 1
+                let first = at
+                while at < bytes.len() && bytes[at] != quote { at += 1 }
+                value = html.decode_entities(text_between(source, first, at))
+                if at < bytes.len() { at += 1 }
+            } else {
+                let first = at
+                while at < bytes.len() && !std.text.is_ascii_space(bytes[at]) && bytes[at] != '>' { at += 1 }
+                value = html.decode_entities(text_between(source, first, at))
+            }
+        }
+        let known = false
+        for i in 0..tag.attrs.len() {
+            if tag.attrs[i].0 == name { known = true }
+        }
+        if !known { tag.attrs.push((move name, move value)) }
+    }
+    tag.end = at
+    tag
+}
+
+pub fn parse_html(source: str) -> HtmlDocument {
+    let b = Builder { doc: HtmlDocument { nodes: [HtmlNode { tag: "html" }] }, open: [] }
+    let bytes = std.bytes.of_str(source)
+    let at: u64 = 0
+    let text_from: u64 = 0
+    while at < bytes.len() {
+        if bytes[at] != '<' || at + 1 >= bytes.len() {
+            at += 1
+            continue
+        }
+        let next = bytes[at + 1]
+        let opening = std.text.is_ascii_alpha(next)
+        let closing = next == '/' && at + 2 < bytes.len() && std.text.is_ascii_alpha(bytes[at + 2])
+        let comment = next == '!' || next == '?' || (next == '/' && !closing)
+        if !opening && !closing && !comment {
+            at += 1
+            continue
+        }
+        if at > text_from { add_text(mut b, html.decode_entities(text_between(source, text_from, at))) }
+        if comment {
+            if next == '!' && at + 3 < bytes.len() && bytes[at + 2] == '-' && bytes[at + 3] == '-' {
+                let end = find_from(bytes, at + 4, "-->")
+                if b.body != 0 {
+                    let parent = b.current()
+                    let _ = add_node(mut b, parent, HtmlNode { tag: "!", text: text_between(source, at + 4, end) })
+                }
+                at = if end + 3 < bytes.len() { end + 3 } else { bytes.len() }
+            } else {
+                let end = find_from(bytes, at + 2, ">")
+                at = if end < bytes.len() { end + 1 } else { end }
+            }
+        } else if closing {
+            let tag = read_tag(source, at + 2)
+            end_tag(mut b, tag.name)
+            at = tag.end
+        } else {
+            let tag = read_tag(source, at + 1)
+            let Tag { name, attrs, closed, end } = move tag
+            // A slash only closes an element inside svg or math.
+            let foreign = false
+            for i in 0..b.open.len() {
+                let outer: str = b.doc.nodes[b.open[i]].tag.clone()
+                if outer == "svg" || outer == "math" { foreign = true }
+            }
+            let node = start_tag(mut b, name, move attrs, closed && (foreign || name == "svg" || name == "math"))
+            at = end
+            let raw = in_list(RAW_TAGS, name)
+            if node != 0 && (raw || in_list(ESCAPABLE_TAGS, name)) {
+                let stop = find_from(bytes, at, "</$name")
+                let inner = text_between(source, at, stop)
+                if !raw { inner = html.decode_entities(inner) }
+                if !inner.is_empty() { let _ = add_node(mut b, node, HtmlNode { tag: "", text: move inner }) }
+                if b.open.len() > 0 && b.current() == node { let _: Option<u64> = try b.open.pop() }
+                if stop < bytes.len() {
+                    let end_of = find_from(bytes, stop, ">")
+                    at = if end_of < bytes.len() { end_of + 1 } else { end_of }
+                } else {
+                    at = stop
+                }
+            }
+        }
+        text_from = at
+    }
+    if bytes.len() > text_from { add_text(mut b, html.decode_entities(text_between(source, text_from, bytes.len()))) }
+    enter_body(mut b)
+    let Builder { doc, open, head, body } = move b
+    move doc
+}
+
+// ---- writing it back -----------------------------------------------------------------------------
+
+fn push_escaped(mut out: str, text: str, attribute: bool) {
+    for c in text.chars() {
+        let u: u32 = c
+        if u == 38 {
+            std.text.push(mut out, "&amp;")
+        } else if u == 160 {
+            std.text.push(mut out, "&nbsp;")
+        } else if u == 34 && attribute {
+            std.text.push(mut out, "&quot;")
+        } else if u == 60 && !attribute {
+            std.text.push(mut out, "&lt;")
+        } else if u == 62 && !attribute {
+            std.text.push(mut out, "&gt;")
+        } else {
+            std.text.push_char(mut out, c)
+        }
+    }
+}
+
+fn write_node(doc: HtmlDocument, at: u64, raw: bool, mut out: str) {
+    let tag: str = doc.nodes[at].tag.clone()
+    if tag.is_empty() {
+        if raw { std.text.push(mut out, doc.nodes[at].text) } else { push_escaped(mut out, doc.nodes[at].text, false) }
+        return
+    }
+    if tag == "!" {
+        std.text.push(mut out, "<!--${doc.nodes[at].text}-->")
+        return
+    }
+    std.text.push(mut out, "<$tag")
+    for i in 0..doc.nodes[at].attrs.len() {
+        std.text.push(mut out, " ${doc.nodes[at].attrs[i].0}=\"")
+        push_escaped(mut out, doc.nodes[at].attrs[i].1, true)
+        std.text.push(mut out, "\"")
+    }
+    std.text.push(mut out, ">")
+    if in_list(VOID_TAGS, tag) { return }
+    write_children(doc, at, mut out)
+    std.text.push(mut out, "</$tag>")
+}
+
+fn write_children(doc: HtmlDocument, at: u64, mut out: str) {
+    let raw = in_list(RAW_TAGS, doc.nodes[at].tag)
+    for i in 0..doc.nodes[at].children.len() { write_node(doc, doc.nodes[at].children[i], raw, mut out) }
+}
+
+pub fn outer_html_of(doc: HtmlDocument, at: u64) -> str {
+    let out = ""
+    write_node(doc, at, false, mut out)
+    out
+}
+
+pub fn inner_html_of(doc: HtmlDocument, at: u64) -> str {
+    let out = ""
+    write_children(doc, at, mut out)
+    out
+}

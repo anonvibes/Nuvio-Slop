@@ -679,7 +679,7 @@ fn prepare_debrid(app: nuvio.App, generation: u64) needs { http.Client, std.sys.
 
 /// Runs the oldest waiting source. False when there is none.
 pub fn run_one_source(app: nuvio.App) -> bool
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, QuickJs } {
     let .Some(taken) = take_job(app) else { return false }
     let (job, context) = move taken
     let generation = context.generation
@@ -721,7 +721,7 @@ pub fn run_one_source(app: nuvio.App) -> bool
 }
 
 /// A fetch thread: runs until the app shuts down.
-pub fn fetch(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+pub fn fetch(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, QuickJs } {
     loop {
         if app.bridge.shutdown_requested() { break }
         if !run_one_source(app) {

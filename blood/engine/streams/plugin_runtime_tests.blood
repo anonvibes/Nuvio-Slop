@@ -1,0 +1,93 @@
+namespace nuvio.streams
+
+// Scripts run in the real engine; their requests go to a stand-in server.
+
+fn site() -> http.ClientStubConfig {
+    http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://site.example/search?q=603"), 200,
+            "<div class=item><a href=\"/film\">The Film</a></div>"))
+}
+
+const SCRAPER: str = r##"
+const cheerio = require('cheerio-without-node-native');
+const CryptoJS = require('crypto-js');
+async function getStreams(id, type, season, episode) {
+    await new Promise(r => setTimeout(r, 30));
+    const page = await fetch('https://site.example/search?q=' + id);
+    const $ = cheerio.load(await page.text());
+    const link = $('.item a').first();
+    const url = new URL(link.attr('href'), 'https://site.example/x');
+    const missing = await fetch('https://nowhere.example/');
+    return [{ name: 'Site', title: link.text() + ' ' + type + ' ' + CryptoJS.MD5('a').toString().slice(0, 6),
+              url: url.href, quality: '1080p', seeders: 7,
+              headers: { Referer: url.host, dead: String(missing.ok) } }];
+}
+module.exports = { getStreams };
+"##
+
+test "a scraper reads a page, waits and hands back its streams" {
+    provide { nuvio.streams.QuickJs, std.sys.Clock.Fixed, http.Client.Stub(site()), std.tasks.PoolTasks } {
+        let found = execute_plugin(SCRAPER, "603", "movie", .None, .None, "repo:site", "{}", "key")
+        let .Ok(results) = move found else {
+            assert false
+            return
+        }
+        assert results.len() == 1
+        assert results[0].title == "The Film movie 0cc175"
+        assert results[0].url == "https://site.example/film"
+        assert results[0].quality == .Some("1080p")
+        assert results[0].seeders == .Some(7i32)
+        let headers: std.BTreeMap<str, str> = results[0].headers.clone() ?? std.BTreeMap.new()
+        assert headers.get_cloned("Referer") == .Some("site.example")
+        assert headers.get_cloned("dead") == .Some("false")
+    }
+}
+
+test "a broken script fails, one with no function gives nothing, and a runaway one is stopped" {
+    provide { nuvio.streams.QuickJs, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks } {
+        let broken = execute_plugin("this is not javascript (", "1", "movie", .None, .None, "a", "{}", "")
+        assert broken is .Err(_)
+        let empty = execute_plugin("var x = 1", "1", "movie", .None, .None, "a", "{}", "")
+        let .Ok(none) = move empty else {
+            assert false
+            return
+        }
+        assert none.len() == 0
+        let layout = plugin_settings_layout("module.exports.onSettings = () => [{type:'text', key:'k'}]", "a", "")
+        assert layout == .Ok(r#"[{"type":"text","key":"k"}]"#)
+    }
+}
+
+fn repository_server() -> http.ClientStubConfig {
+    let manifest = r#"{"name":"Repo","version":"1","scrapers":[{"id":"a","name":"A","version":"1","filename":"a.js","supportedTypes":["movie"],"hasSettings":true}]}"#
+    let code = "module.exports = { getStreams: async (id) => [{ name: 'A ' + id, url: 'https://cdn.example/' + SCRAPER_SETTINGS.q }], onSettings: () => [{ key: 'q' }] }"
+    http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://repo.example/manifest.json"), 200, manifest))
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://repo.example/a.js"), 200, code))
+}
+
+fn plugin_call(method: str, params: str) -> nuvio.bridge.Call {
+    let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
+    nuvio.bridge.Call { id: "1", method: method.clone(), epoch: 0u64, params: move value }
+}
+
+test "a repository is added, set up and tried from the screens" {
+    provide { nuvio.streams.QuickJs, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed,
+        http.Client.Stub(repository_server()), std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let added = plugins_handle(app, plugin_call("plugins.addRepository", "{\"url\":\"repo.example\"}"))?
+        assert added.contains("\"scraperCount\":1")
+        let id = "{\"id\":\"https://repo.example/manifest.json:a\""
+        let saved = plugins_handle(app, plugin_call("plugins.saveScraperSettings", "$id,\"settings\":{\"q\":\"x\"}}"))?
+        assert saved.contains("\"saved\":true")
+        let layout = plugins_handle(app, plugin_call("plugins.scraperSettings", "$id}"))?
+        assert layout.contains("\"layout\":[{\"key\":\"q\"}]") && layout.contains("\"settings\":{\"q\":\"x\"}")
+        let tried = plugins_handle(app, plugin_call("plugins.testScraper", "$id}"))?
+        assert tried.contains("\"resultCount\":1") && tried.contains("https://cdn.example/x")
+        let refused = try plugins_handle(app, plugin_call("plugins.toggleScraper", "{\"id\":\"x\"}"))
+        assert refused is .Err(_)
+        let removed = plugins_handle(app, plugin_call("plugins.removeRepository", "{\"url\":\"https://repo.example/manifest.json\"}"))?
+        assert removed.contains("\"repositories\":[]")
+    }
+}

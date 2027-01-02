@@ -4,6 +4,7 @@ Package {
     entry: "nuvio.main"
     deps: [
         Dep { name: "regex", source: .Blood },
+        Dep { name: "html", source: .Blood },
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "crypto.awslc", source: .Blood, caps: [.Random], allow_ffi: true },
         Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true },
@@ -23,7 +24,12 @@ Package {
             "GetWindowLongPtrW", "IsWindow", "GetClientRect", "FillRect", "LoadCursorW", "GetStockObject",
             "CreateThread", "WaitForSingleObject", "CloseHandle", "GetProcessHeap", "HeapAlloc", "HeapFree",
             "nuvio_host_window_proc", "nuvio_host_window_thread", "nuvio_probe_thread",
+            // quickjs/: the plugins' JavaScript engine and its calls back.
+            "nuvio_js_*",
         ],
+        common: Link { c_sources: ["quickjs/quickjs-amalgam.c", "quickjs/nuvio_js.c"], include_dirs: ["quickjs"],
+            c_flags: ["-D_GNU_SOURCE"] },
+        linux: Link { libs: ["m"] },
         windows: Link { libs: ["advapi32", "user32", "gdi32"] },
     }
 }

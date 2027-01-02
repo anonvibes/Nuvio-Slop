@@ -143,7 +143,7 @@ pub fn options_of(method: str) -> MethodOptions {
 }
 
 fn run_handler(app: nuvio.App, move call: Call) -> str
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks, nuvio.streams.QuickJs }
     fails { BridgeError } {
     if nuvio.method_options(call.method).is_none() {
         if call.method == "app.shutdown" {
@@ -168,7 +168,7 @@ fn failed(hub: Hub, id: str, method: str, code: str, message: str) -> HttpReply 
 
 /// Runs an accepted call and makes its reply. Ordinary calls must all come through one worker.
 pub fn perform(app: nuvio.App, move work: Accepted) -> HttpReply
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks, nuvio.streams.QuickJs } {
     let Accepted { call, options, request_epoch, playback } = move work
     let id: str = call.id.clone()
     let method: str = call.method.clone()

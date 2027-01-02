@@ -25,7 +25,7 @@ are shown; a title it refused, did not answer about, or could not be asked about
 | More like this, collection, extras | filtered | title details, extras, person and company pages |
 | Person and company pages | filtered | same |
 | Every other `details.*` with a title | refused unless allowed | a call that opens or saves a title is checked first |
-| Streams (`streams.load`) | refused unless allowed (the method itself is not served yet) | a call that opens or saves... |
+| Streams (`streams.load`) | refused unless allowed | a call that opens or saves... |
 | Playing a stream (`playback.start`) | refused unless its title is allowed | a stream plays only if its title is allowed |
 | Library list | filtered | the saved library shows only allowed titles |
 | Library add and remove | refused unless allowed | a call that opens or saves... |
@@ -53,7 +53,6 @@ are shown; a title it refused, did not answer about, or could not be asked about
 
 Test: "nothing that is not served yet answers at all".
 
-- Loading a stream list from the screens (`streams.load`).
 - Random pick.
 - Download quality options and starting a download. When added they must call
   `nuvio.account.kids_require_media`, as `downloads_bridge.rs` and the Rust runtime do.

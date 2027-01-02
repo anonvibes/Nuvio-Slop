@@ -1,7 +1,44 @@
 namespace nuvio.streams
 
-/// Runs one provider for a title. The JavaScript runtime is not built in yet.
+// `execute_scraper` of plugin_repository.rs: what a scraper is given before it runs. Pausing plugin
+// search while a video plays is not ported.
+
+/// Profiles may share the first profile's plugins.
+pub fn plugin_profile_id(app: nuvio.App) -> i32 needs { std.sys.Fs, std.sys.Clock } {
+    let repo = app.account.repo()
+    let primary = false
+    if repo.state.active_profile is .Some(p) { primary = !p.id.trim().is_empty() && p.uses_primary_plugins }
+    app.account.store_repo(move repo)
+    if primary { 1i32 } else { nuvio.watch.active_profile_id(app) }
+}
+
+/// The saved settings as the script receives them: an object with its keys in order.
+fn settings_text(saved: Option<str>) -> str {
+    let .Some(text) = saved else { return "{}" }
+    let read: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(value) = move read else { return "{}" }
+    let .Object { keys, values } = value else { return "{}" }
+    let sorted: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for i in 0..keys.len() { sorted.insert(keys.get(i).clone(), values.get(i).encode()) }
+    let out: Vec<str> = []
+    for entry in sorted.entries_cloned() {
+        let (k, v) = entry
+        out.push("${std.json.encode(k.clone())}:$v")
+    }
+    "{${std.text.join(out, ",")}}"
+}
+
+/// Runs one provider for a title.
 pub fn run_plugin_scraper(app: nuvio.App, profile_id: i32, scraper: PluginScraper, video_id: str, kind: str,
-    season: Option<i32>, episode: Option<i32>) -> Result<Vec<PluginRuntimeResult>, str> {
-    .Err("Plugin providers cannot run yet.")
+    season: Option<i32>, episode: Option<i32>) -> Result<Vec<PluginRuntimeResult>, str>
+    needs { std.sys.Fs, std.sys.Clock, http.Client, std.tasks.Tasks, QuickJs } {
+    let access = nuvio.metadata.current_tmdb_access(app.core, nuvio.metadata.current_tmdb_settings(app.core))
+    let resolved: str = video_id.clone()
+    let trimmed = nuvio.content.uni_trim(video_id)
+    if !trimmed.is_empty() {
+        resolved = app.metadata.tmdb.ensure_tmdb_id(access, trimmed, kind, .None) ?? trimmed.clone()
+    }
+    let settings = settings_text(load_scraper_settings(app.core, scraper.id))
+    let js_type = js_plugin_media_type(normalize_plugin_type(kind), scraper.supported_types, season, episode)
+    execute_plugin(scraper.code, resolved, js_type, season, episode, scraper.id, settings, access.api_key)
 }

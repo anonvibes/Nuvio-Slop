@@ -1,0 +1,734 @@
+namespace nuvio.streams
+
+// Port of plugin_runtime.rs. The JavaScript engine is QuickJS (quickjs/nuvio_js.c), the same engine
+// family the Rust version uses, with the same three scripts (quickjs/js/).
+//
+// A run keeps its state in a shared box. Functions the script calls directly come back through
+// `nuvio_js_host`; the two that return promises (sleep and fetch) are queued by the engine and done here,
+// fetches side by side.
+
+const PLUGIN_TIMEOUT_MS: u64 = 60000
+const MAX_PLUGIN_TIMER_DELAY_MS: i64 = 60000i64
+const MAX_FETCH_HEADER_VALUE_CHARS: u64 = 8192
+const FETCH_TRUNCATION_SUFFIX: str = "\n...[truncated]"
+const FETCH_KEPT_BYTES: u64 = 1048576
+const FETCH_LIMIT_BYTES: u64 = 8388608
+const WAIT_STEP_MS: i64 = 20i64
+
+pub shareable extern service QuickJs {
+    fn create(host: u64, timeout_ms: u64) -> u64 = "nuvio_js_new"
+    fn define(h: u64, name: [u8], queued: i32) = "nuvio_js_define"
+    fn eval(h: u64, source: [u8]) -> i32 = "nuvio_js_eval"
+    fn eval_bundled(h: u64, which: i32) -> i32 = "nuvio_js_eval_bundled"
+    fn pump(h: u64) -> i32 = "nuvio_js_pump"
+    fn op_len(h: u64) -> u64 = "nuvio_js_op_len"
+    fn op_take(h: u64, mut out: [u8]) = "nuvio_js_op_take"
+    fn resolve(h: u64, id: u64, text: [u8], has_text: i32) = "nuvio_js_resolve"
+    fn destroy(h: u64) = "nuvio_js_free"
+    fn random(mut out: [u8]) -> i32 = "nuvio_js_random"
+}
+
+const SYNC_FUNCTIONS: str = "__console __get_scraper_id __get_scraper_settings __get_tmdb_api_key __get_call_args __capture_result __native_abort_fetch __parse_url __crypto_get_random_values_hex __crypto_digest_hex_raw __crypto_hmac_hex_raw __crypto_pbkdf2_hex __crypto_aes_encrypt_hex __crypto_aes_decrypt_hex __crypto_sign_hex __crypto_verify_hex __crypto_digest_hex __crypto_hmac_hex __crypto_base64_encode __crypto_base64_decode __crypto_utf8_to_hex __crypto_hex_to_utf8 __cheerio_load __cheerio_select __cheerio_find __cheerio_text __cheerio_document_html __cheerio_outer_html __cheerio_matches __cheerio_children __cheerio_parent __cheerio_inner_html __cheerio_attr __cheerio_next __cheerio_prev"
+
+const CONSOLE_PRELUDE: str = "var console={log:__console,error:__console,warn:__console,info:__console,debug:__console};"
+
+struct HostState {
+    scraper_id: str
+    settings_json: str
+    tmdb_key: str
+    call_args_json: str
+    captured: Option<str> = .None
+    reply: Vec<u8> = []
+    dom: DomBridge
+    logs: Vec<str> = []
+    aborted: Set<str> = []
+}
+
+// ---- arguments and replies -----------------------------------------------------------------------
+
+/// One argument from a script, read the way Kotlin's `args[i]` was.
+struct JsArg {
+    text: Option<str> = .None
+    number: Option<f64> = .None
+    flag: Option<bool> = .None
+}
+
+fn little_u32(bytes: [u8], at: u64) -> u64 {
+    bytes[at].to_u64() + bytes[at + 1].to_u64() * 256u64 + bytes[at + 2].to_u64() * 65536u64
+        + bytes[at + 3].to_u64() * 16777216u64
+}
+
+fn decode_args(bytes: [u8]) -> Vec<JsArg> {
+    let out: Vec<JsArg> = []
+    let at: u64 = 0
+    while at + 5 <= bytes.len() {
+        let tag = bytes[at]
+        let len = little_u32(bytes, at + 1)
+        at += 5
+        if at + len > bytes.len() { break }
+        let text = nuvio.core.lossy_text(bytes[at..at + len])
+        at += len
+        if tag == '0' {
+            out.push(JsArg {})
+        } else if tag == 'n' {
+            let number: Option<f64> = try std.num.parse_f64(text)
+            out.push(JsArg { text: .Some(move text), number })
+        } else if tag == 'b' {
+            let flag = text == "true"
+            out.push(JsArg { text: .Some(move text), flag: .Some(flag) })
+        } else {
+            out.push(JsArg { text: .Some(move text) })
+        }
+    }
+    out
+}
+
+fn arg_text(args: [JsArg], index: u64, fallback: str) -> str {
+    if index < args.len() {
+        if args[index].text is .Some(t) { return t.clone() }
+    }
+    fallback.clone()
+}
+
+fn arg_int(args: [JsArg], index: u64, fallback: i64) -> i64 {
+    if index < args.len() {
+        if args[index].number is .Some(n) {
+            if n >= -9000000000000000000.0 && n <= 9000000000000000000.0 { return n.to_i64() }
+        }
+    }
+    fallback
+}
+
+fn reply_of(tag: u8, text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(tag)
+    let bytes = std.bytes.of_str(text)
+    for i in 0..bytes.len() { out.push(bytes[i]) }
+    out
+}
+
+fn text_reply(text: str) -> Vec<u8> { reply_of('s', text) }
+
+fn flag_reply(value: bool) -> Vec<u8> { reply_of(if value { 't' } else { 'f' }, "") }
+
+fn no_reply() -> Vec<u8> { [] }
+
+fn throw_reply(message: str) -> Vec<u8> { reply_of('e', message) }
+
+fn hex_bytes(args: [JsArg], index: u64) -> Vec<u8> fails { PluginCryptoError } {
+    plugin_hex_to_byte_array(arg_text(args, index, ""))?
+}
+
+// ---- crypto --------------------------------------------------------------------------------------
+
+fn crypto_call(name: str, args: [JsArg]) -> Vec<u8> fails { PluginCryptoError } {
+    match name {
+        "__crypto_digest_hex_raw" => {
+            let data = hex_bytes(args, 1)?
+            text_reply(hex_text(plugin_digest(arg_text(args, 0, "SHA256"), data.view_of())?.view_of()))
+        },
+        "__crypto_hmac_hex_raw" => {
+            let key = hex_bytes(args, 1)?
+            let data = hex_bytes(args, 2)?
+            text_reply(hex_text(plugin_hmac(arg_text(args, 0, "SHA256"), key.view_of(), data.view_of())?.view_of()))
+        },
+        "__crypto_pbkdf2_hex" => {
+            let password = hex_bytes(args, 0)?
+            let salt = hex_bytes(args, 1)?
+            let key = plugin_pbkdf2(password.view_of(), salt.view_of(), arg_int(args, 2, 1000i64),
+                arg_int(args, 3, 256i64), arg_text(args, 4, "SHA256"))?
+            text_reply(hex_text(key.view_of()))
+        },
+        "__crypto_aes_encrypt_hex" | "__crypto_aes_decrypt_hex" => {
+            let mode = arg_text(args, 0, "AES-CBC")
+            let key = hex_bytes(args, 1)?
+            let iv = hex_bytes(args, 2)?
+            let data = hex_bytes(args, 3)?
+            let out = if name == "__crypto_aes_encrypt_hex" {
+                plugin_aes_encrypt(mode, key.view_of(), iv.view_of(), data.view_of())?
+            } else {
+                plugin_aes_decrypt(mode, key.view_of(), iv.view_of(), data.view_of())?
+            }
+            text_reply(hex_text(out.view_of()))
+        },
+        "__crypto_sign_hex" => {
+            let key = hex_bytes(args, 1)?
+            let data = hex_bytes(args, 2)?
+            text_reply(hex_text(plugin_sign(arg_text(args, 0, ""), key.view_of(), data.view_of())?.view_of()))
+        },
+        "__crypto_verify_hex" => {
+            let key = hex_bytes(args, 1)?
+            let signature = hex_bytes(args, 2)?
+            let data = hex_bytes(args, 3)?
+            flag_reply(plugin_verify(arg_text(args, 0, ""), key.view_of(), signature.view_of(), data.view_of())?)
+        },
+        // Legacy hex and string bridges: a failure is an empty string.
+        "__crypto_digest_hex" => text_reply(plugin_digest_hex(arg_text(args, 0, "SHA256"), arg_text(args, 1, "")) catch { _ => "" }),
+        "__crypto_hmac_hex" => text_reply(plugin_hmac_hex(arg_text(args, 0, "SHA256"), arg_text(args, 1, ""), arg_text(args, 2, "")) catch { _ => "" }),
+        "__crypto_base64_encode" => text_reply(plugin_base64_encode(arg_text(args, 0, ""))),
+        "__crypto_base64_decode" => text_reply(plugin_base64_decode(arg_text(args, 0, "")) catch { _ => "" }),
+        "__crypto_utf8_to_hex" => text_reply(plugin_utf8_to_hex(arg_text(args, 0, ""))),
+        "__crypto_hex_to_utf8" => text_reply(plugin_hex_to_utf8(arg_text(args, 0, "")) catch { _ => "" }),
+        _ => no_reply(),
+    }
+}
+
+// ---- addresses -----------------------------------------------------------------------------------
+
+fn url_json(protocol: str, host: str, hostname: str, port: str, pathname: str, search: str, hash: str) -> str {
+    "{\"protocol\":${std.json.encode(protocol.clone())},\"host\":${std.json.encode(host.clone())},\"hostname\":${std.json.encode(hostname.clone())},\"port\":${std.json.encode(port.clone())},\"pathname\":${std.json.encode(pathname.clone())},\"search\":${std.json.encode(search.clone())},\"hash\":${std.json.encode(hash.clone())}}"
+}
+
+/// What `url::Url` would answer for the parts a plugin reads.
+fn plugin_parse_url(text: str) -> str {
+    let read: Option<std.url.Url> = try std.url.parse(nuvio.content.encode_unsafe_http_url_characters(std.text.trim(text)))
+    let .Some(url) = move read else { return url_json("", "", "", "", "/", "", "") }
+    let scheme = std.text.lower(url.scheme)
+    let host = std.text.lower(url.host)
+    let port = ""
+    if url.port is .Some(p) {
+        let default_port = (scheme == "http" && p.to_u64() == 80u64) || (scheme == "https" && p.to_u64() == 443u64)
+        if !default_port { port = "$p" }
+    }
+    let search = ""
+    if url.query is .Some(q) {
+        if !q.is_empty() { search = "?$q" }
+    }
+    let hash = ""
+    if url.fragment is .Some(f) {
+        if !f.is_empty() { hash = "#$f" }
+    }
+    let path: str = if url.path.is_empty() { "/" } else { url.path.clone() }
+    let full: str = if port.is_empty() { host.clone() } else { "$host:$port" }
+    url_json("$scheme:", full, host, port, path, search, hash)
+}
+
+// ---- the host functions ---------------------------------------------------------------------------
+
+fn dom_call(mut s: HostState, name: str, args: [JsArg]) -> Vec<u8> {
+    let first = arg_text(args, 0, "")
+    let second = arg_text(args, 1, "")
+    match name {
+        "__cheerio_load" => text_reply(s.dom.load(first)),
+        "__cheerio_select" => text_reply(s.dom.select_in_document(first, second)),
+        "__cheerio_find" => text_reply(s.dom.find(first, second, arg_text(args, 2, ""))),
+        "__cheerio_text" => text_reply(s.dom.text(second)),
+        "__cheerio_document_html" => text_reply(s.dom.document_html(first)),
+        "__cheerio_outer_html" => text_reply(s.dom.outer_html(second)),
+        "__cheerio_inner_html" => text_reply(s.dom.inner_html(second)),
+        "__cheerio_matches" => flag_reply(s.dom.matches(first, second, arg_text(args, 2, ""))),
+        "__cheerio_children" => text_reply(s.dom.children(first, second)),
+        "__cheerio_parent" => text_reply(s.dom.parents(first, second)),
+        "__cheerio_attr" => text_reply(s.dom.attr(second, arg_text(args, 2, ""))),
+        "__cheerio_next" => text_reply(s.dom.sibling(first, second, true)),
+        "__cheerio_prev" => text_reply(s.dom.sibling(first, second, false)),
+        _ => no_reply(),
+    }
+}
+
+fn host_call(mut s: HostState, name: str, args: [JsArg]) -> Vec<u8> {
+    if name.starts_with("__cheerio_") { return dom_call(mut s, name, args) }
+    if name.starts_with("__crypto_") {
+        if name == "__crypto_get_random_values_hex" { return no_reply() }
+        let answer = try crypto_call(name, args)
+        return match move answer {
+            .Ok(bytes) => move bytes,
+            .Err(e) => throw_reply("Crypto operation failed"),
+        }
+    }
+    match name {
+        "__console" => {
+            if s.logs.len() < 100 {
+                let parts: Vec<str> = []
+                for i in 0..args.len() { parts.push(args[i].text.clone() ?? "null") }
+                s.logs.push("Plugin:${s.scraper_id} ${std.text.join(parts, " ")}")
+            }
+            no_reply()
+        },
+        "__get_scraper_id" => text_reply(s.scraper_id),
+        "__get_scraper_settings" => text_reply(s.settings_json),
+        "__get_tmdb_api_key" => text_reply(s.tmdb_key),
+        "__get_call_args" => text_reply(s.call_args_json),
+        "__capture_result" => {
+            if s.captured.is_none() { s.captured = .Some(arg_text(args, 0, "[]")) }
+            no_reply()
+        },
+        "__native_abort_fetch" => {
+            s.aborted.insert(arg_text(args, 0, ""))
+            no_reply()
+        },
+        "__parse_url" => text_reply(plugin_parse_url(arg_text(args, 0, ""))),
+        _ => no_reply(),
+    }
+}
+
+fn random_reply(args: [JsArg]) -> Vec<u8> needs { QuickJs } {
+    let wanted = arg_int(args, 0, 0i64)
+    let count: u64 = if wanted <= 0 { 0u64 } else { std.num.min(wanted.to_u64(), 65536u64) }
+    let bytes: Vec<u8> = []
+    for i in 0..count { bytes.push(0u8) }
+    if count > 0 && QuickJs.random(mut bytes) == 0 { return throw_reply("No random numbers available") }
+    text_reply(hex_text(bytes.view_of()))
+}
+
+/// Called by the engine for every direct host function; answers with the reply's length.
+@export("nuvio_js_host")
+pub fn nuvio_js_host(ctx: u64, name: [u8], args: [u8]) -> u64 {
+    let called = nuvio.core.lossy_text(name)
+    let decoded = decode_args(args)
+    let answer: Vec<u8> = []
+    if called == "__crypto_get_random_values_hex" {
+        provide { QuickJs } { answer = random_reply(decoded) }
+    }
+    std.hot.try_with_box_mut<HostState, u64>(ctx) { mut s =>
+        s.reply = if called == "__crypto_get_random_values_hex" {
+            answer.clone()
+        } else {
+            host_call(mut s, called, decoded)
+        }
+        s.reply.len()
+    } ?? 0u64
+}
+
+@export("nuvio_js_host_take")
+pub fn nuvio_js_host_take(ctx: u64, mut out: [u8]) {
+    let held: Vec<u8> = std.hot.try_with_box_mut<HostState, Vec<u8>>(ctx) { mut s => s.reply.clone() } ?? []
+    for i in 0..std.num.min(out.len(), held.len()) { out[i] = held[i] }
+}
+
+// ---- fetch ----------------------------------------------------------------------------------------
+
+struct FetchCall {
+    url: str
+    method: str
+    headers: str
+    body_kind: str
+    body: str
+    follow: bool
+    abort_id: str
+}
+
+struct FetchJob {
+    id: u64
+    call: FetchCall
+}
+
+struct FetchDone {
+    id: u64
+    abort_id: str
+    text: str
+}
+
+fn reason_phrase(status: u16) -> str {
+    match status {
+        200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content", 206 => "Partial Content",
+        301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified",
+        307 => "Temporary Redirect", 308 => "Permanent Redirect",
+        400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found",
+        405 => "Method Not Allowed", 408 => "Request Timeout", 409 => "Conflict", 410 => "Gone",
+        415 => "Unsupported Media Type", 422 => "Unprocessable Entity", 429 => "Too Many Requests",
+        500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway",
+        503 => "Service Unavailable", 504 => "Gateway Timeout",
+        _ => "",
+    }
+}
+
+fn method_of(name: str) -> Option<http.Method> {
+    let upper = std.text.upper(name)
+    match upper {
+        "GET" => .Some(.Get), "HEAD" => .Some(.Head), "POST" => .Some(.Post), "PUT" => .Some(.Put),
+        "DELETE" => .Some(.Delete), "PATCH" => .Some(.Patch), "OPTIONS" => .Some(.Options),
+        _ => .None,
+    }
+}
+
+fn truncated_header(value: str) -> str {
+    if std.text.char_count(value) <= MAX_FETCH_HEADER_VALUE_CHARS { return value.clone() }
+    let keep = MAX_FETCH_HEADER_VALUE_CHARS - FETCH_TRUNCATION_SUFFIX.len()
+    let out = ""
+    let taken: u64 = 0
+    for c in value.chars() {
+        if taken >= keep { break }
+        std.text.push_char(mut out, c)
+        taken += 1
+    }
+    std.text.push(mut out, FETCH_TRUNCATION_SUFFIX)
+    out
+}
+
+fn decoded_body(bytes: [u8], content_type: str) -> str {
+    let kind = std.text.lower(content_type)
+    if kind.contains("charset=iso-8859-1") || kind.contains("charset=windows-1252") || kind.contains("charset=latin1") {
+        let out = ""
+        std.text.push_windows_1252(mut out, bytes)
+        return out
+    }
+    nuvio.core.lossy_text(bytes)
+}
+
+fn request_headers(json: str) -> Vec<(str, str)> {
+    let found: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let read: Option<std.json.Value> = try std.json.Value.parse(json)
+    if read is .Some(value) {
+        if value is .Object { keys, values } {
+            for i in 0..keys.len() {
+                if nuvio.content.content(values.get(i)) is .Some(v) { found.insert(keys.get(i).clone(), v.clone()) }
+            }
+        }
+    }
+    let out: Vec<(str, str)> = []
+    let agent = false
+    for entry in found.entries_cloned() {
+        let (k, v) = entry
+        if std.text.eq_ignore_ascii_case(k, "User-Agent") { agent = true }
+        out.push((k.clone(), v.clone()))
+    }
+    if !agent {
+        let version: str = if nuvio.core.VERSION_NAME.trim().is_empty() { "dev" } else { nuvio.core.VERSION_NAME.clone() }
+        out.push(("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Nuvio/$version"))
+    }
+    out
+}
+
+/// The answer the script's `fetch` receives, or the words of what went wrong.
+fn perform_fetch(call: FetchCall) -> Result<str, str> needs { http.Client } {
+    let .Some(method) = method_of(call.method) else { return .Err("Unsupported method") }
+    let request = http.ClientRequest.new(method, nuvio.content.encode_unsafe_http_url_characters(call.url))
+    request = move request.with_max_response_bytes(FETCH_LIMIT_BYTES)
+    let headers = request_headers(call.headers)
+    for i in 0..headers.len() {
+        let (name, value) = headers[i].clone()
+        let built = try request.clone().with_header(name, value)
+        let .Ok(next) = move built else { return .Err("Invalid request header") }
+        request = move next
+    }
+    if call.body_kind == "base64" {
+        let decoded = try std.enc.base64_decode_vec(std.bytes.of_str(call.body), .Standard)
+        let .Ok(bytes) = move decoded else { return .Err("Invalid request body") }
+        request = move request.with_bytes_body(move bytes)
+    } else if call.body_kind == "text" {
+        if !call.body.is_empty() { request = move request.with_text_body(call.body) }
+    } else if call.body_kind != "none" {
+        return .Err("Unsupported fetch body kind: ${call.body_kind}")
+    }
+    let sent = if call.follow {
+        try http.execute_with_redirects(request, http.RedirectConfig {})
+    } else {
+        try http.Client.execute(request)
+    }
+    let .Ok(reply) = move sent else { return .Err("Request failed") }
+
+    let names: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let entries = reply.headers.entries()
+    for i in 0..entries.len() {
+        let name = std.text.lower(entries[i].name)
+        if !names.contains(name) {
+            let all = reply.headers.get_all(name)
+            names.insert(name.clone(), std.text.join(all, ","))
+        }
+    }
+    let shown: Vec<str> = []
+    let content_type = ""
+    for entry in names.entries_cloned() {
+        let (k, v) = entry
+        if k == "content-type" { content_type = v.clone() }
+        shown.push("${std.json.encode(k.clone())}:${std.json.encode(truncated_header(v))}")
+    }
+    let kept = std.num.min(reply.body.len(), FETCH_KEPT_BYTES)
+    let bytes = reply.body.view_of()[0..kept]
+    let text = decoded_body(bytes, content_type)
+    if kept < reply.body.len() { std.text.push(mut text, FETCH_TRUNCATION_SUFFIX) }
+    let final_url: str = if reply.url.is_empty() { call.url.clone() } else { reply.url.clone() }
+    let ok = reply.status >= 200 && reply.status <= 299
+    .Ok("{\"ok\":$ok,\"status\":${reply.status},\"url\":${std.json.encode(final_url)},\"statusText\":${std.json.encode(reason_phrase(reply.status))},\"body\":${std.json.encode(text)},\"bodyBase64\":${std.json.encode(std.enc.base64_str(bytes, .Standard))},\"headers\":{${std.text.join(shown, ",")}}}")
+}
+
+fn fetch_answer(call: FetchCall) -> str needs { http.Client } {
+    match move perform_fetch(call) {
+        .Ok(answer) => move answer,
+        .Err(message) => "{\"ok\":false,\"status\":0,\"statusText\":${std.json.encode(message)},\"url\":${std.json.encode(call.url.clone())},\"body\":\"\",\"bodyBase64\":\"\",\"headers\":{}}",
+    }
+}
+
+/// Does one waiting request. The task takes it from the channel, so that it owns it.
+fn fetch_next(jobs: std.sync.Channel<FetchJob>, done: std.sync.Channel<FetchDone>) needs { http.Client } {
+    let .Ok(job) = jobs.try_recv() else { return }
+    let text = fetch_answer(job.call)
+    let _ = done.try_send(FetchDone { id: job.id, abort_id: job.call.abort_id.clone(), text: move text })
+}
+
+// ---- running a script -----------------------------------------------------------------------------
+
+struct Sleeping {
+    id: u64
+    left_ms: i64
+}
+
+struct Script {
+    code: str
+    scraper_id: str
+    settings_json: str
+    call_args_json: str
+    tmdb_key: str
+    /// The bundled script that makes the call: 1 getStreams, 2 onSettings.
+    which: i32
+}
+
+fn captured_of(state: u64) -> Option<str> {
+    std.hot.try_with_box_mut<HostState, Option<str>>(state) { mut s => s.captured.clone() } ?? .None
+}
+
+fn was_aborted(state: u64, id: str) -> bool {
+    std.hot.try_with_box_mut<HostState, bool>(state) { mut s => s.aborted.contains(id) } ?? false
+}
+
+/// Takes the queued promise calls: sleeps become timers, fetches are returned to be started.
+fn take_ops(engine: u64, mut timers: Vec<Sleeping>) -> Vec<(u64, FetchCall)> needs { QuickJs } {
+    let fetches: Vec<(u64, FetchCall)> = []
+    loop {
+        let size = QuickJs.op_len(engine)
+        if size < 12 { break }
+        let bytes: Vec<u8> = []
+        for i in 0..size { bytes.push(0u8) }
+        QuickJs.op_take(engine, mut bytes)
+        let view = bytes.view_of()
+        let id = little_u32(view, 0) + little_u32(view, 4) * 4294967296u64
+        let name_len = little_u32(view, 8)
+        let name = nuvio.core.lossy_text(view[12u64..12u64 + name_len])
+        let args = decode_args(view[12u64 + name_len..view.len()])
+        if name == "__plugin_sleep" {
+            let millis = std.num.max(0i64, std.num.min(arg_int(args, 0, 0i64), MAX_PLUGIN_TIMER_DELAY_MS))
+            timers.push(Sleeping { id, left_ms: millis })
+        } else {
+            let follow = true
+            if args.len() > 5 {
+                if args[5].flag is .Some(f) { follow = f }
+            }
+            fetches.push((id, FetchCall {
+                url: arg_text(args, 0, ""), method: arg_text(args, 1, "GET"), headers: arg_text(args, 2, "{}"),
+                body_kind: arg_text(args, 3, "none"), body: arg_text(args, 4, ""), follow,
+                abort_id: arg_text(args, 6, ""),
+            }))
+        }
+    }
+    fetches
+}
+
+/// Lets `step` milliseconds pass for the sleeping promises and wakes those that are due.
+fn pass_time(engine: u64, mut timers: Vec<Sleeping>, step: i64) needs { QuickJs } {
+    let due: Vec<u64> = []
+    let waiting: Vec<Sleeping> = []
+    for i in 0..timers.len() {
+        let left = timers[i].left_ms - step
+        if left <= 0 { due.push(timers[i].id) } else { waiting.push(Sleeping { id: timers[i].id, left_ms: left }) }
+    }
+    timers = move waiting
+    for i in 0..due.len() { QuickJs.resolve(engine, due[i], std.bytes.of_str(""), 0i32) }
+}
+
+/// Runs the queued work until the script hands in its result.
+fn drive_script(engine: u64, state: u64) -> Result<(), str> needs { QuickJs, http.Client, std.sys.Clock, std.tasks.Tasks } {
+    let jobs: std.sync.Channel<FetchJob> = std.sync.Channel.unbounded()
+    let done: std.sync.Channel<FetchDone> = std.sync.Channel.unbounded()
+    let outcome: Result<(), str> = .Ok(())
+    scope {
+        let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        let timers: Vec<Sleeping> = []
+        let in_flight: u64 = 0
+        let waited: i64 = 0i64
+        loop {
+            if QuickJs.pump(engine) != 0 {
+                outcome = .Err("Plugin timed out")
+                break
+            }
+            if captured_of(state).is_some() { break }
+            let started = take_ops(engine, mut timers)
+            for i in 0..started.len() {
+                let (id, call) = started[i].clone()
+                in_flight += 1
+                let _ = jobs.try_send(FetchJob { id, call: move call })
+                running.push_linear(fork { fetch_next(jobs, done) })
+            }
+            if in_flight == 0 && timers.len() == 0 {
+                if QuickJs.op_len(engine) == 0 { break }
+                continue
+            }
+            if waited >= PLUGIN_TIMEOUT_MS.to_i64() {
+                outcome = .Err("Plugin timed out")
+                break
+            }
+            let step = WAIT_STEP_MS
+            for i in 0..timers.len() { step = std.num.min(step, timers[i].left_ms) }
+            if in_flight > 0 {
+                if done.recv_timeout(std.num.max(step, 1i64).to_u64() * 1000000u64) is .Ok(first) {
+                    in_flight -= 1
+                    // The plugin has already rejected an aborted request; that answer is ignored.
+                    let answer: str = if was_aborted(state, first.abort_id) { "{}" } else { first.text.clone() }
+                    QuickJs.resolve(engine, first.id, std.bytes.of_str(answer), 1i32)
+                    continue
+                }
+            } else if step > 0 {
+                std.time.sleep(std.time.millis(step))
+            }
+            waited += step
+            pass_time(engine, mut timers, step)
+        }
+        // Requests nobody waits for any more are cancelled.
+        running.drain_with { move t => std.tasks.Task.cancel(move t) }
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move done)
+    outcome
+}
+
+fn run_script(script: Script) -> Result<str, str> needs { http.Client, std.sys.Clock, std.tasks.Tasks, QuickJs } {
+    let state = std.hot.box_new_shared(HostState {
+        scraper_id: script.scraper_id.clone(), settings_json: script.settings_json.clone(),
+        tmdb_key: script.tmdb_key.clone(), call_args_json: script.call_args_json.clone(), dom: DomBridge {},
+    })
+    let engine = QuickJs.create(state, PLUGIN_TIMEOUT_MS)
+    if engine == 0 {
+        let _ = std.hot.try_box_drop<HostState>(state)
+        return .Err("Plugin engine could not start")
+    }
+    for name in std.text.split(SYNC_FUNCTIONS, " ") { QuickJs.define(engine, std.bytes.of_str(name), 0i32) }
+    QuickJs.define(engine, std.bytes.of_str("__plugin_sleep"), 1i32)
+    QuickJs.define(engine, std.bytes.of_str("__native_fetch"), 1i32)
+
+    let module = "var module = { exports: {} };\nvar exports = module.exports;\n(function() {\n${script.code}\n})();"
+    // Never the exception text: it can quote URLs.
+    let failed = QuickJs.eval(engine, std.bytes.of_str(CONSOLE_PRELUDE)) != 0
+        || QuickJs.eval_bundled(engine, 0i32) != 0
+        || QuickJs.eval(engine, std.bytes.of_str(module)) != 0
+        || QuickJs.eval_bundled(engine, script.which) != 0
+    let outcome: Result<(), str> = if failed { .Err("Plugin script failed") } else { drive_script(engine, state) }
+    let captured = captured_of(state)
+    QuickJs.destroy(engine)
+    let _ = std.hot.try_box_drop<HostState>(state)
+    match move outcome {
+        .Err(message) => .Err(message),
+        .Ok(_) => match move captured {
+            .Some(text) => .Ok(move text),
+            .None => .Err("Plugin returned nothing"),
+        },
+    }
+}
+
+// ---- what a plugin returns ------------------------------------------------------------------------
+
+fn filled(item: std.json.Value, key: str) -> Option<str> {
+    let .Some(text) = nuvio.content.json_string(item, key) else { return .None }
+    if nuvio.content.is_blank(text) || text.contains("[object") { return .None }
+    .Some(move text)
+}
+
+fn plugin_present_text(value: std.json.Value) -> Option<str> {
+    let .Some(text) = nuvio.content.content(value) else { return .None }
+    if nuvio.content.is_blank(text) { return .None }
+    .Some(move text)
+}
+
+fn headers_of(item: std.json.Value) -> Option<std.BTreeMap<str, str>> {
+    let .Some(found) = item.get_view("headers") else { return .None }
+    let map: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let any = false
+    if found.to_owned() is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if nuvio.content.content(values.get(i)) is .Some(v) {
+                map.insert(keys.get(i).clone(), v.clone())
+                any = true
+            }
+        }
+    }
+    if !any { return .None }
+    .Some(move map)
+}
+
+fn subtitles_of(item: std.json.Value) -> Option<Vec<PluginSubtitleResult>> {
+    let .Some(found) = item.get_view("subtitles") else { return .None }
+    let out: Vec<PluginSubtitleResult> = []
+    if found.to_owned() is .List { items } {
+        for i in 0..items.len() {
+            let sub = items.get(i).clone()
+            if !sub.is_object() { continue }
+            let .Some(url) = nuvio.content.json_string(sub, "url") else { continue }
+            out.push(PluginSubtitleResult { url: move url,
+                language: nuvio.content.json_string(sub, "language") ?? "Unknown",
+                name: nuvio.content.json_string(sub, "name"), headers: headers_of(sub) })
+        }
+    }
+    if out.len() == 0 { return .None }
+    .Some(move out)
+}
+
+fn number_of(item: std.json.Value, key: str) -> Option<i32> {
+    let .Some(text) = nuvio.content.json_string(item, key) else { return .None }
+    let read: Option<i64> = try std.num.parse_i64(text)
+    let .Some(n) = read else { return .None }
+    if n < -2147483648i64 || n > 2147483647i64 { return .None }
+    .Some(n.to_i32())
+}
+
+fn parse_plugin_results(raw: str) -> Vec<PluginRuntimeResult> {
+    let out: Vec<PluginRuntimeResult> = []
+    let read: Option<std.json.Value> = try std.json.Value.parse(raw)
+    let .Some(root) = move read else { return out }
+    let .List { items } = root else { return out }
+    for i in 0..items.len() {
+        let item = items.get(i).clone()
+        if !item.is_object() { continue }
+        let .Some(field) = item.get_view("url") else { continue }
+        let address = field.to_owned()
+        let url: Option<str> = .None
+        if address.is_object() {
+            if address.get_view("url") is .Some(inner) { url = plugin_present_text(inner.to_owned()) }
+        } else {
+            url = plugin_present_text(address)
+        }
+        let .Some(link) = move url else { continue }
+        let keys: Option<str> = .None
+        if item.get_view("behaviorHints") is .Some(hints) {
+            if hints.to_owned().get_view("clearKeys") is .Some(found) { keys = to_stream_clear_keys(found.to_owned()) }
+        }
+        out.push(PluginRuntimeResult {
+            title: filled(item, "title") ?? filled(item, "name") ?? "Unknown",
+            name: filled(item, "name"),
+            url: move link,
+            quality: filled(item, "quality"),
+            size: filled(item, "size"),
+            language: filled(item, "language"),
+            provider: filled(item, "provider"),
+            type_: filled(item, "type"),
+            seeders: number_of(item, "seeders"),
+            peers: number_of(item, "peers"),
+            info_hash: filled(item, "infoHash"),
+            headers: headers_of(item),
+            subtitles: subtitles_of(item),
+            clear_keys: move keys,
+        })
+    }
+    out
+}
+
+/// Runs one scraper's `getStreams`.
+pub fn execute_plugin(code: str, tmdb_id: str, media_type: str, season: Option<i32>, episode: Option<i32>,
+    scraper_id: str, settings_json: str, tmdb_key: str) -> Result<Vec<PluginRuntimeResult>, str>
+    needs { http.Client, std.sys.Clock, std.tasks.Tasks, QuickJs } {
+    let season_text: str = match season { .Some(n) => "$n", .None => "null" }
+    let episode_text: str = match episode { .Some(n) => "$n", .None => "null" }
+    let args = "{\"tmdbId\":${std.json.encode(tmdb_id.clone())},\"mediaType\":${std.json.encode(media_type.clone())},\"season\":$season_text,\"episode\":$episode_text}"
+    let script = Script { code: code.clone(), scraper_id: scraper_id.clone(), settings_json: settings_json.clone(),
+        call_args_json: move args, tmdb_key: tmdb_key.clone(), which: 1i32 }
+    match move run_script(script) {
+        .Ok(raw) => .Ok(parse_plugin_results(raw)),
+        .Err(message) => .Err(message),
+    }
+}
+
+/// The settings screen a scraper describes, as the JSON text it gave.
+pub fn plugin_settings_layout(code: str, scraper_id: str, tmdb_key: str) -> Result<str, str>
+    needs { http.Client, std.sys.Clock, std.tasks.Tasks, QuickJs } {
+    let script = Script { code: code.clone(), scraper_id: scraper_id.clone(), settings_json: "{}",
+        call_args_json: "{}", tmdb_key: tmdb_key.clone(), which: 2i32 }
+    run_script(script)
+}

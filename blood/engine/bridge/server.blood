@@ -62,7 +62,7 @@ fn Queues.release(move q: Queues) {
 }
 
 fn send_snapshots(app: nuvio.App, q: Queues, conn: u64)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks, nuvio.streams.QuickJs } {
     let epoch = app.bridge.epoch()
     let topics = nuvio.snapshot_topics()
     let versions: Vec<u64> = []
@@ -76,7 +76,7 @@ fn send_snapshots(app: nuvio.App, q: Queues, conn: u64)
 }
 
 fn run_job(app: nuvio.App, q: Queues, move job: Job)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks, nuvio.streams.QuickJs } {
     match move job {
         .Rpc { conn, work } => {
             let reply = perform(app, move work)
@@ -113,7 +113,7 @@ fn download_worker(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, http.Clien
 }
 
 fn worker(app: nuvio.App, q: Queues, beside: bool)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks, nuvio.streams.QuickJs } {
     loop (turn: u64 = 0) {
         let job = if beside { q.beside.recv() catch { _ => break } } else { q.serial.recv() catch { _ => break } }
         run_job(app, q, move job)
@@ -550,7 +550,7 @@ fn social_and_servers(app: nuvio.App)
 
 /// Serves until "app.shutdown". `ready` runs once the server accepts calls.
 pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.tasks.Tasks,
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.tasks.Tasks, nuvio.streams.QuickJs,
         nuvio.core.Windows, std.Unsafe, std.sys.TlsRoots, http.HostLookup, tls.Tls,
         nuvio.native.Kernel, nuvio.native.Calls, nuvio.native.Callbacks, nuvio.native.Win32, nuvio.native.Threads,
         nuvio.native.HostEntry, nuvio.player_runtime.PlayerHost, nuvio.player_runtime.Player }

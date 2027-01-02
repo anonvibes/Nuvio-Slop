@@ -156,6 +156,39 @@ fn register(mut records: Vec<nuvio.player_runtime.StreamRecord>, mut ids: Vec<(S
     id
 }
 
+/// The link the watch party's host shares for this title, and the group's name; only for guests.
+fn party_row(r: nuvio.social.PartyRepo, meta_id: str, video_id: Option<str>) -> Option<(str, StreamItem)> {
+    let .Some(party) = r.party else { return .None }
+    if party.is_host() { return .None }
+    let .Some(shared) = r.shared_stream else { return .None }
+    if shared.media_key != party.media.key() || meta_id != party.media.meta_id { return .None }
+    if video_id is .Some(wanted) {
+        let playing: str = party.media.video_id.clone() ?? party.media.meta_id.clone()
+        if wanted != playing { return .None }
+    }
+    let host = "the host"
+    let host_id: str = party.host_member_id.clone() ?? ""
+    for i in 0..party.members.len() {
+        if party.members[i].id == host_id { host = party.members[i].display_name.clone() }
+    }
+    .Some(("Shared by $host", shared.to_stream_item()))
+}
+
+fn shared_link(r: nuvio.social.PartyRepo) -> str {
+    if r.shared_stream is .Some(found) { return found.url.clone() }
+    ""
+}
+
+fn shared_row(app: nuvio.App, meta_id: str, video_id: Option<str>) -> Option<(str, StreamItem)> {
+    app.social.party.with { mut r => party_row(r, meta_id, video_id) }
+}
+
+fn row_json(c: Cleaner, id: str, stream: StreamItem, resolving: bool) -> str {
+    let (playable, downloadable) = row_actions(stream, resolving)
+    let description: str = stream.description.clone() ?? ""
+    "{\"id\":${json_text(id)},\"name\":${json_text(stream.stream_label())},\"description\":${json_text(description)},\"url\":null,\"source\":${json_text(stream.addon_name)},\"headers\":{},\"playable\":${json_flag(playable)},\"downloadable\":${json_flag(downloadable)},\"presentation\":${presentation_json(c, id, stream, resolving)}}"
+}
+
 /// The "streams" payload, with the streams it lists registered for `playback.start`.
 fn listing(app: nuvio.App, shown: Shown) -> (str, Vec<nuvio.player_runtime.StreamRecord>, Vec<(StreamItem, str)>)
     needs { std.sys.Fs, std.sys.Clock } {
@@ -186,6 +219,14 @@ fn listing(app: nuvio.App, shown: Shown) -> (str, Vec<nuvio.player_runtime.Strea
         let built = try nuvio.library.QualityClassifier.new()
         if move built is .Ok(q) { classifier = .Some(move q) }
     }
+    if shown.meta is .Some(m) {
+        if shared_row(app, m.id, shown.video_id) is .Some(found) {
+            let (name, stream) = found
+            let id = register(mut records, mut ids, mut seen, shown, stream, epoch)
+            let row = row_json(c, id, stream, nuvio.debrid.should_resolve_to_playable_stream(debrid, stream))
+            groups.push("{\"id\":\"party-shared\",\"name\":${json_text(name)},\"loading\":false,\"error\":null,\"streams\":[$row]}")
+        }
+    }
     for g in 0..state.groups.len() {
         let rows: Vec<str> = []
         for i in 0..state.groups[g].streams.len() {
@@ -197,9 +238,7 @@ fn listing(app: nuvio.App, shown: Shown) -> (str, Vec<nuvio.player_runtime.Strea
             }
             let id = register(mut records, mut ids, mut seen, shown, stream, epoch)
             let resolving = nuvio.debrid.should_resolve_to_playable_stream(debrid, stream)
-            let (playable, downloadable) = row_actions(stream, resolving)
-            let description: str = stream.description.clone() ?? ""
-            rows.push("{\"id\":${json_text(id)},\"name\":${json_text(stream.stream_label())},\"description\":${json_text(description)},\"url\":null,\"source\":${json_text(stream.addon_name)},\"headers\":{},\"playable\":${json_flag(playable)},\"downloadable\":${json_flag(downloadable)},\"presentation\":${presentation_json(c, id, stream, resolving)}}")
+            rows.push(row_json(c, id, stream, resolving))
         }
         groups.push("{\"id\":${json_text(state.groups[g].addon_id)},\"name\":${json_text(state.groups[g].addon_name)},\"loading\":${json_flag(state.groups[g].is_loading)},\"error\":${json_opt(state.groups[g].error)},\"streams\":${json_list(rows)}}")
     }
@@ -254,6 +293,7 @@ pub fn publish_streams(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock 
 pub fn publish(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let sent: u64 = 0
     let epoch = app.bridge.epoch()
+    let shared = ""
     loop {
         if app.bridge.shutdown_requested() { break }
         if app.bridge.epoch() != epoch {
@@ -263,8 +303,11 @@ pub fn publish(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.tasks.Task
         }
         nuvio.streams.tick(app, nuvio.core.now_millis())
         let version = app.streams.version()
-        if version != sent {
+        // The host's shared link appearing or going also changes the list.
+        let link: str = app.social.party.with { mut r => shared_link(r) }
+        if version != sent || link != shared {
             sent = version
+            shared = move link
             if app.streams.has_request() { let _ = publish_streams(app) }
         }
         try { std.tasks.sleep(std.time.millis(IDLE_STEP_MS))? } catch { std.tasks.Cancelled { .. } => break }

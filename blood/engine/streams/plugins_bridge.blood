@@ -1,0 +1,170 @@
+namespace nuvio.streams
+
+// The plugins.* methods and the "plugins" topic (stream_bridges.rs).
+
+const MAX_SETTINGS_LAYOUT_BYTES: u64 = 262144
+const MAX_SCRAPER_SETTINGS_BYTES: u64 = 65536
+const PLUGINS_TOPIC: str = "plugins"
+
+pub fn plugins_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "plugins.snapshot" | "plugins.addRepository" | "plugins.removeRepository" | "plugins.refreshRepository"
+            | "plugins.setEnabled" | "plugins.setGrouped" | "plugins.toggleScraper" | "plugins.scraperSettings"
+            | "plugins.saveScraperSettings" | "plugins.testScraper" => .Some(nuvio.bridge.MethodOptions.serial()),
+        _ => .None,
+    }
+}
+
+fn text_list(values: [str]) -> str {
+    let out: Vec<str> = []
+    for i in 0..values.len() { out.push(std.json.encode(values[i].clone())) }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// PluginsBridge.snapshot().
+fn plugins_state_json(state: PluginsUiState) -> str {
+    let repositories: Vec<str> = []
+    for r in state.repositories {
+        let failure: str = match r.error_message { .Some(m) => std.json.encode(m.clone()), .None => "null" }
+        repositories.push("{\"url\":${std.json.encode(r.manifest_url)},\"name\":${std.json.encode(r.name)},\"description\":${std.json.encode(r.description.clone() ?? "")},\"version\":${std.json.encode(r.version.clone() ?? "")},\"scraperCount\":${r.scraper_count},\"refreshing\":${r.is_refreshing},\"error\":$failure}")
+    }
+    let scrapers: Vec<str> = []
+    for s in state.scrapers {
+        scrapers.push("{\"id\":${std.json.encode(s.id)},\"repositoryUrl\":${std.json.encode(s.repository_url)},\"name\":${std.json.encode(s.name)},\"description\":${std.json.encode(s.description)},\"version\":${std.json.encode(s.version)},\"enabled\":${s.enabled},\"manifestEnabled\":${s.manifest_enabled},\"hasSettings\":${s.has_settings},\"logo\":${std.json.encode(s.logo.clone() ?? "")},\"types\":${text_list(s.supported_types)}}")
+    }
+    "{\"enabled\":${state.plugins_enabled},\"grouped\":${state.group_streams_by_repository},\"repositories\":[${std.text.join(repositories, ",")}],\"scrapers\":[${std.text.join(scrapers, ",")}]}"
+}
+
+pub fn plugins_snapshot_json(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    plugins_state_json(load_plugins_state(app.core, plugin_profile_id(app)))
+}
+
+fn text_param(call: nuvio.bridge.Call, key: str) -> str fails { nuvio.bridge.BridgeError } {
+    if call.get(key) is .Some(value) {
+        if nuvio.content.content(value) is .Some(text) { return text.clone() }
+    }
+    fail nuvio.bridge.BridgeError.invalid("$key is required")
+}
+
+fn find_scraper(app: nuvio.App, profile_id: i32, id: str) -> Option<PluginScraper> needs { std.sys.Fs, std.sys.Clock } {
+    for s in load_plugins_state(app.core, profile_id).scrapers {
+        if s.id == id { return .Some(s.clone()) }
+    }
+    .None
+}
+
+fn configurable_scraper(app: nuvio.App, profile_id: i32, id: str) -> PluginScraper
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let .Some(scraper) = find_scraper(app, profile_id, id)
+        else { fail nuvio.bridge.BridgeError.of("PLUGIN_NOT_FOUND", "Plugin provider was not found") }
+    if !scraper.has_settings {
+        fail nuvio.bridge.BridgeError.of("CAPABILITY_UNAVAILABLE", "This provider has no configurable settings")
+    }
+    scraper
+}
+
+/// Sends the account's server the repository list; without a sign-in there is nobody to send it to.
+fn upload_plugins(app: nuvio.App, profile_id: i32) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if app.core.supabase.current_session().is_none() { return }
+    if push_plugins_to_server(app.core, profile_id) is .Err(_) { app.bridge.log("PluginRepository", "pushToServer failed") }
+}
+
+fn scraper_settings_reply(app: nuvio.App, profile_id: i32, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, http.Client, std.tasks.Tasks, QuickJs } fails { nuvio.bridge.BridgeError } {
+    let id = text_param(call, "id")?
+    let scraper = configurable_scraper(app, profile_id, id)?
+    let key = nuvio.metadata.current_tmdb_access(app.core, nuvio.metadata.current_tmdb_settings(app.core))
+    let .Ok(layout) = plugin_settings_layout(scraper.code, scraper.id, key.api_key)
+        else { fail nuvio.bridge.BridgeError.of("PLUGIN_SETTINGS_UNAVAILABLE", "Could not load this provider's settings") }
+    if layout.len() > MAX_SETTINGS_LAYOUT_BYTES {
+        fail nuvio.bridge.BridgeError.of("PAYLOAD_TOO_LARGE", "Provider settings layout is too large")
+    }
+    let read: Option<std.json.Value> = try std.json.Value.parse(layout)
+    let valid = false
+    let shown = ""
+    if read is .Some(value) {
+        valid = value.is_array()
+        shown = value.encode()
+    }
+    if !valid { fail nuvio.bridge.BridgeError.of("PLUGIN_SETTINGS_INVALID", "Provider returned an invalid settings layout") }
+    let settings = "{}"
+    if load_scraper_settings(app.core, id) is .Some(saved) {
+        let kept: Option<std.json.Value> = try std.json.Value.parse(saved)
+        if kept is .Some(value) {
+            if value.is_object() { settings = value.encode() }
+        }
+    }
+    "{\"id\":${std.json.encode(scraper.id)},\"name\":${std.json.encode(scraper.name)},\"layout\":$shown,\"settings\":$settings}"
+}
+
+fn test_reply(app: nuvio.App, profile_id: i32, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, http.Client, std.tasks.Tasks, QuickJs } fails { nuvio.bridge.BridgeError } {
+    let id = text_param(call, "id")?
+    let .Some(scraper) = find_scraper(app, profile_id, id)
+        else { fail nuvio.bridge.BridgeError.failed("Provider not found") }
+    let movie = scraper.supports_type("movie")
+    let kind: str = if movie { "movie" } else { "tv" }
+    let season: Option<i32> = if movie { .None } else { .Some(1i32) }
+    let found = run_plugin_scraper(app, profile_id, scraper, "603", kind, season, season)
+    let results: Vec<PluginRuntimeResult> = []
+    match move found {
+        .Ok(list) => results = move list,
+        .Err(message) => { fail nuvio.bridge.BridgeError.failed(message) },
+    }
+    let rows: Vec<str> = []
+    for i in 0..std.num.min(results.len(), 8u64) {
+        rows.push("{\"title\":${std.json.encode(results[i].title)},\"name\":${std.json.encode(results[i].name.clone() ?? "")},\"url\":${std.json.encode(results[i].url)},\"quality\":${std.json.encode(results[i].quality.clone() ?? "")},\"size\":${std.json.encode(results[i].size.clone() ?? "")},\"language\":${std.json.encode(results[i].language.clone() ?? "")},\"provider\":${std.json.encode(results[i].provider.clone() ?? "")},\"type\":${std.json.encode(results[i].type_.clone() ?? "")}}")
+    }
+    "{\"resultCount\":${results.len()},\"results\":[${std.text.join(rows, ",")}]}"
+}
+
+/// Runs a plugins.* method. The screens are sent the new state before the reply.
+pub fn plugins_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks, QuickJs }
+    fails { nuvio.bridge.BridgeError } {
+    let profile_id = plugin_profile_id(app)
+    let reply: Option<str> = .None
+    match call.method {
+        "plugins.snapshot" => {},
+        "plugins.addRepository" => {
+            match add_plugin_repository(app.core, profile_id, text_param(call, "url")?) {
+                .Error { message } => { fail nuvio.bridge.BridgeError.invalid(message) },
+                .Success { .. } => upload_plugins(app, profile_id),
+            }
+        },
+        "plugins.removeRepository" => {
+            remove_plugin_repository(app.core, profile_id, text_param(call, "url")?)
+            upload_plugins(app, profile_id)
+        },
+        "plugins.refreshRepository" => {
+            let _ = refresh_plugin_repository(app.core, profile_id, text_param(call, "url")?)
+        },
+        "plugins.setEnabled" => set_plugins_enabled(app.core, profile_id, flag_param(call, "enabled")?),
+        "plugins.setGrouped" => set_group_streams_by_repository(app.core, profile_id, flag_param(call, "enabled")?),
+        "plugins.toggleScraper" => {
+            let id = text_param(call, "id")?
+            toggle_plugin_scraper(app.core, profile_id, id, flag_param(call, "enabled")?)
+        },
+        "plugins.scraperSettings" => reply = .Some(scraper_settings_reply(app, profile_id, call)?),
+        "plugins.saveScraperSettings" => {
+            let id = text_param(call, "id")?
+            let _ = configurable_scraper(app, profile_id, id)?
+            let settings = ""
+            if call.get("settings") is .Some(value) {
+                if value.is_object() { settings = value.encode() }
+            }
+            if settings.is_empty() { fail nuvio.bridge.BridgeError.invalid("settings must be a JSON object") }
+            if settings.len() > MAX_SCRAPER_SETTINGS_BYTES {
+                fail nuvio.bridge.BridgeError.of("PAYLOAD_TOO_LARGE", "Provider settings are too large")
+            }
+            save_scraper_settings(app.core, id, settings)
+            reply = .Some("{\"id\":${std.json.encode(id)},\"settings\":$settings,\"saved\":true}")
+        },
+        "plugins.testScraper" => reply = .Some(test_reply(app, profile_id, call)?),
+        _ => { fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}") },
+    }
+    let state = plugins_snapshot_json(app)
+    app.bridge.emit(PLUGINS_TOPIC, state)
+    if reply is .Some(text) { return text.clone() }
+    state
+}
