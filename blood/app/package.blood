@@ -12,4 +12,8 @@ Package {
         Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true },
         Dep { name: "winhttp", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true },
     ]
+    ffi: Ffi {
+        symbols: ["FindWindowExW", "GetWindowThreadProcessId", "GetCurrentProcessId", "SetFocus"],
+        windows: Link { libs: ["user32", "kernel32"] },
+    }
 }

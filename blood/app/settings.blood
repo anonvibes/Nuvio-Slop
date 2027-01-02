@@ -64,7 +64,7 @@ pub fn settings_rows(s: State) -> Vec<Row> {
 pub fn draw_settings(mut v: ui.View<Msg>, s: State) {
     let width = v.vp().w
     v.row("settings", ui.Box { h: .Fill }) { mut v =>
-        let side = fill_style(mut v, rgb(SURFACE), 0.0)
+        let side = fill_style(mut v, rgb(s.look.surface), 0.0)
         v.col("side", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, gap: 5.0, pad: ui.Insets { left: 13.0, top: 120.0, right: 13.0, bottom: 0.0 }, style: side }) { mut v =>
             let title = type_style(mut v, 42.0, FACE_HEAVY, TEXT)
             v.text("title", "Settings", title)

@@ -21,7 +21,7 @@ pub fn draw_person(mut v: ui.View<Msg>, s: State) {
                         v.row("top", ui.Box { gap: 30.0 }) { mut v =>
                             v.col("photo", ui.Box { w: .Fixed { pt: PHOTO_W } }) { mut v =>
                                 if !picture(mut v, s, "p", p.photo, PHOTO_W, PHOTO_H, .Cover) {
-                                    let blank = fill_style(mut v, rgb(SURFACE), 16.0)
+                                    let blank = fill_style(mut v, rgb(s.look.surface), 16.0)
                                     v.col("blank", ui.Box { w: .Fixed { pt: PHOTO_W }, h: .Fixed { pt: PHOTO_H }, align: .Center, justify: .Center, style: blank }) { mut v =>
                                         let initials = type_style(mut v, 48.0, FACE_HEAVY, SUBTLE)
                                         v.text("i", initials_of(p.name), initials)
@@ -38,7 +38,7 @@ pub fn draw_person(mut v: ui.View<Msg>, s: State) {
                         if !p.credits.is_empty() {
                             let heading = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
                             v.text("known", "Known for", heading)
-                            let per_row = std.num.max(((width - 80.0 + POSTER_GAP) / (POSTER_W + POSTER_GAP)).to_u64(), 1u64)
+                            let per_row = std.num.max(((width - 80.0 + POSTER_GAP) / (s.look.poster_w + POSTER_GAP)).to_u64(), 1u64)
                             let rows = (std.num.min(p.credits.len(), 18u64) + per_row - 1u64) / std.num.max(per_row, 1u64)
                             for r in 0..rows {
                                 v.row_at("credits", r, ui.Box { gap: POSTER_GAP }) { mut v =>

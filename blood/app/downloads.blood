@@ -103,9 +103,9 @@ fn on_download(method: str, id: str) -> Msg {
     Msg.Extra(ExtraMsg.Do(act_call(method, obj("id", quoted(id)))))
 }
 
-fn progress_bar(mut v: ui.View<Msg>, key: str, part: f32, width: f32) {
+fn progress_bar(mut v: ui.View<Msg>, s: State, key: str, part: f32, width: f32) {
     let track = fill_style(mut v, rgb(0x33363Au32), 2.0)
-    let bar = fill_style(mut v, rgb(ACCENT), 2.0)
+    let bar = fill_style(mut v, rgb(s.look.accent), 2.0)
     v.row(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 4.0 }, style: track }) { mut v =>
         let filled = std.num.clamp(part, 0.0, 1.0) * width
         if filled >= 1.0 { v.col("bar", ui.Box { w: .Fixed { pt: filled }, h: .Fixed { pt: 4.0 }, style: bar }) { mut v => } }
@@ -117,7 +117,7 @@ fn download_row(mut v: ui.View<Msg>, s: State, ix: u64, item: std.json.Value, in
     let status = json_str(item, "status")
     let playable = json_bool(item, "playable")
     let landscape = is_episode(item)
-    let card = v.style(ui.Style { bg: .Some(rgb(SURFACE)), hover_bg: .Some(rgb(0x202022u32)), radius: 14.0 })
+    let card = v.style(ui.Style { bg: .Some(rgb(s.look.surface)), hover_bg: .Some(rgb(0x202022u32)), radius: 14.0 })
     v.col_at("item", ix, ui.Box { w: .Fixed { pt: width }, gap: 10.0, pad: ui.Insets.all(12.0), style: card }) { mut v =>
         if playable { v.on_click(on_download("downloads.play", id)) }
         v.row("main", ui.Box { gap: 14.0, align: .Center }) { mut v =>
@@ -137,7 +137,7 @@ fn download_row(mut v: ui.View<Msg>, s: State, ix: u64, item: std.json.Value, in
                 let tone = type_style(mut v, 13.0, FACE_TEXT, if status == "failed" { DANGER } else { SUBTLE })
                 v.text("status", shorten(status_of(item), room + 10u64), tone)
                 if status == "completed" && jnum(item, "watchProgress", 0.0) > 0.0 {
-                    progress_bar(mut v, "seen", jnum(item, "watchProgress", 0.0).to_f32(), SHOT_W)
+                    progress_bar(mut v, s, "seen", jnum(item, "watchProgress", 0.0).to_f32(), SHOT_W)
                 }
             }
             v.space()
@@ -153,7 +153,7 @@ fn download_row(mut v: ui.View<Msg>, s: State, ix: u64, item: std.json.Value, in
             round_button(mut v, "about", "\u{E946}", 38.0, Msg.Extra(ExtraMsg.Do(Act.Title { kind: json_str(item, "parentMetaType"), id: json_str(item, "parentMetaId") })))
             round_button(mut v, "delete", "\u{E74D}", 38.0, Msg.Extra(ExtraMsg.Do(local("downloads:delete", id))))
         }
-        if status == "downloading" { progress_bar(mut v, "progress", jnum(item, "progress", 0.0).to_f32(), width - 24.0) }
+        if status == "downloading" { progress_bar(mut v, s, "progress", jnum(item, "progress", 0.0).to_f32(), width - 24.0) }
     }
 }
 
@@ -172,7 +172,7 @@ fn show_row(mut v: ui.View<Msg>, s: State, ix: u64, episodes: Vec<std.json.Value
     if episodes.is_empty() { return }
     let first = episodes[0].clone()
     let show = json_str(first, "parentMetaId")
-    let card = v.style(ui.Style { bg: .Some(rgb(SURFACE)), hover_bg: .Some(rgb(0x202022u32)), radius: 14.0 })
+    let card = v.style(ui.Style { bg: .Some(rgb(s.look.surface)), hover_bg: .Some(rgb(0x202022u32)), radius: 14.0 })
     v.row_at("show", ix, ui.Box { w: .Fixed { pt: width }, gap: 14.0, align: .Center, pad: ui.Insets.all(12.0), style: card }) { mut v =>
         v.on_click(Msg.Extra(ExtraMsg.Do(local("downloads:show", show))))
         art_box(mut v, s, poster_art(first), POSTER_SMALL_W, POSTER_SMALL_H)

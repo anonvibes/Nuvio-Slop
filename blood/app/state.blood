@@ -92,6 +92,7 @@ pub struct State {
     /// Cards that fit on one row, set by `draw_app` from the window width.
     per_row: u64
     mine: Mine
+    look: Look
     /// The window the player draws into, 0 to let the engine open its own.
     host_window: u64
     x: Extra
@@ -113,7 +114,7 @@ pub fn State.new() -> State {
         home_first: [], search_first: [], details: Details.empty(), details_id: "", season: 1u64,
         extras_request: "", runtime: "", cast: [],
         addons: [], settings_tab: 1u64, version: "", notice: "",
-        pictures: Map.new(), per_row: 6u64, mine: Mine.new(), host_window: 0u64,
+        pictures: Map.new(), per_row: 6u64, mine: Mine.new(), look: Look.new(), host_window: 0u64,
         x: Extra.new(),
     }
 }
@@ -122,8 +123,16 @@ pub fn State.new() -> State {
 pub fn State.call(mut s: State, method: str, params: str) -> str {
     s.sent += 1u64
     let id = "b${s.sent}"
-    s.outbox.push(Request { id: id.clone(), method: method.clone(), params: params.clone(), epoch: s.epoch })
+    s.outbox.push(Request { id: id.clone(), method: method.clone(), params: s.with_window(method, params), epoch: s.epoch })
     id
+}
+
+/// What starts a film also says which window to show it in.
+fn State.with_window(s: State, method: str, params: str) -> str {
+    let plays = method == "playback.start" || method == "trailers.play" || method == "downloads.play" || method == "cloud.play"
+    if !plays || s.host_window == 0u64 || params.len() < 2u64 { return params.clone() }
+    let comma = if params == "{}" { "" } else { "," }
+    "${params[0u64..params.len() - 1u64]}$comma\"tauriHostWindow\":${s.host_window},\"tauriHostFullscreen\":${s.mine.full}}"
 }
 
 fn quoted(text: str) -> str {
@@ -134,6 +143,7 @@ fn quoted(text: str) -> str {
 
 fn State.open_details(mut s: State, kind: str, id: str) {
     s.end_trailer()
+    s.clear_related()
     s.remember_page()
     if s.screen != .Details { s.back = s.screen }
     s.screen = .Details
@@ -166,7 +176,20 @@ fn State.go(mut s: State, screen: Screen) {
 fn State.follow_session(mut s: State) {
     if s.session == "signedOut" { s.screen = .SignedOut }
     else if s.session == "signedIn" {
+        // A saved sign-in may also remember who was watching; the profile list says so.
+        if s.screen == .Connecting && !s.x.launched { s.ask("profiles.snapshot", "{}", "profiles") }
+        else { s.x.launched = true }
         if s.screen == .Connecting || s.screen == .SignedOut { s.screen = .Profiles }
+    }
+}
+
+/// The first list of profiles after the start: opens the last one when Settings says to and it has no PIN.
+fn State.open_remembered(mut s: State, v: std.json.Value) {
+    if s.x.launched { return }
+    s.x.launched = true
+    if s.screen != .Profiles || s.mine.managing || s.active_profile == 0u64 || !json_bool(v, "rememberLastProfileEnabled") { return }
+    for i in 0..s.profiles.len() {
+        if s.profiles[i].id == s.active_profile && !s.profiles[i].locked { s.select_profile(s.active_profile, ""); return }
     }
 }
 
@@ -229,6 +252,7 @@ fn State.take_extras(mut s: State, v: std.json.Value) {
     s.runtime = json_str(v, "runtime")
     s.cast = parse_cast(v)
     s.take_companies(v)
+    s.take_related(v)
     s.flow_extras(v)
 }
 
@@ -371,7 +395,7 @@ pub fn update(mut s: State, move msg: Msg) {
                 set_first(mut s.search_first, shelf, next)
             }
         },
-        .Back => { s.end_trailer(); if s.back == .Person || s.back == .Company { s.last_page(); return }; s.screen = s.back; if s.screen == .Home { s.ask_home() } },
+        .Back => { s.end_trailer(); if s.last_title() { return }; if s.back == .Person || s.back == .Company { s.last_page(); return }; s.screen = s.back; if s.screen == .Home { s.ask_home() } },
         .ToggleLibrary => {
             if s.details.media is .Some(m) {
                 let method = if s.in_library(m.id) { "library.remove" } else { "library.add" }

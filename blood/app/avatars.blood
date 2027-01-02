@@ -50,7 +50,7 @@ pub fn draw_avatar_choices(mut v: ui.View<Msg>, s: State) {
                     let id = json_str(list[i], "id")
                     let members = json_bool(list[i], "memberOnly")
                     let ring = v.style(ui.Style {
-                        bg: .Some(rgb(parse_color(json_str(list[i], "color"), SURFACE))), corners: .Circle, border_w: 3.0,
+                        bg: .Some(rgb(parse_color(json_str(list[i], "color"), s.look.surface))), corners: .Circle, border_w: 3.0,
                         border: .Some(if id == chosen { rgb(TEXT) } else { rgba(0x000000u32, 0.0) }),
                         hover_opacity: .Some(if members { 0.35 } else { 0.8 }), opacity: if members { 0.35 } else { 1.0 }, pressed_border: .Some(rgb(SUBTLE)),
                     })

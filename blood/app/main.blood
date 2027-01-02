@@ -151,7 +151,7 @@ fn steer(mut s: State, options: Options, mut step: u64) {
 
 /// Runs the window until it closes. Returns the exit code.
 fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
-    needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    needs { ui.WindowHost, AppWindow, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let shooting = !options.shot.is_empty()
     let r = if shooting { ui.app.Runner.open_headless<ui.app.Main, Msg>(.Scale1x) }
         else { ui.app.Runner.open<ui.app.Main, Msg>() }
@@ -161,6 +161,9 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
     let s = State.new()
     let desk = PictureDesk.new()
     let in_front = true
+    let was_inside = false
+    let hero_shown = 0u64
+    let hero_since = 0u64
     let step = 0u64
     let opened = false
     let last_poll = std.sys.Clock.now()
@@ -176,6 +179,23 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
             last_change = std.sys.Clock.now()
         }
         if shooting { steer(mut s, options, mut step) }
+        if s.mine.full_asked {
+            s.mine.full_asked = false
+            if ui.WindowHost.toggle_fullscreen(r.window_handle(ui.app.MAIN)) != 0u64 { s.mine.full = !s.mine.full }
+            let _ = s.call("playback.hostFullscreenChanged", "{\"fullscreen\":${s.mine.full}}")
+            r.invalidate_all()
+        }
+        // The featured title changes while Home is in front and nothing covers it.
+        if s.screen != .Home || s.hero_index != hero_shown || !in_front || s.x.menu.len() > 0u64 {
+            hero_shown = s.hero_index
+            hero_since = std.sys.Clock.now()
+        } else if s.hero.len() > 1u64 && !shooting && std.sys.Clock.now() - hero_since > HERO_TURN_NS {
+            s.hero_index = next_hero(s)
+            r.invalidate_all()
+        }
+        // The keys go to the film while it plays; they come back here when it ends.
+        if was_inside && !s.mine.inside { let _ = AppWindow.focus(s.host_window) }
+        was_inside = s.mine.inside
         if s.mine.step != 0i32 {
             let shift = if s.mine.step < 0i32 { 2u32 } else { 0u32 }
             s.mine.step = 0i32
@@ -198,7 +218,7 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
                 if in_front { desk.failed = Map.new(); let _ = s.call("app.visibility", "{\"visible\":true}") }
             }
         }
-        s.per_row = std.num.max(((width - PAGE_PAD) / (POSTER_W + POSTER_GAP)).to_u64(), 1u64)
+        s.per_row = std.num.max(((width - PAGE_PAD) / (s.look.poster_w + POSTER_GAP)).to_u64(), 1u64)
         if s.mine.scroll != 0i32 {
             // A wheel movement, in sixteenths of a point; content moves up to go down.
             let dy = s.mine.scroll * -1920i32
@@ -235,6 +255,7 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
                 return 2u8
             }
             opened = true
+            if !shooting { s.host_window = own_window() }
             r.invalidate_all()
         }
         if !more { break }
@@ -288,6 +309,7 @@ pub fn main() -> u8
                 winhttp.Backup.Windows,
                 winhttp.Fallback,
                 ui.WindowHost,
+                AppWindow,
             } {
                 run(options, port, token, move child)
             }
@@ -297,7 +319,7 @@ pub fn main() -> u8
 
 fn run(options: Options, port: u16, token: str, move child: std.sys.IoChild) -> u8
     needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.TlsRoots,
-        std.sys.Process, http.Client, std.tasks.Tasks, ui.WindowHost } {
+        std.sys.Process, http.Client, std.tasks.Tasks, ui.WindowHost, AppWindow } {
     let pipes = Pipes {
         inbox: std.sync.Channel.new(0),
         requests: std.sync.Channel.new(0),

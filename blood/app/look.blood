@@ -1,0 +1,62 @@
+namespace nuvioapp
+
+// What Settings > Layout says about colours and poster cards, in the numbers the drawing code uses.
+
+@derive(Copy)
+pub struct Look {
+    bg: u32
+    surface: u32
+    raised: u32
+    accent: u32
+    on_accent: u32
+    poster_w: f32
+    poster_h: f32
+    poster_r: f32
+    landscape: bool
+    labels: bool
+    saved_mark: bool
+}
+
+pub fn Look.new() -> Look {
+    Look { bg: BG, surface: SURFACE, raised: RAISED, accent: ACCENT, on_accent: ON_ACCENT, poster_w: POSTER_W, poster_h: POSTER_H,
+        poster_r: POSTER_RADIUS, landscape: false, labels: true, saved_mark: false }
+}
+
+/// Reads the look again after the appearance or the list of themes arrived.
+pub fn State.take_look(mut s: State, appearance: std.json.Value, settings: std.json.Value) {
+    let look = Look.new()
+    let chosen = if appearance.is_null() { json_str(settings, "theme") } else { json_str(appearance, "theme") }
+    if !appearance.is_null() && !jbool_or(appearance, "amoledEnabled", true) { look.bg = 0x0D0D0Du32 }
+    let black = look.bg == s.look.bg
+    for theme in jlist(settings, "themes") {
+        // The plain theme keeps the greys the screens were matched to.
+        if !std.text.eq_ignore_ascii_case(json_str(theme, "id"), chosen) { continue }
+        if !black { look.bg = parse_color(json_str(theme, "background"), look.bg) }
+        if std.text.eq_ignore_ascii_case(chosen, "white") { break }
+        look.surface = parse_color(json_str(theme, "surface"), look.surface)
+        look.accent = parse_color(json_str(theme, "accent"), look.accent)
+        look.on_accent = parse_color(json_str(theme, "onAccent"), look.on_accent)
+        break
+    }
+    let card = jsub(appearance, "cardStyle")
+    if !card.is_null() {
+        let wide = jnum(card, "widthDp", 126.0)
+        let tall = jnum(card, "heightDp", 189.0)
+        if wide < 40.0 || tall < 40.0 { wide = 126.0; tall = 189.0 }
+        // The same sum as the React screens: 126 gives 190 points.
+        let width = (wide * 1.4 + 0.5).to_i64().to_f64() * 1.08
+        look.landscape = json_bool(card, "catalogLandscapeModeEnabled")
+        if look.landscape { width = width * 180.0 / 110.0 }
+        look.poster_w = width.to_i64().to_f32()
+        look.poster_h = (if look.landscape { width * 9.0 / 16.0 } else { width * tall / wide }).to_i64().to_f32()
+        look.poster_r = jnum(card, "cornerRadiusDp", 12.0).to_f32()
+        look.labels = !json_bool(card, "hideLabelsEnabled")
+        look.saved_mark = json_bool(card, "showLibraryBadge")
+    }
+    s.look = look
+}
+
+/// The picture a title's card shows: its wide one on landscape cards.
+pub fn card_picture(look: Look, item: Media) -> str {
+    if look.landscape && !item.background.is_empty() { item.background.clone() } else { item.poster.clone() }
+}

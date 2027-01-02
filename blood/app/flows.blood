@@ -109,6 +109,11 @@ pub struct Mine {
     playing: str
     player_on: bool
     player_host: str
+    /// The film is showing inside this window.
+    inside: bool
+    /// The window covers the whole screen; `full_asked` is a switch still to be made.
+    full: bool
+    full_asked: bool
     play_error: str
     from_beginning: bool
     auto: Auto
@@ -134,7 +139,7 @@ pub fn Mine.new() -> Mine {
         play_video: "", play_label: "", resume_ms: 0u64, trailers: [], cast: [],
         kind: "", title_id: "", video_id: "", season: 0u64, episode: 0u64, heading: "", subheading: "",
         backdrop: "", logo: "", streams_request: "", streams_loading: false, groups: [], filter: "",
-        play_request: "", playing: "", player_on: false, player_host: "", play_error: "", from_beginning: false, auto: Auto.new(true),
+        play_request: "", playing: "", player_on: false, player_host: "", inside: false, full: false, full_asked: false, play_error: "", from_beginning: false, auto: Auto.new(true),
         person_request: "", person_id: 0u64, person: .None, person_error: "", step: 0i32, scroll: 0i32,
     }
 }
@@ -164,6 +169,8 @@ pub enum FlowMsg {
     AccountPassword(str)
     SubmitAccountPassword
 
+    /// Turns covering the whole screen on or off.
+    Fullscreen
     Play
     PlayFromStart
     /// Shows the stream list even when Settings picks a stream by itself.
@@ -422,8 +429,7 @@ fn State.play_stream(mut s: State, group: u64, ix: u64) {
 fn State.start_stream(mut s: State, id: str) {
     s.mine.playing = id.clone()
     s.mine.play_error = ""
-    let window = if s.host_window == 0u64 { "" } else { ",\"tauriHostWindow\":${s.host_window},\"tauriHostFullscreen\":false" }
-    let params = "{\"streamId\":${quoted(id)},\"startFromBeginning\":${s.mine.from_beginning}$window}"
+    let params = "{\"streamId\":${quoted(id)},\"startFromBeginning\":${s.mine.from_beginning}}"
     s.mine.play_request = s.call("playback.start", params)
 }
 
@@ -560,7 +566,8 @@ pub fn State.flow(mut s: State, move msg: FlowMsg) {
                 s.open_details(kind, id)
             }
         },
-        .Escape => s.go_back(),
+        .Escape => { if s.mine.full && !s.mine.player_on { s.mine.full_asked = true } else { s.go_back() } },
+        .Fullscreen => s.mine.full_asked = true,
         .Step(forward) => s.mine.step = if forward { 1i32 } else { -1i32 },
         .Scroll(down) => s.mine.scroll = if down { 1i32 } else { -1i32 },
     }
@@ -682,6 +689,10 @@ pub fn State.flow_topic(mut s: State, topic: str, data: std.json.Value) {
         s.mine.groups = parse_stream_groups(data)
     } else if topic == "playback" {
         let state = json_str(data, "state")
+        // Until the first picture is ready the state is "starting" and the waiting page stays up.
+        let showing = json_bool(data, "active") && (state == "playing" || state == "paused")
+        s.mine.inside = s.host_window != 0u64 && showing && !json_bool(data, "isInPip")
+        if json_bool(data, "toggleHostFullscreen") && s.host_window != 0u64 { s.mine.full_asked = true }
         if s.mine.player_on && (state == "stopped" || state == "failed" || state == "cancelled") {
             let trailer = s.trailer_on()
             s.mine.player_on = false

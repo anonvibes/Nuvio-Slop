@@ -271,10 +271,10 @@ pub fn draw_resume(mut v: ui.View<Msg>, s: State) {
         let _ = picture(mut v, s, "poster", strip_url(c), 130.0, 195.0, .Cover)
         v.text("title", fit_line(mut v, c.title, ui.Font.sized(16.0, FACE_STRONG), 300.0), strong)
         if c.season >= 0i64 { v.text("which", fit_line(mut v, "S${c.season} E${c.episode} · ${c.episode_title}", ui.Font.sized(14.0, FACE_TEXT), 300.0), muted) }
-        if c.progress > 0.0 { progress_bar(mut v, "bar", c.progress.to_f32(), 300.0) }
+        if c.progress > 0.0 { progress_bar(mut v, s, "bar", c.progress.to_f32(), 300.0) }
         v.row("b", ui.Box { w: .Hug, gap: 12.0 }) { mut v =>
-            pill(mut v, "no", "Dismiss", 130.0, false, click(Act.ResumeAnswer(false)))
-            pill(mut v, "yes", "Resume", 130.0, true, click(Act.ResumeAnswer(true)))
+            pill(mut v, s, "no", "Dismiss", 130.0, false, click(Act.ResumeAnswer(false)))
+            pill(mut v, s, "yes", "Resume", 130.0, true, click(Act.ResumeAnswer(true)))
         }
     }
 }

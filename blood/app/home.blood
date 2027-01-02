@@ -2,6 +2,15 @@ namespace nuvioapp
 
 // Home: the big featured title, then the rows.
 
+/// How long a featured title stays before the next one, and how many take turns.
+pub const HERO_TURN_NS: u64 = 8_000_000_000u64
+const HERO_DOTS: u64 = 8u64
+
+pub fn next_hero(s: State) -> u64 {
+    let count = std.num.min(s.hero.len(), HERO_DOTS)
+    if count == 0u64 { 0u64 } else { (s.hero_index + 1u64) % count }
+}
+
 fn hero(mut v: ui.View<Msg>, s: State) {
     let width = v.vp().w
     v.stack("hero", ui.Box { h: .Fixed { pt: HERO_H } }) { mut v =>
@@ -25,10 +34,10 @@ fn hero(mut v: ui.View<Msg>, s: State) {
             paragraph(mut v, "about", s.hero[item].description, 88u64, 3u64, 17.0, TEXT)
             gap(mut v, "g3", 16.0)
             v.row("actions", ui.Box { align: .Center }) { mut v =>
-                pill(mut v, "view", "View Details", 146.0, true, Msg.OpenHero)
+                pill(mut v, s, "view", "View Details", 146.0, true, Msg.OpenHero)
                 v.space()
                 v.row("dots", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    for i in 0..std.num.min(s.hero.len(), 8u64) {
+                    for i in 0..std.num.min(s.hero.len(), HERO_DOTS) {
                         let dot = fill_style(mut v, if i == s.hero_index { rgb(TEXT) } else { rgba(TEXT, 0.6) }, 4.0)
                         v.col_at("dot", i, ui.Box { w: .Fixed { pt: if i == s.hero_index { 35.0 } else { 8.0 } }, h: .Fixed { pt: 8.0 }, style: dot }) { mut v =>
                             v.on_click(Msg.HeroStep(i))

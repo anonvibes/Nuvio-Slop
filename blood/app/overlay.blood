@@ -53,7 +53,7 @@ const GRID_PICTURES: u64 = 600u64
 fn want_rail(s: State, mut jobs: Vec<PictureJob>, items: Vec<Media>, key: str) {
     let first = s.x.offsets.lookup(key.clone()) ?? 0u64
     if first >= items.len() { first = 0u64 }
-    want_row(mut jobs, items, first, s.per_row + 1u64)
+    want_row(s, mut jobs, items, first, s.per_row + 1u64)
 }
 
 /// The pictures these screens draw.
@@ -68,7 +68,7 @@ fn extra_pictures(s: State, mut jobs: Vec<PictureJob>) {
                 want_rail(s, mut jobs, parse_media_list(jsub(watched, names[i]), "items"), "watched:${wire[i]}")
             }
         } else if s.x.library_tab == 0u64 {
-            if vertical(s.topic("libraryExtras")) { want_row(mut jobs, saved_grid(s), 0u64, GRID_PICTURES) }
+            if vertical(s.topic("libraryExtras")) { want_row(s, mut jobs, saved_grid(s), 0u64, GRID_PICTURES) }
             else {
                 let shelves = saved_shelves(s)
                 for i in 0..shelves.len() { want_rail(s, mut jobs, shelves[i].items, "saved:${shelves[i].key}") }
@@ -77,7 +77,7 @@ fn extra_pictures(s: State, mut jobs: Vec<PictureJob>) {
     } else if s.screen == .Search {
         if s.results.is_empty() {
             let items = parse_media_list(s.topic("discover"), "items")
-            want_row(mut jobs, items, 0u64, items.len())
+            want_row(s, mut jobs, items, 0u64, items.len())
         }
     } else if s.screen == .Calendar {
         for day in jlist(s.topic("calendar"), "days") {

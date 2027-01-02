@@ -102,7 +102,10 @@ pub fn State.home_rows(s: State) -> Vec<HomeRow> {
 /// True when the topic is kept here instead of in `x.data`.
 pub fn State.take_browse(mut s: State, topic: str, v: std.json.Value) -> bool {
     if topic == "collections" { s.x.collections = parse_collections(v) }
-    else if topic == "appearance" { s.x.rules = parse_rules(v) }
+    else if topic == "appearance" { s.x.rules = parse_rules(v); s.take_look(v, s.topic("settings").clone()); return false }
+    else if topic == "profiles" { s.open_remembered(v); return false }
+    else if topic == "metadataSettings" { s.x.related.order = parse_sections(v); return false }
+    else if topic == "settings" { s.take_look(s.topic("appearance").clone(), v); return false }
     else if topic == "catalog" { s.x.catalog_items = parse_media_list(v, "items") }
     else if topic.starts_with("rating:") {
         if topic[7u64..topic.len()] != s.details_id { return true }
@@ -249,8 +252,8 @@ fn folder_tabs(mut v: ui.View<Msg>, s: State, tabs: Vec<std.json.Value>, selecte
         v.row("tabs", ui.Box { gap: 8.0, pad: ui.Insets.xy(PAGE_PAD, 6.0) }) { mut v =>
             for i in 0..std.num.min(tabs.len(), (width / 150.0).to_u64()) {
                 let on = i.to_i64() == selected
-                let surface = v.style(ui.Style { bg: .Some(rgb(if on { ACCENT } else { RAISED })), hover_bg: .Some(rgb(if on { ACCENT } else { 0x3A3A3Au32 })), corners: .Capsule })
-                let ink = type_style(mut v, 14.0, FACE_STRONG, if on { ON_ACCENT } else { TEXT })
+                let surface = v.style(ui.Style { bg: .Some(rgb(if on { s.look.accent } else { s.look.raised })), hover_bg: .Some(rgb(if on { s.look.accent } else { 0x3A3A3Au32 })), corners: .Capsule })
+                let ink = type_style(mut v, 14.0, FACE_STRONG, if on { s.look.on_accent } else { TEXT })
                 let label = if json_bool(tabs[i], "isAllTab") { "All" } else { fit_line(mut v, json_str(tabs[i], "label"), ui.Font.sized(14.0, FACE_STRONG), 116.0) }
                 v.col_at("tab", i, ui.Box { w: .Fixed { pt: 140.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center, style: surface }) { mut v =>
                     v.on_click(page_act(fetch("collections.folder.selectTab", obj("index", "$i"), "folderDetail")))
@@ -275,21 +278,21 @@ fn folder_tabs(mut v: ui.View<Msg>, s: State, tabs: Vec<std.json.Value>, selecte
     if more { more_button(mut v, !busy, fetch("collections.folder.loadMore", "{}", "folderDetail")) }
 }
 
-fn tile_size(shape: str) -> (f32, f32) {
-    if shape == "landscape" { (311.0, 175.0) } else if shape == "square" { (POSTER_W, POSTER_W) } else { (POSTER_W, POSTER_H) }
+fn tile_size(s: State, shape: str) -> (f32, f32) {
+    if shape == "landscape" { (311.0, 175.0) } else if shape == "square" { (s.look.poster_w, s.look.poster_w) } else { (s.look.poster_w, s.look.poster_h) }
 }
 
-fn tiles_across(row: CollectionRow, width: f32) -> u64 {
+fn tiles_across(s: State, row: CollectionRow, width: f32) -> u64 {
     let wide = false
     for f in row.folders { if f.shape == "landscape" { wide = true } }
-    std.num.max(((width - PAGE_PAD) / (if wide { 311.0f32 } else { POSTER_W } + POSTER_GAP)).to_u64(), 1u64)
+    std.num.max(((width - PAGE_PAD) / (if wide { 311.0f32 } else { s.look.poster_w } + POSTER_GAP)).to_u64(), 1u64)
 }
 
 pub fn collection_rail(mut v: ui.View<Msg>, s: State, ix: u64) {
     let row = s.x.collections[ix]
     let key = "collection:${row.id}"
     let head = type_style(mut v, 22.0, FACE_STRONG, TEXT)
-    let across = tiles_across(row, v.vp().w)
+    let across = tiles_across(s, row, v.vp().w)
     let first = s.x.offsets.lookup(key.clone()) ?? 0u64
     if first >= row.folders.len() { first = 0u64 }
     let title = row.title.clone()
@@ -304,14 +307,14 @@ pub fn collection_rail(mut v: ui.View<Msg>, s: State, ix: u64) {
         v.row("tiles", ui.Box { gap: POSTER_GAP }) { mut v =>
             for i in first..std.num.min(row.folders.len(), first + across + 1u64) {
                 let f = row.folders[i]
-                let (w, h) = tile_size(f.shape)
-                let card = v.style(ui.Style { hover_opacity: .Some(0.8), radius: POSTER_RADIUS, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
+                let (w, h) = tile_size(s, f.shape)
+                let card = v.style(ui.Style { hover_opacity: .Some(0.8), radius: s.look.poster_r, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
                 let name = type_style(mut v, 14.0, FACE_STRONG, TEXT)
                 v.col_at("tile", i, ui.Box { w: .Fixed { pt: w }, gap: 8.0, style: card }) { mut v =>
                     v.on_click(page_act(Act.Folder { collection: row.id.clone(), folder: f.id.clone(), title: f.title.clone() }))
                     let line = fit_line(mut v, f.title, ui.Font.sized(14.0, FACE_STRONG), w - 16.0)
                     if !picture(mut v, s, "art", f.image, w, h, .Cover) {
-                        let blank = fill_style(mut v, rgb(SURFACE), POSTER_RADIUS)
+                        let blank = fill_style(mut v, rgb(s.look.surface), s.look.poster_r)
                         v.col("blank", ui.Box { h: .Fixed { pt: h }, align: .Center, justify: .Center, style: blank }) { mut v => v.text("t", line, name) }
                     }
                     if !f.hide_title { v.text("name", line, name) }
@@ -337,7 +340,7 @@ pub fn recent_searches(mut v: ui.View<Msg>, s: State) {
                 if w > left { break }
                 left -= w + 8.0
                 let ink = type_style(mut v, 14.0, FACE_TEXT, TEXT)
-                let surface = v.style(ui.Style { bg: .Some(rgb(RAISED)), hover_bg: .Some(rgb(0x3A3A3Au32)), corners: .Capsule })
+                let surface = v.style(ui.Style { bg: .Some(rgb(s.look.raised)), hover_bg: .Some(rgb(0x3A3A3Au32)), corners: .Capsule })
                 v.row_at("chip", i, ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: surface }) { mut v =>
                     v.on_click(page_act(Act.SearchFor(items[i].clone())))
                     v.text("w", word, ink)
@@ -357,14 +360,14 @@ pub fn browse_pictures(s: State, mut jobs: Vec<PictureJob>, width: f32) {
     if s.screen == .Home {
         for c in s.x.collections {
             let first = s.x.offsets.lookup("collection:${c.id}") ?? 0u64
-            for i in first..std.num.min(c.folders.len(), first + tiles_across(c, width) + 1u64) {
-                let (w, h) = tile_size(c.folders[i].shape)
-                want(mut jobs, c.folders[i].image, w, h, POSTER_RADIUS, .Cover)
+            for i in first..std.num.min(c.folders.len(), first + tiles_across(s, c, width) + 1u64) {
+                let (w, h) = tile_size(s, c.folders[i].shape)
+                want(mut jobs, c.folders[i].image, w, h, s.look.poster_r, .Cover)
             }
         }
     } else if s.screen == .Company {
-        for i in 0..s.x.rails.len() { want_row(mut jobs, s.x.rails[i].items, s.x.offsets.lookup("company:$i") ?? 0u64, s.per_row + 1u64) }
-    } else if s.screen == .Catalog { want_row(mut jobs, s.x.catalog_items, 0u64, s.x.catalog_items.len()) }
+        for i in 0..s.x.rails.len() { want_row(s, mut jobs, s.x.rails[i].items, s.x.offsets.lookup("company:$i") ?? 0u64, s.per_row + 1u64) }
+    } else if s.screen == .Catalog { want_row(s, mut jobs, s.x.catalog_items, 0u64, s.x.catalog_items.len()) }
     else if s.screen == .Folder {
         let f = s.topic("folderDetail")
         let tabs = jlist(f, "tabs")
@@ -372,7 +375,7 @@ pub fn browse_pictures(s: State, mut jobs: Vec<PictureJob>, width: f32) {
         for i in 0..tabs.len() {
             if whole && i.to_i64() != jint(f, "selectedTabIndex", 0i64) { continue }
             let items = parse_media_list(tabs[i], "items")
-            want_row(mut jobs, items, if whole { 0u64 } else { s.x.offsets.lookup("folder:$i") ?? 0u64 }, if whole { items.len() } else { s.per_row + 1u64 })
+            want_row(s, mut jobs, items, if whole { 0u64 } else { s.x.offsets.lookup("folder:$i") ?? 0u64 }, if whole { items.len() } else { s.per_row + 1u64 })
         }
     }
 }

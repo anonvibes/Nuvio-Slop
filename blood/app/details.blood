@@ -27,12 +27,12 @@ fn fitting(width: f32, each: f32) -> u64 {
 
 fn cast_row(mut v: ui.View<Msg>, s: State) {
     if s.mine.cast.is_empty() { return }
-    let heading = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
     let across = fitting(v.vp().w, 112.0)
     v.col("cast", ui.Box { gap: 14.0 }) { mut v =>
-        v.text("h", "Cast", heading)
+        row_head(mut v, s, "cast", "Cast", "", s.mine.cast.len(), across)
         v.row("people", ui.Box { gap: 18.0 }) { mut v =>
-            for i in 0..std.num.min(s.mine.cast.len(), across) {
+            let first = page_first_of(s, "cast", s.mine.cast.len())
+            for i in first..std.num.min(s.mine.cast.len(), first + across) {
                 let card = v.style(ui.Style { hover_opacity: .Some(0.75), radius: 12.0, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
                 v.col_at("person", i, ui.Box { w: .Fixed { pt: 112.0 }, gap: 10.0, align: .Center, style: card }) { mut v =>
                     // A person page needs their TMDB number, which the engine only has with a TMDB key.
@@ -56,17 +56,17 @@ fn cast_row(mut v: ui.View<Msg>, s: State) {
 
 fn trailer_row(mut v: ui.View<Msg>, s: State) {
     if s.mine.trailers.is_empty() { return }
-    let heading = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
     let across = fitting(v.vp().w, TRAILER_W)
     v.col("trailers", ui.Box { gap: 14.0 }) { mut v =>
-        v.text("h", "Trailers", heading)
+        row_head(mut v, s, "trailers", "Trailers", "", s.mine.trailers.len(), across)
         v.row("cards", ui.Box { gap: 18.0 }) { mut v =>
-            for i in 0..std.num.min(s.mine.trailers.len(), across) {
+            let first = page_first_of(s, "trailers", s.mine.trailers.len())
+            for i in first..std.num.min(s.mine.trailers.len(), first + across) {
                 let card = v.style(ui.Style { hover_opacity: .Some(0.75), radius: 12.0, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
                 v.col_at("trailer", i, ui.Box { w: .Fixed { pt: TRAILER_W }, gap: 8.0, style: card }) { mut v =>
                     v.on_click(Msg.Flow(FlowMsg.OpenTrailer(i)))
                     if !picture(mut v, s, "p", trailer_picture(s.mine.trailers[i].key), TRAILER_W, TRAILER_H, .Cover) {
-                        let blank = fill_style(mut v, rgb(SURFACE), 12.0)
+                        let blank = fill_style(mut v, rgb(s.look.surface), 12.0)
                         v.col("blank", ui.Box { w: .Fixed { pt: TRAILER_W }, h: .Fixed { pt: TRAILER_H }, align: .Center, justify: .Center, style: blank }) { mut v =>
                             icon(mut v, "i", ICON_PLAY, 22.0, TEXT)
                         }
@@ -99,16 +99,19 @@ fn episode_list(mut v: ui.View<Msg>, s: State) {
                 let n = numbers[i]
                 let on = n == s.season
                 let style = v.style(ui.Style {
-                    font: ui.Font.aligned(14.0, FACE_STRONG, .Center), color: .Some(rgb(if on { ON_ACCENT } else { TEXT })),
-                    bg: .Some(if on { rgb(ACCENT) } else { rgba(0x333333u32, 0.8) }), corners: .Capsule,
+                    font: ui.Font.aligned(14.0, FACE_STRONG, .Center), color: .Some(rgb(if on { s.look.on_accent } else { TEXT })),
+                    bg: .Some(if on { rgb(s.look.accent) } else { rgba(0x333333u32, 0.8) }), corners: .Capsule,
                 })
                 let label = if n == 0u64 { "Extras" } else { "S$n" }
                 v.button_box("s$n", label, .Fixed { pt: if n == 0u64 { 74.0 } else { 56.0 } }, .Fixed { pt: 36.0 }, style, Msg.PickSeason(n))
             }
         }
         let shown = 0u64
+        let limit = 100u64 + (s.x.offsets.lookup("episodes") ?? 0u64)
+        let hidden = 0u64
         for i in 0..s.details.episodes.len() {
-            if s.details.episodes[i].season != s.season || shown >= 100u64 { continue }
+            if s.details.episodes[i].season != s.season { continue }
+            if shown >= limit { hidden += 1u64; continue }
             shown += 1u64
             let row = v.style(ui.Style { hover_bg: .Some(rgba(0x333333u32, 0.6)), radius: 12.0, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
             v.row_at("episode", i, ui.Box { gap: 18.0, align: .Center, style: row }) { mut v =>
@@ -116,13 +119,13 @@ fn episode_list(mut v: ui.View<Msg>, s: State) {
                 v.on_right_click(Msg.Extra(ExtraMsg.Menu(MenuFor.Episode(i))))
                 v.stack("thumb", ui.Box { w: .Fixed { pt: EPISODE_W }, h: .Fixed { pt: EPISODE_H } }) { mut v =>
                     if !picture(mut v, s, "p", s.details.episodes[i].thumbnail, EPISODE_W, EPISODE_H, .Cover) {
-                        let blank = fill_style(mut v, rgb(SURFACE), 10.0)
+                        let blank = fill_style(mut v, rgb(s.look.surface), 10.0)
                         v.col("blank", ui.Box { h: .Fill, style: blank }) { mut v => }
                     }
                     if s.x.title_watched.has(s.details.episodes[i].season.to_i64(), s.details.episodes[i].episode.to_i64()) {
                         v.row("seen", ui.Box { justify: .End, pad: ui.Insets.all(8.0) }) { mut v => tick(mut v, "tick") }
                     } else if s.x.title_watched.progress.lookup(s.details.episodes[i].id) is .Some(part) {
-                        v.col("part", ui.Box { h: .Fill, justify: .End, pad: ui.Insets.all(8.0) }) { mut v => progress_bar(mut v, "bar", part.to_f32(), EPISODE_W - 16.0) }
+                        v.col("part", ui.Box { h: .Fill, justify: .End, pad: ui.Insets.all(8.0) }) { mut v => progress_bar(mut v, s, "bar", part.to_f32(), EPISODE_W - 16.0) }
                     }
                 }
                 v.col("words", ui.Box { gap: 8.0 }) { mut v =>
@@ -132,6 +135,9 @@ fn episode_list(mut v: ui.View<Msg>, s: State) {
                     paragraph(mut v, "o", s.details.episodes[i].overview, 90u64, 3u64, 14.0, SUBTLE)
                 }
             }
+        }
+        if hidden > 0u64 {
+            small_button(mut v, "more", "Show $hidden more", 170.0, true, Msg.Extra(ExtraMsg.Page { key: "episodes", forward: true, step: 100u64 }))
         }
     }
 }
@@ -171,23 +177,20 @@ pub fn draw_details(mut v: ui.View<Msg>, s: State) {
                             let play = if s.mine.play_label.is_empty() { "Play" } else { s.mine.play_label.clone() }
                             v.col("playbox", ui.Box { w: .Hug }) { mut v =>
                                 v.on_right_click(Msg.Flow(FlowMsg.PlayManually))
-                                pill(mut v, "play", play, 200.0, true, Msg.Flow(FlowMsg.Play))
+                                pill(mut v, s, "play", play, 200.0, true, Msg.Flow(FlowMsg.Play))
                             }
-                            if s.mine.resume_ms > 0u64 { pill(mut v, "again", "Start over", 150.0, false, Msg.Flow(FlowMsg.PlayFromStart)) }
+                            if s.mine.resume_ms > 0u64 { pill(mut v, s, "again", "Start over", 150.0, false, Msg.Flow(FlowMsg.PlayFromStart)) }
                             let saved = s.in_library(m.id)
                             let words = if saved { "In Library" } else { "Add to Library" }
-                            pill(mut v, "save", words, 180.0, false, Msg.ToggleLibrary)
-                            pill(mut v, "watched", if s.x.title_watched.watched { "Watched" } else { "Mark as watched" }, 190.0, false, Msg.Flow(FlowMsg.ToggleWatched))
-                            if s.details.episodes.is_empty() { pill(mut v, "download", "Download", 150.0, false, Msg.Extra(ExtraMsg.Do(Act.OfferDownload { video: "", title: m.name.clone() }))) }
-                            else if s.can_shuffle() { pill(mut v, "shuffle", "Random episode", 180.0, false, Msg.Extra(ExtraMsg.Do(Act.Shuffle))) }
+                            pill(mut v, s, "save", words, 180.0, false, Msg.ToggleLibrary)
+                            pill(mut v, s, "watched", if s.x.title_watched.watched { "Watched" } else { "Mark as watched" }, 190.0, false, Msg.Flow(FlowMsg.ToggleWatched))
+                            if s.details.episodes.is_empty() { pill(mut v, s, "download", "Download", 150.0, false, Msg.Extra(ExtraMsg.Do(Act.OfferDownload { video: "", title: m.name.clone() }))) }
+                            else if s.can_shuffle() { pill(mut v, s, "shuffle", "Random episode", 180.0, false, Msg.Extra(ExtraMsg.Do(Act.Shuffle))) }
                             if s.x.rating.available {
-                                pill(mut v, "rate", if s.x.rating.value > 0i64 { "My rating: ${s.x.rating.value}" } else { "Rate" }, 150.0, false, Msg.Extra(ExtraMsg.Do(Act.Rate { video: "", title: m.name.clone() })))
+                                pill(mut v, s, "rate", if s.x.rating.value > 0i64 { "My rating: ${s.x.rating.value}" } else { "Rate" }, 150.0, false, Msg.Extra(ExtraMsg.Do(Act.Rate { video: "", title: m.name.clone() })))
                             }
                         }
-                        episode_list(mut v, s)
-                        cast_row(mut v, s)
-                        trailer_row(mut v, s)
-                        company_row(mut v, s)
+                        title_sections(mut v, s)
                     },
                 }
             }

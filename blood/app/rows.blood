@@ -132,10 +132,10 @@ fn words(mut v: ui.View<Msg>, title: str, about: str, width: f32) {
     }
 }
 
-fn switch_mark(mut v: ui.View<Msg>, on: bool, live: bool) {
-    let track = fill_style(mut v, rgb(if on { ACCENT } else { 0x2A2F33u32 }), 16.0)
+fn switch_mark(mut v: ui.View<Msg>, s: State, on: bool, live: bool) {
+    let track = fill_style(mut v, rgb(if on { s.look.accent } else { 0x2A2F33u32 }), 16.0)
     v.row("switch", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.all(5.0), style: track }) { mut v =>
-        let knob = fill_style(mut v, rgb(if !live { 0x55585Cu32 } else if on { ON_ACCENT } else { MUTED }), 11.0)
+        let knob = fill_style(mut v, rgb(if !live { 0x55585Cu32 } else if on { s.look.on_accent } else { MUTED }), 11.0)
         v.col("knob", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, style: knob }) { mut v => gap(mut v, "k", 0.0) }
     }
 }
@@ -169,7 +169,7 @@ fn draw_row(mut v: ui.View<Msg>, s: State, ix: u64, row: Row, width: f32) {
                 if !(act is .Nothing) { v.on_click(click(act)) }
                 words(mut v, title, note, inner - 72.0)
                 v.space()
-                switch_mark(mut v, on, !(act is .Nothing))
+                switch_mark(mut v, s, on, !(act is .Nothing))
             },
             .Link { title, note, glyph, act } => {
                 v.on_click(click(act))
@@ -195,7 +195,7 @@ fn draw_row(mut v: ui.View<Msg>, s: State, ix: u64, row: Row, width: f32) {
                 v.space()
                 v.col("flip", ui.Box { w: .Hug }) { mut v =>
                     v.on_click(click(flip))
-                    switch_mark(mut v, on, true)
+                    switch_mark(mut v, s, on, true)
                 }
             },
             .Pick { title, note, value, .. } => {
@@ -259,7 +259,7 @@ fn starts_card(row: Row) -> bool { row is .Head || row is .Note }
 
 /// Lays the rows out as labelled cards, `width` wide.
 pub fn draw_rows(mut v: ui.View<Msg>, s: State, rows: Vec<Row>, width: f32) {
-    let card = fill_style(mut v, rgb(SURFACE), 24.0)
+    let card = fill_style(mut v, rgb(s.look.surface), 24.0)
     let label = type_style(mut v, 14.0, FACE_HEAVY, MUTED)
     loop (at: u64 = 0u64) {
         if at >= rows.len() { break }

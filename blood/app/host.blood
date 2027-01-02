@@ -1,0 +1,30 @@
+namespace nuvioapp
+
+// The app's own window, as Windows knows it: the player puts its picture inside it.
+
+pub shareable extern service AppWindow {
+    fn find(parent: u64, after: u64, @ptr class_name: [u16], title: u64) -> u64 = "FindWindowExW";
+    fn owner(window: u64, mut process: u32) -> u32 = "GetWindowThreadProcessId";
+    fn this_process() -> u32 = "GetCurrentProcessId";
+    fn focus(window: u64) -> u64 = "SetFocus";
+}
+
+/// The class the drawing library gives its windows.
+const WINDOW_CLASS: str = "BloodUiWindowClass"
+
+/// The handle of this program's window; 0 when there is none yet.
+pub fn own_window() -> u64 needs { AppWindow } {
+    let name: Vec<u16> = []
+    for i in 0..WINDOW_CLASS.len() { name.push(WINDOW_CLASS.byte(i).to_u16()) }
+    name.push(0u16)
+    let mine = AppWindow.this_process()
+    let found = 0u64
+    loop (tries: u64 = 0u64) {
+        found = AppWindow.find(0u64, found, name.view_of(), 0u64)
+        if found == 0u64 || tries > 200u64 { return 0u64 }
+        let process = 0u32
+        let _ = AppWindow.owner(found, mut process)
+        if process == mine { return found }
+        continue(tries + 1u64)
+    }
+}

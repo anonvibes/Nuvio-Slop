@@ -410,7 +410,7 @@ pub fn draw_company(mut v: ui.View<Msg>, s: State) {
                 let about = json_str(header, "description")
                 if !about.is_empty() { paragraph(mut v, "about", about, 110u64, 6u64, 15.0, SUBTLE) }
                 if s.x.rails.is_empty() { v.text("none", "No titles found.", muted) }
-                let fits = std.num.max(((width - 80.0 + POSTER_GAP) / (POSTER_W + POSTER_GAP)).to_u64(), 1u64)
+                let fits = std.num.max(((width - 80.0 + POSTER_GAP) / (s.look.poster_w + POSTER_GAP)).to_u64(), 1u64)
                 for r in 0..s.x.rails.len() {
                     let count = s.x.rails[r].items.len()
                     if count == 0u64 { continue }

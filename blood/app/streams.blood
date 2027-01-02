@@ -20,10 +20,10 @@ fn stream_card(mut v: ui.View<Msg>, s: State, group: u64, ix: u64) {
     }
 }
 
-fn filter_chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+fn filter_chip(mut v: ui.View<Msg>, s: State, key: str, label: str, on: bool, move msg: Msg) {
     let style = v.style(ui.Style {
-        font: ui.Font.sized(14.0, FACE_STRONG), color: .Some(rgb(if on { ON_ACCENT } else { TEXT })),
-        bg: .Some(if on { rgb(ACCENT) } else { rgb(RAISED) }), corners: .Capsule, pad: ui.Insets.xy(16.0, 8.0),
+        font: ui.Font.sized(14.0, FACE_STRONG), color: .Some(rgb(if on { s.look.on_accent } else { TEXT })),
+        bg: .Some(if on { rgb(s.look.accent) } else { rgb(RAISED) }), corners: .Capsule, pad: ui.Insets.xy(16.0, 8.0),
         border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(0x6A8CFFu32)),
     })
     v.button_styled(key, label, style, move msg)
@@ -33,7 +33,7 @@ fn filter_chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Ms
 fn player_cover(mut v: ui.View<Msg>, s: State) {
     let title = type_style(mut v, 30.0, FACE_HEAVY, TEXT)
     let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
-    let black = fill_style(mut v, rgb(BG), 0.0)
+    let black = fill_style(mut v, rgb(s.look.bg), 0.0)
     v.col("cover", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 18.0, style: black }) { mut v =>
         if !picture(mut v, s, "logo", s.mine.logo, LOGO_W, LOGO_H, .Fit) { v.text("t", shorten(s.mine.heading, 40u64), title) }
         let words = if s.auto_waiting() { "Finding streams…" }
@@ -41,7 +41,7 @@ fn player_cover(mut v: ui.View<Msg>, s: State) {
             else if s.mine.player_host == "native-window" { "Playing in the player window." }
             else { "Playing" }
         v.text("n", words, muted)
-        pill(mut v, "stop", if s.mine.player_on { "Stop" } else { "Cancel" }, 160.0, false, Msg.Flow(FlowMsg.StopPlayback))
+        pill(mut v, s, "stop", if s.mine.player_on { "Stop" } else { "Cancel" }, 160.0, false, Msg.Flow(FlowMsg.StopPlayback))
     }
 }
 
@@ -63,7 +63,7 @@ fn provider_chips(mut v: ui.View<Msg>, s: State, width: f32) {
             for n in lines[l] {
                 let (id, name) = if n == 0u64 { ("", "All") } else { (s.mine.groups[n - 1u64].id.clone(), shorten(s.mine.groups[n - 1u64].name, 24u64)) }
                 v.row_at("chip", n, ui.Box { w: .Hug }) { mut v =>
-                    filter_chip(mut v, "c", name, s.mine.filter == id, Msg.Flow(FlowMsg.Filter(id.clone())))
+                    filter_chip(mut v, s, "c", name, s.mine.filter == id, Msg.Flow(FlowMsg.Filter(id.clone())))
                 }
             }
         }
@@ -93,8 +93,8 @@ pub fn draw_streams(mut v: ui.View<Msg>, s: State) {
             v.col("panel", ui.Box { w: .Fixed { pt: side }, h: .Fill, gap: 12.0 }) { mut v =>
                 let saver = json_str(s.topic("streamSelection"), "downloadFilterMode") == "data_saver"
                 v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    filter_chip(mut v, "refresh", "Refresh", false, Msg.Flow(FlowMsg.RefreshStreams))
-                    filter_chip(mut v, "saver", if saver { "Data saver" } else { "Best quality" }, saver,
+                    filter_chip(mut v, s, "refresh", "Refresh", false, Msg.Flow(FlowMsg.RefreshStreams))
+                    filter_chip(mut v, s, "saver", if saver { "Data saver" } else { "Best quality" }, saver,
                         Msg.Extra(ExtraMsg.Do(act_call("streams.downloadFilter.set", obj("mode", quoted(if saver { "best_quality" } else { "data_saver" }))))))
                     if !s.mine.from_beginning && s.mine.resume_ms > 0u64 && s.x.streams_from == .Details && s.mine.video_id == s.mine.play_video {
                         let note = type_style(mut v, 14.0, FACE_STRONG, SUBTLE)
@@ -114,7 +114,13 @@ pub fn draw_streams(mut v: ui.View<Msg>, s: State) {
                             v.col_at("group", g, ui.Box { gap: 10.0 }) { mut v =>
                                 if s.mine.filter.is_empty() { v.text("h", shorten(s.mine.groups[g].name, 40u64), head) }
                                 if !s.mine.groups[g].error.is_empty() { v.text("e", shorten(s.mine.groups[g].error, 70u64), muted) }
-                                for i in 0..std.num.min(s.mine.groups[g].streams.len(), 60u64) { stream_card(mut v, s, g, i) }
+                                let key = "streams:${s.mine.groups[g].id}"
+                                let limit = 60u64 + (s.x.offsets.lookup(key.clone()) ?? 0u64)
+                                let count = s.mine.groups[g].streams.len()
+                                for i in 0..std.num.min(count, limit) { stream_card(mut v, s, g, i) }
+                                if count > limit {
+                                    small_button(mut v, "more", "Show ${count - limit} more", 170.0, true, Msg.Extra(ExtraMsg.Page { key, forward: true, step: 60u64 }))
+                                }
                             }
                             shown += s.mine.groups[g].streams.len()
                         }
@@ -132,9 +138,5 @@ pub fn draw_streams(mut v: ui.View<Msg>, s: State) {
 
 fn error_line_wide(mut v: ui.View<Msg>, key: str, text: str) {
     if text.is_empty() { return }
-    let style = v.style(ui.Style {
-        font: ui.Font.sized(14.0, FACE_STRONG), color: .Some(rgb(TEXT)), bg: .Some(rgb(0x3A1820u32)),
-        radius: 10.0, pad: ui.Insets.xy(14.0, 10.0),
-    })
-    v.text(key, shorten(text, 80u64), style)
+    backed(mut v, key, shorten(text, 80u64), 14.0, rgb(0x3A1820u32), rgb(DANGER), 10.0, ui.Insets.xy(14.0, 10.0))
 }

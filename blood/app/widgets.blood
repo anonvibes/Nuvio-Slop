@@ -90,16 +90,23 @@ pub fn round_button(mut v: ui.View<Msg>, key: str, glyph: str, size: f32, move m
     centred_button(mut v, key, glyph, size, size, surface, ink, move msg)
 }
 
+/// Words on their own backing. A backing given to the words themselves is not drawn, so a box carries it.
+pub fn backed(mut v: ui.View<Msg>, key: str, words: str, size: f32, back: ui.Color, edge: ui.Color, radius: f32, pad: ui.Insets) {
+    let box = v.style(ui.Style { bg: .Some(back), border: .Some(edge), border_w: 1.0, radius })
+    let ink = type_style(mut v, size, FACE_STRONG, TEXT)
+    v.row(key, ui.Box { w: .Hug, h: .Hug, pad, style: box }) { mut v => v.text("t", words, ink) }
+}
+
 /// A rounded text button; `primary` is the white one.
-pub fn pill(mut v: ui.View<Msg>, key: str, label: str, width: f32, primary: bool, move msg: Msg) {
+pub fn pill(mut v: ui.View<Msg>, s: State, key: str, label: str, width: f32, primary: bool, move msg: Msg) {
     let surface = v.style(ui.Style {
-        bg: .Some(if primary { rgb(ACCENT) } else { rgb(RAISED) }),
-        hover_bg: .Some(if primary { rgb(0xD8D8D8u32) } else { rgb(0x383838u32) }),
+        bg: .Some(if primary { rgb(s.look.accent) } else { rgb(RAISED) }),
+        hover_bg: .Some(if primary { rgba(s.look.accent, 0.85) } else { rgb(0x383838u32) }),
         corners: .Capsule,
         // The keyboard's position shows as an outline.
         border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(if primary { 0x6A8CFFu32 } else { TEXT })),
     })
-    let ink = type_style(mut v, 16.0, FACE_STRONG, if primary { ON_ACCENT } else { TEXT })
+    let ink = type_style(mut v, 16.0, FACE_STRONG, if primary { s.look.on_accent } else { TEXT })
     centred_button(mut v, key, label, width, 50.0, surface, ink, move msg)
 }
 pub fn picture(mut v: ui.View<Msg>, s: State, key: str, url: str, w: f32, h: f32, treatment: Treatment) -> bool {
@@ -118,31 +125,38 @@ pub fn picture(mut v: ui.View<Msg>, s: State, key: str, url: str, w: f32, h: f32
 pub fn poster_card(mut v: ui.View<Msg>, s: State, ix: u64, item: Media, move msg: Msg) {
     let name_style = type_style(mut v, 14.0, FACE_STRONG, TEXT)
     let year_style = type_style(mut v, 13.0, FACE_TEXT, MUTED)
-    let card = v.style(ui.Style { hover_opacity: .Some(0.8), radius: POSTER_RADIUS, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
-    v.col_at("card", ix, ui.Box { w: .Fixed { pt: POSTER_W }, gap: 6.0, style: card }) { mut v =>
+    let card = v.style(ui.Style { hover_opacity: .Some(0.8), radius: s.look.poster_r, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
+    v.col_at("card", ix, ui.Box { w: .Fixed { pt: s.look.poster_w }, gap: 6.0, style: card }) { mut v =>
         v.on_click(move msg)
         v.on_right_click(Msg.Extra(ExtraMsg.Menu(MenuFor.Poster(media_copy(item)))))
-        v.stack("art", ui.Box { w: .Fixed { pt: POSTER_W }, h: .Fixed { pt: POSTER_H } }) { mut v =>
-            if !picture(mut v, s, "poster", item.poster, POSTER_W, POSTER_H, .Cover) {
-                let blank = fill_style(mut v, rgb(SURFACE), POSTER_RADIUS)
+        v.stack("art", ui.Box { w: .Fixed { pt: s.look.poster_w }, h: .Fixed { pt: s.look.poster_h } }) { mut v =>
+            if !picture(mut v, s, "poster", card_picture(s.look, item), s.look.poster_w, s.look.poster_h, .Cover) {
+                let blank = fill_style(mut v, rgb(s.look.surface), s.look.poster_r)
                 v.col("blank", ui.Box { h: .Fill, align: .Center, justify: .Center, style: blank }) { mut v =>
                     let muted = type_style(mut v, 14.0, FACE_STRONG, MUTED)
                     v.text("t", shorten(item.name, 18u64), muted)
                 }
             }
-            if s.seen(item) { v.row("seen", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => tick(mut v, "tick") } }
+            let saved = s.look.saved_mark && s.in_library(item.id)
+            if saved || s.seen(item) {
+                v.row("seen", ui.Box { gap: 6.0, pad: ui.Insets.all(8.0) }) { mut v =>
+                    if s.seen(item) { tick(mut v, "tick") }
+                    if saved {
+                        let disc = v.style(ui.Style { bg: .Some(rgba(0x0A0A0Au32, 0.72)), corners: .Circle })
+                        v.row("kept", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: disc }) { mut v =>
+                            icon(mut v, "k", "\u{E8A4}", 12.0, TEXT)
+                        }
+                    }
+                }
+            }
             if !item.rating.is_empty() {
                 v.row("rating", ui.Box { justify: .End, pad: ui.Insets.all(8.0) }) { mut v =>
-                    let badge = v.style(ui.Style {
-                        font: ui.Font.sized(11.0, FACE_STRONG), color: .Some(rgb(TEXT)),
-                        bg: .Some(rgba(0x111111u32, 0.85)), radius: 6.0, pad: ui.Insets.xy(6.0, 3.0),
-                    })
-                    v.text("r", item.rating, badge)
+                    backed(mut v, "r", item.rating, 11.0, rgba(0x0A0A0Au32, 0.72), rgba(0x000000u32, 0.0), 6.0, ui.Insets.xy(6.0, 3.0))
                 }
             }
         }
-        v.text("name", fit_line(mut v, item.name, ui.Font.sized(14.0, FACE_STRONG), POSTER_W - 4.0), name_style)
-        v.text("year", item.release, year_style)
+        if s.look.labels { v.text("name", fit_line(mut v, item.name, ui.Font.sized(14.0, FACE_STRONG), s.look.poster_w - 4.0), name_style) }
+        if s.look.labels { v.text("year", item.release, year_style) }
     }
 }
 
@@ -181,7 +195,7 @@ pub fn rail(mut v: ui.View<Msg>, s: State, shelf: u64, row: Shelf, first: u64, s
 fn nav_item(mut v: ui.View<Msg>, s: State, ix: u64, screen: Screen, glyph: str, label: str, labels: bool) {
     let on = s.screen == screen
     let item = v.style(ui.Style {
-        bg: .Some(if on { rgb(RAISED) } else { rgba(0x000000u32, 0.0) }),
+        bg: .Some(if on { rgb(s.look.raised) } else { rgba(0x000000u32, 0.0) }),
         hover_bg: .Some(rgb(0x303030u32)),
         corners: .Capsule,
         border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)),

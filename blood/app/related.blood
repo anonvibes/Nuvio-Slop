@@ -1,0 +1,157 @@
+namespace nuvioapp
+
+// The lower half of a title page: which sections show and in what order, facts, related titles,
+// and the way back through titles opened from one another.
+
+pub struct TitleRef { kind: str, id: str }
+
+pub struct Fact { name: str, value: str }
+
+pub struct Related {
+    facts: Vec<Fact>
+    series: bool
+    set_name: str
+    set_items: Vec<Media>
+    similar: Vec<Media>
+    similar_from: str
+    /// Titles left by opening a related one, the last at the end.
+    trail: Vec<TitleRef>
+    /// Section keys from top to bottom; empty until the settings arrived.
+    order: Vec<str>
+}
+
+pub fn Related.new() -> Related {
+    Related { facts: [], series: false, set_name: "", set_items: [], similar: [], similar_from: "", trail: [], order: [] }
+}
+
+pub const SECTIONS: [str; 7] = ["EPISODES", "PRODUCTION", "CAST", "TRAILERS", "DETAILS", "COLLECTION", "MORE_LIKE_THIS"]
+
+/// The sections that are switched on, in the order chosen in Settings.
+pub fn parse_sections(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let items = jlist(v, "items")
+    for place in 0..items.len() + 20u64 {
+        for item in items { if json_u64(item, "order") == place && json_bool(item, "enabled") { out.push(json_str(item, "key")) } }
+    }
+    out
+}
+
+/// What stays of the last title is cleared; the trail is kept only when this one was opened from it.
+fn State.clear_related(mut s: State) {
+    if s.screen == .Details {
+        if s.details.media is .Some(m) {
+            let here = TitleRef { kind: m.kind.clone(), id: s.details_id.clone() }
+            s.x.related.trail.push(here)
+        }
+    } else { s.x.related.trail = [] }
+    s.x.related.facts = []
+    s.x.related.set_items = []
+    s.x.related.similar = []
+    for key in ["cast", "trailers", "set", "similar", "episodes"] { let _ = s.x.offsets.remove(key.clone()) }
+    if s.topic("metadataSettings").is_null() { s.ask("metadataSettings.snapshot", "{}", "metadataSettings") }
+}
+
+/// Goes back to the title this one was opened from. False when there is none.
+fn State.last_title(mut s: State) -> bool {
+    if s.screen != .Details { return false }
+    let before: Option<TitleRef> = try s.x.related.trail.pop()
+    let .Some(t) = before else { return false }
+    let trail = s.x.related.trail.clone()
+    s.open_details(t.kind, t.id)
+    s.x.related.trail = move trail
+    true
+}
+
+fn State.take_related(mut s: State, v: std.json.Value) {
+    let facts: Vec<Fact> = []
+    let keys = ["status", "releaseInfo", "runtime", "ageRating", "country", "language"]
+    let names = ["Status", "Release info", "Runtime", "Certification", "Origin country", "Original language"]
+    for i in 0..keys.len() {
+        let value = json_str(v, keys[i])
+        if keys[i] == "language" { value = std.text.ascii_upper_str(value) }
+        if !value.is_empty() { facts.push(Fact { name: names[i].clone(), value: move value }) }
+    }
+    s.x.related.facts = move facts
+    s.x.related.series = !s.details.episodes.is_empty()
+    s.x.related.set_name = json_str(v, "collectionName")
+    s.x.related.set_items = parse_media_list(v, "collectionItems")
+    s.x.related.similar = parse_media_list(v, "moreLikeThis")
+    s.x.related.similar_from = json_str(v, "moreLikeThisSource")
+}
+
+fn page_first_of(s: State, key: str, count: u64) -> u64 {
+    let first = s.x.offsets.lookup(key.clone()) ?? 0u64
+    if first < count { first } else { 0u64 }
+}
+
+/// A row's title with arrows when more of it does not fit.
+fn row_head(mut v: ui.View<Msg>, s: State, key: str, title: str, about: str, count: u64, across: u64) {
+    let heading = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
+    let small = type_style(mut v, 14.0, FACE_TEXT, MUTED)
+    let first = page_first_of(s, key, count)
+    v.row("head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        v.text("h", title, heading)
+        if !about.is_empty() { v.text("a", about, small) }
+        v.space()
+        if first > 0u64 { round_button(mut v, "prev", ICON_PREVIOUS, 34.0, Msg.Extra(ExtraMsg.Page { key: key.clone(), forward: false, step: across })) }
+        if first + across < count { round_button(mut v, "next", ICON_NEXT, 34.0, Msg.Extra(ExtraMsg.Page { key: key.clone(), forward: true, step: across })) }
+    }
+}
+
+fn title_rail(mut v: ui.View<Msg>, s: State, key: str, title: str, about: str, items: Vec<Media>) {
+    if items.is_empty() { return }
+    let across = std.num.max(((v.vp().w - 66.0 + POSTER_GAP) / (s.look.poster_w + POSTER_GAP)).to_u64(), 1u64)
+    let first = page_first_of(s, key, items.len())
+    v.col(key, ui.Box { gap: 14.0 }) { mut v =>
+        row_head(mut v, s, key, title, about, items.len(), across)
+        v.row("cards", ui.Box { gap: POSTER_GAP }) { mut v =>
+            for i in first..std.num.min(items.len(), first + across) {
+                let open = Msg.Extra(ExtraMsg.Do(Act.Title { kind: items[i].kind.clone(), id: items[i].id.clone() }))
+                poster_card(mut v, s, i, items[i], move open)
+            }
+        }
+    }
+}
+
+fn fact_rows(mut v: ui.View<Msg>, s: State) {
+    if s.x.related.facts.is_empty() { return }
+    let heading = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
+    let name = type_style(mut v, 15.0, FACE_TEXT, MUTED)
+    let value = type_style(mut v, 15.0, FACE_STRONG, TEXT)
+    v.col("facts-list", ui.Box { gap: 12.0 }) { mut v =>
+        v.text("h", if s.x.related.series { "Show details" } else { "Movie details" }, heading)
+        for i in 0..s.x.related.facts.len() {
+            v.row_at("fact", i, ui.Box { gap: 16.0 }) { mut v =>
+                v.col("n", ui.Box { w: .Fixed { pt: 190.0 } }) { mut v => v.text("t", s.x.related.facts[i].name, name) }
+                v.text("v", shorten(s.x.related.facts[i].value, 80u64), value)
+            }
+        }
+    }
+}
+
+fn title_section(mut v: ui.View<Msg>, s: State, key: str) {
+    if key == "EPISODES" { episode_list(mut v, s) }
+    else if key == "PRODUCTION" { company_row(mut v, s) }
+    else if key == "CAST" { cast_row(mut v, s) }
+    else if key == "TRAILERS" { trailer_row(mut v, s) }
+    else if key == "DETAILS" { fact_rows(mut v, s) }
+    else if key == "COLLECTION" && s.details.episodes.is_empty() {
+        let name = if s.x.related.set_name.is_empty() { "Collection" } else { s.x.related.set_name.clone() }
+        title_rail(mut v, s, "set", name, "", s.x.related.set_items)
+    } else if key == "MORE_LIKE_THIS" {
+        let from = if s.x.related.similar_from.is_empty() { "" } else { "From ${s.x.related.similar_from}" }
+        title_rail(mut v, s, "similar", "More like this", from, s.x.related.similar)
+    }
+}
+
+/// Everything under the buttons of a title page.
+pub fn title_sections(mut v: ui.View<Msg>, s: State) {
+    if s.x.related.order.is_empty() { for key in SECTIONS { title_section(mut v, s, key) } }
+    else { for key in s.x.related.order { title_section(mut v, s, key) } }
+}
+
+fn related_pictures(s: State, mut jobs: Vec<PictureJob>) {
+    let n = s.per_row + 1u64
+    want_row(s, mut jobs, s.x.related.set_items, page_first_of(s, "set", s.x.related.set_items.len()), n)
+    want_row(s, mut jobs, s.x.related.similar, page_first_of(s, "similar", s.x.related.similar.len()), n)
+}

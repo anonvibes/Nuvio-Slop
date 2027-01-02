@@ -17,10 +17,9 @@ test "a locked profile asks for its PIN and opens only when the engine accepts i
     s.apply_event("{\"topic\":\"session\",\"epoch\":1,\"data\":{\"status\":\"signedIn\",\"profiles\":[{\"id\":2,\"name\":\"A\",\"locked\":true}]}}")
     s.flow(.ChooseProfile(2u64))
     assert s.mine.pin_mode == .Unlock
-    assert s.outbox.is_empty()
+    assert asked(s, "profiles.select") == 0u64
     for d in 1u64..5u64 { s.flow(.PinDigit(d)) }
-    assert s.outbox[0].method == "profiles.pin.verify"
-    assert s.outbox[0].params == "{\"id\":2,\"pin\":\"1234\"}"
+    assert last_call(s, "profiles.pin.verify").params == "{\"id\":2,\"pin\":\"1234\"}"
     let first = s.mine.pin_request.clone()
     s.apply_reply(first, "profiles.pin.verify", "{\"epoch\":1,\"result\":{\"unlocked\":false,\"message\":\"Wrong\"}}")
     assert s.mine.pin_error == "Wrong"
@@ -30,8 +29,8 @@ test "a locked profile asks for its PIN and opens only when the engine accepts i
     let second = s.mine.pin_request.clone()
     s.apply_reply(second, "profiles.pin.verify", "{\"epoch\":1,\"result\":{\"unlocked\":true}}")
     assert s.mine.pin_mode == .Closed
-    assert s.outbox[2].method == "profiles.select"
-    assert s.outbox[2].params == "{\"id\":2,\"pin\":\"1234\"}"
+    assert asked(s, "profiles.pin.verify") == 2u64
+    assert last_call(s, "profiles.select").params == "{\"id\":2,\"pin\":\"1234\"}"
 }
 
 test "changing a PIN sends the current one with the new one" {
@@ -40,10 +39,9 @@ test "changing a PIN sends the current one with the new one" {
     s.mine.edit_id = 1u64
     s.flow(.SetPin)
     for d in 1u64..5u64 { s.flow(.PinDigit(d)) }
-    assert s.outbox.is_empty()
+    assert asked(s, "profiles.pin.set") == 0u64
     for _ in 0..4u64 { s.flow(.PinDigit(7u64)) }
-    assert s.outbox[0].method == "profiles.pin.set"
-    assert s.outbox[0].params == "{\"id\":1,\"pin\":\"7777\",\"currentPin\":\"1234\"}"
+    assert last_call(s, "profiles.pin.set").params == "{\"id\":1,\"pin\":\"7777\",\"currentPin\":\"1234\"}"
 }
 
 test "sign-in checks the boxes first and shows the engine's refusal" {
@@ -161,4 +159,21 @@ test "two lists with one name stay apart" {
     pick(mut rows, "Remove Plex", "", [])
     pick(mut rows, "Remove Plex", "", [])
     assert rows[1] is .Pick { title: "Remove Plex (2)", .. }
+}
+
+test "a film shows inside the window only while it plays there" {
+    let s = State.new()
+    s.host_window = 77u64
+    let _ = s.call("playback.start", "{\"streamId\":\"a\"}")
+    assert sent(s, "playback.start") == "{\"streamId\":\"a\",\"tauriHostWindow\":77,\"tauriHostFullscreen\":false}"
+    let _ = s.call("playback.stop", "{}")
+    assert sent(s, "playback.stop") == "{}"
+    s.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"state\":\"starting\",\"active\":true,\"isInPip\":false}}")
+    assert !s.mine.inside
+    s.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"state\":\"playing\",\"active\":true,\"isInPip\":false,\"toggleHostFullscreen\":true}}")
+    assert s.mine.inside && s.mine.full_asked
+    s.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"state\":\"playing\",\"active\":true,\"isInPip\":true}}")
+    assert !s.mine.inside
+    s.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"state\":\"stopped\",\"active\":false}}")
+    assert !s.mine.inside
 }

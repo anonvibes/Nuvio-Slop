@@ -415,7 +415,7 @@ fn continue_card(mut v: ui.View<Msg>, s: State, ix: u64, c: Continue, style: str
                 v.col("copy", ui.Box { h: .Fill, gap: 5.0, pad: ui.Insets.all(16.0) }) { mut v =>
                     continue_copy(mut v, c, WIDE_W - STRIP_W - 32.0)
                     v.space()
-                    if !c.next_up && c.progress > 0.0 { progress_bar(mut v, "bar", c.progress.to_f32(), WIDE_W - STRIP_W - 32.0) }
+                    if !c.next_up && c.progress > 0.0 { progress_bar(mut v, s, "bar", c.progress.to_f32(), WIDE_W - STRIP_W - 32.0) }
                     v.text("badge", c.badge(), small)
                 }
             }
@@ -423,15 +423,13 @@ fn continue_card(mut v: ui.View<Msg>, s: State, ix: u64, c: Continue, style: str
             let _ = picture(mut v, s, "art", url, art_w, art_h, .Cover)
             v.col("over", ui.Box { h: .Fill }) { mut v =>
                 v.row("top", ui.Box { justify: .End, pad: ui.Insets.all(8.0) }) { mut v =>
-                    let chip = v.style(ui.Style { font: ui.Font.sized(11.0, FACE_STRONG), color: .Some(rgb(TEXT)),
-                        bg: .Some(rgba(0x000000u32, 0.8)), radius: 4.0, pad: ui.Insets.xy(7.0, 4.0) })
-                    v.text("badge", c.badge(), chip)
+                    backed(mut v, "badge", c.badge(), 11.0, rgba(0x000000u32, 0.8), rgba(0x000000u32, 0.0), 4.0, ui.Insets.xy(7.0, 4.0))
                 }
                 v.space()
                 let dark = fill_style(mut v, rgba(0x000000u32, 0.62), 11.0)
                 v.col("copy", ui.Box { gap: 2.0, pad: ui.Insets.all(10.0), style: dark }) { mut v =>
                     continue_copy(mut v, c, w - 20.0)
-                    if !c.next_up && c.progress > 0.0 { gap(mut v, "air", 4.0); progress_bar(mut v, "bar", c.progress.to_f32(), w - 24.0) }
+                    if !c.next_up && c.progress > 0.0 { gap(mut v, "air", 4.0); progress_bar(mut v, s, "bar", c.progress.to_f32(), w - 24.0) }
                 }
             }
         }

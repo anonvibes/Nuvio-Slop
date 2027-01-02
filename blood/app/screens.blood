@@ -2,8 +2,17 @@ namespace nuvioapp
 
 /// The whole window for the current state.
 pub fn draw_app(s: State, mut v: ui.View<Msg>) {
+    if s.mine.inside {
+        // The film is behind this page, so the page is left see-through.
+        let clear = v.style(ui.Style { vibrancy: true })
+        v.col("film", ui.Box { h: .Fill, style: clear }) { mut v =>
+            v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
+            v.key(ui.KeyIn.F { n: 11u8 }, ui.Mods {}, Msg.Flow(FlowMsg.Fullscreen))
+        }
+        return
+    }
     let good = s.notice == DOWNLOAD_STARTED || s.notice == COPIED
-    let page = fill_style(mut v, rgb(BG), 0.0)
+    let page = fill_style(mut v, rgb(s.look.bg), 0.0)
     v.stack("app", ui.Box { h: .Fill, style: page }) { mut v =>
         match s.screen {
             .Connecting => draw_connecting(mut v),
@@ -24,6 +33,7 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
             .Company => draw_company(mut v, s),
         }
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
+        v.key(ui.KeyIn.F { n: 11u8 }, ui.Mods {}, Msg.Flow(FlowMsg.Fullscreen))
         v.key(ui.KeyIn.Backspace, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
         // Left and Right walk the buttons and cards in the order Tab does; Up and Down scroll.
         v.key(ui.KeyIn.Right, ui.Mods {}, Msg.Flow(FlowMsg.Step(true)))
@@ -38,11 +48,8 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
         draw_extra_overlay(mut v, s)
         if !s.notice.is_empty() {
             v.col("notice", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
-                let style = v.style(ui.Style {
-                    font: ui.Font.sized(14.0, FACE_STRONG), color: .Some(rgb(TEXT)), bg: .Some(rgb(if good { RAISED } else { 0x3A1820u32 })),
-                    border: .Some(rgb(if good { LINE } else { DANGER })), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(16.0, 10.0),
-                })
-                v.text("t", shorten(s.notice, 110u64), style)
+                backed(mut v, "t", shorten(s.notice, 110u64), 14.0, rgb(if good { s.look.raised } else { 0x3A1820u32 }),
+                    rgb(if good { LINE } else { DANGER }), 10.0, ui.Insets.xy(16.0, 10.0))
             }
         }
     }

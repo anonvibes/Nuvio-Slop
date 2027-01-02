@@ -64,8 +64,7 @@ test "the rating button offers ten scores and says when saving failed" {
     s.open_details("movie", "tt1")
     s.apply_event("{\"topic\":\"details\",\"epoch\":0,\"data\":{\"requestId\":\"${s.details.request}\",\"loading\":false,\"media\":{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Film\"}}}")
     assert !words_on(s).contains("Rate")
-    assert s.outbox[2].method == "details.rating.snapshot"
-    let id = s.outbox[2].id.clone()
+    let id = last_call(s, "details.rating.snapshot").id
     s.apply_reply(id, "details.rating.snapshot", "{\"epoch\":0,\"result\":{\"available\":true,\"provider\":\"MDBList\",\"rating\":8}}")
     assert words_on(s).contains("My rating: 8")
     update(mut s, Msg.Extra(ExtraMsg.Do(Act.Rate { video: "", title: "Film" })))

@@ -9,6 +9,13 @@ fn film_page() -> State {
     s
 }
 
+/// How many times `method` was asked for.
+fn asked(s: State, method: str) -> u64 {
+    let n = 0u64
+    for i in 0..s.outbox.len() { if s.outbox[i].method == method { n += 1u64 } }
+    n
+}
+
 fn last_call(s: State, method: str) -> Request {
     let at = 0u64
     for i in 0..s.outbox.len() { if s.outbox[i].method == method { at = i } }

@@ -45,6 +45,8 @@ pub fn Session.on_event(mut s: Session, app: nuvio.App, event: nuvio.native.Play
         .ToggleFullscreen | .ControlsReady => {
             // A new page has nothing yet.
             if event is .ControlsReady { s.controls.last_sent_key = .None }
+            // The window belongs to the screens' program, so it is asked to switch.
+            else { app.player.publish_with(app.bridge, "toggleHostFullscreen", "true") }
             s.push_controls()
         },
         .VolumeChanged { level: _, remember: _ } => s.push_controls(),

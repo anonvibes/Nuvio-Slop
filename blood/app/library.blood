@@ -2,8 +2,8 @@ namespace nuvioapp
 
 // The library: Saved (rows or a grid), Watched and Cloud, with the way to Downloads.
 
-fn columns(width: f32) -> u64 {
-    let n = ((width - 2.0 * PAGE_PAD + POSTER_GAP) / (POSTER_W + POSTER_GAP)).to_u64()
+fn columns(s: State, width: f32) -> u64 {
+    let n = ((width - 2.0 * PAGE_PAD + POSTER_GAP) / (s.look.poster_w + POSTER_GAP)).to_u64()
     std.num.max(n, 1u64)
 }
 
@@ -205,7 +205,7 @@ fn paged_rail(mut v: ui.View<Msg>, s: State, ix: u64, key: str, title: str, item
 
 /// Posters in as many columns as fit.
 fn grid(mut v: ui.View<Msg>, s: State, items: Vec<Media>, width: f32) {
-    let across = columns(width)
+    let across = columns(s, width)
     let rows = (items.len() + across - 1u64) / across
     for r in 0..rows {
         v.row_at("row", r, ui.Box { gap: POSTER_GAP, pad: ui.Insets.xy(PAGE_PAD, 8.0) }) { mut v =>

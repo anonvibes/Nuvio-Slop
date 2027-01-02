@@ -86,7 +86,7 @@ pub fn draw_discover(mut v: ui.View<Msg>, s: State) {
 fn kind_button(mut v: ui.View<Msg>, s: State, ix: u64, value: str, label: str) {
     let on = s.draft("random:type") == value
     let chip = v.style(ui.Style {
-        bg: .Some(rgb(if on { 0x454548u32 } else { RAISED })), hover_bg: .Some(rgb(0x383838u32)), corners: .Capsule,
+        bg: .Some(rgb(if on { 0x454548u32 } else { s.look.raised })), hover_bg: .Some(rgb(0x383838u32)), corners: .Capsule,
     })
     let ink = type_style(mut v, 14.0, FACE_STRONG, TEXT)
     let sent = value.clone()
