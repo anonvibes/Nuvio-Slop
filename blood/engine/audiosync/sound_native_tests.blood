@@ -1,0 +1,21 @@
+namespace nuvio.audiosync
+
+// Which DLLs the recogniser asks for, in which order.
+
+fn asked_for(there: [str]) -> str {
+    let asked: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(Vec.new())
+    let _ = module_of("C:/app", "onnxruntime.dll", "sherpa-onnx-c-api.dll", { (folder: str, file: str) -> u64 =>
+        asked.with { mut a => a.push(file.clone()) }
+        let found: u64 = 0
+        for i in 0..there.len() {
+            if there[i] == file { found = 1u64 }
+        }
+        found
+    })
+    std.text.join(std.sync.Mutex.into_inner(move asked), ",")
+}
+
+test "the speech library is not loaded without its own onnxruntime beside it" {
+    assert asked_for(["sherpa-onnx-c-api.dll"]) == "onnxruntime.dll"
+    assert asked_for(["sherpa-onnx-c-api.dll", "onnxruntime.dll"]) == "onnxruntime.dll,sherpa-onnx-c-api.dll"
+}

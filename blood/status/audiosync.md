@@ -1,7 +1,7 @@
 # audiosync (Rust `engine-rs/src/audiosync` -> `blood/engine/audiosync`)
 
-Evidence: `blood test engine/audiosync` (native) was 70 passed on Linux. On Windows with `--dev`, 65 passed and
-5 heavy alignment cases ran into the 30 s time limit (pure code, untouched). End-to-end with fakes:
+Evidence: `blood test engine/audiosync` (native) was 70 passed on Linux. On Windows with `--dev` all 71 pass; 5 heavy
+alignment cases need more than the 30 s limit there (`--timeout=600000`). End-to-end with fakes:
 `engine/player_runtime/session_audio_tests.blood`. **It has also run on Windows against the real DLLs, in the real
 app window** (see below).
 
@@ -34,12 +34,18 @@ A 429 s film with Windows-voice English speech and a subtitle made 6 s late:
   The retimed copy was on the player: the film showed the right line at the right time.
 - The config layout (608 bytes) and the result offsets match `offsetof()` on the v1.13.8 `c-api.h` from GitHub.
 - Closing the app while it was listening: both processes gone in under 1 s, the temporary sound file gone.
-- Esc on the film while listening: back to the list, listening stopped, temporary file gone.
-- Four plays in one session: engine memory stayed near 460-520 MB (film and model loaded), no growth, and fell
-  to 106 MB a little over 3 minutes after the last one.
+- Esc sent to the app window while listening, 3 of 3: film closed in about 2 s (harness overhead included),
+  nothing more was logged and the temporary file was gone. Esc posted straight to the film's own web page is
+  unreliable in the off-screen harness, with audio sync off too, until the film has been clicked (2 of 2 after
+  a click).
+- Four plays in one session: engine working set 33 MB before, 410-490 MB with the model
+  loaded (no growth from play to play), 106 MB a little over 3 minutes after the last one (the rest not traced).
 - Without `sherpa-onnx-c-api.dll` or `onnxruntime.dll`: "speech recognizer unavailable", the film plays and the
   engine lives. Missing only `onnxruntime.dll` used to crash the engine: Windows gave the speech library the
   old one in System32. Now the recogniser is loaded only after the one beside it (`sound_native`).
+
+How it was run: practice mode in a fresh data folder; the two switches were set by an engine call and seen on
+in Settings; the shift was read from the retimed subtitle file, not from a delay number.
 
 ## Not proven
 - A real film with real actors (only Windows' synthetic voice), HLS/DASH or a remote server, sampling mode High.

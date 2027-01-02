@@ -66,6 +66,12 @@ fn load_from(folder: str, name: str) -> u64 needs { nuvio.native.Kernel } {
     nuvio.native.Kernel.load_library(nuvio.core.wide(path), 0u64, LOAD_WITH_ALTERED_SEARCH_PATH)
 }
 
+/// The module of `name` in `folder`, or 0. `load` loads one file of a folder.
+fn module_of(folder: str, beside: str, name: str, load: (str, str) -> u64) -> u64 {
+    if !beside.is_empty() && load(folder, beside) == 0u64 { return 0u64 }
+    load(folder, name)
+}
+
 /// The first of `directories` from which `name` loads, with every one of `symbols` found. Empty when none.
 /// A folder counts only if `beside` (when not empty) loads from it first: without that, Windows would give
 /// the speech library its own, older onnxruntime.dll from System32, and it crashes the engine.
@@ -73,8 +79,7 @@ fn load_symbols(directories: [str], beside: str, name: str, symbols: [str]) -> V
     let none: Vec<u64> = []
     if !(std.os.target() is .Windows) { return none }
     for d in 0..directories.len() {
-        if !beside.is_empty() && load_from(directories[d], beside) == 0u64 { continue }
-        let module = load_from(directories[d], name)
+        let module = module_of(directories[d], beside, name, { (folder: str, file: str) -> u64 => load_from(folder, file) })
         if module == 0u64 { continue }
         let found: Vec<u64> = []
         for i in 0..symbols.len() {
