@@ -160,3 +160,25 @@ test "Back from a person or studio leaves no extra stop at the title" {
     s.go_back()
     assert s.screen == .Home
 }
+
+test "watching with the party from the player opens what the party watches" {
+    let s = State.new()
+    s.screen = .Streams
+    s.x.streams_from = .Details
+    s.mine.player_on = true
+    s.apply_event("{\"topic\":\"party\",\"epoch\":0,\"data\":{\"party\":{\"media\":{\"metaType\":\"series\",\"metaId\":\"tt9\",\"videoId\":\"tt9:1:5\",\"title\":\"Show\",\"season\":1,\"episode\":5,\"episodeTitle\":\"Five\"}}}}")
+    s.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"state\":\"playing\",\"active\":true,\"openParty\":{\"metaType\":\"series\",\"metaId\":\"tt9\",\"videoId\":\"tt9:1:5\"}}}")
+    s.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"state\":\"stopped\",\"active\":false}}")
+    assert s.screen == .Streams && s.mine.title_id == "tt9" && s.mine.video_id == "tt9:1:5"
+    assert s.mine.subheading == "S1 E5 · Five"
+    assert params_of(s, "streams.load").contains("\"season\":1,\"episode\":5")
+    s.go_back()
+    assert s.screen == .Details
+
+    // Without the party's own picture of it, what the player sent is enough.
+    let bare = State.new()
+    bare.screen = .Home
+    bare.mine.player_on = true
+    bare.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"state\":\"paused\",\"active\":true,\"openParty\":{\"metaType\":\"movie\",\"metaId\":\"tt8\",\"videoId\":\"tt8\"}}}")
+    assert bare.screen == .Streams && bare.mine.video_id == "tt8"
+}

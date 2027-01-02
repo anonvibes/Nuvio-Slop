@@ -35,7 +35,19 @@ fn party_problem(error: str) -> str {
 /// Opens the film or episode the party is watching.
 pub fn State.party_play(mut s: State) {
     let m = jsub(jsub(s.topic("party"), "party"), "media")
-    if m.is_null() { return }
+    if !m.is_null() { s.play_party_media(m) }
+}
+
+/// "Watch with the party" pressed in the player, which is closing: `wanted` names what to open.
+fn State.party_from_player(mut s: State, wanted: std.json.Value) {
+    // Its "stopped" must not take us back from the page opened here.
+    s.mine.player_on = false
+    s.mine.playing = ""
+    let held = jsub(jsub(s.topic("party"), "party"), "media")
+    s.play_party_media(if json_str(held, "videoId") == json_str(wanted, "videoId") { held } else { wanted })
+}
+
+fn State.play_party_media(mut s: State, m: std.json.Value) {
     let _ = s.x.drafts.remove("party:open")
     let season = jint(m, "season", -1i64)
     let episode = jint(m, "episode", -1i64)

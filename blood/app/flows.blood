@@ -808,7 +808,9 @@ pub fn State.flow_topic(mut s: State, topic: str, data: std.json.Value) {
             if json_bool(data, "active") { s.mine.heard = 1u64 }
             else if s.mine.heard == 1u64 { s.mine.heard = 2u64 }
         }
-        if s.mine.player_on && (state == "stopped" || state == "failed" || state == "cancelled") {
+        if data.get_view("openParty") is .Some(wanted) {
+            s.party_from_player(wanted.to_owned())
+        } else if s.mine.player_on && (state == "stopped" || state == "failed" || state == "cancelled") {
             let trailer = s.trailer_on()
             s.mine.player_on = false
             s.mine.playing = ""
