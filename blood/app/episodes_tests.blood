@@ -74,3 +74,16 @@ test "another season's row of cards starts at its first episode" {
     assert p.s.season == 2u64
     assert (p.s.x.offsets.lookup("episodes") ?? 0u64) == 0u64
 }
+
+test "the title page's settings do not pass to the next profile" {
+    let s = State.new()
+    s.apply_event("{\"topic\":\"session\",\"epoch\":1,\"data\":{\"status\":\"signedIn\",\"activeProfile\":1}}")
+    s.apply_event("{\"topic\":\"metadataSettings\",\"epoch\":1,\"data\":{\"blurUnwatchedEpisodes\":true,\"tabLayout\":true,\"showOverallRatings\":false,\"items\":[{\"key\":\"CAST\",\"enabled\":true,\"order\":0,\"tabGroup\":1}]}}")
+    assert s.x.related.show.blur && s.x.related.order.len() == 1u64
+    s.apply_event("{\"topic\":\"session\",\"epoch\":1,\"data\":{\"status\":\"signedIn\",\"activeProfile\":2}}")
+    assert s.topic("metadataSettings").is_null()
+    assert !s.x.related.show.blur && !s.x.related.show.tabs && s.x.related.show.rated
+    assert s.x.related.order.is_empty() && s.x.related.groups.len() == 0u64
+    s.open_details("movie", "tt1")
+    assert calls_to(s, "metadataSettings.snapshot") == 1u64
+}

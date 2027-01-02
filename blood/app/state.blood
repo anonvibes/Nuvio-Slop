@@ -229,9 +229,13 @@ fn State.forget_person(mut s: State) {
     s.x.menu.clear()
     // What the engine sends by itself after a switch (appearance, profiles and so on) is left alone.
     let personal: Vec<str> = ["calendar", "catalog", "cloud", "collectionEditor", "company", "copyAddons", "debrid", "debridCode",
-        "discover", "downloads", "folderDetail", "libraryExtras", "mdblist", "pluginSettings", "plugins", "random", "resumePrompt",
-        "searchHistory", "servers", "simkl", "tmdb", "trackingSettings", "watched"]
+        "discover", "downloads", "folderDetail", "libraryExtras", "mdblist", "metadataSettings", "pluginSettings", "plugins", "random",
+        "resumePrompt", "searchHistory", "servers", "simkl", "tmdb", "trackingSettings", "watched"]
     for topic in personal { let _ = s.x.data.remove(topic.clone()) }
+    // The title page's layout is read out of that topic when it arrives, so it goes too.
+    s.x.related.order = []
+    s.x.related.groups = Map.new()
+    s.x.related.show = TitleLook.parse(null_value())
 }
 
 /// Home as the last person saw it: a Kids profile must not get a look at it while its own is on the way.
