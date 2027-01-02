@@ -1,0 +1,60 @@
+namespace nuvio
+
+// MDBList lists loaded from a stand-in, shown as the library, hidden and shown, and the watchlist switch.
+
+const L_ITEMS: str = "{\"movies\":[{\"id\":1,\"imdb_id\":\"tt0111161\",\"title\":\"Shawshank\",\"release_year\":1994}],\"shows\":[]}"
+
+fn lists_server() -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("") })
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/lists/user" }, 200u16,
+        "[{\"id\":9,\"name\":\"Mine\",\"type\":\"static\",\"private\":true,\"user_id\":5},{\"id\":10,\"name\":\"Auto\",\"type\":\"dynamic\",\"user_id\":5}]"))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/watchlist/items" }, 200u16, "{\"movies\":[],\"shows\":[]}"))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/lists/9/items" }, 200u16, L_ITEMS))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/lists/10/items" }, 200u16, "{\"movies\":[],\"shows\":[]}"))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/lists/liked" }, 200u16, "{\"lists\":[]}"))
+    config.routes.push(http.StubRoute.text(.Post, .Exact { path: "/watchlist/items/add" }, 200u16, "{\"added\":{\"movies\":1}}"))
+    config.routes.push(http.StubRoute.text(.Post, .Exact { path: "/watchlist/items/remove" }, 200u16, "{\"removed\":{\"movies\":1}}"))
+    move config
+}
+
+test "MDBList lists load into the library and the watchlist can be switched" {
+    provide { http.Client.Stub(lists_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        app.metadata.mdblist.client.client_id = "client"
+        let profile = app.account.active_profile_id()
+        app.metadata.mdblist.client.store.select_profile(app.core.storage, profile)
+        let scope = app.metadata.mdblist.client.store.scope()
+        let tokens = nuvio.metadata.mdblist.MdbListTokens { access_token: "a", refresh_token: "r", expires_at_epoch_ms: 4000000000000 }
+        assert app.metadata.mdblist.client.store.apply(app.core.storage, scope, .Authorize { tokens: move tokens }, .None)
+        assert app.metadata.mdblist.client.store.apply(app.core.storage, app.metadata.mdblist.client.store.scope(),
+            .SaveUser { user: std.json.decode<nuvio.metadata.mdblist.MdbListUser>("{\"user_id\":5,\"username\":\"sam\"}")? }, .None)
+        nuvio.tracking.change_tracking_setting(app.core.storage, profile, .Library { mode: "MDBLIST" })
+        assert nuvio.library.library_source(app) == .Mdblist
+
+        nuvio.library.refresh_provider_library(app)
+        let extras = nuvio.library.library_extras_snapshot(app)
+        assert extras.starts_with("{\"source\":\"mdblist\",")
+        // The dynamic list has no titles, and the external lists answered 404: neither has a section.
+        assert extras.contains("\"title\":\"Mine\"") && !extras.contains("\"title\":\"Auto\"")
+        assert nuvio.library.library_snapshot(app).contains("Shawshank")
+
+        let state = nuvio.metadata.mdblist.library_state(app)
+        assert state.items.len() == 1
+        let item = state.items[0].clone()
+        assert item.list_keys.len() == 1 && item.list_keys[0] == "mdblist:list:9"
+        assert nuvio.metadata.mdblist.toggle_watchlist(app, item.clone()) is .Ok(_)
+        assert nuvio.metadata.mdblist.library_state(app).items[0].list_keys.len() == 2
+        assert nuvio.metadata.mdblist.toggle_watchlist(app, item) is .Ok(_)
+        assert nuvio.metadata.mdblist.library_state(app).items[0].list_keys.len() == 1
+
+        let call = nuvio.bridge.Call { id: "1", method: "mdblist.setListVisible", epoch: 1u64,
+            params: std.json.Value.parse("{\"key\":\"mdblist:list:9\",\"visible\":false}")? }
+        assert nuvio.metadata.mdblist.mdblist_handle(app, call)?.contains("\"visible\":false")
+        assert !nuvio.library.library_snapshot(app).contains("Shawshank")
+
+        // Signed out: the local library again.
+        nuvio.tracking.change_tracking_setting(app.core.storage, profile, .Library { mode: "LOCAL" })
+        assert nuvio.library.library_extras_snapshot(app).starts_with("{\"source\":\"local\",")
+    }
+}

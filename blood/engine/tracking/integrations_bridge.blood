@@ -687,9 +687,9 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     match method {
         // These wait for a service, so they run beside other calls.
         "debrid.device.start" | "debrid.device.poll" | "debrid.validateKey" | "simkl.connect" | "simkl.resume" | "simkl.sync"
-            | "trackingSettings.refreshProgress" => .Some(nuvio.bridge.MethodOptions.beside()),
+            | "trackingSettings.refreshProgress" | "trackingSettings.set" => .Some(nuvio.bridge.MethodOptions.beside()),
         "tmdb.snapshot" | "tmdb.set" | "debrid.snapshot" | "debrid.set" | "simkl.snapshot" | "simkl.disconnect" | "simkl.cancel"
-            | "trackingSettings.snapshot" | "trackingSettings.set" => .Some(nuvio.bridge.MethodOptions.serial()),
+            | "trackingSettings.snapshot" => .Some(nuvio.bridge.MethodOptions.serial()),
         _ => .None,
     }
 }
@@ -725,6 +725,10 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
             let change = tracking_change(value, key, connected(app, profile))?
             change_tracking_setting(app.core.storage, profile, change)
             if key == "watchProgressSource" { refresh_progress(app, profile) }
+            if key == "librarySourceMode" {
+                nuvio.library.refresh_provider_library(app)
+                nuvio.library.emit_library(app)
+            }
             let screen = tracking_snapshot(app)
             app.bridge.emit(TRACKING_TOPIC, screen.clone())
             screen

@@ -29,8 +29,8 @@ Differences in the new parts:
   the client id has no build setting.
 
 Not done:
-- MDBList tracker, library changes (loading lists, watchlist and list edits, `mdblist.setListVisible`),
-  marking watched and scrobbling, ratings sending and the ratings/metadata services, episode mapping service.
+- MDBList: edits to your own lists (only the watchlist can be switched), the "added"/"released" orders asked of
+  MDBList, and the ratings/metadata services, episode mapping service.
 - TMDB and MDBList settings repositories with events; metadata_settings_bridge.rs.
 - Rust tests that need a service or network, and the "release state" case of the release tests.
 
@@ -50,7 +50,8 @@ sync and no background sign-in polling.
 `ratings_bridge` (2027-01-02, stand-in server only): `details.rating.snapshot/set` with MDBList as the
 rating service. With Simkl chosen it answers "not available" (Simkl writes are not ported).
 
-`mdblist.setListVisible` (2027-01-02, stand-in server only) hides a list or shows it again with its
-titles. Lists themselves are still never loaded, so today it answers "MDBList lists are not loaded yet"
-for a real sign-in. It refuses while a sync runs (Rust waits), and reads one page cursor from the body
-only, not the `X-Next-Cursor` header.
+MDBList lists (`library_service.blood`, stand-in server only): loaded after sign-in, on `mdblist.sync`, when
+MDBList is chosen as the library and with the account pull, then every 15 minutes at the most when one of
+those happens. They show as the library (`library.snapshot`/`extras`), `mdblist.setListVisible` works, and
+`library.add`/`library.remove` switch the MDBList watchlist. The Watched page, calendar and "saved" marks
+still read the local library.

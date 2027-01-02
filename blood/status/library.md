@@ -11,7 +11,7 @@ Evidence: `blood check .` clean; `blood test library` (native), 49 pass against 
 | library_display_settings.rs | library_display_settings.blood, bridge.blood | done |
 | library_local_state.rs | library_local_state.blood | done; an upload job is an id, and the caller cancels the one handed back |
 | library_sync.rs | library_sync.blood, library_service.blood | done |
-| library_repository.rs | library_service.blood, library_watched.blood | local and Nuvio Sync library done; tracking-provider libraries, list membership and add-on library events are not |
+| library_repository.rs | library_service.blood, library_watched.blood | local, Nuvio Sync and MDBList library done; the Simkl library, list membership and add-on library events are not |
 | cloud_library_models.rs | cloud_library_models.blood | done (provider and UI state in cloud_library_state.blood) |
 | cloud_library_repository.rs | cloud_library_items.blood, cloud_library_state.blood, cloud_library_service.blood | done (Torbox, Premiumize, refresh, playback address); a refresh answers when finished instead of first sending a loading state |
 | downloads_models.rs | downloads_models.blood | done; watch status takes the progress entry; the subtitle request type is repeated here until player_settings has it |

@@ -11,8 +11,7 @@ Also done: Simkl PIN sign-in, cancel, disconnect, user settings and "sync now"
 `SIMKL_APP_NAME` (added to `core/gen_config.sh`; empty in the committed config).
 
 Not ported:
-- MDBList: lists are still not loaded, so `mdblist.setListVisible` only works on lists already saved (see metadata.md).
-- Watched history, progress and library do not read from Simkl or MDBList yet. A chosen provider is
+- Watched history and progress do not read from Simkl or MDBList yet, nor the library from Simkl. A chosen provider is
   saved and shown, but the app keeps using Nuvio Sync, and "refresh progress" then reports failure.
 - Simkl writes (marking watched, scrobbling, list changes), ratings, related titles, and the
   automatic refresh every 15 minutes. Only sign-in and "sync now" call `sync`.

@@ -44,8 +44,32 @@ pub fn save_display_settings(core: nuvio.core.Core, profile_id: i32, state: Libr
 }
 
 fn loaded_ui_state(app: nuvio.App) -> LibraryUiState needs { std.sys.Fs, std.sys.Clock } {
+    if library_source(app) == .Mdblist { return nuvio.metadata.mdblist.library_state(app) }
     app.library.library.ensure_loaded(app.core, nuvio.watch.active_profile_id(app))
     app.library.library.ui_state()
+}
+
+/// Where the library comes from: the chosen tracking provider while signed in to it, else this app.
+/// Simkl's library is not ported, so it shows the local one.
+pub fn library_source(app: nuvio.App) -> LibrarySourceMode needs { std.sys.Fs, std.sys.Clock } {
+    let profile = nuvio.watch.active_profile_id(app)
+    let chosen: str = nuvio.tracking.load_tracking_settings(app.core.storage, profile).library_source_mode.clone()
+    if chosen == "MDBLIST" && nuvio.tracking.mdblist_signed_in(app.core.storage, profile) { return .Mdblist }
+    .Local
+}
+
+/// Loads a tracking provider's library when it is old, and tells the screens.
+pub fn refresh_provider_library(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    if library_source(app) != .Mdblist { return }
+    if nuvio.metadata.mdblist.refresh_library(app, .Automatic) { emit_library(app) }
+}
+
+/// Saved in the chosen provider's library: "add" and "remove" then switch its watchlist.
+fn switch_watchlist(app: nuvio.App, item: LibraryItem)
+    needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    if nuvio.metadata.mdblist.toggle_watchlist(app, item) is .Err(message) {
+        fail nuvio.bridge.BridgeError.failed(message.clone())
+    }
 }
 
 @derive(std.Json)
@@ -90,6 +114,14 @@ struct ExtrasScreen {
     sections: Vec<ExtrasSection>,
 }
 
+fn library_source_name(mode: LibrarySourceMode) -> str {
+    match mode {
+        .Local => "local",
+        .Simkl => "simkl",
+        .Mdblist => "mdblist",
+    }
+}
+
 fn item_keys(items: [LibraryItem]) -> Vec<str> {
     let out: Vec<str> = []
     for i in items { out.push("${i.type_}|${i.id}") }
@@ -115,7 +147,7 @@ pub fn library_extras_snapshot(app: nuvio.App) -> str needs { std.sys.Fs, std.sy
         sections.push(ExtrasSection { type_: s.type_.clone(), title: s.display_title.clone(), items: item_keys(s.items) })
     }
     std.json.encode(ExtrasScreen {
-        source: "local",
+        source: library_source_name(state.source_mode),
         layout: std.text.lower(display.layout_mode.name()),
         sort: std.text.lower(sort.name()),
         sort_options: move options,
@@ -135,6 +167,7 @@ pub fn emit_library(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
 pub fn pull_all(app: nuvio.App, profile_id: i32)
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     app.library.library.pull_from_server(app.core, app.bridge, profile_id)
+    refresh_provider_library(app)
 }
 
 pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
@@ -177,7 +210,11 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         for item in loaded_ui_state(app).items { if item.id == media_id && item.type_ == media_type { saved = true } }
         if !saved {
             let item = meta_details_to_library_item(found, nuvio.core.now_millis())
-            let _ = app.library.library.toggle_saved(app.core, profile, item)
+            if library_source(app) == .Mdblist {
+                switch_watchlist(app, item)?
+            } else {
+                let _ = app.library.library.toggle_saved(app.core, profile, item)
+            }
         }
         app.library.library.push_pending(app.core, app.bridge)
         emit_library(app)
@@ -192,7 +229,9 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         let chosen: Option<LibraryItem> = .None
         for item in matches { if chosen.is_none() && item.type_ == media_type { chosen = .Some(item.clone()) } }
         if chosen.is_none() && matches.len() == 1 { chosen = .Some(matches[0].clone()) }
-        if matches.is_empty() {
+        if library_source(app) == .Mdblist {
+            if chosen is .Some(item) { switch_watchlist(app, item)? }
+        } else if matches.is_empty() {
             let _ = app.library.library.remove(app.core, profile, media_id)
         } else if chosen is .Some(item) {
             let _ = app.library.library.toggle_saved(app.core, profile, item)

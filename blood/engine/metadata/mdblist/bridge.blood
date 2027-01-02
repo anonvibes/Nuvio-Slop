@@ -15,6 +15,11 @@ pub struct MdbListSyncStatus {
     pub auth_error: Option<str> = .None
     pub retry_at: i64 = 0
     pub revoke_failed: bool = false
+    pub library_loading: bool = false
+    /// A sync error code; the library shows its message.
+    pub library_error: Option<str> = .None
+    pub library_retry_at: i64 = 0
+    pub library_attempted_at: i64 = 0
 }
 
 pub struct MdbListAccount {
@@ -148,6 +153,13 @@ fn note_failure(app: nuvio.App, e: MdbListCallError) {
     }
 }
 
+/// Loads the lists when MDBList is the library, and tells the screens.
+fn load_lists(app: nuvio.App, intent: nuvio.tracking.TrackingRefreshIntent)
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    if nuvio.library.library_source(app) != .Mdblist { return }
+    if refresh_library(app, intent) { nuvio.library.emit_library(app) }
+}
+
 /// Asks whether the code was approved, when it is time to.
 fn poll_sign_in(app: nuvio.App, scope: MdbListAuthScope) needs { http.Client, std.sys.Fs, std.sys.Clock } {
     let state = app.metadata.mdblist.client.store.state()
@@ -156,7 +168,7 @@ fn poll_sign_in(app: nuvio.App, scope: MdbListAuthScope) needs { http.Client, st
         .Ok(result) => {
             if result == .Authorized {
                 match try app.metadata.mdblist.client.refresh_user(app.core.storage, scope) {
-                    .Ok(_) => {},
+                    .Ok(_) => load_lists(app, .Automatic),
                     .Err(e) => note_failure(app, e),
                 }
             }
@@ -306,6 +318,7 @@ pub fn mdblist_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         let key = call.str_param("key")?.clone()
         let visible = call.bool_param("visible")?
         set_list_visible(app, scope, key, visible)?
+        if nuvio.library.library_source(app) == .Mdblist { nuvio.library.emit_library(app) }
     } else if method == "mdblist.setProviderEnabled" {
         let provider = call.str_param("providerId")?
         if !provider_priority_order().contains(provider) {
@@ -353,6 +366,7 @@ pub fn mdblist_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
             fail nuvio.bridge.BridgeError.of("ACCOUNT_REQUIRED", "Connect MDBList before syncing your library")
         }
         let ok = sync_now(app, scope)
+        load_lists(app, .UserInitiated)
         emit_mdblist(app)
         let success: str = if ok { "true" } else { "false" }
         return "{\"success\":$success,\"mdblist\":${mdblist_json(app)}}"

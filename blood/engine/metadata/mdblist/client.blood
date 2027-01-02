@@ -102,7 +102,7 @@ fn MdbListClient.send_once(c: MdbListClient, r: MdbListHttpRequest) -> Option<Md
     let reply = try nuvio.core.send(move built)
     let .Ok(response) = reply else { return .None }
     let received: Vec<nuvio.metadata.QueryParam> = []
-    for name in ["Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Reset"] {
+    for name in ["Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-Next-Cursor", "X-Has-More"] {
         if response.header(name) is .Some(value) {
             received.push(nuvio.metadata.QueryParam { name: name.clone(), value: value.clone() })
         }

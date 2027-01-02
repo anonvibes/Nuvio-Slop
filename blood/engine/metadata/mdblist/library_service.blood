@@ -1,0 +1,546 @@
+namespace nuvio.metadata.mdblist
+
+// MdbListLibraryRemote, MdbListLibraryProjection and MdbListLibraryService (library.rs): loading the
+// account's lists, showing them as the library, and the watchlist switch. The lists are kept inside the
+// saved sync snapshot. Not ported: the "added" and "released" orders asked of MDBList.
+
+const ITEMS_ORDER: i32 = 1
+const LIBRARY_STALE_MS: i64 = 15 * 60 * 1000
+const LIBRARY_RETRY_MS: i64 = 60 * 1000
+
+fn failed(code: str) -> MdbListSyncFailure { MdbListSyncFailure { code: code.clone() } }
+
+/// What the library shows when loading went wrong (`MdbListSyncError.message`).
+pub fn library_error_message(code: str) -> str {
+    match code {
+        "RATE_LIMIT" => "MDBList\u{2019}s request limit has been reached. Syncing will resume after the limit resets.",
+        "AUTHORIZATION_REVOKED" => "Your MDBList connection has expired or been revoked. Connect again to resume syncing.",
+        "INVALID_RESPONSE" => "MDBList returned an incomplete response. Please try again.",
+        _ => "Could not sync with MDBList. Please try again.",
+    }
+}
+
+// ---- MdbListLibraryRemote.kt ----------------------------------------------------------------------
+
+fn got(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope, path: str,
+    query: [nuvio.metadata.QueryParam])
+    -> MdbListHttpResponse needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListSyncFailure } {
+    let accepted: Vec<i32> = []
+    fetched(c, storage, scope, path, query, accepted.view_of())?
+}
+
+/// Every title of one list, in the order its owner saved on mdblist.com.
+fn list_titles(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope, key: str)
+    -> Vec<MdbListLibraryItem> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListSyncFailure } {
+    let .Some(path) = library_items_path(key) else { fail failed("INVALID_RESPONSE") }
+    let items: Vec<MdbListLibraryItem> = []
+    let extra: Vec<nuvio.metadata.QueryParam> = []
+    let visited: Set<str> = []
+    let seen: Set<str> = []
+    for _ in 0..1000 {
+        let query: Vec<nuvio.metadata.QueryParam> = [param("limit", "1000"), param("unified", "true"),
+            param("append_to_response", "poster,description,genres")]
+        for p in extra { query.push(p.clone()) }
+        if !visited.insert(query_mark(query.view_of())) { fail failed("INVALID_RESPONSE") }
+        let response = got(c, storage, scope, path, query.view_of())?
+        let .Some(page) = items_page(response.body) else { fail failed("INVALID_RESPONSE") }
+        for item in page.items {
+            if seen.insert(item.key()) { items.push(item.clone()) }
+        }
+        let cursor: Option<str> = .None
+        if page.next_cursor is .Some(found) { cursor = .Some(found.clone()) }
+        if cursor.is_none() && response.header("X-Next-Cursor") is .Some(found) && !found.trim().is_empty() {
+            cursor = .Some(found.clone())
+        }
+        extra = []
+        if cursor is .Some(next) {
+            extra.push(param("cursor", next))
+        } else if page.next_offset is .Some(offset) {
+            extra.push(param("offset", "$offset"))
+        } else if response.header("X-Has-More") is .Some(more) && std.text.eq_ignore_ascii_case(more, "true") {
+            fail failed("INVALID_RESPONSE")
+        } else {
+            return items
+        }
+    }
+    fail failed("INVALID_RESPONSE")
+}
+
+struct ListRef {
+    key: str
+    updated_at: Option<str>
+}
+
+fn list_ref(key: str, updated_at: Option<str>) -> ListRef {
+    let at: Option<str> = .None
+    if updated_at is .Some(v) { at = .Some(v.clone()) }
+    ListRef { key: key.clone(), updated_at: move at }
+}
+
+fn updated_of(refs: [ListRef], key: str) -> Option<str> {
+    for r in refs {
+        if r.key == key && r.updated_at is .Some(v) { return .Some(v.clone()) }
+    }
+    .None
+}
+
+fn cached_titles(previous: Option<MdbListLibrarySnapshot>, key: str) -> Option<Vec<MdbListLibraryItem>> {
+    let .Some(p) = previous else { return .None }
+    p.items_by_list.get_cloned(key.clone())
+}
+
+/// The cached titles of a list that did not change, else a download.
+fn cached_or_fetched(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope,
+    previous: Option<MdbListLibrarySnapshot>, list: ListRef, before: Option<str>, reuse: bool)
+    -> Vec<MdbListLibraryItem> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListSyncFailure } {
+    let invalidated = previous is .Some(p) && p.invalidated
+    let unchanged = false
+    if !invalidated && list.updated_at is .Some(now) && before is .Some(old) { unchanged = now == old }
+    if unchanged && reuse && cached_titles(previous, list.key) is .Some(found) { return found.clone() }
+    list_titles(c, storage, scope, list.key)?
+}
+
+/// Lists of other users the account liked.
+fn liked_of(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope, account_id: i64)
+    -> Vec<MdbListLikedList> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListSyncFailure } {
+    let lists: Vec<MdbListLikedList> = []
+    let seen: Set<i64> = []
+    let offset: i32 = 0
+    for _ in 0..100 {
+        let query: Vec<nuvio.metadata.QueryParam> = [param("limit", "100"), param("offset", "$offset")]
+        let response = got(c, storage, scope, "/lists/liked", query.view_of())?
+        let decoded: Option<MdbListPage<MdbListLikedList>> = try decode_liked_lists(response.body, account_id)
+        let .Some(page) = decoded else { fail failed("INVALID_RESPONSE") }
+        for l in page.items {
+            if seen.insert(l.id) { lists.push(l.clone()) }
+        }
+        let .Some(next) = page.next_offset else { return lists }
+        offset = next
+    }
+    fail failed("INVALID_RESPONSE")
+}
+
+fn external_of(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope)
+    -> Vec<MdbListExternalList> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListSyncFailure } {
+    let query: Vec<nuvio.metadata.QueryParam> = []
+    let response = got(c, storage, scope, "/external/lists/user", query.view_of())?
+    let decoded: Option<Vec<MdbListExternalList>> = try decode_external_lists(response.body)
+    let .Some(lists) = decoded else { fail failed("INVALID_RESPONSE") }
+    lists
+}
+
+struct Loaded {
+    keys: Vec<str> = []
+    titles: Vec<Vec<MdbListLibraryItem>> = []
+}
+
+fn load_each(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope,
+    previous: Option<MdbListLibrarySnapshot>, lists: [ListRef], before: [ListRef], hidden: Vec<str>, reuse: bool)
+    -> Loaded needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListSyncFailure } {
+    let out = Loaded {}
+    for list in lists {
+        // Hidden lists are not shown anywhere, so their titles are not downloaded.
+        if hidden.contains(list.key) { continue }
+        let old = updated_of(before, list.key)
+        let titles = cached_or_fetched(c, storage, scope, previous, list_ref(list.key, list.updated_at), old, reuse)?
+        out.keys.push(list.key.clone())
+        out.titles.push(move titles)
+    }
+    out
+}
+
+fn external_refs(lists: [MdbListExternalList]) -> Vec<ListRef> {
+    let out: Vec<ListRef> = []
+    for l in lists { out.push(list_ref(l.key(), l.updated_at)) }
+    out
+}
+
+fn liked_refs(lists: [MdbListLikedList]) -> Vec<ListRef> {
+    let out: Vec<ListRef> = []
+    for l in lists { out.push(list_ref(l.key(), l.updated_at)) }
+    out
+}
+
+/// Every list with its titles. `reload` downloads unchanged lists too: changing only a list's saved sort
+/// order on mdblist.com does not change its update time.
+pub fn synchronize_library(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope,
+    previous: Option<MdbListLibrarySnapshot>, account_id: i64, reload: bool)
+    -> MdbListLibrarySnapshot needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListSyncFailure } {
+    let query: Vec<nuvio.metadata.QueryParam> = [param("unified", "false"), param("sort", "ranked")]
+    let user_lists = got(c, storage, scope, "/lists/user", query.view_of())?
+    let decoded_lists: Option<Vec<MdbListLibraryList>> = try decode_library_lists(user_lists.body, account_id)
+    let decoded_dynamic: Option<Vec<MdbListDynamicList>> = try decode_dynamic_lists(user_lists.body, account_id)
+    let .Some(lists) = decoded_lists else { fail failed("INVALID_RESPONSE") }
+    let .Some(dynamic) = decoded_dynamic else { fail failed("INVALID_RESPONSE") }
+    let reuse = !reload && previous is .Some(p) && p.items_order == ITEMS_ORDER
+    let hidden: Vec<str> = []
+    let before: Vec<ListRef> = []
+    let before_external: Vec<MdbListExternalList> = []
+    let before_liked: Vec<MdbListLikedList> = []
+    if previous is .Some(p) {
+        hidden = p.hidden_list_keys.clone()
+        for l in p.lists { before.push(list_ref(l.key(), l.updated_at)) }
+        for l in p.dynamic_lists { before.push(list_ref(l.key(), l.updated_at)) }
+        before_external = p.external_lists.clone()
+        before_liked = p.liked_lists.clone()
+    }
+    let next = MdbListLibrarySnapshot { lists: move lists, dynamic_lists: move dynamic, items_order: ITEMS_ORDER,
+        checked_at_epoch_ms: .Some(nuvio.core.now_millis()) }
+    next.items_by_list.insert(WATCHLIST_KEY.clone(), list_titles(c, storage, scope, WATCHLIST_KEY)?)
+    let owned: Vec<ListRef> = []
+    for l in next.lists { owned.push(list_ref(l.key(), l.updated_at)) }
+    for l in next.dynamic_lists { owned.push(list_ref(l.key(), l.updated_at)) }
+    let mine = load_each(c, storage, scope, previous, owned.view_of(), before.view_of(), hidden.clone(), reuse)?
+    for i in 0..mine.keys.len() { next.items_by_list.insert(mine.keys[i].clone(), mine.titles[i].clone()) }
+    // External and liked lists are optional extras: if MDBList cannot serve them, the saved copy stays.
+    let extra: Vec<Loaded> = []
+    let external_result: Result<Vec<MdbListExternalList>, MdbListSyncFailure> = try external_of(c, storage, scope)
+    let external_loaded: Option<Loaded> = .None
+    match move external_result {
+        .Ok(found) => {
+            match try load_each(c, storage, scope, previous, external_refs(found.view_of()).view_of(),
+                external_refs(before_external.view_of()).view_of(), hidden.clone(), reuse) {
+                .Ok(loaded) => {
+                    next.external_lists = found.clone()
+                    external_loaded = .Some(loaded.clone_loaded())
+                },
+                .Err(e) => if e.code.is_empty() || e.retry_at.is_some() { fail failed(e.code) },
+            }
+        },
+        .Err(e) => if e.code.is_empty() || e.retry_at.is_some() { fail failed(e.code) },
+    }
+    if external_loaded is .None {
+        let kept = Loaded {}
+        for l in before_external {
+            let titles = cached_titles(previous, l.key())
+            if titles is .None && !hidden.contains(l.key()) { continue }
+            next.external_lists.push(l.clone())
+            if titles is .Some(t) {
+                kept.keys.push(l.key())
+                kept.titles.push(t.clone())
+            }
+        }
+        external_loaded = .Some(move kept)
+    }
+    if external_loaded is .Some(found) {
+        for i in 0..found.keys.len() { next.items_by_list.insert(found.keys[i].clone(), found.titles[i].clone()) }
+    }
+    let liked_result: Result<Vec<MdbListLikedList>, MdbListSyncFailure> = try liked_of(c, storage, scope, account_id)
+    let liked_loaded: Option<Loaded> = .None
+    match move liked_result {
+        .Ok(found) => {
+            match try load_each(c, storage, scope, previous, liked_refs(found.view_of()).view_of(),
+                liked_refs(before_liked.view_of()).view_of(), hidden.clone(), reuse) {
+                .Ok(loaded) => {
+                    next.liked_lists = found.clone()
+                    liked_loaded = .Some(loaded.clone_loaded())
+                },
+                .Err(e) => if e.code.is_empty() || e.retry_at.is_some() { fail failed(e.code) },
+            }
+        },
+        .Err(e) => if e.code.is_empty() || e.retry_at.is_some() { fail failed(e.code) },
+    }
+    if liked_loaded is .None {
+        let kept = Loaded {}
+        for l in before_liked {
+            let titles = cached_titles(previous, l.key())
+            if titles is .None && !hidden.contains(l.key()) { continue }
+            next.liked_lists.push(l.clone())
+            if titles is .Some(t) {
+                kept.keys.push(l.key())
+                kept.titles.push(t.clone())
+            }
+        }
+        liked_loaded = .Some(move kept)
+    }
+    if liked_loaded is .Some(found) {
+        for i in 0..found.keys.len() { next.items_by_list.insert(found.keys[i].clone(), found.titles[i].clone()) }
+    }
+    // Hidden keys of lists deleted in MDBList are dropped.
+    let known: Set<str> = []
+    for t in next.tabs() { let _ = known.insert(t.key.clone()) }
+    for key in hidden {
+        if known.contains(key) { next.hidden_list_keys.push(key.clone()) }
+    }
+    next
+}
+
+fn Loaded.clone_loaded(l: Loaded) -> Loaded { Loaded { keys: l.keys.clone(), titles: l.titles.clone() } }
+
+// ---- MdbListLibraryProjection.kt -------------------------------------------------------------------
+
+fn small_id(value: Option<i64>) -> Option<i32> {
+    let .Some(v) = value else { return .None }
+    if v < -2147483648 || v > 2147483647 { return .None }
+    .Some(v.to_i32())
+}
+
+fn first_text(a: Option<str>, b: Option<str>) -> Option<str> {
+    if a is .Some(v) { return .Some(v.clone()) }
+    if b is .Some(v) { return .Some(v.clone()) }
+    .None
+}
+
+/// One library entry per title, knowing which lists hold it and at what place.
+pub fn library_entries(snapshot: MdbListLibrarySnapshot) -> Vec<nuvio.library.LibraryItem> {
+    let keys = snapshot.items_by_list.keys()
+    let index = empty_media_index()
+    for list_key in keys {
+        if snapshot.items_by_list.get_cloned(list_key.clone()) is .Some(items) {
+            for i in items { index.add(i.r#type, i.media) }
+        }
+    }
+    let entries: Vec<nuvio.library.LibraryItem> = []
+    let positions: Map<str, u64> = []
+    for list_key in keys {
+        let .Some(items) = snapshot.items_by_list.get_cloned(list_key.clone()) else { continue }
+        for position in 0..items.len() {
+            let item = items[position].clone()
+            let media = index.resolve(item.r#type, item.media.ids)
+            let kind: str = item.r#type.name()
+            let key = "$kind:${media.ids.key()}"
+            let entry = nuvio.library.LibraryItem {
+                id: media.ids.content_id(),
+                type_: item.r#type.content_type(),
+                name: media.title.clone() ?? media.ids.content_id(),
+                poster: media.poster.clone(),
+                banner: media.backdrop.clone(),
+                description: item.description.clone(),
+                release_info: .None,
+                genres: item.genres.clone(),
+                imdb_id: media.ids.imdb.clone(),
+                tmdb_id: small_id(media.ids.tmdb),
+                trakt_id: small_id(media.ids.trakt),
+                tracking_provider_id: .Some("mdblist"),
+                tracking_provider_item_id: media.ids.mdblist.clone(),
+                tracking_source_url: source_url(media, item.r#type),
+                saved_at_epoch_ms: item.listed_at,
+            }
+            if media.year is .Some(y) { entry.release_info = .Some("$y") }
+            let at: Option<u64> = positions.lookup(key)
+            if at is .Some(i) {
+                let previous = entries[i].clone()
+                entry.list_keys = previous.list_keys.clone()
+                entry.list_ranks = previous.list_ranks.clone()
+                entry.description = first_text(previous.description, item.description)
+                let genres = previous.genres.clone()
+                for g in item.genres { if !genres.contains(g) { genres.push(g.clone()) } }
+                entry.genres = move genres
+                if previous.saved_at_epoch_ms > entry.saved_at_epoch_ms { entry.saved_at_epoch_ms = previous.saved_at_epoch_ms }
+            }
+            if !entry.list_keys.contains(list_key) {
+                entry.list_keys.push(list_key.clone())
+                entry.list_keys.sort()
+            }
+            entry.list_ranks.insert(list_key.clone(), position.to_i32())
+            if at is .Some(i) {
+                entries[i] = move entry
+            } else {
+                positions.insert(key, entries.len())
+                entries.push(move entry)
+            }
+        }
+    }
+    entries
+}
+
+// ---- MdbListLibraryService.kt ----------------------------------------------------------------------
+
+/// The signed-in account, when there is one.
+fn signed_in_id(app: nuvio.App) -> Option<i64> {
+    let auth = app.metadata.mdblist.client.store.state()
+    if !auth.is_authenticated { return .None }
+    match auth.user {
+        .Some(u) => u.id,
+        .None => .None,
+    }
+}
+
+/// The library as MDBList holds it, from what was last loaded.
+pub fn library_state(app: nuvio.App) -> nuvio.library.LibraryUiState needs { std.sys.Fs, std.sys.Clock } {
+    let scope = current_account(app)
+    let out = nuvio.library.LibraryUiState { source_mode: .Mdblist }
+    let (refreshing, error) = app.metadata.mdblist.status.with { mut s => (s.library_loading, s.library_error.clone()) }
+    out.is_loading = refreshing
+    if error is .Some(code) { out.error_message = .Some(library_error_message(code)) }
+    let .Some(id) = signed_in_id(app) else { return out }
+    let snapshot = load_sync_snapshot(app.core.storage, scope.profile_id, id)
+    let .Some(library) = snapshot.library else { return out }
+    let tabs = library.visible_tabs()
+    let entries = library_entries(library.clone().visible())
+    for tab in tabs {
+        let items: Vec<nuvio.library.LibraryItem> = []
+        for e in entries { if e.list_keys.contains(tab.key) { items.push(e.clone()) } }
+        if !items.is_empty() {
+            out.sections.push(nuvio.library.LibrarySection { type_: tab.key.clone(), display_title: tab.title.clone(),
+                items: move items })
+        }
+    }
+    out.items = move entries
+    out
+}
+
+fn save_library_lists(app: nuvio.App, scope: MdbListAuthScope, account_id: i64, library: MdbListLibrarySnapshot)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let snapshot = load_sync_snapshot(app.core.storage, scope.profile_id, account_id)
+    snapshot.library = .Some(library.clone())
+    save_sync_snapshot(app.core.storage, scope.profile_id, snapshot)
+}
+
+fn library_due(app: nuvio.App, scope: MdbListAuthScope, account_id: i64, intent: nuvio.tracking.TrackingRefreshIntent)
+    -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let now = nuvio.core.now_millis()
+    let (loading, retry_at, error, attempted) = app.metadata.mdblist.status.with { mut s =>
+        (s.library_loading || s.is_loading, s.library_retry_at, s.library_error.is_some(), s.library_attempted_at)
+    }
+    if loading || retry_at > now { return false }
+    if intent != .Automatic { return true }
+    if error && now - attempted >= 0 && now - attempted < LIBRARY_RETRY_MS { return false }
+    let snapshot = load_sync_snapshot(app.core.storage, scope.profile_id, account_id)
+    let .Some(library) = snapshot.library else { return true }
+    if library.invalidated { return true }
+    let .Some(at) = library.checked_at_epoch_ms else { return true }
+    now - at < 0 || now - at >= LIBRARY_STALE_MS
+}
+
+/// Loads the lists when they are old (or asked for). True when something may have changed.
+pub fn refresh_library(app: nuvio.App, intent: nuvio.tracking.TrackingRefreshIntent) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let scope = current_account(app)
+    let auth = app.metadata.mdblist.client.store.state()
+    if !auth.is_authenticated { return false }
+    let account_id: i64 = signed_in_id(app) ?? 0
+    if account_id <= 0 {
+        match try app.metadata.mdblist.client.refresh_user(app.core.storage, scope) {
+            .Ok(user) => { account_id = user.id ?? 0 },
+            .Err(_) => return false,
+        }
+    }
+    if !library_due(app, scope, account_id, intent) { return false }
+    app.metadata.mdblist.status.with { mut s =>
+        s.library_loading = true
+        s.library_error = .None
+        s.library_attempted_at = nuvio.core.now_millis()
+    }
+    let previous = load_sync_snapshot(app.core.storage, scope.profile_id, account_id).library
+    let result: Result<MdbListLibrarySnapshot, MdbListSyncFailure> = try synchronize_library(app.metadata.mdblist.client,
+        app.core.storage, scope, previous, account_id, intent == .UserInitiated)
+    // Another profile or account meanwhile: nothing of this answer is kept.
+    if !app.metadata.mdblist.client.store.is_current(scope) { return true }
+    match move result {
+        .Ok(library) => {
+            save_library_lists(app, scope, account_id, library)
+            app.metadata.mdblist.status.with { mut s =>
+                s.library_loading = false
+                s.library_retry_at = 0
+            }
+        },
+        .Err(e) => app.metadata.mdblist.status.with { mut s =>
+            s.library_loading = false
+            if !e.code.is_empty() { s.library_error = .Some(e.code.clone()) }
+            s.library_retry_at = e.retry_at ?? 0
+        },
+    }
+    true
+}
+
+// ---- the watchlist switch (MdbListLibraryWriter.kt, MdbListLibraryMutation.kt) ----------------------
+
+fn json_id(key: str, value: Option<i64>, mut parts: Vec<str>) {
+    if value is .Some(v) { parts.push("\"$key\":$v") }
+}
+
+fn membership_body(media: MdbListMedia, kind: MdbListItemType) -> Option<str> {
+    let parts: Vec<str> = []
+    if media.ids.imdb is .Some(v) { parts.push("\"imdb\":${std.json.encode(v.clone())}") }
+    json_id("tmdb", media.ids.tmdb, mut parts)
+    json_id("tvdb", media.ids.tvdb, mut parts)
+    json_id("trakt", media.ids.trakt, mut parts)
+    if parts.is_empty() { return .None }
+    let bucket: str = if kind == .Movie { "movies" } else { "shows" }
+    .Some("{\"$bucket\":[{\"ids\":{${std.text.join(parts, ",")}}}]}")
+}
+
+fn title_ids(item: nuvio.library.LibraryItem) -> MdbListIds {
+    let ids = MdbListIds { imdb: .None, tmdb: .None, tvdb: .None, trakt: .None, mdblist: .None }
+    let id: str = item.id.clone()
+    if id.starts_with("tt") {
+        ids.imdb = .Some(id.clone())
+    } else {
+        let at: Option<u64> = try id.find(":")
+        if at is .Some(i) {
+            let prefix: str = id[0..i].clone()
+            let rest: str = id[i + 1..id.len()].clone()
+            let number: Option<i64> = try std.text.parse_i64(rest)
+            match prefix {
+                "imdb" => ids.imdb = .Some(rest.clone()),
+                "tmdb" => ids.tmdb = number,
+                "tvdb" => ids.tvdb = number,
+                "trakt" => ids.trakt = number,
+                _ => {},
+            }
+        }
+    }
+    if item.imdb_id is .Some(v) { ids.imdb = .Some(v.clone()) }
+    if item.tmdb_id is .Some(v) { ids.tmdb = .Some(v.to_i64()) }
+    if item.trakt_id is .Some(v) { ids.trakt = .Some(v.to_i64()) }
+    ids
+}
+
+/// Puts the title on the MDBList watchlist, or takes it off when it is there. Err: the message to show.
+pub fn toggle_watchlist(app: nuvio.App, item: nuvio.library.LibraryItem) -> Result<(), str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let _ = refresh_library(app, .Automatic)
+    let scope = current_account(app)
+    let .Some(account_id) = signed_in_id(app) else { return .Err("Connect MDBList first") }
+    let .Some(library) = load_sync_snapshot(app.core.storage, scope.profile_id, account_id).library else {
+        return .Err("MDBList lists are not loaded yet")
+    }
+    let .Some(kind) = library_type(item.type_) else { return .Err("MDBList lists support movies and shows") }
+    let media = MdbListMedia { ids: title_ids(item), title: .Some(item.name.clone()), poster: item.poster.clone(),
+        backdrop: item.banner.clone() }
+    let current: Vec<MdbListLibraryItem> = library.items_by_list.get_cloned(WATCHLIST_KEY.clone()) ?? []
+    let kept: Vec<MdbListLibraryItem> = []
+    let found: Option<MdbListLibraryItem> = .None
+    let next_rank: i32 = 1
+    for i in current {
+        if i.rank is .Some(r) && r >= next_rank { next_rank = r + 1 }
+        if i.r#type == kind && (i.media.ids.matches(media.ids) || i.media.ids.aliases().contains(item.id)) {
+            found = .Some(i.clone())
+        } else {
+            kept.push(i.clone())
+        }
+    }
+    let adding = found.is_none()
+    let target = match found {
+        .Some(i) => i.media.clone(),
+        .None => media.clone(),
+    }
+    let .Some(body) = membership_body(target, kind) else { return .Err("An external movie or show ID is required") }
+    let path: str = if adding { "/watchlist/items/add" } else { "/watchlist/items/remove" }
+    let query: Vec<nuvio.metadata.QueryParam> = []
+    let accepted: Vec<i32> = []
+    let answer = try app.metadata.mdblist.client.call(app.core.storage, .Post, path, query.view_of(), body, scope,
+        accepted.view_of())
+    let response = match move answer {
+        .Ok(r) => r.clone(),
+        .Err(e) => return .Err(e.message()),
+    }
+    let verified = try verify_membership_response(response.body, kind, adding)
+    if verified is .Err(_) {
+        // What MDBList holds now is unknown: load it again next time.
+        let unsure = library.clone()
+        unsure.invalidated = true
+        save_library_lists(app, scope, account_id, unsure)
+        return .Err(library_error_message("INVALID_RESPONSE"))
+    }
+    if adding {
+        kept.push(MdbListLibraryItem { r#type: kind, media: media.clone(), listed_at: nuvio.core.now_millis(),
+            rank: .Some(next_rank) })
+    }
+    let next = library.clone()
+    next.items_by_list.insert(WATCHLIST_KEY.clone(), move kept)
+    let _ = next.added_orders.remove(WATCHLIST_KEY.clone())
+    save_library_lists(app, scope, account_id, next)
+    .Ok(())
+}
