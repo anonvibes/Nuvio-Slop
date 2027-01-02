@@ -1,0 +1,154 @@
+namespace nuvioapp
+
+// The small live samples on top of the Poster Card Style, Streams and Continue Watching settings.
+
+pub enum Sample {
+    /// `width` and `radius` as stored, in the phone app's units.
+    Poster { width: i64, radius: i64 }
+    /// A stream as the list would show it; `names` and `colors` are the active set's first badges.
+    Badges { size: bool, logo: bool, top: bool, names: Vec<str>, colors: Vec<u32> }
+    /// The three Continue Watching cards; a click picks one.
+    Styles { current: str }
+}
+
+const SAMPLE_BADGES: u64 = 6u64
+
+/// "#RRGGBB" or "#AARRGGBB", as badge sets write them.
+fn badge_color(text: str) -> u32 {
+    if text.len() == 9u64 && text.starts_with("#") { parse_color("#${text[3u64..9u64]}", RAISED) } else { parse_color(text, RAISED) }
+}
+
+/// The sample for the stream badge settings: the active badge set, or the first one.
+pub fn badge_sample(badges: std.json.Value) -> Sample {
+    let imports = jlist(jsub(badges, "rules"), "imports")
+    let chosen = 0u64
+    for i in 0..imports.len() { if json_bool(imports[i], "isActive") { chosen = i; break } }
+    let names: Vec<str> = []
+    let colors: Vec<u32> = []
+    if chosen < imports.len() {
+        let filters = jlist(imports[chosen], "filters")
+        for i in 0..filters.len() {
+            if names.len() >= SAMPLE_BADGES { break }
+            if !json_bool(filters[i], "isEnabled") { continue }
+            names.push(json_str(filters[i], "name"))
+            colors.push(badge_color(json_str(filters[i], "tagColor")))
+        }
+    }
+    Sample.Badges { size: jbool_or(badges, "showFileSize", true), logo: json_bool(badges, "showAddonLogo"), top: json_str(badges, "placement") == "top", names, colors }
+}
+
+fn block(mut v: ui.View<Msg>, key: str, w: f32, h: f32, color: ui.Color, radius: f32) {
+    let style = fill_style(mut v, color, radius)
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style }) { mut v => gap(mut v, "b", 0.0) }
+}
+
+fn bar(mut v: ui.View<Msg>, s: State, w: f32) {
+    let track = fill_style(mut v, rgba(0x000000u32, 0.45), 2.0)
+    v.row("bar", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 4.0 }, style: track }) { mut v =>
+        block(mut v, "done", w * 0.55, 4.0, rgb(s.look.accent), 2.0)
+    }
+}
+
+const ART: u32 = 0x49454Fu32
+
+fn draw_style_picture(mut v: ui.View<Msg>, s: State, style: str) {
+    let ink = rgba(TEXT, 0.4)
+    if style == "card" {
+        let art = fill_style(mut v, rgb(ART), 8.0)
+        v.col("art", ui.Box { w: .Fixed { pt: 120.0 }, h: .Fixed { pt: 68.0 }, justify: .End, gap: 5.0, pad: ui.Insets.all(7.0), style: art }) { mut v =>
+            block(mut v, "a", 38.0, 6.0, ink, 2.0)
+            block(mut v, "b", 72.0, 8.0, rgba(TEXT, 0.7), 2.0)
+            bar(mut v, s, 106.0)
+        }
+    } else if style == "wide" {
+        let card = fill_style(mut v, rgb(s.look.raised), 8.0)
+        v.row("card", ui.Box { w: .Fixed { pt: 130.0 }, h: .Fixed { pt: 72.0 }, gap: 6.0, style: card }) { mut v =>
+            block(mut v, "art", 48.0, 72.0, rgb(ART), 8.0)
+            v.col("words", ui.Box { h: .Fill, gap: 8.0, justify: .Center }) { mut v =>
+                block(mut v, "a", 46.0, 8.0, ink, 2.0)
+                block(mut v, "b", 32.0, 6.0, rgba(TEXT, 0.2), 2.0)
+                bar(mut v, s, 66.0)
+            }
+        }
+    } else {
+        v.col("poster", ui.Box { w: .Fixed { pt: 60.0 }, gap: 5.0 }) { mut v =>
+            let art = fill_style(mut v, rgb(ART), 8.0)
+            v.col("art", ui.Box { w: .Fixed { pt: 60.0 }, h: .Fixed { pt: 88.0 }, justify: .End, pad: ui.Insets.all(8.0), style: art }) { mut v => bar(mut v, s, 44.0) }
+            block(mut v, "a", 36.0, 6.0, ink, 2.0)
+            block(mut v, "b", 22.0, 5.0, rgba(TEXT, 0.2), 2.0)
+        }
+    }
+}
+
+fn draw_styles(mut v: ui.View<Msg>, s: State, current: str, width: f32) {
+    let values = ["card", "wide", "poster"]
+    let names = ["Card", "Wide", "Poster"]
+    let notes = ["TV-style landscape card", "Info-dense horizontal card", "Artwork-first poster card"]
+    let each = (width - 24.0) / 3.0
+    v.row("styles", ui.Box { w: .Fixed { pt: width }, gap: 12.0 }) { mut v =>
+        for i in 0..values.len() {
+            let on = values[i] == current
+            let tile = v.style(ui.Style {
+                bg: .Some(rgb(if on { s.look.raised } else { s.look.surface })), hover_bg: .Some(rgb(s.look.raised)), radius: 14.0,
+                border: .Some(rgb(if on { s.look.accent } else { s.look.surface })), border_w: 2.0,
+            })
+            v.col_at("style", i, ui.Box { w: .Fixed { pt: each }, gap: 8.0, align: .Center, pad: ui.Insets.all(12.0), style: tile }) { mut v =>
+                v.on_click(Msg.Extra(ExtraMsg.Do(act_call("continueWatching.setStyle", obj("style", quoted(values[i]))))))
+                v.col("slot", ui.Box { h: .Fixed { pt: 112.0 }, align: .Center, justify: .Center }) { mut v => draw_style_picture(mut v, s, values[i]) }
+                let head = type_style(mut v, 14.0, FACE_STRONG, TEXT)
+                v.text("name", names[i], head)
+                paragraph(mut v, "note", notes[i], (each / 7.0).to_u64(), 2u64, 12.0, MUTED)
+            }
+        }
+    }
+}
+
+pub fn draw_sample(mut v: ui.View<Msg>, s: State, sample: Sample, width: f32) {
+    match sample {
+        .Styles { current } => draw_styles(mut v, s, current, width),
+        .Poster { width: stored, radius } => {
+            let wide = std.num.clamp(stored.to_f32(), 40.0, 140.0)
+            let tall = std.num.min((stored.to_f32() * 1.5 + 0.5).to_u64().to_f32(), 210.0)
+            v.row("poster-sample", ui.Box { w: .Fixed { pt: width }, gap: 22.0, pad: ui.Insets.all(22.0) }) { mut v =>
+                block(mut v, "shape", wide, tall, rgb(0x33373Cu32), radius.to_f32())
+                v.col("values", ui.Box { gap: 8.0 }) { mut v =>
+                    let head = type_style(mut v, 17.0, FACE_STRONG, TEXT)
+                    let text = type_style(mut v, 15.0, FACE_TEXT, SUBTLE)
+                    v.text("t", "Live Preview", head)
+                    v.text("w", "Width: $stored dp", text)
+                    v.text("r", "Corner radius: $radius dp", text)
+                    v.text("h", "Height: ${(stored * 3i64 + 1i64) / 2i64} dp", text)
+                }
+            }
+        },
+        .Badges { size, logo, top, names, colors } => {
+            v.col("badge-sample", ui.Box { w: .Fixed { pt: width }, gap: 10.0, pad: ui.Insets.all(22.0) }) { mut v =>
+                let head = type_style(mut v, 15.0, FACE_STRONG, TEXT)
+                let text = type_style(mut v, 13.0, FACE_TEXT, SUBTLE)
+                v.row("stream", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                    if logo { block(mut v, "logo", 44.0, 44.0, rgb(0x4A4F55u32), 10.0) }
+                    v.col("words", ui.Box { gap: 7.0 }) { mut v =>
+                        if top { badge_line(mut v, names, colors, size) }
+                        v.text("name", "Sample stream 1080p", head)
+                        v.text("about", "An add-on's description of the file", text)
+                        if !top { badge_line(mut v, names, colors, size) }
+                    }
+                }
+            }
+        },
+    }
+}
+
+fn badge_line(mut v: ui.View<Msg>, names: Vec<str>, colors: Vec<u32>, size: bool) {
+    v.row("badges", ui.Box { gap: 6.0 }) { mut v =>
+        let ink = type_style(mut v, 11.0, FACE_STRONG, TEXT)
+        for i in 0..names.len() {
+            let chip = v.style(ui.Style { bg: .Some(rgb(colors[i])), radius: 6.0, border: .Some(rgba(0xFFFFFFu32, 0.25)), border_w: 1.0 })
+            v.col_at("badge", i, ui.Box { pad: ui.Insets.xy(8.0, 4.0), style: chip }) { mut v => v.text("t", shorten(names[i], 10u64), ink) }
+        }
+        if size {
+            let chip = fill_style(mut v, rgb(0x34383Eu32), 6.0)
+            v.col("size", ui.Box { pad: ui.Insets.xy(8.0, 4.0), style: chip }) { mut v => v.text("t", "4.2 GB", ink) }
+        }
+    }
+}

@@ -1,0 +1,37 @@
+namespace nuvioapp
+
+test "only six hex digits make a theme colour" {
+    assert(hex_color(" #ec70a9 ") == "#EC70A9")
+    assert(hex_color("3185F5") == "#3185F5")
+    assert(hex_color("#FFF") == "")
+    assert(hex_color("#GG0000") == "")
+    assert(hex_color("") == "")
+}
+
+test "the badge sample shows the active set's enabled badges" {
+    let badges = parsed("{\"showFileSize\":false,\"showAddonLogo\":true,\"placement\":\"top\",\"rules\":{\"imports\":[{\"isActive\":false,\"filters\":[{\"name\":\"no\",\"isEnabled\":true}]},{\"isActive\":true,\"filters\":[{\"name\":\"4K\",\"tagColor\":\"#FF112233\",\"isEnabled\":true},{\"name\":\"off\",\"isEnabled\":false}]}]}}")
+    match badge_sample(badges) {
+        .Badges { size, logo, top, names, colors } => {
+            assert(!size && logo && top)
+            assert(names.len() == 1u64)
+            assert(names[0] == "4K")
+            assert(colors[0] == 0x112233u32)
+        },
+        _ => assert(false),
+    }
+}
+
+test "the theme editor saves a solid colour and refuses half a one" {
+    let s = State.new()
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Theme { step: "open", hex: "#EC70A9" })))
+    update(mut s, Msg.Extra(ExtraMsg.Draft { key: "theme:hex", text: "#31" }))
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Theme { step: "save", hex: "" })))
+    assert(s.theme_editing())
+    assert(s.outbox.is_empty())
+    update(mut s, Msg.Extra(ExtraMsg.Draft { key: "theme:hex", text: "3185f5" }))
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Theme { step: "save", hex: "" })))
+    assert(!s.theme_editing())
+    assert(s.outbox.len() == 1u64)
+    assert(s.outbox[0].method == "appearance.setCustomTheme")
+    assert(s.outbox[0].params == "{\"colors\":[\"#3185F5\",\"#3185F5\",\"#3185F5\"]}")
+}

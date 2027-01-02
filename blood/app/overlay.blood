@@ -14,6 +14,7 @@ pub fn draw_extra_overlay(mut v: ui.View<Msg>, s: State) {
             }
         }
     }
+    if s.screen == .Settings && s.theme_editing() { draw_theme_editor(mut v, s); return }
     if !s.draft("party:open").is_empty() { draw_party(mut v, s); return }
     if s.screen == .Home && !s.topic("resumePrompt").is_null() { draw_resume(mut v, s); return }
     let doomed = s.draft("downloads:delete")
