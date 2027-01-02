@@ -518,3 +518,11 @@ test "a click on the name under a profile picture chooses it too" {
     assert !p.s.mine.entering_request.is_empty()
 }
 
+test "Home is asked for again after its rows are renamed, moved or hidden" {
+    let s = State.new()
+    let before = s.sent
+    s.apply_reply("x", "homePreferences.setCustomTitle", "{\"epoch\":0,\"result\":{}}")
+    assert s.sent == before + 1u64
+    assert params_of(s, "home.refresh").contains("false")
+}
+

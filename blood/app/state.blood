@@ -362,6 +362,10 @@ pub fn State.apply_reply(mut s: State, id: str, method: str, text: str) {
     }
     let .Some(result) = reply.get_view("result") else { return }
     if method == "trailers.resolveHover" { s.take_trailer_address(id, result.to_owned()); return }
+    // The engine does not publish Home again by itself after its order, names or posters change.
+    if method.starts_with("homePreferences.") || method == "posters.setPattern" || method == "posters.clearPattern" {
+        let _ = s.call("home.refresh", "{\"force\":false}")
+    }
     s.extra_reply(id.clone(), method, result)
     if method == "session.snapshot" || method == "session.guest" || method == "profiles.select" {
         s.take_session(result)
