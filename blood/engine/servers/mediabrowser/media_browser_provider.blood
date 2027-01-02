@@ -1045,8 +1045,8 @@ pub fn MediaBrowserProvider.find_episode(p: MediaBrowserProvider, session: nuvio
 
 pub fn MediaBrowserProvider.prepare_playback(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, request: nuvio.servers.ServerPlaybackRequest) -> nuvio.servers.ServerPlaybackSession needs { http.Client } fails { nuvio.servers.ServerException } {
     let body = playback_info_request(session.connection.remote_user_id, request)
-    let audio: Option<str> = number_text_of(body.audio_stream_index)
-    let subtitle: Option<str> = number_text_of(body.subtitle_stream_index)
+    let audio: Option<str> = number_param(body.audio_stream_index)
+    let subtitle: Option<str> = number_param(body.subtitle_stream_index)
     let query: Vec<nuvio.servers.QueryPair> = [
         nuvio.servers.query_pair("userId", session.connection.remote_user_id),
         nuvio.servers.optional_pair("mediaSourceId", body.media_source_id),
@@ -1060,13 +1060,6 @@ pub fn MediaBrowserProvider.prepare_playback(p: MediaBrowserProvider, session: n
     let response = execute(p, .Post, api_root(p, session), "/Items/$segment/PlaybackInfo", .Some(session.token.clone()), query, .Some(text.clone()), false)?
     let info = nuvio.servers.parse_answer<PlaybackInfoResult>(response.body)?
     playback_session(p.flavor, session, request, info, p.device_id)?
-}
-
-fn number_text_of(value: Option<i32>) -> Option<str> {
-    match value {
-        .Some(v) => .Some("$v"),
-        .None => .None,
-    }
 }
 
 pub fn MediaBrowserProvider.report(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, playback: nuvio.servers.ServerPlaybackSession, event: nuvio.servers.ServerPlaybackEvent) needs { http.Client } fails { nuvio.servers.ServerException } {

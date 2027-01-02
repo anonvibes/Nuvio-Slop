@@ -156,8 +156,8 @@ priv fn retime_ass<M: nuvio.subsync_auto.SubtitleTimeMapping>(text: str, mapper:
                     fields.push(kotlin_trim(f))
                 }
                 field_count = fields.len()
-                start_index = field_position(fields, "Start") ?? ASS_DEFAULT_START_INDEX
-                end_index = field_position(fields, "End") ?? ASS_DEFAULT_END_INDEX
+                start_index = index_of_field(fields, "Start") ?? ASS_DEFAULT_START_INDEX
+                end_index = index_of_field(fields, "End") ?? ASS_DEFAULT_END_INDEX
             } else if in_events && starts_with_ignore_case(line, "Dialogue:") {
                 let parts = split_ass_comma_ranges(text, start + 9, line_end, field_count, false)
                 if start_index != end_index && parts.len() > std.num.max(start_index, end_index) {
@@ -200,13 +200,6 @@ priv fn retime_ass<M: nuvio.subsync_auto.SubtitleTimeMapping>(text: str, mapper:
         pos = line_end + 1
     }
     if rewritten == 0 { .None } else { .Some(out) }
-}
-
-priv fn field_position(fields: Vec<str>, name: str) -> Option<u64> {
-    for i in 0..fields.len() {
-        if std.text.eq_ignore_ascii_case(fields[i], name) { return .Some(i) }
-    }
-    .None
 }
 
 /// `HH:MM:SS,mmm` in the original's style: same decimal separator, hours only if it had them or needs them.

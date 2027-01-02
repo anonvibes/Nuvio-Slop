@@ -45,3 +45,14 @@ calendar, downloads and the download filter.
   keyboard and controller.
 - Controller: never run with a controller or built for Windows. It acts like the keyboard (A is Enter), with no
   spatial focus, button hints, sounds or long press, and nothing in the player.
+
+## Added 2027-01-02 (batch 6), none of it tried in a real window
+- Settings search, custom theme editor, settings samples, interface size, profile backgrounds.
+- Settings search: its list is hand-kept in `app/settings_search.blood`; a new setting needs a line there. It opens
+  the page, without marking the row.
+- Custom theme: hex field and presets only; no hue sliders and no gradient editing.
+- Interface size: 75 to 200 (the drawing library goes no lower), kept in a file of this device. The Ctrl keys and the
+  scaling itself have not been tried on Windows.
+- Stream badge sample: badge names and colours, not the badge pictures.
+- Profile background: on "Who's watching?" only, not on the profile loading screen.
+- Still slow, not changed: the main loop asks for every screen picture again on each pass (`app/pictures.blood`).

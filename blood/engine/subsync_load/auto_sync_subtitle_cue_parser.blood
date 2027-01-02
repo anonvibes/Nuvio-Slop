@@ -502,7 +502,7 @@ priv fn parse_ass_format(payload: str) -> Vec<str> {
     out
 }
 
-priv fn index_of_field(fields: Vec<str>, name: str) -> Option<u64> {
+fn index_of_field(fields: Vec<str>, name: str) -> Option<u64> {
     for i in 0..fields.len() {
         if std.text.eq_ignore_ascii_case(fields[i], name) { return .Some(i) }
     }

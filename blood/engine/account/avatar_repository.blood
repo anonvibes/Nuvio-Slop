@@ -97,13 +97,6 @@ pub fn avatar_catalog_to_json(payload: StoredAvatarCatalogPayload) -> str {
     out.to_str() catch { _ => "{\"items\":[],\"memberItems\":[]}" }
 }
 
-fn opt_copy(value: Option<str>) -> Option<str> {
-    match value {
-        .Some(s) => .Some(s.clone()),
-        .None => .None,
-    }
-}
-
 pub fn copy_avatar(a: AvatarCatalogItem) -> AvatarCatalogItem {
     .{
         id: a.id.clone(),
@@ -112,8 +105,8 @@ pub fn copy_avatar(a: AvatarCatalogItem) -> AvatarCatalogItem {
         category: a.category.clone(),
         sort_order: a.sort_order,
         is_active: a.is_active,
-        bg_color: opt_copy(a.bg_color),
-        local_image_url: opt_copy(a.local_image_url),
+        bg_color: copy_opt(a.bg_color),
+        local_image_url: copy_opt(a.local_image_url),
         member_only: a.member_only,
     }
 }
@@ -183,7 +176,7 @@ pub fn to_catalog_item(item: MemberAvatarCatalogItem, local_image_url: str) -> A
         category: item.category.clone(),
         sort_order: item.sort_order,
         is_active: true,
-        bg_color: opt_copy(item.bg_color),
+        bg_color: copy_opt(item.bg_color),
         local_image_url: .Some(local_image_url.clone()),
         member_only: true,
     }
