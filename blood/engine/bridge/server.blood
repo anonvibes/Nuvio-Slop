@@ -537,14 +537,50 @@ pub fn listen() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoErro
     (move listener, port)
 }
 
-/// The social and media server threads, started together: the compiler (0.0.30) refuses another `fork` in `serve`.
-fn social_and_servers(app: nuvio.App)
+// The background threads, started in small groups: the compiler (0.0.30) refuses more than a few `fork`s
+// in one function once the network client is wrapped (winhttp/winhttp.blood).
+
+/// The threads that answer the screens' requests, and the downloads.
+fn request_threads(app: nuvio.App, q: Queues)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks, nuvio.streams.QuickJs } {
+    scope {
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        workers.push_linear(fork { worker(app, q, false) })
+        for i in 0..BESIDE_WORKERS {
+            workers.push_linear(fork { worker(app, q, true) })
+        }
+        for i in 0..DOWNLOAD_WORKERS {
+            workers.push_linear(fork { download_worker(app) })
+        }
+        workers.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
+}
+
+/// The player's threads and the stream search.
+fn playback_threads(app: nuvio.App)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks, nuvio.streams.QuickJs,
+        nuvio.player_runtime.PlayerHost, nuvio.player_runtime.Player } {
+    scope {
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        workers.push_linear(fork { nuvio.player_runtime.drive(app) })
+        workers.push_linear(fork { nuvio.player_runtime.work(app) })
+        for i in 0..STREAM_WORKERS {
+            workers.push_linear(fork { nuvio.streams.fetch(app) })
+        }
+        workers.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
+}
+
+/// The stream list, social and media server threads.
+fn publishing_threads(app: nuvio.App)
     needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks,
         http.Client, http.HostLookup, tls.Tls } {
     scope {
+        let publisher = fork { nuvio.streams.publish(app) }
         let servers = fork { nuvio.servers.work(app) }
         nuvio.social.run_social(app)
         std.tasks.Task.join_ok(move servers)
+        std.tasks.Task.join_ok(move publisher)
     }
 }
 
@@ -561,22 +597,10 @@ pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
     let q = Queues.new()
     let outcome: Option<std.sys.IoError> = .None
     scope {
-        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
-        workers.push_linear(fork { worker(app, q, false) })
         let _ = q.beside.try_send(Job.Startup)
-        for i in 0..BESIDE_WORKERS {
-            workers.push_linear(fork { worker(app, q, true) })
-        }
-        for i in 0..DOWNLOAD_WORKERS {
-            workers.push_linear(fork { download_worker(app) })
-        }
-        workers.push_linear(fork { nuvio.player_runtime.drive(app) })
-        workers.push_linear(fork { nuvio.player_runtime.work(app) })
-        for i in 0..STREAM_WORKERS {
-            workers.push_linear(fork { nuvio.streams.fetch(app) })
-        }
-        workers.push_linear(fork { nuvio.streams.publish(app) })
-        workers.push_linear(fork { social_and_servers(app) })
+        let requests = fork { request_threads(app, q) }
+        let playback = fork { playback_threads(app) }
+        let publishing = fork { publishing_threads(app) }
         outcome = try {
             event_loop(app, q, token, listener, mut poll)?
             .None
@@ -587,7 +611,9 @@ pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
         app.bridge.request_shutdown()
         std.sync.Channel.close(q.serial)
         std.sync.Channel.close(q.beside)
-        workers.drain_with { move t => std.tasks.Task.join_ok(move t) }
+        std.tasks.Task.join_ok(move requests)
+        std.tasks.Task.join_ok(move playback)
+        std.tasks.Task.join_ok(move publishing)
     }
     Queues.release(move q)
     try { std.sys.Poll.close(mut poll)? } catch { std.sys.IoError { .. } => {} }

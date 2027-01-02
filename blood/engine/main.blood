@@ -123,6 +123,9 @@ pub fn main() -> u8
                 nuvio.streams.QuickJs,
                 http.DnsLookup,
                 http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }),
+                winhttp.WinHttp,
+                winhttp.Backup.Windows,
+                winhttp.Fallback,
             } {
                 let ready = move core
                 ready.us_layout = nuvio.core.us_locale()

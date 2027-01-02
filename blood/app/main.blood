@@ -267,6 +267,9 @@ pub fn main() -> u8
                 std.tasks.PoolTasks,
                 http.DnsLookup,
                 http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }),
+                winhttp.WinHttp,
+                winhttp.Backup.Windows,
+                winhttp.Fallback,
                 ui.WindowHost,
             } {
                 run(options, port, token, move child)

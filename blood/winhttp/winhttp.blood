@@ -1,0 +1,496 @@
+namespace winhttp
+
+// Blood's TLS speaks TLS 1.3 only. A request whose handshake fails is sent again through Windows' own
+// WinHTTP, which also speaks TLS 1.2. Certificate checking stays at WinHTTP's default (on). A failed
+// handshake means nothing of the request was sent, so sending it again is safe for any method.
+//
+// Provide after the transport: `http.Client.Reactor(..), winhttp.WinHttp, winhttp.Backup.Windows,
+// winhttp.Fallback`. Redirect layers provided closer to the caller keep working: one hop per call here.
+// Nothing here logs or puts a URL or header into an error detail.
+
+pub shareable extern service WinHttp {
+    fn open(agent: u64, access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen";
+    fn connect(session: u64, @ptr host: [u16], port: u16, reserved: u32) -> u64 = "WinHttpConnect";
+    fn open_request(connection: u64, @ptr verb: [u16], @ptr target: [u16], version: u64, referrer: u64,
+        accept: u64, flags: u32) -> u64 = "WinHttpOpenRequest";
+    fn set_timeouts(handle: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts";
+    fn set_option(handle: u64, option: u32, mut value: u32, size: u32) -> i32 = "WinHttpSetOption";
+    fn send(handle: u64, @ptr headers: [u16], headers_len: u32, @ptr body: [u8], body_len: u32, total_len: u32,
+        context: u64) -> i32 = "WinHttpSendRequest";
+    fn receive(handle: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse";
+    fn query(handle: u64, level: u32, name: u64, @ptr mut buffer: [u16], mut size: u32, index: u64) -> i32
+        = "WinHttpQueryHeaders";
+    fn read(handle: u64, @ptr mut buffer: [u8], size: u32, mut got: u32) -> i32 = "WinHttpReadData";
+    fn close(handle: u64) -> i32 = "WinHttpCloseHandle";
+    fn last_error() -> u32 = "GetLastError";
+}
+
+/// A response being read through Windows: the handles and what is left to check.
+pub struct Stream {
+    connection: u64
+    request: u64
+    method: http.Method
+    url: str
+    status: u16
+    headers: http.ClientHeaders
+    /// The Content-Length, when the server sent one.
+    length: Option<u64>
+    seen: u64
+    limit: u64
+    started: u64
+    total_ms: u64
+    idle_ms: u64
+}
+
+/// A response head and the stream its body comes from.
+pub struct Opened {
+    pub status: u16
+    pub headers: http.ClientHeaders
+    pub stream: Stream
+}
+
+/// The other way to send one request, without following redirects. The body is read piece by piece.
+pub shareable service Backup {
+    fn start(req: http.ClientRequest) -> Opened fails { http.ClientError };
+    fn read(mut stream: Stream, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError };
+    fn finish(move stream: Stream);
+}
+
+/// One request through `Backup` with its whole body.
+pub fn fetch(req: http.ClientRequest) -> http.ClientResponse needs { Backup } fails { http.ClientError } {
+    let opened = Backup.start(req)?
+    let Opened { status, headers, stream } = move opened
+    let body: Vec<u8> = []
+    try {
+        loop {
+            let chunk = Backup.read(mut stream, CHUNK)?
+            body.push_bytes(chunk.data.view_of())
+            if chunk.done { break }
+        }
+    } catch {
+        err => {
+            Backup.finish(move stream)
+            fail err
+        },
+    }
+    Backup.finish(move stream)
+    http.ClientResponse { status, headers: move headers, body: move body, method: req.method, url: req.url.clone() }
+}
+
+const NO_PROXY: u32 = 1u32
+// WINHTTP_FLAG_SECURE | ESCAPE_DISABLE | ESCAPE_DISABLE_QUERY | NULL_CODEPAGE: the URL goes out as written.
+const REQUEST_FLAGS: u32 = 0x0080_00C8u32
+const OPTION_RECEIVE_TIMEOUT: u32 = 6u32
+const OPTION_RESPONSE_TIMEOUT: u32 = 7u32
+const OPTION_DISABLE_FEATURE: u32 = 63u32
+const OPTION_SECURE_PROTOCOLS: u32 = 84u32
+const TLS_1_2_AND_1_3: u32 = 0x2800u32
+// Cookies, redirects and automatic sign-in are all left to the caller.
+const DISABLED_FEATURES: u32 = 7u32
+const RAW_HEADERS: u32 = 22u32
+const FOREVER_MS: u64 = 2_000_000_000u64
+const CHUNK: u64 = 65_536u64
+
+/// Only a handshake the server refused: certificate failures must stay failures.
+pub fn retries_through_windows(url: str, error: http.ClientError) -> bool {
+    if !(std.os.target() is .Windows) || !url.starts_with("https://") { return false }
+    match error {
+        .Request { kind, .. } => match kind {
+            .Tls { kind: tls_kind, .. } => tls_kind is .Handshake,
+            _ => false,
+        },
+        .Response { .. } => false,
+    }
+}
+
+fn verb(method: http.Method) -> str {
+    match method {
+        .Get => "GET",
+        .Head => "HEAD",
+        .Post => "POST",
+        .Put => "PUT",
+        .Delete => "DELETE",
+        .Patch => "PATCH",
+        .Options => "OPTIONS",
+        .Connect => "CONNECT",
+        _ => "TRACE",
+    }
+}
+
+fn wide(text: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(text) }
+
+/// The request's headers as WinHTTP takes them: one UTF-16 unit per byte, with the same two defaults
+/// Blood's own client adds.
+pub fn header_block(req: http.ClientRequest) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let entries: [http.ClientHeader] = req.headers.entries()
+    for i in 0..entries.len() {
+        push_ascii(mut out, entries[i].name)
+        push_ascii(mut out, ": ")
+        for k in 0..entries[i].value.len() { out.push(entries[i].value[k].to_u16()) }
+        push_ascii(mut out, "\r\n")
+    }
+    if !req.headers.contains("Accept") { push_ascii(mut out, "Accept: */*\r\n") }
+    if !req.headers.contains("Content-Type") {
+        if req.body.default_content_type() is .Some(kind) {
+            push_ascii(mut out, "Content-Type: ")
+            push_ascii(mut out, kind)
+            push_ascii(mut out, "\r\n")
+        }
+    }
+    out
+}
+
+fn push_ascii(mut out: Vec<u16>, text: str) {
+    for i in 0..text.len() { out.push(text.byte(i).to_u16()) }
+}
+
+/// The status and headers from WinHTTP's CRLF block ("HTTP/1.1 200 OK", then one header per line).
+pub fn parse_head(raw: [u16]) -> Option<(u16, http.ClientHeaders)> {
+    let bytes: Vec<u8> = []
+    for i in 0..raw.len() {
+        if raw[i] == 0u16 { break }
+        bytes.push(if raw[i] > 255u16 { 63u8 } else { raw[i].to_u8() })
+    }
+    let status: u16 = 0u16
+    let headers = http.ClientHeaders.new()
+    let start: u64 = 0u64
+    let first = true
+    while start < bytes.len() {
+        let end = start
+        while end < bytes.len() && bytes[end] != '\n' { end += 1 }
+        let stop = if end > start && bytes[end - 1u64] == '\r' { end - 1u64 } else { end }
+        if first {
+            status = status_of(bytes.view_of()[start..stop])
+            if status == 0u16 { return .None }
+            first = false
+        } else if stop > start {
+            let colon = start
+            while colon < stop && bytes[colon] != ':' { colon += 1 }
+            if colon == start || colon == stop { return .None }
+            let from = colon + 1u64
+            while from < stop && (bytes[from] == ' ' || bytes[from] == '\t') { from += 1 }
+            let to = stop
+            while to > from && (bytes[to - 1u64] == ' ' || bytes[to - 1u64] == '\t') { to -= 1 }
+            let name = std.text.from_utf8_lossy(bytes.view_of()[start..colon])
+            try { headers.append_bytes(name, bytes.view_of()[from..to])? } catch { _ => return .None }
+        }
+        start = end + 1u64
+    }
+    if status == 0u16 { return .None }
+    .Some((status, move headers))
+}
+
+fn status_of(line: [u8]) -> u16 {
+    let i: u64 = 0u64
+    while i < line.len() && line[i] != ' ' { i += 1 }
+    if i + 3u64 >= line.len() { return 0u16 }
+    let value: u16 = 0u16
+    for k in 1..4u64 {
+        let c = line[i + k]
+        if c < '0' || c > '9' { return 0u16 }
+        value = value * 10u16 + (c - '0').to_u16()
+    }
+    value
+}
+
+fn failed(req: http.ClientRequest, move kind: http.RequestError) -> http.ClientError {
+    http.ClientError.Request { method: req.method, url: req.url.clone(), kind }
+}
+
+/// WinHTTP's error number as the error Blood's client would give.
+fn windows_error(req: http.ClientRequest, code: u32, phase: http.TimeoutPhase) -> http.ClientError {
+    let detail = "winhttp error $code"
+    let kind: http.RequestError = match code {
+        12002u32 => .Timeout { phase },
+        12007u32 => .Dns { host: "", detail },
+        12029u32 => .Connect { detail },
+        12175u32 => .Tls { kind: http.TlsErrorKind.BadCert, detail },
+        12157u32 => .Tls { kind: http.TlsErrorKind.Protocol, detail },
+        _ => .Transport { detail },
+    }
+    failed(req, move kind)
+}
+
+/// Milliseconds left of `limit` before the request's total deadline (0 = none), as WinHTTP takes them.
+fn bounded(limit: u64, total: u64, elapsed: u64) -> u32 {
+    let ms = if limit == 0u64 { FOREVER_MS } else { std.num.min<u64>(limit, FOREVER_MS) }
+    if total != 0u64 { ms = std.num.min<u64>(ms, std.u64.saturating_sub(total, elapsed)) }
+    // WinHTTP reads 0 as "no limit".
+    std.num.max<u64>(ms, 1u64).to_u32()
+}
+
+fn close_handles(connection: u64, request: u64) needs { WinHttp } {
+    if request != 0u64 { let _ = WinHttp.close(request) }
+    if connection != 0u64 { let _ = WinHttp.close(connection) }
+}
+
+/// Caps WinHTTP's next waits by what is left before the total deadline.
+fn apply_limits(request: u64, timeout: http.ClientTimeout, started: u64) needs { WinHttp, std.sys.Clock } {
+    let elapsed = (std.sys.Clock.now() - started) / 1_000_000u64
+    let connect_ms = bounded(timeout.connect_ms, timeout.total_ms, elapsed).to_i32()
+    let headers_ms = bounded(timeout.headers_ms, timeout.total_ms, elapsed)
+    let _ = WinHttp.set_timeouts(request, connect_ms, connect_ms, headers_ms.to_i32(), headers_ms.to_i32())
+    let response_ms: u32 = headers_ms
+    let _ = WinHttp.set_option(request, OPTION_RESPONSE_TIMEOUT, mut response_ms, 4u32)
+}
+
+/// Sends the request on an open handle and reads the response head.
+fn send_and_receive(request: u64, req: http.ClientRequest, body: [u8], started: u64) -> (u16, http.ClientHeaders)
+    needs { WinHttp, std.sys.Clock } fails { http.ClientError } {
+    let disabled: u32 = DISABLED_FEATURES
+    if WinHttp.set_option(request, OPTION_DISABLE_FEATURE, mut disabled, 4u32) == 0i32 {
+        fail windows_error(req, WinHttp.last_error(), .Connect)
+    }
+    apply_limits(request, req.timeout, started)
+    let headers = header_block(req)
+    defer headers.clear()
+    if WinHttp.send(request, headers.view_of(), headers.len().to_u32(), body, body.len().to_u32(),
+        body.len().to_u32(), 0u64) == 0i32 {
+        fail windows_error(req, WinHttp.last_error(), .Connect)
+    }
+    apply_limits(request, req.timeout, started)
+    if WinHttp.receive(request, 0u64) == 0i32 { fail windows_error(req, WinHttp.last_error(), .Header) }
+
+    let size: u32 = 0u32
+    let none: Vec<u16> = [0u16]
+    let _ = WinHttp.query(request, RAW_HEADERS, 0u64, mut none.items.slice_mut(0u64, 1u64), mut size, 0u64)
+    if size == 0u32 || size > 2_097_152u32 { fail failed(req, .Transport { detail: "bad response head" }) }
+    let units = size.to_u64() / 2u64 + 1u64
+    let raw: Vec<u16> = Vec.filled(units, 0u16)
+    if WinHttp.query(request, RAW_HEADERS, 0u64, mut raw.items.slice_mut(0u64, units), mut size, 0u64) == 0i32 {
+        fail windows_error(req, WinHttp.last_error(), .Header)
+    }
+    let .Some(head) = parse_head(raw.view_of()) else { fail failed(req, .Transport { detail: "bad response head" }) }
+    move head
+}
+
+fn content_length(headers: http.ClientHeaders) -> Option<u64> {
+    let .Some(text) = headers.get("content-length") else { return .None }
+    if text.is_empty() || text.len() > 18u64 { return .None }
+    let value: u64 = 0u64
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { return .None }
+        value = value * 10u64 + (c - '0').to_u64()
+    }
+    .Some(value)
+}
+
+fn start_exchange(session: u64, req: http.ClientRequest) -> Opened
+    needs { WinHttp, std.sys.Clock } fails { http.ClientError } {
+    let parsed: Option<http.Url> = try http.parse_url(req.url)
+    let .Some(url) = move parsed else { fail failed(req, .InvalidUrl { detail: "bad url" }) }
+    let body: Vec<u8> = match req.body {
+        .Empty => [],
+        .Bytes { data } => data.clone(),
+        .Text { data } => std.bytes.of_str(data),
+        .Json { data } => std.bytes.of_str(data),
+    }
+    if body.len() > 0xFFFF_FFFFu64 { fail failed(req, .Transport { detail: "request body too large" }) }
+    let started = std.sys.Clock.now()
+    let connection = WinHttp.connect(session, wide(url.host).view_of(), url.port, 0u32)
+    if connection == 0u64 { fail windows_error(req, WinHttp.last_error(), .Connect) }
+    let request = WinHttp.open_request(connection, wide(verb(req.method)).view_of(), wide(url.target).view_of(),
+        0u64, 0u64, 0u64, REQUEST_FLAGS)
+    if request == 0u64 {
+        let code = WinHttp.last_error()
+        close_handles(connection, 0u64)
+        fail windows_error(req, code, .Connect)
+    }
+    try {
+        let (status, headers) = send_and_receive(request, req, body.view_of(), started)?
+        let length = content_length(headers)
+        let stream = Stream {
+            connection, request, method: req.method, url: req.url.clone(), status, headers: headers.clone(),
+            length, seen: 0u64, limit: req.max_response_bytes, started,
+            total_ms: req.timeout.total_ms, idle_ms: req.timeout.idle_ms,
+        }
+        Opened { status, headers: move headers, stream: move stream }
+    } catch {
+        err => {
+            close_handles(connection, request)
+            fail err
+        },
+    }
+}
+
+fn stream_error(stream: Stream, kind: http.RequestError) -> http.ClientError {
+    http.ClientError.Request { method: stream.method, url: stream.url.clone(), kind: kind.clone() }
+}
+
+fn read_stream(mut stream: Stream, max_bytes: u64) -> http.ClientBodyChunk
+    needs { WinHttp, std.sys.Clock } fails { http.ClientError } {
+    if stream.method is .Head { return http.ClientBodyChunk { data: [], done: true } }
+    if std.tasks.scope_cancelled() { fail stream_error(stream, .Cancelled) }
+    let elapsed = (std.sys.Clock.now() - stream.started) / 1_000_000u64
+    if stream.total_ms != 0u64 && elapsed >= stream.total_ms { fail stream_error(stream, .Timeout { phase: .Total }) }
+    let idle_ms: u32 = bounded(stream.idle_ms, stream.total_ms, elapsed)
+    let _ = WinHttp.set_option(stream.request, OPTION_RECEIVE_TIMEOUT, mut idle_ms, 4u32)
+    let room = std.num.max<u64>(std.num.min<u64>(max_bytes, CHUNK), 1u64)
+    let data: Vec<u8> = Vec.filled(room, 0u8)
+    let got: u32 = 0u32
+    if WinHttp.read(stream.request, mut data.items.slice_mut(0u64, room), room.to_u32(), mut got) == 0i32 {
+        let code = WinHttp.last_error()
+        if code == 12002u32 { fail stream_error(stream, .Timeout { phase: .Idle }) }
+        fail stream_error(stream, .BodyRead { detail: "winhttp error $code" })
+    }
+    data.truncate(got.to_u64())
+    stream.seen += got.to_u64()
+    if stream.seen > stream.limit {
+        fail http.ClientError.Response {
+            method: stream.method,
+            url: stream.url.clone(),
+            status: stream.status,
+            headers: stream.headers.clone(),
+            body: [],
+            kind: .BodyTooLarge { seen: stream.seen, max: stream.limit },
+        }
+    }
+    if got == 0u32 {
+        if stream.length is .Some(length) && stream.seen < length {
+            fail stream_error(stream, .BodyRead { detail: "connection ended before reply completed" })
+        }
+    }
+    http.ClientBodyChunk { data: move data, done: got == 0u32 }
+}
+
+/// One WinHTTP session for the life of the scope, so connections are reused.
+fn open_session() -> u64 needs { WinHttp } {
+    if !(std.os.target() is .Windows) { return 0u64 }
+    let session = WinHttp.open(0u64, NO_PROXY, 0u64, 0u64, 0u32)
+    if session != 0u64 {
+        let protocols: u32 = TLS_1_2_AND_1_3
+        let _ = WinHttp.set_option(session, OPTION_SECURE_PROTOCOLS, mut protocols, 4u32)
+    }
+    session
+}
+
+fn close_session(session: u64) needs { WinHttp } {
+    if session != 0u64 { let _ = WinHttp.close(session) }
+}
+
+pub layer Backup.Windows: Backup needs { WinHttp, std.sys.Clock } {
+    let session: u64 = open_session()
+    defer close_session(session)
+
+    fn start(req: http.ClientRequest) -> Opened fails { http.ClientError } {
+        if session == 0u64 { fail failed(req, .Transport { detail: "winhttp unavailable" }) }
+        start_exchange(session, req)?
+    }
+    fn read(mut stream: Stream, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        read_stream(mut stream, max_bytes)?
+    }
+    fn finish(move stream: Stream) {
+        close_handles(stream.connection, stream.request)
+    }
+}
+
+/// An open Windows stream behind one body handle. Empty while it is being read or once closed.
+struct Held {
+    gen: u32
+    live: bool
+    stream: Option<Stream>
+}
+
+fn hold(mut slots: Vec<Held>, move stream: Stream) -> (u32, u32) {
+    for i in 0..slots.len() {
+        if !slots[i].live {
+            let gen = slots[i].gen + 1u32
+            slots[i].gen = gen
+            slots[i].live = true
+            slots[i].stream = .Some(move stream)
+            return (i.to_u32(), gen)
+        }
+    }
+    let at = slots.len().to_u32()
+    slots.push(Held { gen: 0u32, live: true, stream: .Some(move stream) })
+    (at, 0u32)
+}
+
+fn borrow_stream(mut slots: Vec<Held>, slot: u32, gen: u32) -> Option<Stream> {
+    let i = slot.to_u64()
+    if i >= slots.len() || !slots[i].live || slots[i].gen != gen { return .None }
+    std.mem.replace(mut slots[i].stream, .None)
+}
+
+fn give_back(mut slots: Vec<Held>, slot: u32, move stream: Stream) {
+    slots[slot.to_u64()].stream = .Some(move stream)
+}
+
+fn release(mut slots: Vec<Held>, slot: u32, gen: u32) -> Option<Stream> {
+    let found = borrow_stream(mut slots, slot, gen)
+    if found is .Some(_) { slots[slot.to_u64()].live = false }
+    move found
+}
+
+pub layer Fallback: http.Client needs { http.Client, Backup } {
+    let cap: http.BodyMintCap = http.next_client_issuer()
+    let slots: std.sync.Mutex<Vec<Held>> = std.sync.Mutex.new<Vec<Held>>([])
+
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        try {
+            http.Client.open(req)?
+        } catch {
+            err => {
+                if !retries_through_windows(req.url, err) { fail move err }
+                let opened = Backup.start(req)?
+                let Opened { status, headers, stream } = move opened
+                let (slot, gen) = slots.with { mut all => hold(mut all, move stream) }
+                http.OpenedResponse.new(status, move headers, http.BodyHandle.mint(cap, slot, gen))
+            },
+        }
+    }
+
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        match http.BodyHandle.parts(cap, handle) {
+            .Some(parts) => {
+                let (slot, gen) = parts
+                let taken = slots.with { mut all => borrow_stream(mut all, slot, gen) }
+                let .Some(stream) = move taken else {
+                    fail http.invalid_body_handle_error(.Get, "", "closed body handle")
+                }
+                try {
+                    let chunk = Backup.read(mut stream, max_bytes)?
+                    slots.with { mut all => give_back(mut all, slot, move stream) }
+                    chunk
+                } catch {
+                    err => {
+                        slots.with { mut all => give_back(mut all, slot, move stream) }
+                        fail err
+                    },
+                }
+            },
+            .None => http.Client.read_body(mut handle, max_bytes)?,
+        }
+    }
+
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        if http.BodyHandle.parts(cap, handle) is .None {
+            http.Client.close_body(move handle)?
+        } else if http.BodyHandle.unpack(cap, move handle) is .Some(parts) {
+            let (slot, gen) = parts
+            let closed = slots.with { mut all => release(mut all, slot, gen) }
+            if move closed is .Some(stream) { Backup.finish(move stream) }
+        }
+    }
+
+    fn execute_all(reqs: [http.ClientRequest], max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        let first = http.Client.execute_all(reqs, max_in_flight)
+        let out: Vec<Result<http.ClientResponse, http.ClientError>> = []
+        let i: u64 = 0u64
+        for result in move first {
+            let again = match result {
+                .Ok(_) => false,
+                .Err(error) => retries_through_windows(reqs[i].url, error),
+            }
+            if again {
+                try { out.push(.Ok(fetch(reqs[i])?)) } catch { err => out.push(.Err(move err)) }
+            } else {
+                out.push(move result)
+            }
+            i += 1
+        }
+        out
+    }
+}

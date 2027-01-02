@@ -1,0 +1,29 @@
+namespace winhttp
+
+fn tls_error(kind: http.TlsErrorKind) -> http.ClientError {
+    http.ClientError.Request { method: .Get, url: "https://a.example/", kind: .Tls { kind, detail: "" } }
+}
+
+test "only a refused handshake goes to Windows" {
+    let windows = std.os.target() is .Windows
+    assert retries_through_windows("https://a.example/", tls_error(.Handshake)) == windows
+    assert !retries_through_windows("https://a.example/", tls_error(.BadCert))
+    assert !retries_through_windows("https://a.example/", tls_error(.UnknownCa))
+    assert !retries_through_windows("https://a.example/", tls_error(.HostnameMismatch))
+    assert !retries_through_windows("https://a.example/", tls_error(.Expired))
+    assert !retries_through_windows("http://a.example/", tls_error(.Handshake))
+}
+
+test "the response head is read from WinHTTP's block" {
+    let raw = std.sys.utf8_to_utf16_nul("HTTP/1.1 302 Found\r\nLocation: https://b.example/x\r\nX-A:  one \r\nX-A: two\r\n\r\n")
+    let .Some(head) = parse_head(raw.view_of()) else {
+        assert false
+        return
+    }
+    let (status, headers) = move head
+    assert status == 302u16
+    assert headers.get("location") is .Some("https://b.example/x")
+    assert headers.get("x-a") is .Some("one")
+    assert headers.entries().len() == 3u64
+    assert parse_head(std.sys.utf8_to_utf16_nul("nonsense").view_of()) is .None
+}

@@ -32,3 +32,14 @@ panics); `blood check` misses that thread rule, so run `blood build` before push
 
 `routes.filter_event` now runs only on the snapshots sent to a new screen. Live events go through the Kids path
 in `bridge/server.blood`, so a later filter on live events (servers area) must be added there too.
+
+## TLS 1.2 sites (`blood/winhttp`)
+
+Blood's TLS is 1.3 only. A refused handshake (`https://` only) is sent again through Windows' WinHTTP, which
+checks certificates. Engine and screens provide it after the network client. Not covered: WebSockets (party,
+Discord) and a proxy (none is used, as before). Every such request tries Blood's TLS first, then Windows.
+
+Compiler 0.0.30 limit found here: with the client wrapped, a function that starts more than a few `fork`s fails
+to build ("UseUninit" at a `fork`). `serve` therefore starts its threads in three groups.
+The body is passed on piece by piece (downloads stream to disk). A Windows call holds its worker thread while
+it waits; under heavy load on TLS 1.2 sites other work may pause briefly (not measured).

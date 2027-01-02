@@ -10,5 +10,6 @@ Package {
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "crypto.awslc", source: .Blood, caps: [.Random], allow_ffi: true },
         Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true },
+        Dep { name: "winhttp", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true },
     ]
 }
