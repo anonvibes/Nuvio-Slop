@@ -1,0 +1,102 @@
+namespace nuvio
+
+// `collections.editor.*` through the method table the server uses. Stand-in add-on and TMDB; no account.
+
+const E_MANIFEST: str = "{\"id\":\"c\",\"name\":\"Cat\",\"description\":\"d\",\"version\":\"1.0.0\",\"resources\":[\"catalog\"],\"types\":[\"movie\"],\"catalogs\":[{\"type\":\"movie\",\"id\":\"top\",\"name\":\"Top\",\"extra\":[{\"name\":\"genre\",\"isRequired\":true,\"options\":[\"Drama\",\"War\"]}]}]}"
+// One answer for every TMDB question the editor asks.
+const E_TMDB: str = "{\"name\":\"Saga\",\"poster_path\":\"/p.jpg\",\"logo_path\":\"/l.png\",\"results\":[{\"id\":7,\"name\":\"Studio\",\"origin_country\":\"US\"}]}"
+
+fn editor_server() -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(E_TMDB) })
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/manifest.json" }, 200u16, E_MANIFEST))
+    move config
+}
+
+fn edited(app: App, method: str, params: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks, nuvio.streams.QuickJs } {
+    let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
+    let call = nuvio.bridge.Call { id: "9", method: "collections.editor.$method", epoch: 1u64, params: move value }
+    let reply = try dispatch(app, call)
+    match reply {
+        .Ok(text) => text.clone(),
+        .Err(e) => e.message.clone(),
+    }
+}
+
+test "the collection editor builds a collection and saving keeps the folder still open" {
+    provide { http.Client.Stub(editor_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks, nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        app.content.addons.initialize(app.core)
+        let _ = app.content.addons.add_addon(app.core, app.bridge, "https://cat.example/manifest.json")
+
+        assert method_options("collections.editor.tmdb.addPreset").is_some()
+        let opened = edited(app, "open", "{}")
+        assert opened.starts_with("{\"isNew\":true,\"collectionId\":\"")
+        assert opened.contains("\"catalogName\":\"Top\",\"genreOptions\":[\"Drama\",\"War\"],\"genreRequired\":true")
+        assert edited(app, "save", "{}") == "Enter a collection name before saving"
+        let _ = edited(app, "setTitle", "{\"title\":\" Mine \"}")
+        assert edited(app, "setViewMode", "{\"mode\":\"grid\"}") == "Unknown FolderViewMode: grid"
+        let _ = edited(app, "addFolder", "{\"title\":\"Open folder\"}")
+        let catalog = "{\"catalog\":{\"addonId\":\"c\",\"addonName\":\"Cat\",\"type\":\"movie\",\"catalogId\":\"top\",\"catalogName\":\"Top\",\"genreOptions\":[\"Drama\"],\"genreRequired\":true}}"
+        assert edited(app, "toggleCatalog", catalog).contains("\"genre\":\"Drama\"")
+        assert edited(app, "setCatalogGenre", "{\"index\":0,\"genre\":\"War\"}").contains("\"genre\":\"War\"")
+        let off = edited(app, "updateFolder", "{\"field\":\"mobileFocusGifEnabled\",\"enabled\":false}")
+        assert off.contains("\"mobileFocusGifEnabled\":false}")
+        assert edited(app, "updateFolder", "{\"field\":\"tileShape\",\"value\":\"Landscape\"}").contains("\"tileShape\":\"landscape\"")
+        assert edited(app, "updateFolder", "{\"field\":\"nope\"}") == "Unknown folder field"
+
+        // The folder is still open: saving the collection keeps it.
+        let saved = edited(app, "save", "{}")
+        assert saved.starts_with("{\"items\":[{\"id\":\"")
+        assert saved.contains("\"title\":\"Mine\"")
+        assert saved.contains("\"title\":\"Open folder\"")
+        assert !saved.contains("mobileFocusGifEnabled")
+
+        let list = std.json.Value.parse(saved) catch { _ => std.json.Value.Null }
+        let text = list.encode()
+        let at: Option<u64> = try text.find("\"id\":\"")
+        let from = (at ?? 0u64) + 6u64
+        let id: str = text[from..from + 36u64].clone()
+        let again = edited(app, "open", "{\"collectionId\":\"$id\"}")
+        assert again.starts_with("{\"isNew\":false,\"collectionId\":\"$id\",\"title\":\"Mine\"")
+        let folder_at: Option<u64> = try again.find("\"folders\":[{\"id\":\"")
+        let folder_from = (folder_at ?? 0u64) + 18u64
+        let folder_id: str = again[folder_from..folder_from + 36u64].clone()
+        assert edited(app, "editFolder", "{\"id\":\"$folder_id\"}").contains("\"mobileFocusGifEnabled\":false}")
+        assert edited(app, "removeSource", "{\"index\":0}").contains("\"sources\":[],\"catalogSources\":[]")
+        let _ = edited(app, "cancelFolder", "{}")
+        assert edited(app, "cancel", "{}").contains("\"isNew\":true,\"collectionId\":\"\"")
+    }
+}
+
+test "the collection editor adds TMDB sources from a preset, a search and typed input" {
+    provide { http.Client.Stub(editor_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks, nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        app.content.addons.initialize(app.core)
+        app.core.storage.put_string("nuvio_tmdb_settings", nuvio.core.profile_key("tmdb_api_key", 1i32), .Some("test-key"))
+        let _ = edited(app, "open", "{}")
+        let _ = edited(app, "addFolder", "{\"title\":\"F\"}")
+
+        assert edited(app, "tmdb.addPreset", "{\"index\":99}") == "Unknown preset"
+        let preset = edited(app, "tmdb.addPreset", "{\"index\":0}")
+        assert preset.contains("\"tmdbId\":420")
+        assert preset.contains("\"coverImageUrl\":\"https://image.tmdb.org/t/p/w500/l.png\"")
+
+        let _ = edited(app, "tmdb.setMode", "{\"mode\":\"PRODUCTION\"}")
+        let _ = edited(app, "tmdb.setInput", "{\"value\":\"studio\"}")
+        assert edited(app, "tmdb.searchCompanies", "{}").contains("\"tmdbCompanyResults\":[{\"id\":7,\"name\":\"Studio\",\"originCountry\":\"US\"}]")
+        let _ = edited(app, "tmdb.setMediaBoth", "{\"enabled\":true}")
+        let both = edited(app, "tmdb.addSource", "{\"source\":{\"provider\":\"tmdb\",\"tmdbSourceType\":\"COMPANY\",\"title\":\"Studio\",\"tmdbId\":7}}")
+        assert both.contains("\"title\":\"Studio Movies\"") && both.contains("\"title\":\"Studio Series\"")
+
+        let _ = edited(app, "tmdb.setMode", "{\"mode\":\"COLLECTION\"}")
+        let _ = edited(app, "tmdb.setInput", "{\"value\":\"nonsense\"}")
+        assert edited(app, "tmdb.addInput", "{}").contains("\"tmdbSearchError\":\"Enter a valid TMDB ID or URL.\"")
+        let _ = edited(app, "tmdb.setInput", "{\"value\":\"https://www.themoviedb.org/collection/10-x\"}")
+        let typed = edited(app, "tmdb.addInput", "{}")
+        assert typed.contains("\"tmdbSourceType\":\"COLLECTION\",\"title\":\"Saga\",\"tmdbId\":10")
+        assert typed.contains("\"sortBy\":\"original\"")
+    }
+}

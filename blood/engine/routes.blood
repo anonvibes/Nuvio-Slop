@@ -19,6 +19,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     if nuvio.player_runtime.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.home.browse_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.home.collections_method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.home.editor_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.metadata.mdblist.mdblist_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.metadata.mdblist.rating_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.content.calendar_method_options(method) is .Some(o) { return .Some(o) }
@@ -51,6 +52,7 @@ pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
     if nuvio.servers.method_options(call.method).is_some() { return nuvio.servers.handle(app, call)? }
     if nuvio.home.browse_method_options(call.method).is_some() { return nuvio.home.browse_handle(app, call)? }
     if nuvio.home.collections_method_options(call.method).is_some() { return nuvio.home.collections_handle(app, call)? }
+    if nuvio.home.editor_method_options(call.method).is_some() { return nuvio.home.editor_handle(app, call)? }
     if nuvio.metadata.metadata_settings_method_options(call.method).is_some() { return nuvio.metadata.metadata_settings_handle(app, call)? }
     if nuvio.content.calendar_method_options(call.method).is_some() { return nuvio.content.calendar_handle(app) }
     if nuvio.metadata.mdblist.mdblist_method_options(call.method).is_some() { return nuvio.metadata.mdblist.mdblist_handle(app, call)? }

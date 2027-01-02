@@ -1,7 +1,7 @@
 namespace nuvio.home
 
 // The list and folder methods of CollectionsBridge (bridge.rs) and FolderDetailRepository.kt. The
-// collection editor is not ported.
+// collection editor is in collection_editor.blood.
 
 pub struct FolderTab {
     pub label: str

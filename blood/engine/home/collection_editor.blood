@@ -1,0 +1,1103 @@
+namespace nuvio.home
+
+// CollectionEditorRepository and the editor's part of TmdbCollectionSourceResolver (collection.rs), with
+// the `collections.editor.*` methods of CollectionsBridge (bridge.rs). The folders' "phone GIF" switch is
+// the CollectionMobileSettings store: never part of the synced list.
+
+pub const EDITOR_TOPIC: str = "collectionEditor"
+priv const EDITOR_PREFIX: str = "collections.editor."
+priv const GIF_STORE: str = "nuvio_collection_mobile_settings"
+priv const GIF_KEY: str = "collection_mobile_settings"
+priv const GIF_SEPARATOR: str = "\u{1f}"
+
+@derive(std.Eq, Copy)
+pub enum TmdbBuilderMode { Presets, List, Production, Network, Collection, Person, Director, Discover }
+
+fn builder_mode_name(m: TmdbBuilderMode) -> str {
+    match m {
+        .Presets => "PRESETS",
+        .List => "LIST",
+        .Production => "PRODUCTION",
+        .Network => "NETWORK",
+        .Collection => "COLLECTION",
+        .Person => "PERSON",
+        .Director => "DIRECTOR",
+        .Discover => "DISCOVER",
+    }
+}
+
+fn builder_mode_from(name: str) -> Option<TmdbBuilderMode> {
+    let all: Vec<TmdbBuilderMode> = [TmdbBuilderMode.Presets, .List, .Production, .Network, .Collection, .Person,
+        .Director, .Discover]
+    for m in all { if std.text.eq_ignore_ascii_case(builder_mode_name(m), name) { return .Some(m) } }
+    .None
+}
+
+@derive(std.Json)
+pub struct TmdbCompanyFound {
+    pub id: i32
+    pub name: Option<str> = .None
+    pub origin_country: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct TmdbCollectionFound {
+    pub id: i32
+    pub name: Option<str> = .None
+}
+
+@derive(std.Json)
+struct CompanyResults { results: Option<Vec<TmdbCompanyFound>> = .None }
+
+@derive(std.Json)
+struct CollectionResults { results: Option<Vec<TmdbCollectionFound>> = .None }
+
+@derive(std.Json)
+struct ImportBody {
+    name: Option<str> = .None
+    poster_path: Option<str> = .None
+    backdrop_path: Option<str> = .None
+    logo_path: Option<str> = .None
+    profile_path: Option<str> = .None
+}
+
+pub struct EditorState {
+    pub is_new: bool = true
+    pub collection_id: str = ""
+    pub title: str = ""
+    pub backdrop_image_url: str = ""
+    pub pin_to_top: bool = false
+    pub view_mode: FolderViewMode = .TabbedGrid
+    pub show_all_tab: bool = true
+    pub folders: Vec<CollectionFolder> = []
+    /// Ids of the folders whose phone GIF is switched off.
+    pub gif_off: Vec<str> = []
+    pub is_loading: bool = true
+    pub catalogs: Vec<AvailableCatalog> = []
+    pub editing: Option<CollectionFolder> = .None
+    pub editing_gif: bool = true
+    pub show_folder_editor: bool = false
+    pub show_catalog_picker: bool = false
+    pub show_tmdb_picker: bool = false
+    pub mode: TmdbBuilderMode = .Presets
+    pub input: str = ""
+    pub title_input: str = ""
+    pub media_type: TmdbCollectionMediaType = .Movie
+    pub media_both: bool = false
+    pub sort_by: str = "popularity.desc"
+    pub filters: Option<TmdbCollectionFilters> = .None
+    pub companies: Vec<TmdbCompanyFound> = []
+    pub found: Vec<TmdbCollectionFound> = []
+    pub search_error: Option<str> = .None
+    /// Which opening of the editor a late TMDB answer may still write to.
+    pub ticket: u64 = 0
+}
+
+// ---- the phone GIF switch ------------------------------------------------------------------------
+
+@derive(std.Json)
+struct GifOverride {
+    collection_id: str
+    folder_id: str
+    enabled: bool = true
+}
+
+@derive(std.Json)
+struct GifPayload { folder_gif_overrides: Vec<GifOverride> = [] }
+
+fn gif_overrides(app: nuvio.App) -> Vec<GifOverride> needs { std.sys.Fs, std.sys.Clock } {
+    let key = nuvio.core.profile_key(GIF_KEY, browse_profile_id(app))
+    let text: str = app.core.storage.get_string(GIF_STORE, key) ?? ""
+    let decoded: Option<GifPayload> = try std.json.decode<GifPayload>(nuvio.content.uni_trim(text))
+    let out: Vec<GifOverride> = []
+    if decoded is .Some(payload) {
+        for i in payload.folder_gif_overrides {
+            if !nuvio.content.is_blank(i.collection_id) && !nuvio.content.is_blank(i.folder_id) {
+                out.push(GifOverride { collection_id: nuvio.content.uni_trim(i.collection_id).clone(),
+                    folder_id: nuvio.content.uni_trim(i.folder_id).clone(), enabled: i.enabled })
+            }
+        }
+    }
+    out
+}
+
+/// This collection's switches become what the editor holds; the others stay. Kept in key order.
+fn save_gif_settings(app: nuvio.App, collection_id: str, folders: [CollectionFolder], off: Vec<str>)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let id: str = nuvio.content.uni_trim(collection_id).clone()
+    let by_key: Map<str, bool> = []
+    let keys: Vec<str> = []
+    for o in gif_overrides(app) {
+        if o.collection_id == id { continue }
+        let key = "${o.collection_id}$GIF_SEPARATOR${o.folder_id}"
+        if by_key.lookup(key).is_none() { keys.push(key.clone()) }
+        by_key.insert(key, o.enabled)
+    }
+    for f in folders {
+        let folder_id: str = nuvio.content.uni_trim(f.id).clone()
+        if !off.contains(f.id) || id.is_empty() || folder_id.is_empty() { continue }
+        let key = "$id$GIF_SEPARATOR$folder_id"
+        if by_key.lookup(key).is_none() { keys.push(key.clone()) }
+        by_key.insert(key, false)
+    }
+    keys.sort()
+    let items: Vec<GifOverride> = []
+    for key in keys {
+        let parts: Vec<str> = []
+        for p in key.split(GIF_SEPARATOR) { parts.push(p.clone()) }
+        if parts.len() != 2 { continue }
+        let enabled = by_key.lookup(key) is .Some(e) && e
+        items.push(GifOverride { collection_id: parts[0].clone(), folder_id: parts[1].clone(), enabled: enabled })
+    }
+    let text: str = ""
+    if !items.is_empty() { text = std.json.encode(GifPayload { folder_gif_overrides: move items }) }
+    app.core.storage.put_string(GIF_STORE, nuvio.core.profile_key(GIF_KEY, browse_profile_id(app)), .Some(move text))
+}
+
+// ---- TMDB ----------------------------------------------------------------------------------------
+
+fn tmdb_source_kind(source: CollectionSource) -> TmdbCollectionSourceType {
+    let name: str = source.tmdb_source_type.clone() ?? ""
+    match name.upper() {
+        "LIST" => .List,
+        "COLLECTION" => .Collection,
+        "COMPANY" => .Company,
+        "NETWORK" => .Network,
+        "PERSON" => .Person,
+        "DIRECTOR" => .Director,
+        _ => .Discover,
+    }
+}
+
+fn source_type_name(kind: TmdbCollectionSourceType) -> str {
+    match kind {
+        .List => "LIST",
+        .Collection => "COLLECTION",
+        .Company => "COMPANY",
+        .Network => "NETWORK",
+        .Discover => "DISCOVER",
+        .Person => "PERSON",
+        .Director => "DIRECTOR",
+    }
+}
+
+fn media_name(media: TmdbCollectionMediaType) -> str {
+    match media {
+        .Movie => "MOVIE",
+        .Tv => "TV",
+    }
+}
+
+fn has_cover_metadata(kind: TmdbCollectionSourceType) -> bool {
+    match kind {
+        .Collection | .Company | .Network | .Person | .Director => true,
+        .List | .Discover => false,
+    }
+}
+
+fn digits_id(text: str) -> Option<i32> {
+    let n: i64 = 0
+    let count: u64 = 0
+    while count < text.len() && std.text.is_ascii_digit(text.byte(count)) {
+        n = n * 10 + (text.byte(count) - 48u8).to_i64()
+        if n > 2147483647 { return .None }
+        count += 1
+    }
+    if count == 0 { return .None }
+    .Some(n.to_i32())
+}
+
+/// The first id that follows one of the markers, reading left to right.
+fn id_after(text: str, markers: [str]) -> Option<i32> {
+    let best_at = text.len()
+    let best: Option<i32> = .None
+    for marker in markers {
+        let from: u64 = 0
+        while from < text.len() {
+            let found: Option<u64> = try text[from..text.len()].find(marker)
+            let .Some(i) = found else { break }
+            let start = from + i
+            let after = start + marker.len()
+            if after < text.len() && std.text.is_ascii_digit(text.byte(after)) {
+                if start < best_at {
+                    best_at = start
+                    best = digits_id(text[after..text.len()])
+                }
+                break
+            }
+            from = start + 1
+        }
+    }
+    best
+}
+
+/// A TMDB id typed as a number or pasted as an address.
+pub fn parse_tmdb_id(input: str) -> Option<i32> {
+    let text: str = nuvio.content.uni_trim(input).clone()
+    let number: Option<i64> = try std.text.parse_i64(text)
+    if number is .Some(n) && n >= -2147483648 && n <= 2147483647 { return .Some(n.to_i32()) }
+    let paths: Vec<str> = ["list/", "collection/", "company/", "network/", "person/"]
+    if id_after(text, paths.view_of()) is .Some(id) { return .Some(id) }
+    let queries: Vec<str> = ["?id=", "&id="]
+    id_after(text, queries.view_of())
+}
+
+fn preset(title: str, id: i32, kind: str, media: str) -> CollectionSource {
+    CollectionSource { provider: "tmdb", tmdb_source_type: .Some(kind.clone()), title: .Some(title.clone()),
+        tmdb_id: .Some(id), media_type: .Some(media.clone()), sort_by: .Some("popularity.desc") }
+}
+
+pub fn tmdb_presets() -> Vec<CollectionSource> {
+    [
+        preset("Marvel Studios", 420, "COMPANY", "MOVIE"),
+        preset("Walt Disney Pictures", 2, "COMPANY", "MOVIE"),
+        preset("Pixar", 3, "COMPANY", "MOVIE"),
+        preset("Lucasfilm", 1, "COMPANY", "MOVIE"),
+        preset("Warner Bros.", 174, "COMPANY", "MOVIE"),
+        preset("Netflix", 213, "NETWORK", "TV"),
+        preset("HBO", 49, "NETWORK", "TV"),
+        preset("Disney+", 2739, "NETWORK", "TV"),
+        preset("Prime Video", 1024, "NETWORK", "TV"),
+        preset("Hulu", 453, "NETWORK", "TV"),
+        preset("Apple TV+", 2552, "NETWORK", "TV"),
+    ]
+}
+
+fn editor_tmdb_access(app: nuvio.App) -> nuvio.metadata.TmdbAccess needs { std.sys.Fs, std.sys.Clock } {
+    nuvio.metadata.current_tmdb_access(app.core, nuvio.metadata.current_tmdb_settings(app.core))
+}
+
+fn editor_tmdb_language(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    nuvio.metadata.normalize_tmdb_language(.Some(nuvio.metadata.current_tmdb_settings(app.core).language.clone()))
+}
+
+struct Imported {
+    title: Option<str>
+    cover: Option<str>
+}
+
+fn import_metadata(app: nuvio.App, kind: TmdbCollectionSourceType, id: i32) -> Result<Imported, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    if kind == .Discover { return .Ok(Imported { title: .Some("TMDB Discover"), cover: .None }) }
+    let language = editor_tmdb_language(app)
+    let query: Vec<nuvio.metadata.QueryParam> = []
+    let endpoint: str = ""
+    let missing: str = ""
+    match kind {
+        .List => {
+            endpoint = "list/$id"
+            query = nuvio.metadata.language_query(language)
+            query.push(nuvio.metadata.QueryParam { name: "page", value: "1" })
+            missing = "TMDB list not found"
+        },
+        .Collection => {
+            endpoint = "collection/$id"
+            query = nuvio.metadata.language_query(language)
+            missing = "TMDB collection not found"
+        },
+        .Company => {
+            endpoint = "company/$id"
+            missing = "TMDB company not found"
+        },
+        .Network => {
+            endpoint = "network/$id"
+            missing = "TMDB network not found"
+        },
+        .Person | .Director => {
+            endpoint = "person/$id"
+            query = nuvio.metadata.language_query(language)
+            missing = "TMDB person not found"
+        },
+        .Discover => {},
+    }
+    let failures = nuvio.metadata.TmdbFailures {}
+    let answer: Option<ImportBody> = editor_tmdb_access(app).fetch(endpoint, query.view_of(), mut failures, "")
+    let .Some(body) = answer else { return .Err(missing.clone()) }
+    let cover: Option<str> = .None
+    match kind {
+        .Collection => {
+            cover = nuvio.metadata.build_image_url(copied(body.poster_path), "w500")
+            if cover.is_none() { cover = nuvio.metadata.build_image_url(copied(body.backdrop_path), "w1280") }
+        },
+        .Company | .Network => cover = nuvio.metadata.build_image_url(copied(body.logo_path), "w500"),
+        .Person | .Director => cover = nuvio.metadata.build_image_url(copied(body.profile_path), "w500"),
+        .List | .Discover => {},
+    }
+    let title: Option<str> = .None
+    if body.name is .Some(n) && !nuvio.content.is_blank(n) { title = .Some(n.clone()) }
+    .Ok(Imported { title: move title, cover: move cover })
+}
+
+// ---- state changes -------------------------------------------------------------------------------
+
+fn available_catalogs(app: nuvio.App) -> Vec<AvailableCatalog> needs { std.sys.Fs, std.sys.Clock } {
+    let all = app.content.addons.ui_state().addons.clone()
+    let out: Vec<AvailableCatalog> = []
+    for addon in nuvio.content.enabled_addons(all.view_of()) {
+        let .Some(manifest) = addon.manifest else { continue }
+        for catalog in manifest.catalogs {
+            let only_genre = true
+            for n in catalog.required_extra_names() {
+                if !std.text.eq_ignore_ascii_case(n, "genre") { only_genre = false }
+            }
+            if !only_genre { continue }
+            let options: Vec<str> = []
+            for e in catalog.extra {
+                if options.is_empty() && std.text.eq_ignore_ascii_case(nuvio.content.uni_trim(e.name), "genre") {
+                    options = e.options.clone()
+                }
+            }
+            out.push(AvailableCatalog { addon_id: manifest.id.clone(), addon_name: addon.display_title(),
+                type_: catalog.type_.clone(), catalog_id: catalog.id.clone(), catalog_name: catalog.name.clone(),
+                genre_options: move options, genre_required: catalog.requires_extra("genre"),
+                default_genre: catalog.required_genre_default() })
+        }
+    }
+    out
+}
+
+fn open_editor(app: nuvio.App, collection_id: Option<str>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    let catalogs = available_catalogs(app)
+    let next = EditorState { is_loading: false, catalogs: move catalogs }
+    let existing = false
+    if collection_id is .Some(id) {
+        for c in load_collections(app.core, browse_profile_id(app)).collections {
+            if existing || c.id != id { continue }
+            existing = true
+            next.is_new = false
+            next.collection_id = c.id.clone()
+            next.title = c.title.clone()
+            next.backdrop_image_url = c.backdrop_image_url.clone() ?? ""
+            next.pin_to_top = c.pin_to_top
+            next.view_mode = c.folder_view_mode()
+            next.show_all_tab = c.show_all_tab
+            next.folders = c.folders.clone()
+        }
+    }
+    if existing {
+        let trimmed: str = nuvio.content.uni_trim(next.collection_id).clone()
+        let overrides = gif_overrides(app)
+        for f in next.folders {
+            for o in overrides {
+                if !o.enabled && o.collection_id == trimmed && o.folder_id == nuvio.content.uni_trim(f.id) {
+                    next.gif_off.push(f.id.clone())
+                }
+            }
+        }
+    } else {
+        next.collection_id = new_id()?
+    }
+    app.home.browse.inner.with { mut s =>
+        next.ticket = s.editor.ticket + 1
+        s.editor = next.clone_state()
+    }
+}
+
+fn EditorState.clone_state(e: EditorState) -> EditorState {
+    let EditorState { is_new, collection_id, title, backdrop_image_url, pin_to_top, view_mode, show_all_tab, folders,
+        gif_off, is_loading, catalogs, editing, editing_gif, show_folder_editor, show_catalog_picker, show_tmdb_picker,
+        mode, input, title_input, media_type, media_both, sort_by, filters, companies, found, search_error, ticket } = e
+    EditorState { is_new, collection_id: collection_id.clone(), title: title.clone(),
+        backdrop_image_url: backdrop_image_url.clone(), pin_to_top, view_mode, show_all_tab, folders: folders.clone(),
+        gif_off: gif_off.clone(), is_loading, catalogs: catalogs.clone(), editing: editing.clone(), editing_gif,
+        show_folder_editor, show_catalog_picker, show_tmdb_picker, mode, input: input.clone(),
+        title_input: title_input.clone(), media_type, media_both, sort_by: sort_by.clone(), filters: filters.clone(),
+        companies: companies.clone(), found: found.clone(), search_error: search_error.clone(), ticket }
+}
+
+/// A random version-4 id.
+fn new_id() -> str needs { std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    let made = try std.sys.Random.bytes(16u64)
+    let raw = match move made {
+        .Ok(bytes) => bytes,
+        .Err(_) => fail nuvio.bridge.BridgeError.failed("No random numbers on this computer"),
+    }
+    let bytes: Vec<u8> = []
+    for i in 0..raw.len() {
+        let b = raw[i]
+        bytes.push(if i == 6 { (b & 15u8) | 64u8 } else if i == 8 { (b & 63u8) | 128u8 } else { b })
+    }
+    let hex = std.enc.hex_str(bytes.view_of())
+    "${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}"
+}
+
+fn close_editor(mut e: EditorState) {
+    e = EditorState { ticket: e.ticket + 1 }
+}
+
+fn close_folder(mut e: EditorState) {
+    e.editing = .None
+    e.show_folder_editor = false
+    e.show_catalog_picker = false
+    e.show_tmdb_picker = false
+}
+
+fn with_sources(folder: CollectionFolder, move sources: Vec<CollectionSource>) -> CollectionFolder {
+    let out = folder.clone()
+    let catalog: Vec<CollectionCatalogSource> = []
+    for s in sources { if s.addon_catalog_source() is .Some(c) { catalog.push(c.clone()) } }
+    out.catalog_sources = move catalog
+    out.sources = move sources
+    out
+}
+
+fn save_folder(mut e: EditorState) {
+    let .Some(folder) = e.editing else { return }
+    let normalized = with_sources(folder, move folder.resolved_sources())
+    let off: Vec<str> = []
+    for id in e.gif_off { if id != normalized.id { off.push(id.clone()) } }
+    if !e.editing_gif { off.push(normalized.id.clone()) }
+    e.gif_off = move off
+    let replaced = false
+    for i in 0..e.folders.len() {
+        if e.folders[i].id == normalized.id {
+            e.folders[i] = normalized.clone()
+            replaced = true
+        }
+    }
+    if !replaced { e.folders.push(move normalized) }
+    close_folder(mut e)
+}
+
+fn edit_folder_by_id(mut e: EditorState, id: str) {
+    for i in 0..e.folders.len() {
+        if e.folders[i].id == id {
+            e.editing = .Some(e.folders[i].clone())
+            e.editing_gif = !e.gif_off.contains(id)
+            e.show_folder_editor = true
+            return
+        }
+    }
+}
+
+fn move_folder(mut e: EditorState, from: i64, to: i64) {
+    let count = e.folders.len()
+    if from == to || from < 0 || to < 0 || from.to_u64() >= count || to.to_u64() >= count { return }
+    let rest: Vec<CollectionFolder> = []
+    for i in 0..count { if i != from.to_u64() { rest.push(e.folders[i].clone()) } }
+    let out: Vec<CollectionFolder> = []
+    for i in 0..count {
+        if i == to.to_u64() { out.push(e.folders[from.to_u64()].clone()) }
+        if i < rest.len() { out.push(rest[i].clone()) }
+    }
+    e.folders = move out
+}
+
+fn put_sources(mut e: EditorState, move sources: Vec<CollectionSource>) {
+    let .Some(folder) = e.editing else { return }
+    e.editing = .Some(with_sources(folder, sources))
+}
+
+fn editing_sources(e: EditorState) -> Vec<CollectionSource> {
+    match e.editing {
+        .Some(f) => f.resolved_sources(),
+        .None => [],
+    }
+}
+
+fn add_catalog(mut e: EditorState, catalog: AvailableCatalog) {
+    if e.editing.is_none() { return }
+    let genre: Option<str> = .None
+    if catalog.genre_required {
+        genre = copied(catalog.default_genre)
+        if genre.is_none() && !catalog.genre_options.is_empty() { genre = .Some(catalog.genre_options[0].clone()) }
+    }
+    let sources = editing_sources(e)
+    sources.push(CollectionSource { addon_id: .Some(catalog.addon_id.clone()), type_: .Some(catalog.type_.clone()),
+        catalog_id: .Some(catalog.catalog_id.clone()), genre: move genre })
+    put_sources(mut e, move sources)
+}
+
+fn remove_source(mut e: EditorState, index: i64) {
+    let sources = editing_sources(e)
+    if e.editing.is_none() || index < 0 || index.to_u64() >= sources.len() { return }
+    let kept: Vec<CollectionSource> = []
+    for i in 0..sources.len() { if i != index.to_u64() { kept.push(sources[i].clone()) } }
+    put_sources(mut e, move kept)
+}
+
+fn is_text(value: Option<str>, wanted: str) -> bool {
+    match value {
+        .Some(v) => v == wanted,
+        .None => false,
+    }
+}
+
+fn toggle_catalog(mut e: EditorState, catalog: AvailableCatalog) {
+    if e.editing.is_none() { return }
+    let sources = editing_sources(e)
+    for i in 0..sources.len() {
+        let s = sources[i].clone()
+        if !s.is_tmdb() && !s.is_unsupported() && is_text(s.addon_id, catalog.addon_id) && is_text(s.type_, catalog.type_)
+            && is_text(s.catalog_id, catalog.catalog_id) {
+            remove_source(mut e, i.to_i64())
+            return
+        }
+    }
+    add_catalog(mut e, catalog)
+}
+
+fn set_genre(mut e: EditorState, index: i64, genre: Option<str>) {
+    let sources = editing_sources(e)
+    if e.editing.is_none() || index < 0 || index.to_u64() >= sources.len() { return }
+    let at = index.to_u64()
+    if sources[at].addon_catalog_source().is_none() { return }
+    let changed = sources[at].clone()
+    changed.genre = genre.clone()
+    sources[at] = move changed
+    put_sources(mut e, move sources)
+}
+
+fn set_mode(mut e: EditorState, mode: TmdbBuilderMode) {
+    e.mode = mode
+    if mode == .Network { e.media_type = .Tv }
+    let sort: str = if mode == .List || mode == .Collection { "original" } else { "popularity.desc" }
+    e.sort_by = sort.clone()
+    if mode == .Network || mode == .List || mode == .Collection { e.media_both = false }
+    e.companies = []
+    e.found = []
+    e.search_error = .None
+}
+
+fn add_sources(mut e: EditorState, sources: Vec<CollectionSource>, cover: Option<str>) {
+    let .Some(folder) = e.editing else { return }
+    let keys: Set<str> = []
+    for s in folder.resolved_sources() { let _ = keys.insert(s.catalog_route_key()) }
+    let fresh: Vec<CollectionSource> = []
+    for s in sources { if keys.insert(s.catalog_route_key()) { fresh.push(s.clone()) } }
+    if fresh.is_empty() { return }
+    let wants_cover = false
+    for s in fresh { if has_cover_metadata(tmdb_source_kind(s)) { wants_cover = true } }
+    let has_new = cover is .Some(c) && !nuvio.content.is_blank(c)
+    let has_old = folder.cover_image_url is .Some(old) && !nuvio.content.is_blank(old)
+    let all = folder.resolved_sources()
+    for s in fresh { all.push(s.clone()) }
+    let updated = with_sources(folder, move all)
+    if wants_cover && has_new && !has_old {
+        updated.cover_image_url = copied(cover)
+        updated.cover_emoji = .None
+    }
+    e.editing = .Some(move updated)
+    e.show_tmdb_picker = false
+    e.input = ""
+    e.title_input = ""
+    e.companies = []
+    e.found = []
+    e.search_error = .None
+}
+
+/// Applies a late TMDB answer unless the editor was closed or opened again meanwhile.
+fn add_sources_late(app: nuvio.App, ticket: u64, sources: Vec<CollectionSource>, cover: Option<str>) {
+    app.home.browse.inner.with { mut s =>
+        if s.editor.ticket == ticket { add_sources(mut s.editor, sources.clone(), copied(cover)) }
+    }
+}
+
+fn selected_media(media: TmdbCollectionMediaType, both: bool, kind: TmdbCollectionSourceType)
+    -> Vec<TmdbCollectionMediaType> {
+    match kind {
+        .Company | .Person | .Director | .Discover => if both {
+            [TmdbCollectionMediaType.Movie, .Tv]
+        } else {
+            [media]
+        },
+        .Network => [TmdbCollectionMediaType.Tv],
+        .Collection | .List => [TmdbCollectionMediaType.Movie],
+    }
+}
+
+fn title_for_media(title: str, media: TmdbCollectionMediaType, add_suffix: bool) -> str {
+    if !add_suffix { return title.clone() }
+    let suffix: str = if media == .Movie { "Movies" } else { "Series" }
+    "$title $suffix"
+}
+
+/// Looks up the picture of the first source that has one, then adds them all.
+fn add_from_picker(app: nuvio.App, ticket: u64, sources: Vec<CollectionSource>)
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let cover: Option<str> = .None
+    for s in sources {
+        let kind = tmdb_source_kind(s)
+        if s.tmdb_id is .Some(id) && has_cover_metadata(kind) {
+            if import_metadata(app, kind, id) is .Ok(m) { cover = copied(m.cover) }
+            break
+        }
+    }
+    add_sources_late(app, ticket, sources, cover)
+}
+
+/// A company or collection picked from search: the typed title and "both types" apply to it.
+fn add_search_result(app: nuvio.App, source: CollectionSource) needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let (ticket, media, both, typed) = app.home.browse.inner.with { mut s =>
+        (s.editor.ticket, s.editor.media_type, s.editor.media_both, s.editor.title_input.clone())
+    }
+    let kinds = selected_media(media, both, tmdb_source_kind(source))
+    let base: str = typed.clone()
+    if nuvio.content.is_blank(typed) { base = source.title.clone() ?? "" }
+    let sources: Vec<CollectionSource> = []
+    for m in kinds {
+        let next = source.clone()
+        next.title = .Some(title_for_media(base, m, kinds.len() > 1))
+        next.media_type = .Some(media_name(m))
+        sources.push(move next)
+    }
+    add_from_picker(app, ticket, sources)
+}
+
+fn add_preset(app: nuvio.App, source: CollectionSource) needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let ticket = app.home.browse.inner.with { mut s => s.editor.ticket }
+    let kind = tmdb_source_kind(source)
+    let cover: Option<str> = .None
+    if source.tmdb_id is .Some(id) && has_cover_metadata(kind) {
+        if import_metadata(app, kind, id) is .Ok(m) { cover = copied(m.cover) }
+    }
+    let sources: Vec<CollectionSource> = [source.clone()]
+    add_sources_late(app, ticket, sources, cover)
+}
+
+fn add_from_input(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let (ticket, mode, input, title_input, media, both, sort_by, filters) = app.home.browse.inner.with { mut s =>
+        (s.editor.ticket, s.editor.mode, s.editor.input.clone(), s.editor.title_input.clone(), s.editor.media_type,
+            s.editor.media_both, s.editor.sort_by.clone(), s.editor.filters.clone())
+    }
+    let kind: TmdbCollectionSourceType = match mode {
+        .Presets | .Discover => .Discover,
+        .List => .List,
+        .Collection => .Collection,
+        .Production => .Company,
+        .Network => .Network,
+        .Person => .Person,
+        .Director => .Director,
+    }
+    let id = parse_tmdb_id(input)
+    if kind != .Discover && id.is_none() {
+        app.home.browse.inner.with { mut s => s.editor.search_error = .Some("Enter a valid TMDB ID or URL.") }
+        return
+    }
+    let kinds = selected_media(media, both, kind)
+    let base: str = title_input.clone()
+    if nuvio.content.is_blank(title_input) {
+        let shown: str = ""
+        if id is .Some(n) { shown = "$n" }
+        let word: str = match kind {
+            .List => "List",
+            .Collection => "Collection",
+            .Company => "Production",
+            .Network => "Network",
+            .Person => "Person",
+            .Director => "Director",
+            .Discover => "Discover",
+        }
+        base = if kind == .Discover { "TMDB Discover" } else { nuvio.content.uni_trim("TMDB $word $shown").clone() }
+    }
+    let sources: Vec<CollectionSource> = []
+    for m in kinds {
+        // The filter boxes only show in Discover mode; do not carry them to other kinds.
+        let kept = empty_filters()
+        if kind == .Discover && filters is .Some(f) { kept = f.clone() }
+        sources.push(CollectionSource { provider: "tmdb", tmdb_source_type: .Some(source_type_name(kind)),
+            title: .Some(title_for_media(base, m, kinds.len() > 1)), tmdb_id: id, media_type: .Some(media_name(m)),
+            sort_by: .Some(sort_by.clone()), filters: .Some(move kept) })
+    }
+    if !(kind == .List || kind == .Collection) {
+        add_from_picker(app, ticket, sources)
+        return
+    }
+    let .Some(wanted) = id else { return }
+    match import_metadata(app, kind, wanted) {
+        .Ok(m) => {
+            let title: str = title_input.clone()
+            if nuvio.content.is_blank(title_input) { title = m.title.clone() ?? base.clone() }
+            let named: Vec<CollectionSource> = []
+            for s in sources {
+                let next = s.clone()
+                next.title = .Some(title.clone())
+                named.push(move next)
+            }
+            add_sources_late(app, ticket, named, copied(m.cover))
+        },
+        .Err(message) => app.home.browse.inner.with { mut s =>
+            if s.editor.ticket == ticket { s.editor.search_error = .Some(message.clone()) }
+        },
+    }
+}
+
+fn empty_filters() -> TmdbCollectionFilters { TmdbCollectionFilters {} }
+
+fn search_tmdb(app: nuvio.App, companies: bool) needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let (ticket, query) = app.home.browse.inner.with { mut s =>
+        (s.editor.ticket, nuvio.content.uni_trim(s.editor.input).clone())
+    }
+    if query.is_empty() { return }
+    let params: Vec<nuvio.metadata.QueryParam> = [nuvio.metadata.QueryParam { name: "query", value: query.clone() }]
+    let failures = nuvio.metadata.TmdbFailures {}
+    if companies {
+        let answer: Option<CompanyResults> = editor_tmdb_access(app).fetch("search/company", params.view_of(), mut failures, "")
+        let list: Vec<TmdbCompanyFound> = []
+        if answer is .Some(a) && a.results is .Some(r) { list = r.clone() }
+        app.home.browse.inner.with { mut s =>
+            if s.editor.ticket == ticket {
+                s.editor.search_error = .None
+                s.editor.companies = list.clone()
+            }
+        }
+    } else {
+        params.push(nuvio.metadata.QueryParam { name: "language", value: editor_tmdb_language(app) })
+        let answer: Option<CollectionResults> = editor_tmdb_access(app).fetch("search/collection", params.view_of(), mut failures, "")
+        let list: Vec<TmdbCollectionFound> = []
+        if answer is .Some(a) && a.results is .Some(r) { list = r.clone() }
+        app.home.browse.inner.with { mut s =>
+            if s.editor.ticket == ticket {
+                s.editor.search_error = .None
+                s.editor.found = list.clone()
+            }
+        }
+    }
+}
+
+/// False when there is no name yet.
+fn save_editor(app: nuvio.App) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let taken: Option<EditorState> = app.home.browse.inner.with { mut s =>
+        if nuvio.content.is_blank(s.editor.title) {
+            .None
+        } else {
+            // A folder still open in the folder editor is part of what the user is saving.
+            save_folder(mut s.editor)
+            let state = s.editor.clone_state()
+            close_editor(mut s.editor)
+            .Some(move state)
+        }
+    }
+    let .Some(state) = taken else { return false }
+    let backdrop: Option<str> = .None
+    if !nuvio.content.is_blank(state.backdrop_image_url) { backdrop = .Some(state.backdrop_image_url.clone()) }
+    let collection = Collection { id: state.collection_id.clone(), title: nuvio.content.uni_trim(state.title).clone(),
+        backdrop_image_url: move backdrop, pin_to_top: state.pin_to_top, view_mode: state.view_mode.name(),
+        show_all_tab: state.show_all_tab, folders: state.folders.clone() }
+    save_gif_settings(app, collection.id, state.folders.view_of(), state.gif_off.clone())
+    let saved = load_collections(app.core, browse_profile_id(app))
+    let list: Vec<Collection> = []
+    let replaced = false
+    for c in saved.collections {
+        if c.id == collection.id {
+            replaced = true
+            list.push(collection.clone())
+        } else {
+            list.push(c.clone())
+        }
+    }
+    // A collection removed while it was being edited stays removed, as in the Rust engine.
+    if !replaced && state.is_new { list.push(collection.clone()) }
+    keep_edit(app, SavedCollections { collections: move list, raw: saved.raw.clone(), incomplete: saved.incomplete })
+    true
+}
+
+// ---- the snapshot --------------------------------------------------------------------------------
+
+pub fn editor_json(app: nuvio.App) -> str {
+    let e = app.home.browse.inner.with { mut s => s.editor.clone_state() }
+    let editing: str = "null"
+    if e.editing is .Some(f) {
+        let text = std.json.encode(f.clone())
+        editing = "${text[0..text.len() - 1]},\"mobileFocusGifEnabled\":${flag_json(e.editing_gif)}}"
+    }
+    let catalogs: Vec<str> = []
+    for c in e.catalogs {
+        let part = "{\"addonId\":${std.json.encode(c.addon_id.clone())},\"addonName\":${std.json.encode(c.addon_name.clone())},"
+        part.push("\"type\":${std.json.encode(c.type_.clone())},\"catalogId\":${std.json.encode(c.catalog_id.clone())},")
+        part.push("\"catalogName\":${std.json.encode(c.catalog_name.clone())},\"genreOptions\":${std.json.encode(c.genre_options.clone())},")
+        part.push("\"genreRequired\":${flag_json(c.genre_required)},\"defaultGenre\":${opt_json(c.default_genre)}}")
+        catalogs.push(move part)
+    }
+    let companies: Vec<str> = []
+    for c in e.companies {
+        companies.push("{\"id\":${c.id},\"name\":${opt_json(c.name)},\"originCountry\":${opt_json(c.origin_country)}}")
+    }
+    let presets: Vec<str> = []
+    for source in tmdb_presets() {
+        let label: str = source.title.clone() ?? ""
+        presets.push("{\"label\":${std.json.encode(label)},\"source\":${std.json.encode(source.clone())}}")
+    }
+    let found: Vec<str> = []
+    for c in e.found { found.push("{\"id\":${c.id},\"name\":${opt_json(c.name)}}") }
+    let filters = empty_filters()
+    if e.filters is .Some(f) { filters = f.clone() }
+    let out = "{\"isNew\":${flag_json(e.is_new)},\"collectionId\":${std.json.encode(e.collection_id.clone())},"
+    out.push("\"title\":${std.json.encode(e.title.clone())},\"backdropImageUrl\":${std.json.encode(e.backdrop_image_url.clone())},")
+    out.push("\"pinToTop\":${flag_json(e.pin_to_top)},\"viewMode\":\"${e.view_mode.name()}\",\"showAllTab\":${flag_json(e.show_all_tab)},")
+    out.push("\"folders\":${std.json.encode(e.folders.clone())},\"isLoading\":${flag_json(e.is_loading)},")
+    out.push("\"availableCatalogs\":[${std.text.join(catalogs, ",")}],\"editingFolder\":$editing,")
+    out.push("\"showFolderEditor\":${flag_json(e.show_folder_editor)},\"showCatalogPicker\":${flag_json(e.show_catalog_picker)},")
+    out.push("\"showTmdbSourcePicker\":${flag_json(e.show_tmdb_picker)},\"tmdbBuilderMode\":\"${builder_mode_name(e.mode)}\",")
+    out.push("\"tmdbInput\":${std.json.encode(e.input.clone())},\"tmdbTitleInput\":${std.json.encode(e.title_input.clone())},")
+    out.push("\"tmdbMediaType\":\"${media_name(e.media_type)}\",\"tmdbMediaBoth\":${flag_json(e.media_both)},")
+    out.push("\"tmdbSortBy\":${std.json.encode(e.sort_by.clone())},\"tmdbFilters\":${std.json.encode(filters)},")
+    out.push("\"tmdbCompanyResults\":[${std.text.join(companies, ",")}],\"tmdbPresets\":[${std.text.join(presets, ",")}],")
+    out.push("\"tmdbCollectionResults\":[${std.text.join(found, ",")}],\"tmdbSearchError\":${opt_json(e.search_error)}}")
+    out
+}
+
+// ---- bridge --------------------------------------------------------------------------------------
+
+pub fn editor_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "collections.editor.snapshot" | "collections.editor.open" | "collections.editor.setTitle"
+        | "collections.editor.setBackdrop" | "collections.editor.setPinToTop" | "collections.editor.setViewMode"
+        | "collections.editor.setShowAllTab" | "collections.editor.addFolder" | "collections.editor.editFolder"
+        | "collections.editor.removeFolder" | "collections.editor.moveFolder" | "collections.editor.cancelFolder"
+        | "collections.editor.saveFolder" | "collections.editor.cancel" | "collections.editor.updateFolder"
+        | "collections.editor.showCatalogPicker" | "collections.editor.hideCatalogPicker"
+        | "collections.editor.toggleCatalog" | "collections.editor.removeSource" | "collections.editor.setCatalogGenre"
+        | "collections.editor.showTmdbPicker" | "collections.editor.hideTmdbPicker" | "collections.editor.tmdb.setMode"
+        | "collections.editor.tmdb.setInput" | "collections.editor.tmdb.setTitle"
+        | "collections.editor.tmdb.setMediaType" | "collections.editor.tmdb.setMediaBoth"
+        | "collections.editor.tmdb.setSort" | "collections.editor.tmdb.setFilters" => .Some(nuvio.bridge.MethodOptions.serial()),
+        // These ask TMDB or the account's server.
+        "collections.editor.save" | "collections.editor.tmdb.searchCompanies"
+        | "collections.editor.tmdb.searchCollections" | "collections.editor.tmdb.addInput"
+        | "collections.editor.tmdb.addSource" | "collections.editor.tmdb.addPreset" => .Some(nuvio.bridge.MethodOptions.beside()),
+        _ => .None,
+    }
+}
+
+/// The object parameter `key`, read as a call's parameters are.
+fn object_param(call: nuvio.bridge.Call, key: str) -> nuvio.bridge.Call fails { nuvio.bridge.BridgeError } {
+    if call.get(key) is .Some(v) && v.is_object() {
+        return nuvio.bridge.Call { id: call.id.clone(), method: call.method.clone(), epoch: call.epoch, params: v.clone() }
+    }
+    fail nuvio.bridge.BridgeError.failed("$key is required")
+}
+
+fn catalog_param(call: nuvio.bridge.Call) -> AvailableCatalog fails { nuvio.bridge.BridgeError } {
+    let c = object_param(call, "catalog")?
+    let options: Vec<str> = []
+    if c.opt_array("genreOptions") is .Some(items) {
+        for item in items {
+            match item {
+                .Str { value } => options.push(value.clone()),
+                .Number { value } => options.push(value.text.clone()),
+                .Null | .Bool { .. } | .List { .. } | .Object { .. } => {},
+            }
+        }
+    }
+    AvailableCatalog { addon_id: c.str_param("addonId")?, addon_name: c.str_param("addonName")?,
+        type_: c.str_param("type")?, catalog_id: c.str_param("catalogId")?, catalog_name: c.str_param("catalogName")?,
+        genre_options: move options, genre_required: c.opt_bool("genreRequired") ?? false,
+        default_genre: c.opt_str("defaultGenre") }
+}
+
+fn object_text(call: nuvio.bridge.Call, key: str) -> str fails { nuvio.bridge.BridgeError } {
+    let object = object_param(call, key)?
+    object.params.encode()
+}
+
+fn invalid(message: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.failed(message) }
+
+fn update_folder(app: nuvio.App, call: nuvio.bridge.Call) fails { nuvio.bridge.BridgeError } {
+    let field = call.str_param("field")?
+    let value: str = ""
+    let flag = call.opt_bool("enabled") ?? false
+    match field {
+        "title" | "coverImageUrl" | "focusGifUrl" | "coverEmoji" | "tileShape" => value = call.str_param("value")?,
+        "mobileFocusGifEnabled" | "clearCover" | "hideTitle" => {},
+        _ => fail invalid("Unknown folder field"),
+    }
+    let shape: str = ""
+    if field == "tileShape" {
+        for name in ["poster", "square", "landscape"] {
+            if std.text.eq_ignore_ascii_case(name, value) { shape = name.clone() }
+        }
+        if shape.is_empty() { fail invalid("Unknown PosterShape: $value") }
+    }
+    app.home.browse.inner.with { mut s =>
+        if field == "mobileFocusGifEnabled" {
+            if s.editor.editing.is_some() { s.editor.editing_gif = flag }
+        } else if s.editor.editing is .Some(current) {
+            let f = current.clone()
+            match field {
+                "title" => f.title = value.clone(),
+                "coverImageUrl" => {
+                    f.cover_image_url = .Some(value.clone())
+                    f.cover_emoji = .None
+                },
+                "focusGifUrl" => {
+                    let url: Option<str> = .None
+                    if !nuvio.content.is_blank(value) { url = .Some(value.clone()) }
+                    f.focus_gif_url = move url
+                },
+                "coverEmoji" => {
+                    f.cover_emoji = .Some(value.clone())
+                    f.cover_image_url = .None
+                },
+                "clearCover" => {
+                    f.cover_image_url = .None
+                    f.cover_emoji = .None
+                },
+                "tileShape" => f.tile_shape = shape.clone(),
+                "hideTitle" => f.hide_title = flag,
+                _ => {},
+            }
+            s.editor.editing = .Some(move f)
+        }
+    }
+}
+
+pub fn editor_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    app.content.addons.initialize(app.core)
+    let method: str = call.method.clone()
+    if !method.starts_with(EDITOR_PREFIX) { fail invalid("Unknown method: $method") }
+    let action: str = method[EDITOR_PREFIX.len()..method.len()].clone()
+    match action {
+        "snapshot" => {},
+        "open" => open_editor(app, call.opt_str("collectionId"))?,
+        "save" => {
+            if !save_editor(app) { fail invalid("Enter a collection name before saving") }
+            app.bridge.emit(EDITOR_TOPIC, editor_json(app))
+            return collections_topic(app)
+        },
+        "cancel" => app.home.browse.inner.with { mut s => close_editor(mut s.editor) },
+        "setTitle" => {
+            let title = call.str_param("title")?
+            app.home.browse.inner.with { mut s => s.editor.title = title.clone() }
+        },
+        "setBackdrop" => {
+            let url = call.str_param("url")?
+            app.home.browse.inner.with { mut s => s.editor.backdrop_image_url = url.clone() }
+        },
+        "setPinToTop" => {
+            let on = call.opt_bool("enabled") ?? false
+            app.home.browse.inner.with { mut s => s.editor.pin_to_top = on }
+        },
+        "setViewMode" => {
+            let mode = call.str_param("mode")?
+            let upper = mode.upper()
+            if !(upper == "TABBED_GRID" || upper == "ROWS" || upper == "FOLLOW_LAYOUT") {
+                fail invalid("Unknown FolderViewMode: $mode")
+            }
+            app.home.browse.inner.with { mut s => s.editor.view_mode = FolderViewMode.from_string(mode) }
+        },
+        "setShowAllTab" => {
+            let on = call.opt_bool("enabled") ?? false
+            app.home.browse.inner.with { mut s => s.editor.show_all_tab = on }
+        },
+        "addFolder" => {
+            let title = call.str_param("title")?
+            let id = new_id()?
+            app.home.browse.inner.with { mut s =>
+                s.editor.editing = .Some(CollectionFolder { id: id.clone(), title: title.clone() })
+                s.editor.editing_gif = true
+                s.editor.show_folder_editor = true
+            }
+        },
+        "editFolder" => {
+            let id = call.str_param("id")?
+            app.home.browse.inner.with { mut s => edit_folder_by_id(mut s.editor, id) }
+        },
+        "removeFolder" => {
+            let id = call.str_param("id")?
+            app.home.browse.inner.with { mut s =>
+                let kept: Vec<CollectionFolder> = []
+                for f in s.editor.folders { if f.id != id { kept.push(f.clone()) } }
+                s.editor.folders = move kept
+            }
+        },
+        "moveFolder" => {
+            let from = call.i64_param("from")?
+            let to = call.i64_param("to")?
+            app.home.browse.inner.with { mut s => move_folder(mut s.editor, from, to) }
+        },
+        "cancelFolder" => app.home.browse.inner.with { mut s => close_folder(mut s.editor) },
+        "saveFolder" => app.home.browse.inner.with { mut s => save_folder(mut s.editor) },
+        "updateFolder" => update_folder(app, call)?,
+        "showCatalogPicker" => app.home.browse.inner.with { mut s =>
+            s.editor.show_catalog_picker = true
+            s.editor.show_tmdb_picker = false
+        },
+        "hideCatalogPicker" => app.home.browse.inner.with { mut s => s.editor.show_catalog_picker = false },
+        "toggleCatalog" => {
+            let catalog = catalog_param(call)?
+            app.home.browse.inner.with { mut s => toggle_catalog(mut s.editor, catalog) }
+        },
+        "removeSource" => {
+            let index = call.i64_param("index")?
+            app.home.browse.inner.with { mut s => remove_source(mut s.editor, index) }
+        },
+        "setCatalogGenre" => {
+            let index = call.i64_param("index")?
+            let genre = call.opt_str("genre")
+            app.home.browse.inner.with { mut s => set_genre(mut s.editor, index, copied(genre)) }
+        },
+        "showTmdbPicker" => app.home.browse.inner.with { mut s =>
+            s.editor.show_tmdb_picker = true
+            s.editor.show_catalog_picker = false
+            s.editor.search_error = .None
+        },
+        "hideTmdbPicker" => app.home.browse.inner.with { mut s =>
+            s.editor.show_tmdb_picker = false
+            s.editor.search_error = .None
+        },
+        "tmdb.setMode" => {
+            let name = call.str_param("mode")?
+            let .Some(mode) = builder_mode_from(name) else { fail invalid("Unknown TmdbBuilderMode: $name") }
+            app.home.browse.inner.with { mut s => set_mode(mut s.editor, mode) }
+        },
+        "tmdb.setInput" => {
+            let value = call.str_param("value")?
+            app.home.browse.inner.with { mut s =>
+                s.editor.input = value.clone()
+                s.editor.search_error = .None
+            }
+        },
+        "tmdb.setTitle" => {
+            let value = call.str_param("value")?
+            app.home.browse.inner.with { mut s => s.editor.title_input = value.clone() }
+        },
+        "tmdb.setMediaType" => {
+            let value = call.str_param("value")?
+            let upper = value.upper()
+            if !(upper == "MOVIE" || upper == "TV") { fail invalid("Unknown TmdbCollectionMediaType: $value") }
+            app.home.browse.inner.with { mut s =>
+                s.editor.media_type = if upper == "TV" { .Tv } else { .Movie }
+                s.editor.media_both = false
+            }
+        },
+        "tmdb.setMediaBoth" => {
+            let on = call.opt_bool("enabled") ?? false
+            app.home.browse.inner.with { mut s =>
+                s.editor.media_both = on
+                if on { s.editor.media_type = .Movie }
+            }
+        },
+        "tmdb.setSort" => {
+            let value = call.str_param("value")?
+            app.home.browse.inner.with { mut s => s.editor.sort_by = value.clone() }
+        },
+        "tmdb.setFilters" => {
+            let text = object_text(call, "filters")?
+            let decoded: Option<TmdbCollectionFilters> = try std.json.decode<TmdbCollectionFilters>(text)
+            let .Some(filters) = decoded else { fail invalid("Invalid filters") }
+            app.home.browse.inner.with { mut s => s.editor.filters = .Some(filters.clone()) }
+        },
+        "tmdb.searchCompanies" => search_tmdb(app, true),
+        "tmdb.searchCollections" => search_tmdb(app, false),
+        "tmdb.addInput" => add_from_input(app),
+        "tmdb.addSource" => {
+            let text = object_text(call, "source")?
+            let decoded: Option<CollectionSource> = try std.json.decode<CollectionSource>(text)
+            let .Some(source) = decoded else { fail invalid("Invalid source") }
+            add_search_result(app, source)
+        },
+        "tmdb.addPreset" => {
+            let index = call.i64_param("index")?
+            let presets = tmdb_presets()
+            if index < 0 || index.to_u64() >= presets.len() { fail invalid("Unknown preset") }
+            add_preset(app, presets[index.to_u64()].clone())
+        },
+        _ => fail invalid("Unknown method: $method"),
+    }
+    let state = editor_json(app)
+    app.bridge.emit(EDITOR_TOPIC, state.clone())
+    state
+}

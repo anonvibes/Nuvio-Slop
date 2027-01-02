@@ -27,6 +27,7 @@ pub struct BrowseState {
     pub catalog: CatalogUiState = CatalogUiState {}
     pub catalog_ticket: u64 = 0
     pub folder: FolderState = FolderState {}
+    pub editor: EditorState = EditorState {}
     pub calendar: nuvio.content.CalendarState = nuvio.content.CalendarState {}
 }
 
@@ -56,6 +57,8 @@ pub fn Browse.clear(b: Browse) {
         s.catalog_ticket += 1
         let ticket = s.folder.ticket + 1
         s.folder = FolderState { ticket: ticket }
+        let editor_ticket = s.editor.ticket + 1
+        s.editor = EditorState { ticket: editor_ticket }
         s.calendar.refreshed_for = ""
     }
 }

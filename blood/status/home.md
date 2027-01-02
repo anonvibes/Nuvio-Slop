@@ -10,8 +10,7 @@ Left out, and why:
   `CatalogTarget.Addon.supports_pagination` is called `paginates`.
 
 `collection`: done are the models, catalog resolving and naming, the save-preserving merge and the import
-checks. Left out: storage, repositories, sync, editor, folder detail and the TMDB resolver (need core and
-the metadata service). `CollectionFolder.mobile_focus_gif_enabled` (never stored) is not in the struct
+checks; the rest is in `collection_repository`, `collections_bridge` and `collection_editor`. `CollectionFolder.mobile_focus_gif_enabled` (never stored) is not in the struct
 because std.Json has no way to skip a field. The "Invalid JSON: ..." detail differs from serde's.
 
 `home_catalog_settings`: ported as a state object (`HomeCatalogSettings`). Left out: reading/writing the
@@ -26,8 +25,10 @@ The call that asked runs beside the others and replies when loading is done (Rus
 works in the background). Left out: media server results, the `watched` catalog source, and reloading
 search or Discover by itself after an add-on or setting changes.
 `collections_bridge` (2027-01-02, stand-in server only): `collections.snapshot/export/import/validateImport/
-move/remove` and `collections.folder.*`. Left out: the whole collection editor (`collections.editor.*`), TMDB
-sources inside a folder (their tab says they cannot be shown yet) and folder focus-GIF settings.
+move/remove`, `collections.folder.*` and the collection editor (`collection_editor.blood`: all
+`collections.editor.*`, the folder phone-GIF switch, TMDB presets, search and ID lookup). Left out: TMDB
+sources inside a folder (they can be added, but their tab says they cannot be shown yet). The editor's TMDB
+questions go through KidsScreen's proxy for a Kids profile (Rust asks TMDB directly).
 
 Also done (2027-01-02, against a stand-in server): `home_repository` (rows, order, hidden and renamed
 rows, banner and banner details) with `home.snapshot` and `home.refresh`.
