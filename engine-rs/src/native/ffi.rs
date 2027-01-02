@@ -60,6 +60,7 @@ bridge_fns! {
         Option<EventCallback>, Option<LogCallback>, *mut c_void, *mut c_char, c_int
     ) -> i64;
     dispose = "nuvio_player_dispose": fn(i64);
+    restore_display = "nuvio_player_restore_display": fn();
     update_controls = "nuvio_player_update_controls": fn(i64, Str);
     refresh_layout = "nuvio_player_refresh_layout": fn(i64);
     evaluate_controls_script = "nuvio_player_evaluate_controls_script": fn(i64, Str);

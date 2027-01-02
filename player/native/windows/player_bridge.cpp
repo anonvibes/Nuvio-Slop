@@ -353,6 +353,68 @@ bool unifiedMemoryGpu() {
     return unified;
 }
 
+// Windows HDR for HDR films: switched on for the screen the player is on, and off again only if
+// the player was the one that switched it on. Process-wide, so that replacing one player with the
+// next (another source, the next episode) does not blink the screen.
+class DisplayHdr {
+public:
+    static DisplayHdr &instance() {
+        static DisplayHdr hdr;
+        return hdr;
+    }
+
+    // True when this call switched HDR on.
+    bool switchOn(HWND window) {
+        std::lock_guard<std::mutex> lock(mutex);
+        MONITORINFOEXW monitor = {};
+        monitor.cbSize = sizeof(monitor);
+        if (!window || !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
+        UINT32 pathCount = 0, modeCount = 0;
+        if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS) return false;
+        std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
+        std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
+        if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount, modes.data(), nullptr) != ERROR_SUCCESS) return false;
+        for (UINT32 index = 0; index < pathCount; ++index) {
+            const DISPLAYCONFIG_PATH_INFO &path = paths[index];
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME source = {};
+            source.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(source), path.sourceInfo.adapterId, path.sourceInfo.id};
+            if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS) continue;
+            if (wcscmp(source.viewGdiDeviceName, monitor.szDevice) != 0) continue;
+            DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO info = {};
+            info.header = {DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, sizeof(info), path.targetInfo.adapterId, path.targetInfo.id};
+            if (DisplayConfigGetDeviceInfo(&info.header) != ERROR_SUCCESS) continue;
+            if (!info.advancedColorSupported || info.advancedColorEnabled) continue;
+            if (!set(path.targetInfo.adapterId, path.targetInfo.id, true)) continue;
+            adapter = path.targetInfo.adapterId;
+            target = path.targetInfo.id;
+            owned = true;
+            return true;
+        }
+        return false;
+    }
+
+    // True when this call switched HDR off.
+    bool restore() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!owned) return false;
+        owned = false;
+        return set(adapter, target, false);
+    }
+
+private:
+    static bool set(LUID adapterId, UINT32 targetId, bool enabled) {
+        DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE state = {};
+        state.header = {DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE, sizeof(state), adapterId, targetId};
+        state.enableAdvancedColor = enabled ? 1 : 0;
+        return DisplayConfigSetDeviceInfo(&state.header) == ERROR_SUCCESS;
+    }
+
+    std::mutex mutex;
+    bool owned = false;
+    LUID adapter = {};
+    UINT32 target = 0;
+};
+
 struct MpvApi {
     using mpv_create_fn = mpv_handle *(*)();
     using mpv_initialize_fn = int (*)(mpv_handle *);
@@ -1399,6 +1461,7 @@ private:
     HWND pipHwnd = nullptr;
     std::atomic_bool nativeSizeMoveActive{false};
     HWND containerHwnd = nullptr;
+    std::chrono::steady_clock::time_point hdrReportAt; // event thread only
     HWND messageHwnd = nullptr;
     LONG lastContainerLayoutWidth = -1;
     LONG lastContainerLayoutHeight = -1;
@@ -2297,6 +2360,7 @@ private:
             }
 
             mpv_event *event = mpvApi().waitEvent(current, 0.5);
+            reportHdrOutput();
             if (!event) continue;
             if (event->event_id == MPV_EVENT_SHUTDOWN) {
                 return;
@@ -2307,6 +2371,9 @@ private:
                     sendPlayerLog(message->prefix, message->log_level, message->text);
                 }
             }
+            if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
+                followVideoDynamicRange();
+            }
             if (event->event_id == MPV_EVENT_END_FILE) {
                 const auto *end = static_cast<const mpv_event_end_file *>(event->data);
                 if (end && end->reason == MPV_END_FILE_REASON_ERROR) {
@@ -2314,6 +2381,27 @@ private:
                 }
             }
         }
+    }
+
+    // Called on the event thread, never under mpvMutex: changing the display sends window messages.
+    void followVideoDynamicRange() {
+        std::string transfer = stringProperty("video-params/gamma", "");
+        if (transfer.empty() || shuttingDown.load()) return;
+        if (transfer == "pq" || transfer == "hlg") {
+            if (DisplayHdr::instance().switchOn(containerHwnd)) {
+                sendPlayerLog("hdr", 30, ("Windows HDR switched on for a " + transfer + " video").c_str());
+                hdrReportAt = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+            }
+        } else if (DisplayHdr::instance().restore()) {
+            sendPlayerLog("hdr", 30, ("Windows HDR switched off for a " + transfer + " video").c_str());
+        }
+    }
+
+    // Says in the log what reaches the screen once the switch has had time to settle.
+    void reportHdrOutput() {
+        if (hdrReportAt == std::chrono::steady_clock::time_point() || std::chrono::steady_clock::now() < hdrReportAt) return;
+        hdrReportAt = {};
+        sendPlayerLog("hdr", 30, ("Picture sent to the screen: " + stringProperty("video-target-params/gamma", "unknown")).c_str());
     }
 
     void sendPlayerEvent(const std::string &type, double value) {

@@ -124,6 +124,12 @@ NUVIO_CAPI void nuvio_player_dispose(long long handle) {
     disposePlayer((jlong)handle);
 }
 
+// Puts Windows HDR back if a player switched it on. Call when playback is over, not between two
+// players of one playback.
+NUVIO_CAPI void nuvio_player_restore_display() {
+    DisplayHdr::instance().restore();
+}
+
 NUVIO_CAPI void nuvio_player_update_controls(long long handle, const char *controlsJson) {
     auto player = playerFromHandle((jlong)handle);
     if (player) player->updateControlsJson(capiString(controlsJson));

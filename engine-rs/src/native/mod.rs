@@ -195,7 +195,7 @@ impl Service {
     pub fn attach(&self, title: &str, request: AttachRequest, events: PlayerEventSink) -> Result<PlayerSession, NativeError> {
         let library = self.library()?;
         let controls_page_url = self.controls_page_url()?;
-        self.release();
+        self.release_player();
 
         let embedded_hwnd = self.embedded.lock().hwnd;
         let (host_hwnd, host, sink): (isize, Host, PlayerEventSink) = match embedded_hwnd {
@@ -287,8 +287,16 @@ impl Service {
         self.current.lock().as_ref().map(|c| c.session.clone())
     }
 
-    /// Stops the running player and closes its own window (the Tauri window is left alone). Blocking.
+    /// Playback is over: stops the running player and puts Windows HDR back. Blocking.
     pub fn release(&self) {
+        self.release_player();
+        if let Ok(library) = self.library() {
+            unsafe { (library.fns.restore_display)() };
+        }
+    }
+
+    /// Stops the running player and closes its own window (the Tauri window is left alone). Blocking.
+    fn release_player(&self) {
         let current = self.current.lock().take();
         if let Some(current) = current {
             current.session.release();

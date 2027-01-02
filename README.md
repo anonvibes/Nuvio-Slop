@@ -5,7 +5,7 @@ A Windows desktop app for browsing and playing films and series from your own ad
 ## Features
 
 **Watching**
-- Built-in player with hardware decoding, HDR10 and Dolby Vision, plus picture-in-picture.
+- Built-in player with hardware decoding, HDR10 and Dolby Vision (Windows HDR is switched on for those films and off afterwards), plus picture-in-picture.
 - Intro skipping, subtitle auto sync, pictures on the timeline and a choice of playback speed.
 - Sleep timer, live stream statistics and an "ends at" time.
 - Optional external player: VLC, mpv or another.
