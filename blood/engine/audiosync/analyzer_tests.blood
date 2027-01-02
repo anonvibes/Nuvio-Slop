@@ -44,6 +44,16 @@ test "sampled pcm builds speech activity from two disconnected spots" {
             }
             segmenter.flush()
         }
+        // With recognition switched off, the speech found is never handed to a recogniser.
+        let engine = AsrSyncEngine.new()
+        engine.set_listening(false)
+        for found in segmenter.drain() {
+            let samples: Vec<f32> = Vec.new()
+            for x in found.samples { samples.push(x) }
+            engine.offer_segment(found.start_frame, move samples, true)
+        }
+        assert engine.take_segment(1) is .None
+        assert engine.heard_word_count() == 0
         assert analyzer.starts == 2
         assert timeline.known_frame_count() == 192
         assert timeline.segments(0, std.i32.MAX, DEFAULT_JOIN_GAP_FRAMES, std.i32.MAX).len() == 2

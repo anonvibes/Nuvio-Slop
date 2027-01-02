@@ -1,0 +1,140 @@
+namespace nuvio.audiosync
+
+// The audio fallback's own threads: `work_audio` runs the fallback, `work_fetch` does its downloads and
+// `work_model` downloads the speech model. None of them is the player thread.
+
+const AUDIO_IDLE_MS: i64 = 20
+
+/// One fetch, if one is due. False when there is nothing to do.
+pub fn run_one_fetch(app: nuvio.App, now_ms: i64) -> bool needs { nuvio.subsync_load.AutoSyncHttp, std.sys.Clock } {
+    let .Some(job) = app.subsync.audio.take_job(now_ms) else { return false }
+    let AudioFetchJob { runner, not_before_ms: _, fetch } = move job
+    let body: str = ""
+    let error: Option<str> = .None
+    let cost: Option<PlaylistCost> = .None
+    match fetch {
+        .Reference { reference } => {
+            match download_text(reference.url, reference.headers, .None) {
+                .Ok(text) => { body = text.clone() },
+                .Err(why) => { error = .Some(why.clone()) },
+            }
+        },
+        .Listing { url, .. } => {
+            match download_text(url, [], .None) {
+                .Ok(text) => { body = text.clone() },
+                .Err(why) => { error = .Some(why.clone()) },
+            }
+        },
+        .TakeOver { url, headers } => {
+            match download_text(url, headers, .None) {
+                .Ok(text) => { body = text.clone() },
+                .Err(why) => { error = .Some(why.clone()) },
+            }
+        },
+        .Switch { url, headers, .. } => {
+            match download_text(url, headers, .None) {
+                .Ok(text) => { body = text.clone() },
+                .Err(why) => { error = .Some(why.clone()) },
+            }
+        },
+        .Cost { url, headers, format } => { cost = .Some(stream_cost(url, headers, format)) },
+    }
+    app.subsync.audio.answer(AudioFetched { runner, fetch: move fetch, body: move body, error: move error, cost: move cost })
+    true
+}
+
+fn download_text(url: str, headers: Vec<(str, str)>, hint: Option<str>) -> Result<str, str>
+    needs { nuvio.subsync_load.AutoSyncHttp, std.sys.Clock } {
+    let found = try nuvio.subsync_auto.download_subtitle_body(url, headers.clone(), hint)
+    match move found {
+        .Ok(text) => .Ok(move text),
+        .Err(error) => .Err(match error {
+            .Fetch => "the download failed",
+            .Status { status } => "HTTP $status",
+            .TooLarge => "the file is too large",
+            .Empty => "the file is empty",
+        }),
+    }
+}
+
+const HTTP_TIMEOUT_MS: u64 = 30_000
+const MAX_PLAYLIST_BYTES: u64 = 4_000_000
+
+fn web_address(url: str) -> bool {
+    let lower = std.text.ascii_lower_str(url)
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+fn fetch_playlist(url: str, headers: Vec<(str, str)>) -> Option<PlaylistText> needs { nuvio.subsync_load.AutoSyncHttp } {
+    if !web_address(url) { return .None }
+    let found = try nuvio.subsync_load.AutoSyncHttp.fetch(url, headers.clone(), .Subtitle, .Some(HTTP_TIMEOUT_MS),
+        MAX_PLAYLIST_BYTES)
+    let .Ok(response) = found else { return .None }
+    if response.status < 200u16 || response.status > 299u16 { return .None }
+    let final_url: str = if response.final_url.is_empty() { url.clone() } else { response.final_url.clone() }
+    .Some(PlaylistText { url: move final_url, body: nuvio.core.lossy_text(response.body.view_of()) })
+}
+
+fn fetch_size(url: str, headers: Vec<(str, str)>) -> Option<i64> needs { nuvio.subsync_load.AutoSyncHttp } {
+    if !web_address(url) { return .None }
+    let asked = headers.clone()
+    asked.push(("Range", "bytes=0-0"))
+    let found = try nuvio.subsync_load.AutoSyncHttp.fetch(url, asked, .Subtitle, .Some(HTTP_TIMEOUT_MS), 1u64)
+    let .Ok(response) = found else { return .None }
+    if response.status == 206u16 {
+        let .Some(range) = response.headers.get("content-range") else { return .None }
+        let parts = range.split("/")
+        let parsed: Option<i64> = try std.num.parse_i64(parts[parts.len() - 1])
+        let .Some(total) = parsed else { return .None }
+        return .Some(total)
+    }
+    if response.status == 200u16 {
+        let .Some(length) = response.headers.get("content-length") else { return .None }
+        let parsed: Option<i64> = try std.num.parse_i64(length)
+        let .Some(total) = parsed else { return .None }
+        if total > 0 { return .Some(total) }
+    }
+    .None
+}
+
+/// What one spot of an HLS or DASH stream costs.
+fn stream_cost(url: str, headers: Vec<(str, str)>, format: str) -> PlaylistCost needs { nuvio.subsync_load.AutoSyncHttp } {
+    playlist_cost(url, format, { address => fetch_playlist(address, headers) }, { address => fetch_size(address, headers) })
+}
+
+/// Downloads: runs until the app shuts down.
+pub fn work_fetch(app: nuvio.App) needs { http.Client, std.sys.Clock, std.tasks.Tasks } {
+    provide { nuvio.subsync_load.AutoSyncHttp.Live } {
+        loop {
+            if app.bridge.shutdown_requested() { break }
+            if !run_one_fetch(app, monotonic_ms()) {
+                try { std.tasks.sleep(std.time.millis(AUDIO_IDLE_MS))? } catch { std.tasks.Cancelled { .. } => break }
+            }
+        }
+    }
+}
+
+/// The fallback itself: runs until the app shuts down.
+pub fn work_audio(app: nuvio.App) needs { SoundMpv, SpeechLib, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let worker = AudioWorker.new(AsrSources.pinned())
+    loop {
+        if app.bridge.shutdown_requested() { break }
+        if !worker.step(app, monotonic_ms()) {
+            try { std.tasks.sleep(std.time.millis(AUDIO_IDLE_MS))? } catch { std.tasks.Cancelled { .. } => break }
+        }
+    }
+    worker.close(app)
+}
+
+/// The speech model download: runs until the app shuts down.
+pub fn work_model(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let sources = AsrSources.pinned()
+    loop {
+        if app.bridge.shutdown_requested() { break }
+        let ran = app.subsync.audio.model.run_download(app.core.storage.root, sources,
+            { => nuvio.player_settings.publish_speech_model(app) }, { => app.bridge.shutdown_requested() })
+        if !ran {
+            try { std.tasks.sleep(std.time.millis(AUDIO_IDLE_MS * 5))? } catch { std.tasks.Cancelled { .. } => break }
+        }
+    }
+}

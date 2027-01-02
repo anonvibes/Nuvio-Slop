@@ -31,7 +31,7 @@ test "account actions: what needs no account, and honest refusals" {
         defer App.close(move app)
         assert call_method(app, "app.openExternal", "{\"url\":\"file:///etc/passwd\"}") == "error: Expected a web URL"
         assert call_method(app, "playbackSettings.speechModel", "{\"action\":\"other\"}") == "error: Unknown speech model action"
-        assert call_method(app, "playbackSettings.speechModel", "{\"action\":\"download\"}").starts_with("error: ")
+        assert call_method(app, "playbackSettings.speechModel", "{\"action\":\"download\"}").contains("\"supported\":true,\"sizeMb\":74,\"downloaded\":false,\"downloading\":true")
         assert call_method(app, "playbackSettings.chooseExternalPlayer", "{}").starts_with("error: ")
         assert call_method(app, "authOptions.deviceStart", "{}") == "error: Failed requirement."
         assert call_method(app, "authOptions.deviceCancel", "{}").contains("\"device\":{\"status\":\"idle\"}")

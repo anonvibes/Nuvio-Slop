@@ -1,0 +1,219 @@
+namespace nuvio.audiosync
+
+// What passes between the player thread, the subtitle search thread and the audio threads. Takes the
+// place of the calls auto_sync_mpv_coordinator.rs makes on the fallback and of the fallback's host.
+
+/// The stream the player is on.
+pub struct AudioSource {
+    pub url: str
+    pub headers: Vec<(str, str)> = []
+    pub profile_id: i32 = 0i32
+}
+
+pub struct AudioPlayback {
+    pub position_ms: i64 = 0
+    pub duration_ms: i64 = 0
+    pub is_playing: bool = false
+    pub audio_language: Option<str> = .None
+}
+
+/// What the player thread must do for the fallback.
+pub enum AudioAction {
+    /// Put this subtitle file on the player.
+    Show { path: str },
+    /// Another subtitle was chosen: no delay, and it is the selected one now.
+    Switched { url: str },
+}
+
+pub enum AudioCommand {
+    Arm { source: AudioSource },
+    /// The subtitle search found no fit for `url`.
+    TakeOver { url: str, headers: Vec<(str, str)>, run: nuvio.subsync_load.AutoSyncStatus },
+    Disarm,
+    Stop { restore: bool },
+    /// The film was closed.
+    Release,
+    Content { content_type: Option<str>, video_id: Option<str> },
+    Candidates { list: Vec<AudioSyncReference> },
+}
+
+/// Work that waits on the network, done on its own thread.
+pub enum AudioFetch {
+    Reference { reference: AudioSyncReference },
+    Listing { url: str, key: str, video_id: str },
+    /// The subtitle to sync to the sound.
+    TakeOver { url: str, headers: Vec<(str, str)> },
+    /// The subtitle to switch to, for the target numbered `target`.
+    Switch { url: str, headers: Vec<(str, str)>, target: u64 },
+    Cost { url: str, headers: Vec<(str, str)>, format: str },
+}
+
+pub struct AudioFetchJob {
+    /// The film's engine this belongs to.
+    pub runner: u64
+    pub not_before_ms: i64 = 0
+    pub fetch: AudioFetch
+}
+
+pub struct AudioFetched {
+    pub runner: u64
+    pub fetch: AudioFetch
+    /// The text, or why it could not be had.
+    pub body: str = ""
+    pub error: Option<str> = .None
+    pub cost: Option<PlaylistCost> = .None
+}
+
+struct Mailbox {
+    /// Grows with every stop; a take over carrying an older number is dropped.
+    epoch: u64 = 0u64
+    commands: Vec<AudioCommand> = []
+    playback: AudioPlayback = AudioPlayback {}
+    wants_playback: bool = false
+    language_at_ms: i64 = 0
+    actions: Vec<AudioAction> = []
+    jobs: Vec<AudioFetchJob> = []
+    fetched: Vec<AudioFetched> = []
+}
+
+pub struct Service {
+    priv box: std.sync.Mutex<Mailbox>
+    pub model: AsrModel
+}
+
+pub fn Service.new() -> Service { Service { box: std.sync.Mutex.new(Mailbox {}), model: AsrModel.new() } }
+
+pub fn Service.close(move s: Service) {
+    let Service { box, model } = move s
+    let _ = std.sync.Mutex.into_inner(move box)
+    AsrModel.close(move model)
+}
+
+pub fn Service.epoch(s: Service) -> u64 { s.box.with { mut b => b.epoch } }
+
+pub fn Service.post(s: Service, move command: AudioCommand) {
+    let carried: Vec<AudioCommand> = [move command]
+    s.box.with { mut b =>
+        let next: Option<AudioCommand> = try carried.pop()
+        if next is .Some(c) { b.commands.push(move c) }
+    }
+}
+
+/// Stops what is running; `restore` puts the original subtitle back.
+pub fn Service.stop(s: Service, restore: bool) {
+    s.box.with { mut b =>
+        b.epoch += 1u64
+        b.actions = []
+        b.commands.push(.Stop { restore })
+    }
+}
+
+/// Hands `url` to the fallback, unless something was stopped since `epoch` was read.
+pub fn Service.take_over(s: Service, epoch: u64, url: str, headers: Vec<(str, str)>,
+    synced: nuvio.subsync_load.AutoSyncSyncedSubtitle) {
+    let wanted = url.clone()
+    let held = headers.clone()
+    s.box.with { mut b =>
+        if b.epoch == epoch {
+            b.commands.push(.TakeOver { url: wanted.clone(), headers: held.clone(), run: synced.start(wanted) })
+        }
+    }
+}
+
+/// The search is over and does not need the fallback.
+pub fn Service.finish_search(s: Service, epoch: u64) {
+    s.box.with { mut b =>
+        if b.epoch == epoch { b.commands.push(.Disarm) }
+    }
+}
+
+pub fn Service.take_commands(s: Service) -> Vec<AudioCommand> {
+    s.box.with { mut b => std.mem.replace(mut b.commands, []) }
+}
+
+pub fn Service.act(s: Service, move action: AudioAction) {
+    let carried: Vec<AudioAction> = [move action]
+    s.box.with { mut b =>
+        let next: Option<AudioAction> = try carried.pop()
+        if next is .Some(a) { b.actions.push(move a) }
+    }
+}
+
+pub fn Service.take_actions(s: Service) -> Vec<AudioAction> {
+    s.box.with { mut b => std.mem.replace(mut b.actions, []) }
+}
+
+/// The audio thread asks for the player's position while it has a film in hand.
+pub fn Service.want_playback(s: Service, wanted: bool) { s.box.with { mut b => b.wants_playback = wanted } }
+
+pub fn Service.wants_playback(s: Service) -> bool { s.box.with { mut b => b.wants_playback } }
+
+/// True once a second: the audio tracks are worth asking for again.
+pub fn Service.language_due(s: Service, now_ms: i64) -> bool {
+    s.box.with { mut b =>
+        let due = b.language_at_ms == 0 || now_ms - b.language_at_ms >= 1_000
+        if due { b.language_at_ms = now_ms }
+        due
+    }
+}
+
+/// `language` is None when it was not asked for this time.
+pub fn Service.report_playback(s: Service, position_ms: i64, duration_ms: i64, is_playing: bool, language: Option<Option<str>>) {
+    let fresh: Option<str> = match language {
+        .Some(found) => match found { .Some(l) => .Some(l.clone()), .None => .None },
+        .None => .None,
+    }
+    let asked = language.is_some()
+    s.box.with { mut b =>
+        b.playback.position_ms = position_ms
+        b.playback.duration_ms = duration_ms
+        b.playback.is_playing = is_playing
+        if asked { b.playback.audio_language = match fresh { .Some(l) => .Some(l.clone()), .None => .None } }
+    }
+}
+
+pub fn Service.playback(s: Service) -> AudioPlayback {
+    s.box.with { mut b =>
+        AudioPlayback { position_ms: b.playback.position_ms, duration_ms: b.playback.duration_ms,
+            is_playing: b.playback.is_playing,
+            audio_language: match b.playback.audio_language { .Some(l) => .Some(l.clone()), .None => .None } }
+    }
+}
+
+pub fn Service.queue(s: Service, move job: AudioFetchJob) {
+    let carried: Vec<AudioFetchJob> = [move job]
+    s.box.with { mut b =>
+        let next: Option<AudioFetchJob> = try carried.pop()
+        if next is .Some(j) { b.jobs.push(move j) }
+    }
+}
+
+/// The oldest job that is due.
+pub fn Service.take_job(s: Service, now_ms: i64) -> Option<AudioFetchJob> {
+    s.box.with { mut b =>
+        let found: Option<AudioFetchJob> = .None
+        for i in 0..b.jobs.len() {
+            if b.jobs[i].not_before_ms <= now_ms {
+                let taken: Option<AudioFetchJob> = try b.jobs.remove(i)
+                found = move taken
+                break
+            }
+        }
+        move found
+    }
+}
+
+pub fn Service.answer(s: Service, move fetched: AudioFetched) {
+    let carried: Vec<AudioFetched> = [move fetched]
+    s.box.with { mut b =>
+        let next: Option<AudioFetched> = try carried.pop()
+        if next is .Some(f) { b.fetched.push(move f) }
+    }
+}
+
+pub fn Service.take_fetched(s: Service) -> Vec<AudioFetched> {
+    s.box.with { mut b => std.mem.replace(mut b.fetched, []) }
+}
+
+/// Jobs of a film that is gone.
+pub fn Service.drop_jobs(s: Service) { s.box.with { mut b => b.jobs = [] } }

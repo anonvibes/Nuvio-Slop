@@ -42,7 +42,7 @@ fn run(token: str, move app: App) -> u8
         std.sys.TlsRoots, http.HostLookup, tls.Tls, nuvio.core.Windows, std.Unsafe,
         nuvio.native.Kernel, nuvio.native.Calls, nuvio.native.Callbacks, nuvio.native.Win32, nuvio.native.Threads,
         nuvio.native.HostEntry, nuvio.player_runtime.PlayerHost, nuvio.player_runtime.Player,
-        nuvio.player_runtime.ExternalLink, std.sys.Process } {
+        nuvio.player_runtime.ExternalLink, std.sys.Process, nuvio.audiosync.SoundMpv, nuvio.audiosync.SpeechLib } {
     let status: u8 = 0u8
     App.initialize(app)
     scope {
@@ -110,6 +110,10 @@ pub fn main() -> u8
             let cache: str = core.storage.cache.clone()
             let folder: str = provide { std.Unsafe, nuvio.native.Kernel } { player_folder() }
             let player_slot = nuvio.player_runtime.new_player_slot()
+            // libmpv and the speech library are looked for where the player library is.
+            let library_folders: Vec<str> = provide { std.Unsafe, nuvio.native.Kernel } {
+                nuvio.native.candidate_directories(.None, [], nuvio.native.program_directory())
+            }
             provide {
                 nuvio.core.Windows,
                 std.Unsafe,
@@ -122,6 +126,9 @@ pub fn main() -> u8
                 nuvio.player_runtime.PlayerHost.Native(nuvio.native.PlayerService.new(.None, folder, cache),
                     player_slot),
                 nuvio.native.PlayerNative(player_slot),
+                nuvio.audiosync.SoundCalls,
+                nuvio.audiosync.SoundMpv.Windows(library_folders.clone()),
+                nuvio.audiosync.SpeechLib.Windows(library_folders),
                 nuvio.native.Pipes,
                 nuvio.player_runtime.ExternalLink.Live,
                 crypto.awslc.Sys,

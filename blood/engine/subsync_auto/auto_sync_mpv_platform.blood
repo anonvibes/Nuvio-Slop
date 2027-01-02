@@ -14,7 +14,7 @@ pub fn retimed_subtitle_extension(text: str) -> str {
 }
 
 // Rust's `{:x}` of a Java string hash: the 32 bits in lower-case hex, no padding.
-fn hash_hex(value: str) -> str {
+pub fn hash_hex(value: str) -> str {
     let bits = nuvio.debrid.java_string_hash(value).to_u32()
     let digits = "0123456789abcdef"
     let out = ""

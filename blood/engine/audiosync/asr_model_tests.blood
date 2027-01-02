@@ -1,0 +1,110 @@
+namespace nuvio.audiosync
+
+// The model download against a stub server, with files of a few bytes in place of the real model.
+
+fn small_asset(name: str, body: str) -> AsrAsset {
+    AsrAsset { name: name.clone(), size: body.len(), sha256: std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(body).view_of())) }
+}
+
+fn small_sources() -> AsrSources {
+    let optimized: Vec<AsrAsset> = [small_asset("encoder.int8.ort", "encoder"), small_asset("decoder.int8.ort", "decoder"),
+        small_asset("joiner.int8.ort", "joiner"), small_asset(ASR_TOKENS_FILE, "tokens")]
+    let legacy: Vec<AsrAsset> = [small_asset("encoder.int8.onnx", "ENCODER"), small_asset("decoder.int8.onnx", "DECODER"),
+        small_asset("joiner.int8.onnx", "JOINER"), small_asset(ASR_TOKENS_FILE, "tokens")]
+    AsrSources { ort_version: "v-ort", optimized: move optimized, ort_base: "http://model/ort/", onnx_version: "v-onnx",
+        legacy: move legacy, onnx_base: "http://model/onnx/" }
+}
+
+fn served(path: str, body: str) -> http.StubRoute { http.StubRoute.text(.Get, .Exact { path: path.clone() }, 200u16, body) }
+
+fn upstream(move config: http.ClientStubConfig) -> http.ClientStubConfig {
+    let out = config.with_default_reply(http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("") }).with_chunk_size(3u64)
+    out.routes.push(served("/onnx/encoder-epoch-30-avg-1.int8.onnx", "ENCODER"))
+    out.routes.push(served("/onnx/decoder-epoch-30-avg-1.int8.onnx", "DECODER"))
+    out.routes.push(served("/onnx/joiner-epoch-30-avg-1.int8.onnx", "JOINER"))
+    out.routes.push(served("/onnx/tokens.txt", "tokens"))
+    out
+}
+
+fn optimized_server() -> http.ClientStubConfig {
+    let config = upstream(move http.ClientStubConfig.empty())
+    config.routes.push(served("/ort/encoder.int8.ort", "encoder"))
+    config.routes.push(served("/ort/decoder.int8.ort", "decoder"))
+    config.routes.push(served("/ort/joiner.int8.ort", "joiner"))
+    config.routes.push(served("/ort/tokens.txt", "tokens"))
+    config
+}
+
+/// The optimized encoder is wrong (same length), so the upstream files are used.
+fn corrupt_server() -> http.ClientStubConfig {
+    let config = upstream(move http.ClientStubConfig.empty())
+    config.routes.push(served("/ort/encoder.int8.ort", "ENCODEr"))
+    config
+}
+
+fn nothing_there() -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("") })
+}
+
+test "the speech model downloads, is verified, and can be removed" {
+    provide { std.sys.MemFs, http.Client.Stub(optimized_server()) } {
+        let sources = small_sources()
+        let model = AsrModel.new()
+        defer AsrModel.close(move model)
+        assert !model.state("/data", sources).downloaded
+        assert model.state("/data", sources).size_mb == 74i32
+        model.download("/data", sources)
+        assert model.state("/data", sources).downloading
+        assert model.run_download("/data", sources, { => }, { => false })
+        let state = model.state("/data", sources)
+        assert state.downloaded && !state.downloading && state.error.is_none()
+        let files = recognizer_files("/data", sources).get()?
+        assert files.encoder == "/data/audiosync/asr/v-ort/encoder.int8.ort"
+        assert files.provider == "cpu:/data/audiosync/asr/v-ort/cpu.conf"
+        assert std.sys.Fs.read_text("/data/audiosync/asr/v-ort/cpu.conf")?.starts_with("GraphOptimizationLevel=0\n")
+        assert !std.sys.Fs.exists("/data/audiosync/asr/v-ort/encoder.int8.ort.part")?
+        model.delete("/data", sources)
+        assert !model.state("/data", sources).downloaded
+    }
+}
+
+test "a wrong checksum falls back to the upstream speech model" {
+    provide { std.sys.MemFs, http.Client.Stub(corrupt_server()) } {
+        let sources = small_sources()
+        let model = AsrModel.new()
+        defer AsrModel.close(move model)
+        model.download("/data", sources)
+        assert model.run_download("/data", sources, { => }, { => false })
+        let state = model.state("/data", sources)
+        assert state.downloaded && state.error.is_none()
+        let files = recognizer_files("/data", sources).get()?
+        assert files.encoder == "/data/audiosync/asr/v-onnx/encoder.int8.onnx"
+        assert files.provider == "cpu"
+    }
+}
+
+test "a failed speech model download says so, and a cancelled one leaves nothing" {
+    provide { std.sys.MemFs, http.Client.Stub(nothing_there()) } {
+        let sources = small_sources()
+        let model = AsrModel.new()
+        defer AsrModel.close(move model)
+        model.download("/data", sources)
+        assert model.run_download("/data", sources, { => }, { => false })
+        assert model.state("/data", sources).error == .Some("HTTP 404; HTTP 404")
+        model.download("/data", sources)
+        model.cancel()
+        assert model.run_download("/data", sources, { => }, { => false })
+        let state = model.state("/data", sources)
+        assert !state.downloaded && !state.downloading && state.error.is_none()
+        assert !std.sys.Fs.exists("/data/audiosync/asr/v-ort")?
+    }
+}
+
+test "the pinned speech model addresses and sizes" {
+    let sources = AsrSources.pinned()
+    assert sources.ort_base == "https://github.com/NuvioMedia/speech-models/releases/download/gigaspeech-2023-12-12-ort-v1/"
+    assert sources.onnx_base.ends_with("/resolve/f7515a672ffb69232794aaaa44a0a360f7f25cd1/")
+    assert sources.optimized.len() == 4 && sources.legacy.len() == 4
+    assert sources.optimized[0].size == 72_881_256u64 && sources.legacy[0].size == 72_850_738u64
+    for i in 0..4u64 { assert sources.optimized[i].sha256.len() == 64 && sources.legacy[i].sha256.len() == 64 }
+}

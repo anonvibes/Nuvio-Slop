@@ -228,6 +228,7 @@ pub fn Driver.request_back(mut d: Driver, app: nuvio.App) needs { PlayerHost, st
     let .Some(session) = std.mem.replace(mut d.session, .None) else { return }
     let current = session
     app.subsync.cancel()
+    app.subsync.audio.post(.Release)
     current.flush_progress(app, .Stop)
     app.servers.stop_playback(current.active.url)
     current.party_leave_playback(app)

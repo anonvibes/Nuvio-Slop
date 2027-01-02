@@ -1,0 +1,154 @@
+namespace nuvio.audiosync
+
+// A made-up libmpv and speech library. The "film" speaks the given lines: each line is a voice-like
+// sound carrying its number, which the made-up recogniser reads back as that line's words.
+
+const MARKER: f32 = 1.5f32
+
+pub struct FakeSound {
+    /// (start ms, end ms) of each spoken line.
+    pub spoken: Vec<(i64, i64)> = []
+    pub created: u64 = 0u64
+    pub destroyed: u64 = 0u64
+    pub transcriptions: u64 = 0u64
+    pub words_heard: u64 = 0u64
+    pcm: str = ""
+    start_ms: i64 = 0
+    end_ms: i64 = 0
+    paused: bool = true
+    step: u64 = 0u64
+}
+
+pub fn new_fake_sound(spoken: [(i64, i64, str)]) -> u64 {
+    let lines: Vec<(i64, i64)> = []
+    for i in 0..spoken.len() { lines.push((spoken[i].0, spoken[i].1)) }
+    std.hot.box_new_shared(FakeSound { spoken: move lines })
+}
+
+pub fn fake_counts(handle: u64) -> (u64, u64, u64, u64) {
+    std.hot.try_with_box_mut<FakeSound, (u64, u64, u64, u64)>(handle) { mut f =>
+        (f.created, f.destroyed, f.transcriptions, f.words_heard) } ?? (0u64, 0u64, 0u64, 0u64)
+}
+
+fn milliseconds(text: str) -> i64 {
+    let parsed: Option<f64> = try std.num.parse_f64(text)
+    ((parsed ?? 0.0) * 1_000.0 + 0.5).to_i64()
+}
+
+/// The words of line `number`.
+pub fn fake_words(number: u64) -> str { "alpha$number bravo$number charlie$number delta$number" }
+
+fn push_sample(mut out: Vec<u8>, value: f32) {
+    let bits = value.to_bits()
+    out.push((bits & 0xFFu32).to_u8())
+    out.push(((bits >> 8u32) & 0xFFu32).to_u8())
+    out.push(((bits >> 16u32) & 0xFFu32).to_u8())
+    out.push(((bits >> 24u32) & 0xFFu32).to_u8())
+}
+
+/// The sound of [start_ms, end_ms) as a float file.
+fn fake_pcm(spoken: [(i64, i64)], start_ms: i64, end_ms: i64) -> Vec<u8> {
+    let voice = synthetic_voice()
+    let total = ((end_ms - start_ms) * 16).to_u64()
+    let samples: Vec<f32> = Vec.filled(total, 0.0f32)
+    for c in 0..spoken.len() {
+        let from = std.num.max(spoken[c].0, start_ms)
+        let to = std.num.min(spoken[c].1, end_ms)
+        if to <= from { continue }
+        let first = ((from - start_ms) * 16).to_u64()
+        let last = ((to - start_ms) * 16).to_u64()
+        for i in first..last {
+            samples[i] = voice[i % voice.len()]
+            // Twice a tenth of a second: a marker, then the line's number.
+            if i % 800 == 0 && i + 1 < last { samples[i] = MARKER }
+            if i % 800 == 1 && i > first { samples[i] = c.to_f32() / 10_000.0f32 }
+        }
+    }
+    let out: Vec<u8> = Vec.with_capacity(total * 4)
+    for i in 0..total { push_sample(mut out, samples[i]) }
+    out
+}
+
+pub layer SoundMpv.Fake(handle: u64): SoundMpv needs { std.sys.Fs } {
+    fn create() -> u64 {
+        std.hot.try_with_box_mut<FakeSound, u64>(handle) { mut f =>
+            f.created += 1u64
+            f.paused = true
+            f.step = 0u64
+            f.created } ?? 0u64
+    }
+    fn set_option(mpv: u64, name: str, value: str) {
+        let _ = std.hot.try_with_box_mut<FakeSound, ()>(handle) { mut f =>
+            if name == "ao-pcm-file" { f.pcm = value.clone() }
+            if name == "start" { f.start_ms = milliseconds(value) }
+            if name == "end" { f.end_ms = milliseconds(value) }
+        }
+    }
+    fn set_property(mpv: u64, name: str, value: str) {
+        let _ = std.hot.try_with_box_mut<FakeSound, ()>(handle) { mut f =>
+            if name == "end" { f.end_ms = milliseconds(value) }
+            if name == "pause" { f.paused = value == "yes" }
+        }
+    }
+    fn initialize(mpv: u64) -> bool { true }
+    fn load_file(mpv: u64, url: str) {}
+    fn wait_event(mpv: u64) -> i32 { fake_event(handle) }
+    fn property(mpv: u64, name: str) -> Option<str> {
+        let start: i64 = std.hot.try_with_box_mut<FakeSound, i64>(handle) { mut f => f.start_ms } ?? 0i64
+        match name {
+            "seekable" => .Some("yes"),
+            "file-format" => .Some("mkv"),
+            "file-size" => .Some("100000000"),
+            "duration" => .Some("2700.0"),
+            "time-pos" => .Some("${start / 1_000}"),
+            _ => .None,
+        }
+    }
+    fn destroy(mpv: u64) {
+        let _ = std.hot.try_with_box_mut<FakeSound, ()>(handle) { mut f => f.destroyed += 1u64 }
+    }
+}
+
+/// Loaded, then (once unpaused) restarted with the sound written, then the end.
+fn fake_event(handle: u64) -> i32 needs { std.sys.Fs } {
+    let (step, paused, path) = std.hot.try_with_box_mut<FakeSound, (u64, bool, str)>(handle) { mut f =>
+        (f.step, f.paused, f.pcm.clone()) } ?? (0u64, true, "")
+    if step > 0u64 && paused { return 0i32 }
+    let _ = std.hot.try_with_box_mut<FakeSound, ()>(handle) { mut f => f.step += 1u64 }
+    if step == 0u64 { return 8i32 }
+    if step > 1u64 { return 7i32 }
+    let bytes: Vec<u8> = std.hot.try_with_box_mut<FakeSound, Vec<u8>>(handle) { mut f =>
+        fake_pcm(f.spoken.view_of(), f.start_ms, f.end_ms) } ?? []
+    try { std.sys.Fs.write_atomic(path, bytes.view_of())? } catch { std.sys.IoError { .. } => {} }
+    21i32
+}
+
+/// Reads the markers back: one line per number, its words spread over what was heard of it.
+fn fake_transcribe(samples: [f32]) -> SpeechTokens {
+    let out = SpeechTokens {}
+    let seen: Set<u64> = Set.new()
+    for i in 0..samples.len() {
+        if samples[i] != MARKER || i + 1 >= samples.len() { continue }
+        let number = (samples[i + 1] * 10_000.0f32 + 0.5f32).to_u64()
+        if !seen.insert(number) { continue }
+        let words = fake_words(number).split(" ")
+        for w in 0..words.len() {
+            out.tokens.push(" ${words[w]}")
+            out.timestamps.push(i.to_f64() / 16_000.0 + w.to_f64() * 0.2)
+        }
+    }
+    out
+}
+
+pub layer SpeechLib.Fake(handle: u64): SpeechLib {
+    fn create(files: RecognizerFiles, threads: i32) -> u64 { 7u64 }
+    fn transcribe(recognizer: u64, samples: [f32]) -> Option<SpeechTokens> {
+        let out = fake_transcribe(samples)
+        let _ = std.hot.try_with_box_mut<FakeSound, ()>(handle) { mut f =>
+            f.transcriptions += 1u64
+            f.words_heard += out.tokens.len()
+        }
+        .Some(move out)
+    }
+    fn destroy(recognizer: u64) {}
+}

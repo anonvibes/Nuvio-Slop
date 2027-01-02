@@ -341,3 +341,284 @@ test "speech running when sampling ends is kept and too little is not" {
     let found = segmenter.drain()
     assert found.len() == 1 && found[0].start_frame == 0
 }
+
+fn long_pool(cues: [(i64, i64, str)]) -> SubtitleCandidatePool {
+    let pool = pool_for(cues)
+    pool.media_duration_ms = duration_20_min()
+    pool
+}
+
+/// Plays `full` from the start, a minute of look-ahead ahead of the playhead.
+fn replay(mut pool: SubtitleCandidatePool, full: SpeechTimeline) -> Option<(Winner, i64)> {
+    let all = everything(full)
+    let live = SpeechTimeline.new()
+    let copied: u64 = 0
+    let end_ms = (all.len().to_i64().to_f64() * FRAME_DURATION_MS).to_i64()
+    let position: i64 = 0
+    while position <= end_ms {
+        let horizon = std.num.min(all.len(), frames_of(position + 60_000).to_i64().to_u64())
+        copy_known(all, mut live, copied, horizon)
+        copied = std.num.max(copied, horizon)
+        match pool.update(live, no_words(), position) {
+            .Some(winner) => return .Some((winner, position)),
+            .None => {},
+        }
+        position += 10_000
+    }
+    .None
+}
+
+test "finds the file that fits when the chosen one never will" {
+    let spoken = film_cues(500, duration_20_min())
+    let speech = speech_under(spoken, 1.0, 0.0, 501)
+    let chosen = film_cues(502, duration_20_min())
+    let pool = long_pool(chosen)
+    for i in 0..4i32 { let _ = pool.add_candidate("decoy${i}", film_cues(510 + i, duration_20_min())) }
+    assert !pool.add_candidate("copy", chosen)
+    let _ = pool.add_candidate("short", film_cues(520, 8 * 60_000))
+    let _ = pool.add_candidate("good", moved_cues(spoken, -3_000))
+
+    let found = replay(mut pool, speech).get()?
+    assert found.0.key == "good"
+    assert std.f64.abs(delay_at_ten_minutes(found.0) - 3_000.0) < 80.0
+    assert found.1 <= 5 * 60_000
+    assert pool.summary().contains("ruled out")
+}
+
+test "stays quiet when the chosen file fits" {
+    let spoken = film_cues(600, duration_20_min())
+    let speech = speech_under(spoken, 1.0, 1_500.0, 601)
+    let pool = long_pool(spoken)
+    for i in 0..3i32 { let _ = pool.add_candidate("decoy${i}", film_cues(610 + i, duration_20_min())) }
+    let _ = pool.add_candidate("alsoGood", moved_cues(spoken, 700))
+    // As the engine does: the chosen subtitle's own tracker gets the first say.
+    let tracker = AudioSyncTracker.new(SubtitleSpeechTrack.from_cues(spoken))
+    let all = everything(speech)
+    let live = SpeechTimeline.new()
+    let copied: u64 = 0
+    let position: i64 = 0
+    let locked = false
+    while !locked && position <= duration_20_min() {
+        let horizon = std.num.min(all.len(), frames_of(position + 60_000).to_i64().to_u64())
+        copy_known(all, mut live, copied, horizon)
+        copied = std.num.max(copied, horizon)
+        let _ = tracker.update(live, position)
+        if tracker.model is .Some {
+            locked = true
+        } else {
+            assert pool.update(live, no_words(), position) is .None
+        }
+        position += 10_000
+    }
+    assert locked
+}
+
+test "never picks an unrelated file" {
+    // Smaller than the Rust case (one 12-minute film, three files): the full one outlasts the time limit.
+    let speech = speech_under(film_cues(700, 12 * 60_000), 1.0, 0.0, 710)
+    let pool = pool_for(film_cues(720, 12 * 60_000))
+    pool.media_duration_ms = 12 * 60_000
+    for i in 0..3i32 { let _ = pool.add_candidate("decoy${i}", film_cues(730 + i, 12 * 60_000)) }
+    assert replay(mut pool, speech) is .None
+}
+
+test "uncertain early speech keeps all candidates and later dialogue can recover" {
+    let spoken = film_cues(950, duration_20_min())
+    let pool = long_pool(film_cues(951, duration_20_min()))
+    for i in 0..11i32 { let _ = pool.add_candidate("decoy${i}", film_cues(960 + i, duration_20_min())) }
+    let _ = pool.add_candidate("good", moved_cues(spoken, -3_000))
+
+    let random = nuvio.core.KotlinRandom.new(980)
+    let live = SpeechTimeline.new()
+    for frame in 0..frames_of(4 * 60_000) { live.record(frame, random_float(mut random)) }
+    for pass in 0..6i64 {
+        live.record(0, random_float(mut random))
+        assert pool.update(live, no_words(), pass * 10_000) is .None
+    }
+    assert pool.summary() == "testing 12"
+
+    let full = speech_under(spoken, 1.0, 0.0, 981)
+    let end = full.known_range().get()?.1 + 1
+    let from = frames_of(9 * 60_000)
+    let later = full.snapshot(from, end)
+    for index in 0..later.len() { live.record(from + index.to_i32(), later[index]) }
+    let winner_key = ""
+    for pass in 0..3i64 {
+        live.record(0, random_float(mut random))
+        match pool.update(live, no_words(), 60_000 + pass * 10_000) {
+            .Some(winner) => {
+                winner_key = winner.key.clone()
+                break
+            },
+            .None => {},
+        }
+    }
+    assert winner_key == "good"
+}
+
+/// Lines heard at sampled places several minutes apart, so the reference's rate is known.
+fn sampled_words(heard: [HeardWord]) -> Vec<HeardWord> {
+    let words: Vec<HeardWord> = Vec.new()
+    for i in 0..heard.len() {
+        let s = heard[i].segment
+        if s < 6 || (s >= 40 && s <= 45) || s >= 84 {
+            words.push(HeardWord { time_sec: heard[i].time_sec, segment: s, key: heard[i].key.clone() })
+        }
+    }
+    words
+}
+
+test "chosen file that fits the recognised reference is synced directly" {
+    let random = nuvio.core.KotlinRandom.new(820)
+    let english = script_with(mut random, 90)
+    let words = sampled_words(hear(english, 5.0, mut random, english.len()))
+    let pool = pool_for(retext(english, -4_200, "linie tradusa"))
+    pool.add_reference("english", english)
+    for i in 0..3i32 { let _ = pool.add_candidate("decoy${i}", retext(script(830 + i, 90), 0, "linie")) }
+    let winner = pool.update(SpeechTimeline.new(), words, 0).get()?
+    assert winner.chosen
+    assert std.f64.abs(winner.model.segments[0].shift_ms - 9_200.0) < 80.0
+    assert pool.finished()
+}
+
+test "chosen file is never stretched by a tenth of a percent" {
+    let random = nuvio.core.KotlinRandom.new(840)
+    let words_list = vocabulary()
+    let t: i64 = 20_000
+    let english: Vec<(i64, i64, str)> = Vec.new()
+    for _ in 0..560 {
+        let count = 2 + random.index(3)
+        let text: str = words_list[random.index(words_list.len())].clone()
+        for _ in 1..count {
+            text.push(" ")
+            text.push(words_list[random.index(words_list.len())])
+        }
+        let length = 800 + long_below(mut random, 700)
+        english.push((t, t + length, move text))
+        t += length + 300 + long_below(mut random, 700)
+    }
+    let heard = hear(english, 5.0, mut random, english.len())
+    let words: Vec<HeardWord> = Vec.new()
+    for i in 0..heard.len() {
+        let s = heard[i].segment
+        if s < 20 || (s >= 270 && s <= 300) || s >= 540 {
+            words.push(HeardWord { time_sec: heard[i].time_sec, segment: s, key: heard[i].key.clone() })
+        }
+    }
+    let chosen: Vec<(i64, i64, str)> = Vec.new()
+    for i in 0..english.len() {
+        chosen.push((
+            (english[i].0.to_f64() / 1.001).to_i64() - 4_200,
+            (english[i].1.to_f64() / 1.001).to_i64() - 4_200,
+            "linie",
+        ))
+    }
+    let pool = pool_for(chosen)
+    pool.add_reference("english", english)
+    let _ = pool.add_candidate("decoy", retext(script(850, 400), 0, "linie"))
+    match pool.update(SpeechTimeline.new(), words, 0) {
+        .Some(winner) => {
+            assert winner.model.segments.len() == 1
+            assert winner.model.segments[0].scale == 1.0
+        },
+        .None => {},
+    }
+}
+
+test "stretches match one array exactly" {
+    let random = nuvio.core.KotlinRandom.new(50)
+    let spoken = lines_between(mut random, 20_000, 30 * 60_000)
+    let track = SubtitleSpeechTrack.from_cues(moved_cues(spoken, -2_000))
+    let frames = frames_of(25 * 60_000)
+    let whole = speech_under(spoken, 1.0, 0.0, 51).snapshot(0, frames)
+    let holed = SpeechTimeline.new()
+    let hole_from = frames / 3
+    let hole_to = hole_from + frames_of(5 * 60_000)
+    for f in 0..frames {
+        if f < hole_from || f >= hole_to { holed.record(f, whole[f.to_i64().to_u64()]) }
+    }
+    let segments = holed.segments(0, std.i32.MAX, DEFAULT_JOIN_GAP_FRAMES, std.i32.MAX)
+    assert segments.len() == 2
+    let single = estimate_probabilities(
+        holed.snapshot(0, frames), 0, track, candidate_scales(), -60_000.0, 60_000.0, DETECTOR_BIAS_MS,
+    ).get()?
+    let split = estimate_alignment(segments, track, candidate_scales(), -60_000.0, 60_000.0, DETECTOR_BIAS_MS).get()?
+    assert single.scale == split.scale
+    assert std.f64.abs(single.shift_ms - split.shift_ms) < 0.000001
+    assert std.f64.abs(single.peak - split.peak) < 0.000000001
+    assert split.cue_count < single.cue_count
+}
+
+/// The direct masked Pearson correlation per lag, to check the transform-based one.
+fn direct_peak(slice: [f32], from_frame: i32, track: SubtitleSpeechTrack) -> f64 {
+    let frame_ms = FRAME_DURATION_MS.to_i64()
+    let min_lag = (nuvio.subsync_auto.round_to_long(-10_000.0 + DETECTOR_BIAS_MS) / frame_ms).to_i32() - 1
+    let max_lag = (nuvio.subsync_auto.round_to_long(10_000.0 + DETECTOR_BIAS_MS) / frame_ms).to_i32() + 1
+    let sum: f64 = 0.0
+    let known: f64 = 0.0
+    for i in 0..slice.len() {
+        if !std.f32.is_nan(slice[i]) {
+            sum += slice[i].to_f64()
+            known += 1.0
+        }
+    }
+    let mean = sum / known
+    let squares: f64 = 0.0
+    for i in 0..slice.len() {
+        if !std.f32.is_nan(slice[i]) { squares += (slice[i].to_f64() - mean) * (slice[i].to_f64() - mean) }
+    }
+    let norm = std.f64.sqrt(squares)
+    let best: f64 = -2.0
+    for lag in min_lag..max_lag + 1 {
+        let g = track.render(from_frame - lag, from_frame - lag + slice.len().to_i32(), 1.0)
+        let c1: f64 = 0.0
+        let cm: f64 = 0.0
+        let cm2: f64 = 0.0
+        for i in 0..slice.len() {
+            if std.f32.is_nan(slice[i]) { continue }
+            c1 += (slice[i].to_f64() - mean) * g[i]
+            cm += g[i]
+            cm2 += g[i] * g[i]
+        }
+        let variance = cm2 - cm * cm / known
+        if variance > 0.000001 * known && cm > 0.5 { best = std.num.max(best, c1 / (norm * std.f64.sqrt(variance))) }
+    }
+    best
+}
+
+test "correlation matches direct computation with and without gaps" {
+    let random = nuvio.core.KotlinRandom.new(60)
+    let spoken = lines_between(mut random, 5_000, 90_000)
+    let track = SubtitleSpeechTrack.from_cues(moved_cues(spoken, -1_300))
+    let full = speech_under(spoken, 1.0, 0.0, 61).snapshot(0, 2_500)
+    for gaps in 0..2 {
+        let from_frame = 40i32
+        let slice: Vec<f32> = Vec.new()
+        for f in 40..2_500u64 { slice.push(if gaps == 1 && f >= 900 && f < 960 { std.f32.NAN } else { full[f] }) }
+        let copy: Vec<f32> = Vec.new()
+        for i in 0..slice.len() { copy.push(slice[i]) }
+        let scales: Vec<f64> = [1.0]
+        let estimate = estimate_probabilities(
+            move copy, from_frame, track, scales, -10_000.0, 10_000.0, DETECTOR_BIAS_MS,
+        ).get()?
+        assert std.f64.abs(direct_peak(slice, from_frame, track) - estimate.peak) < 0.000000001
+        assert std.f64.abs(estimate.shift_ms - 1_300.0) < 64.0
+    }
+}
+
+test "spot openings find speech when the subtitle is off" {
+    let spoken: Vec<(i64, i64, str)> = Vec.new()
+    for part in 0..4i64 {
+        let base = (8 + part * 22) * 60_000
+        let first = nuvio.core.KotlinRandom.new((70 + part).to_i32())
+        for cue in lines_between(mut first, base, base + 25_000) { spoken.push((cue.0, cue.1, cue.2.clone())) }
+        let second = nuvio.core.KotlinRandom.new((80 + part).to_i32())
+        for cue in lines_between(mut second, base + 9 * 60_000, base + 12 * 60_000) {
+            spoken.push((cue.0, cue.1, cue.2.clone()))
+        }
+    }
+    let tracks: Vec<SubtitleSpeechTrack> = [SubtitleSpeechTrack.from_cues(moved_cues(spoken, -15_000))]
+    let spots = plan_spots(tracks, 6_000_000, 4, 30_000, 0)
+    assert spots.len() == 4
+    for spot in spots { assert overlap_of(spoken, spot, spot + 8_000) > 4_000 }
+}

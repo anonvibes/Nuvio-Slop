@@ -1,0 +1,564 @@
+namespace nuvio.audiosync
+
+// Port of mpv_spot_audio_sync_fallback.rs and desktop_audio_sync_fallback.rs, with the work
+// spot_audio_sync_engine.rs does as tasks there: `AudioWorker.step` is one turn of the audio thread.
+// It owns one engine per film, performs its effects, reads the sound a piece at a time and feeds the
+// speech recogniser.
+
+const TICK_MS: i64 = 250
+const UNMATCHED_REPORT_MS: i64 = 5 * 60_000
+const SETTINGS_MS: i64 = 1_000
+const KEEP_RECOGNIZER_MS: i64 = 3 * 60_000
+
+/// The subtitle being synced to the sound.
+struct Target {
+    serial: u64
+    url: str
+    body: str
+    shown_path: Option<str> = .None
+}
+
+/// The fallback of one film.
+struct Runner {
+    id: u64
+    source: AudioSource
+    engine: SpotAudioSyncEngine
+    armed: bool = false
+    content_type: Option<str> = .None
+    video_id: Option<str> = .None
+    candidates: Vec<AudioSyncReference> = []
+    /// None or one.
+    target: Vec<Target> = []
+    active_url: Option<str> = .None
+    ticking: bool = false
+    ticked_at_ms: i64 = 0
+    applied: str = ""
+    pending: Option<AudioSyncStatus> = .None
+    status_run: Option<nuvio.subsync_load.AutoSyncStatus> = .None
+    unmatched_played_ms: i64 = 0
+    unmatched_reported: bool = false
+    lock_confirmed: bool = false
+    /// None or one.
+    read: Vec<SpotRead> = []
+    /// (session, when)
+    settles: Vec<(u64, i64)> = []
+}
+
+pub struct AudioWorker {
+    /// Where the speech model comes from, which says where it is on disk.
+    priv sources: AsrSources
+    /// None or one.
+    priv runners: Vec<Runner> = []
+    priv next: u64 = 0u64
+    priv settings_at_ms: i64 = 0
+    /// 0 while none is loaded.
+    priv recognizer: u64 = 0u64
+    priv recognizer_used: bool = false
+    priv released_at_ms: i64 = 0
+}
+
+pub fn AudioWorker.new(move sources: AsrSources) -> AudioWorker { AudioWorker { sources: move sources } }
+
+/// A clock that only goes forwards, in milliseconds.
+pub fn monotonic_ms() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000).to_i64() + 1 }
+
+/// A subtitle or stream address must not reach the log.
+pub fn without_urls(message: str) -> str {
+    let out = ""
+    let words = message.split(" ")
+    for i in 0..words.len() {
+        if i > 0 { out.push(" ") }
+        let word = words[i].clone()
+        let at: u64 = word.find_from("http://", 0) ?? word.find_from("https://", 0) ?? word.len()
+        if at < word.len() {
+            out.push(word[0..at])
+            out.push("<url>")
+        } else {
+            out.push(word)
+        }
+    }
+    out
+}
+
+fn audio_log(app: nuvio.App, message: str) { app.bridge.log("NuvioAudioSync", without_urls(message)) }
+
+fn model_signature(model: Option<SubtitleSyncModel>) -> str {
+    let .Some(m) = model else { return "" }
+    let out = ""
+    for i in 0..m.segments.len() {
+        out.push("${m.segments[i].from_media_ms},${m.segments[i].scale},${m.segments[i].shift_ms};")
+    }
+    out
+}
+
+fn synced_state_of(app: nuvio.App, url: str, state: nuvio.subsync_load.AutoSyncState) {
+    app.subsync.synced.mark(url, state)
+}
+
+fn reference_headers(candidates: [AudioSyncReference], url: str) -> Vec<(str, str)> {
+    for i in 0..candidates.len() {
+        if candidates[i].url == url { return candidates[i].headers.clone() }
+    }
+    []
+}
+
+fn duplicate_references(list: [AudioSyncReference]) -> Vec<AudioSyncReference> {
+    let out: Vec<AudioSyncReference> = []
+    let seen: Set<str> = Set.new()
+    for i in 0..list.len() {
+        if seen.insert(list[i].url.clone()) { out.push(list[i].duplicate()) }
+    }
+    out
+}
+
+fn sampling_mode(app: nuvio.App) -> AudioSamplingMode needs { std.sys.Fs } {
+    let settings = AudioSyncSettings.load(app.core.storage)
+    if settings.sampling_mode == AudioSamplingMode.High { .High } else { .Low }
+}
+
+fn AudioWorker.model_ready(w: AudioWorker, app: nuvio.App) -> bool needs { std.sys.Fs } {
+    ready_model(app.core.storage.root, w.sources).is_some()
+}
+
+/// The fallback is on, and so is automatic sync on start.
+fn still_wanted(app: nuvio.App, profile_id: i32) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    AudioSyncSettings.load(app.core.storage).fallback_enabled
+        && app.player_settings.auto_sync.values(app.core.storage, profile_id).preferred_subtitle_auto_sync_on_start
+}
+
+// ---- one film --------------------------------------------------------------------------------
+
+fn Runner.is_target(r: Runner, serial: u64) -> bool {
+    !r.target.is_empty() && r.target[0].serial == serial && r.active_url == .Some(r.target[0].url.clone())
+}
+
+fn Runner.references(r: Runner) -> Vec<AudioSyncReference> { duplicate_references(r.candidates.view_of()) }
+
+fn Runner.write_copy(r: Runner, app: nuvio.App, url: str, text: str, original: bool) -> Option<str> needs { std.sys.Fs } {
+    let prefix = "${nuvio.subsync_auto.LIBMPV_AUTOSYNC_FILE_PREFIX}audio_${nuvio.subsync_auto.hash_hex(url)}_"
+    let extension = nuvio.subsync_auto.retimed_subtitle_extension(text)
+    let name: str = if original { "orig" } else { nuvio.subsync_auto.hash_hex(text) }
+    nuvio.subsync_auto.write_subtitle_file(app.core.storage.cache, "$prefix$name.$extension", prefix, text)
+}
+
+fn Runner.show_original(mut r: Runner, app: nuvio.App) needs { std.sys.Fs } {
+    if r.target.is_empty() || r.target[0].shown_path.is_none() { return }
+    let url: str = r.target[0].url.clone()
+    let body: str = r.target[0].body.clone()
+    let .Some(path) = r.write_copy(app, url, body, true) else { return }
+    app.subsync.audio.act(.Show { path: path.clone() })
+    r.target[0].shown_path = .Some(move path)
+}
+
+/// `stop_with`: forget the subtitle and stop listening.
+fn Runner.stop_with(mut r: Runner, app: nuvio.App, restore: bool) needs { SoundMpv, std.sys.Fs } {
+    let run: Option<nuvio.subsync_load.AutoSyncStatus> = std.mem.replace(mut r.status_run, .None)
+    r.ticking = false
+    let previous_url: Option<str> = match r.active_url { .Some(u) => .Some(u.clone()), .None => .None }
+    if !restore { r.active_url = .None }
+    r.applied = ""
+    r.pending = .None
+    r.lock_confirmed = false
+    app.subsync.synced.end(run)
+    if !r.target.is_empty() {
+        app.subsync.synced.clear()
+        if restore && previous_url == .Some(r.target[0].url.clone()) { r.show_original(app) }
+        r.target = []
+    }
+    r.engine.stop_session()
+    r.drop_read()
+}
+
+fn Runner.drop_read(mut r: Runner) needs { SoundMpv, std.sys.Fs } {
+    let reads = std.mem.replace(mut r.read, [])
+    for read in move reads {
+        let held = move read
+        held.abort()
+    }
+}
+
+fn Runner.set_candidates(mut r: Runner, now_ms: i64, list: [AudioSyncReference]) {
+    r.candidates = duplicate_references(list)
+    if r.armed { r.engine.set_reference_subtitles(now_ms, r.references()) }
+}
+
+fn Runner.arm(mut r: Runner, app: nuvio.App, model_downloaded: bool, now_ms: i64) needs { SoundMpv, std.sys.Fs, std.sys.Clock } {
+    r.stop_with(app, false)
+    if !AudioSyncSettings.load(app.core.storage).fallback_enabled { return }
+    r.engine.set_enabled(true)
+    r.engine.set_sampling_mode(sampling_mode(app))
+    r.engine.model_downloaded = model_downloaded
+    r.engine.prepare_recognizer()
+    let first = !r.armed
+    r.armed = true
+    if first { r.engine.set_content(r.content_type, r.video_id) }
+    r.engine.set_reference_subtitles(now_ms, r.references())
+    r.ticking = true
+}
+
+/// The engine's report, as the screens' sync state.
+fn Runner.handle_status(mut r: Runner, app: nuvio.App, status: AudioSyncStatus) {
+    let model = r.engine.current_model()
+    let url: str = r.target[0].url.clone()
+    match status {
+        .Synced { .. } | .Adjusted { .. } => {
+            if !r.applied.is_empty() && r.applied == model_signature(model) {
+                r.lock_confirmed = true
+                synced_state_of(app, url, .Synced)
+            } else if model.is_some() {
+                r.pending = .Some(status)
+            }
+        },
+        .Withdrawn => {
+            if model.is_none() && r.lock_confirmed {
+                r.lock_confirmed = false
+                r.status_run = .Some(app.subsync.synced.start(url))
+                r.unmatched_played_ms = 0
+                r.unmatched_reported = false
+            }
+        },
+        .Failed => { if model.is_none() { synced_state_of(app, url, .Failed) } },
+        .Unavailable => {
+            if model.is_none() {
+                r.unmatched_reported = true
+                synced_state_of(app, url, .NoAudio)
+            }
+        },
+        .Estimated { .. } => {},
+    }
+}
+
+/// Puts the subtitle retimed by the engine's model on the player.
+fn Runner.apply(mut r: Runner, app: nuvio.App, move model: Option<SubtitleSyncModel>) needs { SoundMpv, std.sys.Fs } {
+    let .Some(found) = model else {
+        r.show_original(app)
+        return
+    }
+    let url: str = r.target[0].url.clone()
+    let mapping = SyncModelTimeMapping.new(move found)
+    let made = try nuvio.subsync_load.retime_subtitle_text(r.target[0].body, mapping)
+    let retimed: Option<str> = match move made {
+        .Ok(text) => move text,
+        .Err(_) => .None,
+    }
+    let .Some(text) = retimed else {
+        audio_log(app, "this subtitle format cannot be retimed for mpv")
+        r.stop_with(app, false)
+        return
+    }
+    let .Some(path) = r.write_copy(app, url, text, false) else {
+        audio_log(app, "could not write the synced subtitle copy")
+        r.stop_with(app, false)
+        return
+    }
+    app.subsync.audio.act(.Show { path: path.clone() })
+    r.target[0].shown_path = .Some(move path)
+}
+
+/// One turn of the Kotlin ticker loop.
+fn Runner.tick(mut r: Runner, app: nuvio.App, now_ms: i64) needs { SoundMpv, std.sys.Fs } {
+    if !r.target.is_empty() && r.active_url != .Some(r.target[0].url.clone()) {
+        r.stop_with(app, false)
+        return
+    }
+    let playback = app.subsync.audio.playback()
+    r.engine.set_audio_language(playback.audio_language)
+    r.engine.on_playback_position(now_ms, std.num.max(playback.position_ms, 0i64), std.num.max(playback.duration_ms, 0i64))
+    if r.target.is_empty() { return }
+    let model = r.engine.current_model()
+    let signature = model_signature(model)
+    if signature != r.applied {
+        r.applied = move signature
+        r.apply(app, move model)
+        if r.target.is_empty() { return }
+    }
+    if std.mem.replace(mut r.pending, .None) is .Some(status) { r.handle_status(app, status) }
+    if !r.unmatched_reported && !r.engine.is_model_confirmed() {
+        if playback.is_playing { r.unmatched_played_ms += TICK_MS }
+        if r.unmatched_played_ms >= UNMATCHED_REPORT_MS {
+            r.unmatched_reported = true
+            audio_log(app, "no audio match after ${r.unmatched_played_ms / 1_000}s of playback; still searching")
+            app.subsync.synced.fail(r.status_run)
+        }
+    }
+}
+
+// ---- the thread ------------------------------------------------------------------------------
+
+fn AudioWorker.release_recognizer(mut w: AudioWorker, now_ms: i64) {
+    if w.recognizer_used {
+        w.recognizer_used = false
+        w.released_at_ms = now_ms
+    }
+}
+
+/// Performs what the engine queued until it has nothing more.
+fn AudioWorker.perform(mut w: AudioWorker, app: nuvio.App, mut r: Runner, now_ms: i64)
+    needs { SoundMpv, SpeechLib, std.sys.Fs, std.tasks.Tasks } {
+    loop {
+        let effects = r.engine.take_effects()
+        if effects.is_empty() { break }
+        for i in 0..effects.len() {
+            match effects[i] {
+                .Log { message } => audio_log(app, message),
+                // Estimates are not shown; the rest is handled on the next tick.
+                .Status { status } => {
+                    if !(status is .Estimated { .. }) && !r.target.is_empty() { r.pending = .Some(status) }
+                },
+                .RequestSwitch { url } => {
+                    if !r.target.is_empty() {
+                        app.subsync.audio.queue(AudioFetchJob { runner: r.id, fetch: .Switch { url: url.clone(),
+                            headers: reference_headers(r.candidates.view_of(), url), target: r.target[0].serial } })
+                    }
+                },
+                .Download { reference, delay_ms } => app.subsync.audio.queue(AudioFetchJob { runner: r.id,
+                    not_before_ms: now_ms + delay_ms.to_i64(), fetch: .Reference { reference: reference.duplicate() } }),
+                .DownloadListing { url, key, video_id } => app.subsync.audio.queue(AudioFetchJob { runner: r.id,
+                    fetch: .Listing { url: url.clone(), key: key.clone(), video_id: video_id.clone() } }),
+                .LoadRecognizer => {
+                    if w.recognizer == 0u64 {
+                        if recognizer_files(app.core.storage.root, w.sources) is .Some(files) {
+                            let threads = std.num.clamp(std.tasks.Tasks.width() / 2, 1u64, 4u64)
+                            w.recognizer = SpeechLib.create(files, threads.to_i32())
+                        }
+                    }
+                    w.recognizer_used = w.recognizer != 0u64
+                    r.engine.recognizer_loaded(w.recognizer != 0u64)
+                },
+                .ReleaseRecognizer => w.release_recognizer(now_ms),
+                .ReadSpots { request } => {
+                    r.drop_read()
+                    let copy = AudioSyncSpotRequest { url: request.url.clone(), headers: request.headers.clone(),
+                        spots_ms: request.spots_ms.clone(), spot_ms: request.spot_ms, target_bytes: request.target_bytes,
+                        max_bytes: request.max_bytes, min_spot_ms: request.min_spot_ms,
+                        audio_language: match request.audio_language { .Some(l) => .Some(l.clone()), .None => .None } }
+                    r.read = [SpotRead.new(move copy, "${app.core.storage.cache}/audiosync")]
+                },
+                .SettleAfter { session, delay_ms } => r.settles.push((session, now_ms + delay_ms.to_i64())),
+            }
+        }
+    }
+}
+
+fn AudioWorker.command(mut w: AudioWorker, app: nuvio.App, command: AudioCommand, now_ms: i64)
+    needs { SoundMpv, SpeechLib, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    if command is .Arm { source } {
+        let same = !w.runners.is_empty() && w.runners[0].source.url == source.url
+        if !same {
+            w.drop_runner(app, now_ms)
+            w.next += 1u64
+            let engine = SpotAudioSyncEngine.new(OPEN_SUBTITLES_FALLBACK, true, silero_weights())
+            engine.unmetered = true
+            engine.set_source(source.url, source.headers.view_of())
+            w.runners.push(Runner { id: w.next, source: AudioSource { url: source.url.clone(),
+                headers: source.headers.clone(), profile_id: source.profile_id }, engine: move engine })
+        }
+    }
+    if command is .Release {
+        w.drop_runner(app, now_ms)
+        return
+    }
+    let .Ok(found) = try w.runners.pop() else { return }
+    let r = move found
+    match command {
+        .Arm { .. } => r.arm(app, w.model_ready(app), now_ms),
+        .TakeOver { url, headers, run } => {
+            if !AudioSyncSettings.load(app.core.storage).fallback_enabled || !r.armed {
+                r.stop_with(app, false)
+                app.subsync.synced.fail(.Some(run.clone()))
+            } else {
+                r.status_run = .Some(run.clone())
+                r.active_url = .Some(url.clone())
+                app.subsync.audio.queue(AudioFetchJob { runner: r.id,
+                    fetch: .TakeOver { url: url.clone(), headers: headers.clone() } })
+            }
+        },
+        .Disarm => r.stop_with(app, false),
+        .Stop { restore } => r.stop_with(app, restore),
+        .Release => {},
+        .Content { content_type, video_id } => {
+            r.content_type = match content_type { .Some(t) => .Some(t.clone()), .None => .None }
+            r.video_id = match video_id { .Some(v) => .Some(v.clone()), .None => .None }
+            if r.armed { r.engine.set_content(content_type, video_id) }
+        },
+        .Candidates { list } => r.set_candidates(now_ms, list.view_of()),
+    }
+    w.perform(app, mut r, now_ms)
+    w.runners.push(move r)
+}
+
+fn AudioWorker.drop_runner(mut w: AudioWorker, app: nuvio.App, now_ms: i64) needs { SoundMpv, std.sys.Fs } {
+    let .Ok(found) = try w.runners.pop() else { return }
+    let r = move found
+    r.stop_with(app, false)
+    r.engine.release()
+    app.subsync.audio.drop_jobs()
+    w.release_recognizer(now_ms)
+}
+
+fn AudioWorker.fetched(mut w: AudioWorker, app: nuvio.App, mut r: Runner, done: AudioFetched, now_ms: i64)
+    needs { SoundMpv, std.sys.Fs } {
+    if done.runner != r.id { return }
+    let error: Option<str> = match done.error { .Some(e) => .Some(e.clone()), .None => .None }
+    match done.fetch {
+        .Reference { reference } => r.engine.reference_downloaded(now_ms, reference.url, done.body, error),
+        .Listing { key, video_id, .. } => r.engine.listing_downloaded(now_ms, key, video_id, done.body, error),
+        .TakeOver { url, .. } => {
+            if r.active_url != .Some(url.clone()) { return }
+            let dialogue = dialogue_or_none(done.body, url)
+            if error is .Some(why) { audio_log(app, "could not download $url for audio sync: $why") }
+            if dialogue.is_empty() {
+                app.subsync.synced.fail(r.status_run)
+                r.stop_with(app, false)
+                return
+            }
+            w.next += 1u64
+            r.target = [Target { serial: w.next, url: url.clone(), body: done.body.clone() }]
+            r.applied = ""
+            r.unmatched_played_ms = 0
+            r.unmatched_reported = false
+            r.lock_confirmed = false
+            r.ticking = true
+            audio_log(app, "AutoSync kept the original timing of $url; syncing it to sampled audio")
+            r.engine.start_session(now_ms, url, move dialogue)
+        },
+        .Switch { url, target, .. } => {
+            if error is .Some(why) {
+                audio_log(app, "could not download $url for audio sync switch: $why")
+                return
+            }
+            if !r.is_target(target) { return }
+            let dialogue = dialogue_or_none(done.body, url)
+            if dialogue.is_empty() { return }
+            r.status_run = .Some(app.subsync.synced.start(url))
+            r.active_url = .Some(url.clone())
+            w.next += 1u64
+            r.target = [Target { serial: w.next, url: url.clone(), body: done.body.clone() }]
+            r.applied = ""
+            r.unmatched_played_ms = 0
+            r.unmatched_reported = false
+            r.lock_confirmed = false
+            app.subsync.audio.act(.Switched { url: url.clone() })
+            r.engine.start_session(now_ms, url, move dialogue)
+        },
+        .Cost { .. } => {
+            if done.cost is .Some(cost) {
+                if !r.read.is_empty() { r.read[0].set_cost(cost.duplicate()) }
+            }
+        },
+    }
+}
+
+fn dialogue_or_none(body: str, url: str) -> Vec<(i64, i64, str)> {
+    if body.is_empty() { return [] }
+    let found = try dialogue_of(body, url)
+    match move found {
+        .Ok(cues) => move cues,
+        .Err(_) => [],
+    }
+}
+
+/// One piece of the sound read in hand. True while mpv is being read (its wait paces the thread).
+fn AudioWorker.read_step(mut w: AudioWorker, app: nuvio.App, mut r: Runner) -> bool
+    needs { SoundMpv, std.sys.Fs, std.sys.Clock } {
+    let .Ok(found) = try r.read.pop() else { return false }
+    let read = move found
+    let cancelled = r.engine.spot_cancelled()
+    match read.step(cancelled) {
+        .Working => {
+            let busy = !(read.phase is .AwaitingCost)
+            r.read.push(move read)
+            return busy
+        },
+        .Chunk { samples, time_us } => r.engine.on_spot_pcm(samples.view_of(), 16_000i32, time_us),
+        .SpotEnd => r.engine.on_spot_end(),
+        .NeedCost { format } => {
+            app.subsync.audio.queue(AudioFetchJob { runner: r.id, fetch: .Cost { url: r.source.url.clone(),
+                headers: r.source.headers.clone(), format: format.clone() } })
+            r.read.push(move read)
+            return false
+        },
+        .Done { result } => {
+            r.engine.spot_read_done(result)
+            return false
+        },
+    }
+    r.read.push(move read)
+    true
+}
+
+/// One stretch of speech for the recogniser.
+fn AudioWorker.recognise(mut w: AudioWorker, mut r: Runner, now_ms: i64) -> bool needs { SpeechLib } {
+    if w.recognizer == 0u64 || r.target.is_empty() { return false }
+    let .Some(segment) = r.engine.take_speech(now_ms) else { return false }
+    let heard: Vec<(f64, str)> = []
+    if SpeechLib.transcribe(w.recognizer, segment.samples.view_of()) is .Some(found) {
+        heard = merge_asr_tokens(found.tokens.view_of(), found.timestamps.view_of())
+    }
+    r.engine.add_words(segment, heard.view_of())
+    true
+}
+
+/// The work of one film in one turn.
+fn AudioWorker.turn(mut w: AudioWorker, app: nuvio.App, mut r: Runner, fetched: [AudioFetched], now_ms: i64) -> bool
+    needs { SoundMpv, SpeechLib, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    for i in 0..fetched.len() { w.fetched(app, mut r, fetched[i], now_ms) }
+    if now_ms - w.settings_at_ms >= SETTINGS_MS {
+        w.settings_at_ms = now_ms
+        r.engine.model_downloaded = w.model_ready(app)
+        if r.armed && !still_wanted(app, r.source.profile_id) {
+            r.stop_with(app, true)
+            r.engine.set_enabled(false)
+        }
+    }
+    w.perform(app, mut r, now_ms)
+    if r.ticking && now_ms - r.ticked_at_ms >= TICK_MS {
+        r.ticked_at_ms = now_ms
+        r.tick(app, now_ms)
+    }
+    let i: u64 = 0
+    while i < r.settles.len() {
+        let (session, at) = r.settles[i]
+        if at <= now_ms {
+            r.engine.settled(session)
+            let _ = try r.settles.remove(i)
+        } else {
+            i += 1
+        }
+    }
+    w.perform(app, mut r, now_ms)
+    let busy = w.read_step(app, mut r)
+    w.perform(app, mut r, now_ms)
+    if w.recognise(mut r, now_ms) { busy = true }
+    w.perform(app, mut r, now_ms)
+    busy
+}
+
+/// One turn. True when there is more to do right away.
+pub fn AudioWorker.step(mut w: AudioWorker, app: nuvio.App, now_ms: i64) -> bool
+    needs { SoundMpv, SpeechLib, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let commands = app.subsync.audio.take_commands()
+    for i in 0..commands.len() { w.command(app, commands[i], now_ms) }
+    let fetched = app.subsync.audio.take_fetched()
+    let busy = false
+    let popped = try w.runners.pop()
+    match move popped {
+        .Ok(found) => {
+            let r = move found
+            busy = w.turn(app, mut r, fetched.view_of(), now_ms)
+            app.subsync.audio.want_playback(r.ticking)
+            w.runners.push(move r)
+        },
+        .Err(_) => app.subsync.audio.want_playback(false),
+    }
+    if w.recognizer != 0u64 && !w.recognizer_used && now_ms - w.released_at_ms >= KEEP_RECOGNIZER_MS {
+        SpeechLib.destroy(w.recognizer)
+        w.recognizer = 0u64
+    }
+    busy
+}
+
+pub fn AudioWorker.close(move w: AudioWorker, app: nuvio.App) needs { SoundMpv, SpeechLib, std.sys.Fs, std.tasks.Tasks } {
+    w.drop_runner(app, 0)
+    if w.recognizer != 0u64 { SpeechLib.destroy(w.recognizer) }
+}

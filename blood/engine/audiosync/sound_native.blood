@@ -1,0 +1,252 @@
+namespace nuvio.audiosync
+
+// The native calls of the audio fallback: libmpv-2.dll (a second mpv that decodes short spots of sound)
+// and sherpa-onnx-c-api.dll v1.13.8 (speech recognition). Both are loaded from the player library's
+// folder when first needed; a missing DLL or export means "not available". Tests provide fakes.
+
+/// Every export, called through the address found in its DLL.
+pub shareable extern service SoundCalls {
+    @indirect fn mpv_create(fp: u64) -> u64;
+    @indirect fn mpv_initialize(fp: u64, ctx: u64) -> i32;
+    /// mpv_set_option_string and mpv_set_property_string.
+    @indirect fn mpv_set(fp: u64, ctx: u64, name: std.ffi.CStr, value: std.ffi.CStr) -> i32;
+    @indirect fn mpv_command(fp: u64, ctx: u64, @ptr args: [u64]) -> i32;
+    @indirect fn mpv_wait_event(fp: u64, ctx: u64, timeout: f64) -> u64;
+    @indirect fn mpv_get(fp: u64, ctx: u64, name: std.ffi.CStr) -> u64;
+    /// mpv_free, mpv_terminate_destroy and the sherpa destroy functions.
+    @indirect fn release(fp: u64, value: u64);
+    @indirect fn create_recognizer(fp: u64, @ptr config: [u64]) -> u64;
+    @indirect fn create_stream(fp: u64, recognizer: u64) -> u64;
+    @indirect fn accept_waveform(fp: u64, stream: u64, rate: i32, @ptr samples: [f32], count: i32);
+    @indirect fn decode(fp: u64, recognizer: u64, stream: u64);
+    @indirect fn result(fp: u64, stream: u64) -> u64;
+}
+
+/// One mpv instance per handle; only the audio thread uses it.
+pub service SoundMpv {
+    /// 0 when libmpv is not available.
+    fn create() -> u64;
+    fn set_option(mpv: u64, name: str, value: str);
+    fn set_property(mpv: u64, name: str, value: str);
+    fn initialize(mpv: u64) -> bool;
+    fn load_file(mpv: u64, url: str);
+    /// The next event's id; waits at most a tenth of a second.
+    fn wait_event(mpv: u64) -> i32;
+    fn property(mpv: u64, name: str) -> Option<str>;
+    fn destroy(mpv: u64);
+}
+
+/// The model files and ONNX provider string.
+pub struct RecognizerFiles {
+    pub encoder: str
+    pub decoder: str
+    pub joiner: str
+    pub tokens: str
+    pub provider: str
+}
+
+pub struct SpeechTokens {
+    pub tokens: Vec<str> = []
+    pub timestamps: Vec<f64> = []
+}
+
+pub service SpeechLib {
+    /// 0 when the library is not available or refuses the model.
+    fn create(files: RecognizerFiles, threads: i32) -> u64;
+    fn transcribe(recognizer: u64, samples: [f32]) -> Option<SpeechTokens>;
+    fn destroy(recognizer: u64);
+}
+
+const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 8u32
+
+/// The first of `directories` from which `name` loads, with every one of `symbols` found. Empty when none.
+fn load_symbols(directories: [str], name: str, symbols: [str]) -> Vec<u64> needs { nuvio.native.Kernel } {
+    let none: Vec<u64> = []
+    if !(std.os.target() is .Windows) { return none }
+    for d in 0..directories.len() {
+        let folder = directories[d].replace("/", "\\")
+        let path: str = if folder.ends_with("\\") { "$folder$name" } else { "$folder\\$name" }
+        let module = nuvio.native.Kernel.load_library(nuvio.core.wide(path), 0u64, LOAD_WITH_ALTERED_SEARCH_PATH)
+        if module == 0u64 { continue }
+        let found: Vec<u64> = []
+        for i in 0..symbols.len() {
+            let bytes = std.bytes.of_str(symbols[i])
+            bytes.push(0u8)
+            let address = nuvio.native.Kernel.get_proc(module, bytes)
+            if address != 0u64 { found.push(address) }
+        }
+        if found.len() == symbols.len() { return found }
+    }
+    none
+}
+
+fn word_at(address: u64) -> u64 needs { std.Unsafe } {
+    let at: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(address)
+    at.read()
+}
+
+// Where each export sits in the loaded table.
+const MPV_CREATE: u64 = 0
+const MPV_INITIALIZE: u64 = 1
+const MPV_SET_OPTION: u64 = 2
+const MPV_COMMAND: u64 = 3
+const MPV_SET_PROPERTY: u64 = 4
+const MPV_WAIT_EVENT: u64 = 5
+const MPV_GET_PROPERTY: u64 = 6
+const MPV_FREE: u64 = 7
+const MPV_DESTROY: u64 = 8
+
+const MPV_SYMBOLS: [str; 9] = ["mpv_create", "mpv_initialize", "mpv_set_option_string", "mpv_command",
+    "mpv_set_property_string", "mpv_wait_event", "mpv_get_property_string", "mpv_free", "mpv_terminate_destroy"]
+
+fn table_of(t: std.sync.Mutex<Vec<u64>>, i: u64) -> u64 { t.with { mut v => v[i] } }
+
+/// The export at `first`, loading the library if that has not worked yet; 0 when it is not there.
+fn loaded(t: std.sync.Mutex<Vec<u64>>, directories: [str], library: str, symbols: [str]) -> u64 needs { nuvio.native.Kernel } {
+    t.with { mut v =>
+        if v.is_empty() { v = load_symbols(directories, library, symbols) }
+        if v.is_empty() { 0u64 } else { v[0] }
+    }
+}
+
+fn mpv_new(t: std.sync.Mutex<Vec<u64>>, directories: [str]) -> u64 needs { nuvio.native.Kernel, SoundCalls } {
+    let names: Vec<str> = []
+    for i in 0..9u64 { names.push(MPV_SYMBOLS[i].clone()) }
+    let fp = loaded(t, directories, "libmpv-2.dll", names.view_of())
+    if fp == 0u64 { 0u64 } else { SoundCalls.mpv_create(fp) }
+}
+
+fn mpv_write(fp: u64, mpv: u64, name: str, value: str) needs { SoundCalls } {
+    provide { std.mem.Arena } {
+        let _ = SoundCalls.mpv_set(fp, mpv, nuvio.native.c_text(name), nuvio.native.c_text(value))
+    }
+}
+
+fn mpv_load(fp: u64, mpv: u64, url: str) needs { SoundCalls } {
+    provide { std.mem.Arena } {
+        let load = nuvio.native.c_text("loadfile")
+        let address = nuvio.native.c_text(url)
+        // A NULL-terminated array of NUL-terminated strings.
+        let args: Vec<u64> = [load.as_ptr(), address.as_ptr(), 0u64]
+        let _ = SoundCalls.mpv_command(fp, mpv, args.view_of())
+    }
+}
+
+fn mpv_event(fp: u64, mpv: u64) -> i32 needs { SoundCalls, std.Unsafe } {
+    // mpv_event starts with its int event_id.
+    let event = SoundCalls.mpv_wait_event(fp, mpv, 0.1)
+    if event == 0u64 { return 0i32 }
+    let id: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(event)
+    id.read()
+}
+
+fn mpv_read(get: u64, free: u64, mpv: u64, name: str) -> Option<str> needs { SoundCalls, std.Unsafe } {
+    let value: u64 = 0
+    provide { std.mem.Arena } { value = SoundCalls.mpv_get(get, mpv, nuvio.native.c_text(name)) }
+    if value == 0u64 { return .None }
+    let text = nuvio.native.read_c_string(value)
+    SoundCalls.release(free, value)
+    .Some(move text)
+}
+
+/// `directories` are searched in order for libmpv-2.dll.
+pub layer SoundMpv.Windows(directories: Vec<str>): SoundMpv needs { nuvio.native.Kernel, SoundCalls, std.Unsafe } {
+    let table: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new(Vec.new())
+    defer drop_table(move table)
+    fn create() -> u64 { mpv_new(table, directories.view_of()) }
+    fn set_option(mpv: u64, name: str, value: str) { mpv_write(table_of(table, MPV_SET_OPTION), mpv, name, value) }
+    fn set_property(mpv: u64, name: str, value: str) { mpv_write(table_of(table, MPV_SET_PROPERTY), mpv, name, value) }
+    fn initialize(mpv: u64) -> bool { SoundCalls.mpv_initialize(table_of(table, MPV_INITIALIZE), mpv) >= 0i32 }
+    fn load_file(mpv: u64, url: str) { mpv_load(table_of(table, MPV_COMMAND), mpv, url) }
+    fn wait_event(mpv: u64) -> i32 { mpv_event(table_of(table, MPV_WAIT_EVENT), mpv) }
+    fn property(mpv: u64, name: str) -> Option<str> {
+        mpv_read(table_of(table, MPV_GET_PROPERTY), table_of(table, MPV_FREE), mpv, name)
+    }
+    fn destroy(mpv: u64) { SoundCalls.release(table_of(table, MPV_DESTROY), mpv) }
+}
+
+fn drop_table(move t: std.sync.Mutex<Vec<u64>>) {
+    let _ = std.sync.Mutex.into_inner(move t)
+}
+
+const SHERPA_CREATE: u64 = 0
+const SHERPA_DESTROY: u64 = 1
+const SHERPA_STREAM: u64 = 2
+const SHERPA_ACCEPT: u64 = 3
+const SHERPA_DECODE: u64 = 4
+const SHERPA_RESULT: u64 = 5
+const SHERPA_DESTROY_RESULT: u64 = 6
+const SHERPA_DESTROY_STREAM: u64 = 7
+
+const SHERPA_SYMBOLS: [str; 8] = ["SherpaOnnxCreateOfflineRecognizer", "SherpaOnnxDestroyOfflineRecognizer",
+    "SherpaOnnxCreateOfflineStream", "SherpaOnnxAcceptWaveformOffline", "SherpaOnnxDecodeOfflineStream",
+    "SherpaOnnxGetOfflineStreamResult", "SherpaOnnxDestroyOfflineRecognizerResult", "SherpaOnnxDestroyOfflineStream"]
+
+/// The result's tokens and their start times.
+fn read_result(result: u64) -> SpeechTokens needs { std.Unsafe } {
+    let out = SpeechTokens {}
+    if result == 0u64 { return out }
+    let count_at: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(result + SHERPA_RESULT_COUNT_AT)
+    let count = std.num.max(count_at.read(), 0i32).to_u64()
+    let tokens = word_at(result + SHERPA_RESULT_TOKENS_ARR_AT)
+    if tokens != 0u64 {
+        for i in 0..count {
+            let token = word_at(tokens + i * 8)
+            if token != 0u64 { out.tokens.push(nuvio.native.read_c_string(token)) }
+        }
+    }
+    let times = word_at(result + SHERPA_RESULT_TIMESTAMPS_AT)
+    if times != 0u64 {
+        let at: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw(times)
+        for i in 0..count { out.timestamps.push(at.read_at(i).to_f64()) }
+    }
+    out
+}
+
+fn speech_new(t: std.sync.Mutex<Vec<u64>>, directories: [str], files: RecognizerFiles, threads: i32) -> u64
+    needs { nuvio.native.Kernel, SoundCalls } {
+    let names: Vec<str> = []
+    for i in 0..8u64 { names.push(SHERPA_SYMBOLS[i].clone()) }
+    let fp = loaded(t, directories, "sherpa-onnx-c-api.dll", names.view_of())
+    if fp == 0u64 { return 0u64 }
+    let made: u64 = 0
+    // The config and the strings it points to live until the call returns.
+    provide { std.mem.Arena } {
+        let encoder = nuvio.native.c_text(files.encoder)
+        let decoder = nuvio.native.c_text(files.decoder)
+        let joiner = nuvio.native.c_text(files.joiner)
+        let tokens = nuvio.native.c_text(files.tokens)
+        let provider = nuvio.native.c_text(files.provider)
+        let model_type = nuvio.native.c_text("transducer")
+        let method = nuvio.native.c_text("greedy_search")
+        let config = sherpa_config(SherpaStrings { encoder: encoder.as_ptr(), decoder: decoder.as_ptr(),
+            joiner: joiner.as_ptr(), tokens: tokens.as_ptr(), provider: provider.as_ptr(),
+            model_type: model_type.as_ptr(), decoding_method: method.as_ptr() }, threads)
+        made = SoundCalls.create_recognizer(fp, config.view_of())
+    }
+    made
+}
+
+fn speech_run(fns: [u64], recognizer: u64, samples: [f32]) -> Option<SpeechTokens> needs { SoundCalls, std.Unsafe } {
+    let stream = SoundCalls.create_stream(fns[SHERPA_STREAM], recognizer)
+    if stream == 0u64 { return .None }
+    SoundCalls.accept_waveform(fns[SHERPA_ACCEPT], stream, 16_000i32, samples, samples.len().to_i32())
+    SoundCalls.decode(fns[SHERPA_DECODE], recognizer, stream)
+    let result = SoundCalls.result(fns[SHERPA_RESULT], stream)
+    let out = read_result(result)
+    if result != 0u64 { SoundCalls.release(fns[SHERPA_DESTROY_RESULT], result) }
+    SoundCalls.release(fns[SHERPA_DESTROY_STREAM], stream)
+    .Some(move out)
+}
+
+/// `directories` are searched in order for sherpa-onnx-c-api.dll.
+pub layer SpeechLib.Windows(directories: Vec<str>): SpeechLib needs { nuvio.native.Kernel, SoundCalls, std.Unsafe } {
+    let table: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new(Vec.new())
+    defer drop_table(move table)
+    fn create(files: RecognizerFiles, threads: i32) -> u64 { speech_new(table, directories.view_of(), files, threads) }
+    fn transcribe(recognizer: u64, samples: [f32]) -> Option<SpeechTokens> {
+        let fns = table.with { mut t => t.clone() }
+        speech_run(fns.view_of(), recognizer, samples)
+    }
+    fn destroy(recognizer: u64) { SoundCalls.release(table_of(table, SHERPA_DESTROY), recognizer) }
+}

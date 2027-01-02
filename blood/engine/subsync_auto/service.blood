@@ -55,16 +55,20 @@ pub struct Service {
     pub search: AutomaticSubtitleSync
     pub loader: nuvio.subsync_load.EmbeddedSubtitleTimelineLoader
     pub synced: nuvio.subsync_load.AutoSyncSyncedSubtitle
+    /// The fallback that listens to the film when no subtitle can serve as reference.
+    pub audio: nuvio.audiosync.Service
 }
 
 pub fn Service.new() -> Service {
     Service { board: std.sync.Mutex.new(Board {}), search: AutomaticSubtitleSync.new(),
         loader: nuvio.subsync_load.EmbeddedSubtitleTimelineLoader.new(),
-        synced: nuvio.subsync_load.AutoSyncSyncedSubtitle.new() }
+        synced: nuvio.subsync_load.AutoSyncSyncedSubtitle.new(),
+        audio: nuvio.audiosync.Service.new() }
 }
 
 pub fn Service.close(move s: Service) {
-    let Service { board, search, loader, synced } = move s
+    let Service { board, search, loader, synced, audio } = move s
+    nuvio.audiosync.Service.close(move audio)
     let _ = (move board).into_inner()
     AutomaticSubtitleSync.close(move search)
     nuvio.subsync_load.EmbeddedSubtitleTimelineLoader.close(move loader)
@@ -73,12 +77,18 @@ pub fn Service.close(move s: Service) {
 
 /// Drops the run in progress and anything it has not handed over: another source, episode or subtitle,
 /// or the user's own delay.
-pub fn Service.cancel(s: Service) {
+pub fn Service.cancel(s: Service) { s.stop(false) }
+
+/// The user's own delay: the same subtitle stays on, so a sound-synced copy gives way to the original.
+pub fn Service.cancel_restoring(s: Service) { s.stop(true) }
+
+fn Service.stop(s: Service, restore_original: bool) {
     s.board.with { mut b =>
         b.token += 1u64
         b.request = []
         b.applied = []
     }
+    s.audio.stop(restore_original)
     s.synced.clear()
 }
 
@@ -160,6 +170,8 @@ pub fn run_one(app: nuvio.App) -> bool needs { nuvio.subsync_load.AutoSyncHttp, 
         move found
     }
     let .Some(request) = waiting else { return false }
+    // Read before the token checks: a stop after this drops what is handed to the audio fallback.
+    let audio_epoch = app.subsync.audio.epoch()
     let result = search_once(app, request, request.scope)
     // The restored subtitle does not fit: look for another one that does.
     if result.resolved.is_none() && request.token == app.subsync.token()
@@ -168,9 +180,17 @@ pub fn run_one(app: nuvio.App) -> bool needs { nuvio.subsync_load.AutoSyncHttp, 
     }
     if request.token != app.subsync.token() { return true }
     let .Some(resolved) = result.resolved else {
-        app.subsync.synced.mark(request.url, nuvio.subsync_load.to_failure_state(result.outcome))
+        // No subtitle can serve as reference: listen to the film instead.
+        if result.outcome != .Some(AutoSyncAnalysisOutcome.SubtitleUnavailable)
+            && nuvio.audiosync.AudioSyncSettings.load(app.core.storage).fallback_enabled {
+            app.subsync.audio.take_over(audio_epoch, request.url, request.headers.clone(), app.subsync.synced)
+        } else {
+            app.subsync.audio.finish_search(audio_epoch)
+            app.subsync.synced.mark(request.url, nuvio.subsync_load.to_failure_state(result.outcome))
+        }
         return true
     }
+    app.subsync.audio.finish_search(audio_epoch)
     let chosen: str = resolved.subtitle_url.clone()
     let within = request.tolerance_ms > 0i32 && chosen == request.url
         && resolved.timeline.max_alignment_shift_ms() <= request.tolerance_ms.to_f64()

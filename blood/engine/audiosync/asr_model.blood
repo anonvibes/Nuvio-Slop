@@ -1,0 +1,302 @@
+namespace nuvio.audiosync
+
+// Port of desktop_asr_model.rs: downloads, verifies and removes the on-device speech model in
+// `<storage root>/audiosync/asr`. The download runs on its own thread (`run_download`).
+
+const MODEL_REDIRECTS: u32 = 20u32
+const PROGRESS_STEP: u64 = 524288u64
+
+/// Where the model comes from. `pinned` is the real one; tests use small made-up files.
+pub struct AsrSources {
+    pub ort_version: str
+    pub optimized: Vec<AsrAsset>
+    pub ort_base: str
+    pub onnx_version: str
+    pub legacy: Vec<AsrAsset>
+    pub onnx_base: str
+}
+
+pub fn AsrSources.pinned() -> AsrSources {
+    AsrSources { ort_version: ASR_ORT_VERSION, optimized: asr_optimized_assets(), ort_base: ASR_ORT_DOWNLOAD,
+        onnx_version: ASR_ONNX_VERSION, legacy: asr_legacy_assets(), onnx_base: ASR_ONNX_DOWNLOAD }
+}
+
+struct ModelFlags {
+    downloading: bool = false
+    cancel: bool = false
+    /// A download the model thread has not picked up yet.
+    waiting: bool = false
+    progress: f32 = 0.0f32
+    failed: Option<str> = .None
+}
+
+pub struct AsrModel {
+    priv flags: std.sync.Mutex<ModelFlags>
+}
+
+pub fn AsrModel.new() -> AsrModel { AsrModel { flags: std.sync.Mutex.new(ModelFlags {}) } }
+
+pub fn AsrModel.close(move m: AsrModel) {
+    let AsrModel { flags } = move m
+    let _ = std.sync.Mutex.into_inner(move flags)
+}
+
+fn asset_directory(root: str, version: str) -> str { "$root/audiosync/asr/$version" }
+
+fn asset_complete(directory: str, asset: AsrAsset) -> bool needs { std.sys.Fs } {
+    try {
+        let found = std.sys.Fs.stat("$directory/${asset.name}")?
+        found.len == asset.size
+    } catch { std.sys.IoError { .. } => false }
+}
+
+fn all_complete(directory: str, assets: [AsrAsset]) -> bool needs { std.sys.Fs } {
+    for i in 0..assets.len() {
+        if !asset_complete(directory, assets[i]) { return false }
+    }
+    true
+}
+
+pub fn ready_model(root: str, sources: AsrSources) -> Option<(str, AsrFormat)> needs { std.sys.Fs } {
+    let ort = asset_directory(root, sources.ort_version)
+    if all_complete(ort, sources.optimized.view_of()) { return .Some((move ort, .Ort)) }
+    let onnx = asset_directory(root, sources.onnx_version)
+    if all_complete(onnx, sources.legacy.view_of()) { return .Some((move onnx, .Onnx)) }
+    .None
+}
+
+/// The ONNX provider string; for the optimized files it names a settings file written beside them.
+fn provider_of(directory: str, format: AsrFormat) -> str needs { std.sys.Fs } {
+    let settings = asr_provider_settings(format)
+    if settings.is_empty() { return "cpu" }
+    let config = "$directory/cpu.conf"
+    let text = "${std.text.join(settings, "\n")}\n"
+    let held: str = try { std.sys.Fs.read_text(config)? } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+    if held != text {
+        try { std.sys.Fs.write_atomic(config, std.bytes.of_str(text).view_of())? } catch {
+            std.sys.IoError { .. } => return "cpu"
+        }
+    }
+    "cpu:$config"
+}
+
+pub fn recognizer_files(root: str, sources: AsrSources) -> Option<RecognizerFiles> needs { std.sys.Fs } {
+    let .Some((directory, format)) = ready_model(root, sources) else { return .None }
+    let extension = format.extension()
+    .Some(RecognizerFiles {
+        encoder: "$directory/encoder.int8.$extension",
+        decoder: "$directory/decoder.int8.$extension",
+        joiner: "$directory/joiner.int8.$extension",
+        tokens: "$directory/$ASR_TOKENS_FILE",
+        provider: provider_of(directory, format),
+    })
+}
+
+pub fn AsrModel.state(m: AsrModel, root: str, sources: AsrSources) -> SpeechModelState needs { std.sys.Fs } {
+    let downloaded = ready_model(root, sources).is_some()
+    m.flags.with { mut f =>
+        SpeechModelState { supported: true, size_mb: ASR_DOWNLOAD_MB, downloaded, downloading: f.downloading,
+            progress: f.progress, error: match f.failed { .Some(e) => .Some(e.clone()), .None => .None } }
+    }
+}
+
+/// A second click leaves the running download and its progress alone.
+pub fn AsrModel.download(m: AsrModel, root: str, sources: AsrSources) needs { std.sys.Fs } {
+    let ready = ready_model(root, sources).is_some()
+    m.flags.with { mut f =>
+        if !f.downloading {
+            f.progress = 0.0f32
+            f.failed = .None
+            if !ready {
+                f.downloading = true
+                f.cancel = false
+                f.waiting = true
+            }
+        }
+    }
+}
+
+/// Stops a running download and removes what it fetched.
+pub fn AsrModel.cancel(m: AsrModel) {
+    m.flags.with { mut f =>
+        if f.downloading { f.cancel = true }
+    }
+}
+
+fn remove_model(root: str, sources: AsrSources) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove_tree(asset_directory(root, sources.ort_version))? } catch { std.sys.IoError { .. } => {} }
+    try { std.sys.Fs.remove_tree(asset_directory(root, sources.onnx_version))? } catch { std.sys.IoError { .. } => {} }
+}
+
+pub fn AsrModel.delete(m: AsrModel, root: str, sources: AsrSources) needs { std.sys.Fs } {
+    let busy = m.flags.with { mut f => f.downloading }
+    if busy { return }
+    remove_model(root, sources)
+    m.flags.with { mut f =>
+        f.progress = 0.0f32
+        f.failed = .None
+    }
+}
+
+fn AsrModel.cancelled(m: AsrModel) -> bool { m.flags.with { mut f => f.cancel } }
+
+/// Runs a waiting download. False when there is none. `changed` is called when the state moved.
+/// `stopping` is the app shutting down.
+pub fn AsrModel.run_download(m: AsrModel, root: str, sources: AsrSources, changed: () -> (), stopping: () -> bool) -> bool
+    needs { http.Client, std.sys.Fs } {
+    let wanted = m.flags.with { mut f =>
+        let found = f.waiting
+        f.waiting = false
+        found
+    }
+    if !wanted { return false }
+    changed()
+    let failure = m.download_either(root, sources, changed, stopping)
+    if m.cancelled() && ready_model(root, sources).is_none() {
+        remove_model(root, sources)
+        failure = .None
+    }
+    m.flags.with { mut f =>
+        f.downloading = false
+        f.progress = 0.0f32
+        f.failed = match failure { .Some(e) => .Some(e.clone()), .None => .None }
+    }
+    changed()
+    true
+}
+
+/// The optimized files first, then the upstream ones. None on success (or cancel).
+fn AsrModel.download_either(m: AsrModel, root: str, sources: AsrSources, changed: () -> (), stopping: () -> bool) -> Option<str>
+    needs { http.Client, std.sys.Fs } {
+    let urls: Vec<str> = []
+    for i in 0..sources.optimized.len() { urls.push("${sources.ort_base}${sources.optimized[i].name}") }
+    let first = m.download_all(asset_directory(root, sources.ort_version), sources.optimized.view_of(), urls.view_of(), changed,
+        stopping)
+    let .Some(ort_failure) = first else { return .None }
+    if m.cancelled() || stopping() { return .None }
+    let upstream: Vec<str> = []
+    for i in 0..sources.legacy.len() { upstream.push("${sources.onnx_base}${asr_onnx_upstream_name(sources.legacy[i].name)}") }
+    let second = m.download_all(asset_directory(root, sources.onnx_version), sources.legacy.view_of(), upstream.view_of(), changed,
+        stopping)
+    let .Some(onnx_failure) = second else { return .None }
+    .Some("$ort_failure; $onnx_failure")
+}
+
+fn AsrModel.download_all(m: AsrModel, directory: str, assets: [AsrAsset], urls: [str], changed: () -> (), stopping: () -> bool) -> Option<str>
+    needs { http.Client, std.sys.Fs } {
+    try { std.sys.Fs.make_dir_all(directory)? } catch {
+        std.sys.IoError { .. } => return .Some("could not create model directory")
+    }
+    let total: u64 = 0
+    for i in 0..assets.len() { total += assets[i].size }
+    total = std.num.max(total, 1u64)
+    let done: u64 = 0
+    for i in 0..assets.len() {
+        if m.cancelled() || stopping() { return .Some("cancelled") }
+        if !asset_complete(directory, assets[i]) {
+            let failure = m.fetch_asset(urls[i], directory, assets[i], done, total, changed, stopping)
+            if failure is .Some(why) { return .Some(why.clone()) }
+        }
+        done += assets[i].size
+    }
+    if all_complete(directory, assets) { .None } else { .Some("downloaded files are incomplete") }
+}
+
+fn close_model_body(move handle: http.BodyHandle) needs { http.Client } {
+    let _ = try http.Client.close_body(move handle)
+}
+
+fn model_request(url: str, limit: u64) -> Option<http.ClientRequest> {
+    // 15 s to connect, 30 s between pieces, no limit on the whole download.
+    .Some(http.ClientRequest.get(url).with_timeout(http.ClientTimeout { connect_ms: 15_000u64, headers_ms: 45_000u64,
+        total_ms: 0u64, idle_ms: 30_000u64 }).with_max_response_bytes(limit))
+}
+
+/// One asset: follows redirects, writes `<name>.part`, checks size and checksum, then renames.
+fn AsrModel.fetch_asset(m: AsrModel, url: str, directory: str, asset: AsrAsset, base: u64, total: u64, changed: () -> (),
+    stopping: () -> bool) -> Option<str> needs { http.Client, std.sys.Fs } {
+    let target = url.clone()
+    let redirects = 0u32
+    loop {
+        let .Some(request) = model_request(target, asset.size + 1) else { return .Some("request") }
+        let opened: http.OpenedResponse = match try http.Client.open(request) {
+            .Ok(o) => move o,
+            .Err(_) => return .Some("connection failed"),
+        }
+        let (status, headers, handle) = (move opened).into_parts()
+        let location = headers.get("location")
+        if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && location.is_some()
+            && redirects < MODEL_REDIRECTS {
+            close_model_body(move handle)
+            target = nuvio.subsync_load.auto_sync_resolve_location(target, location ?? "")
+            redirects += 1u32
+            continue
+        }
+        if status != 200 {
+            close_model_body(move handle)
+            return .Some("HTTP $status")
+        }
+        let partial = "$directory/${asset.name}.part"
+        let failure = m.save_body(mut handle, partial, asset, base, total, changed, stopping)
+        close_model_body(move handle)
+        if failure is .None {
+            let destination = "$directory/${asset.name}"
+            try { std.sys.Fs.remove(destination)? } catch { std.sys.IoError { .. } => {} }
+            try { std.sys.Fs.rename(partial, destination)? } catch {
+                std.sys.IoError { .. } => failure = .Some("Could not save model file")
+            }
+        }
+        try { std.sys.Fs.remove(partial)? } catch { std.sys.IoError { .. } => {} }
+        if failure is .None { m.report(base + asset.size, total, changed) }
+        return failure
+    }
+}
+
+fn AsrModel.report(m: AsrModel, bytes: u64, total: u64, changed: () -> ()) {
+    let progress = std.num.clamp(bytes.to_f64() / total.to_f64(), 0.0, 1.0).to_f32()
+    // Only a change of the percentage the screens show is worth telling.
+    let moved = m.flags.with { mut f =>
+        let before = (f.progress * 100.0f32).to_i32()
+        f.progress = progress
+        (progress * 100.0f32).to_i32() != before
+    }
+    if moved { changed() }
+}
+
+fn AsrModel.save_body(m: AsrModel, mut handle: http.BodyHandle, partial: str, asset: AsrAsset, base: u64, total: u64,
+    changed: () -> (), stopping: () -> bool) -> Option<str> needs { http.Client, std.sys.Fs } {
+    let digest = std.crypto.Sha256.new()
+    let written: u64 = 0
+    let reported: u64 = 0
+    try {
+        let fd = std.sys.Fs.open(partial, .Truncate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let done = false
+        while !done {
+            match try http.Client.read_body(mut handle, 262144u64) {
+                .Ok(chunk) => {
+                    done = chunk.done
+                    if m.cancelled() || stopping() { return .Some("cancelled") }
+                    written += chunk.data.len()
+                    if written > asset.size { return .Some("Model file exceeds expected size") }
+                    digest.update(chunk.data.view_of())
+                    std.sys.Fs.write_all(fd, chunk.data.view_of())?
+                    if written - reported >= PROGRESS_STEP {
+                        reported = written
+                        m.report(base + written, total, changed)
+                    }
+                },
+                .Err(_) => return .Some("connection lost"),
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => return .Some("Could not save model file")
+    }
+    if written != asset.size { return .Some("Model file size $written != ${asset.size}") }
+    let sum = digest.finish()
+    if std.enc.hex_str(sum) != asset.sha256 { return .Some("Model file checksum mismatch") }
+    .None
+}

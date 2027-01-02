@@ -125,8 +125,14 @@ priv fn audio_sync_json(app: nuvio.App) -> str needs { std.sys.Fs } {
     // The desktop sync always samples ahead, so a stored "off" counts as low.
     let mode: str = if settings.sampling_mode.name() == nuvio.audiosync.AudioSamplingMode.High.name() { "HIGH" } else { "LOW" }
     let enabled: str = if settings.fallback_enabled { "true" } else { "false" }
-    // The speech model is not part of this build yet.
-    "{\"enabled\":$enabled,\"samplingMode\":\"$mode\",\"model\":{\"supported\":false,\"sizeMb\":0,\"downloaded\":false,\"downloading\":false,\"percent\":0,\"failed\":false}}"
+    let model = app.subsync.audio.model.state(app.core.storage.root, nuvio.audiosync.AsrSources.pinned())
+    let percent = (model.progress * 100.0f32).to_i32()
+    "{\"enabled\":$enabled,\"samplingMode\":\"$mode\",\"model\":{\"supported\":${model.supported},\"sizeMb\":${model.size_mb},\"downloaded\":${model.downloaded},\"downloading\":${model.downloading},\"percent\":$percent,\"failed\":${model.error.is_some()}}}"
+}
+
+/// The speech model download moved: tell the screens.
+pub fn publish_speech_model(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    app.bridge.emit(PLAYBACK_SETTINGS_TOPIC, playback_settings_snapshot(app))
 }
 
 priv fn style_json(style: SubtitleStyleState) -> str {
@@ -506,12 +512,23 @@ fn intro_key_accepted(key: str) -> bool needs { http.Client, std.sys.Clock } {
 pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
     if call.method == "playbackSettings.snapshot" { return playback_settings_snapshot(app) }
-    // Neither the on-device speech model nor the file picker is part of this build: say so.
     if call.method == "playbackSettings.speechModel" {
         let action = required_text(call, "action")?
-        if action != "download" && action != "cancel" && action != "delete" { fail bad("Unknown speech model action") }
-        fail not_ported()
+        let root: str = app.core.storage.root.clone()
+        if action == "download" {
+            app.subsync.audio.model.download(root, nuvio.audiosync.AsrSources.pinned())
+        } else if action == "cancel" {
+            app.subsync.audio.model.cancel()
+        } else if action == "delete" {
+            app.subsync.audio.model.delete(root, nuvio.audiosync.AsrSources.pinned())
+        } else {
+            fail bad("Unknown speech model action")
+        }
+        let after = playback_settings_snapshot(app)
+        app.bridge.emit(PLAYBACK_SETTINGS_TOPIC, after.clone())
+        return after
     }
+    // The file picker is not part of this build: say so.
     if call.method == "playbackSettings.chooseExternalPlayer" { fail not_ported() }
     let profile_id = app.account.active_profile_id()
     let before = playback_settings_snapshot(app)

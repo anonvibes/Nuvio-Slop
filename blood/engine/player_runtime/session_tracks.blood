@@ -680,12 +680,12 @@ pub fn TrackState.handle_control(mut t: TrackState, kind: str, value: f64, ctx: 
         "subtitleDelayDelta" => {
             let sum: i64 = c.int("subtitleDelayMs") + control_amount(value).to_i64()
             let delay = set_subtitle_delay(mut c, clamp_subtitle_delay(sum))
-            t.sync_off()
+            t.sync_manual_delay()
             .Some(TrackOutcome { delay_ms: .Some(delay) })
         },
         "subtitleDelayReset" => {
             let delay = set_subtitle_delay(mut c, 0i32)
-            t.sync_off()
+            t.sync_manual_delay()
             .Some(TrackOutcome { delay_ms: .Some(delay) })
         },
         _ => .None,

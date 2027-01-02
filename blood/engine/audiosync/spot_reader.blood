@@ -1,0 +1,377 @@
+namespace nuvio.audiosync
+
+// Port of libmpv_spot_reader.rs: decodes short spots of the stream's audio with a second libmpv. Rust
+// blocks in `read`; here `step` does one small piece of that work, so the audio thread can check for a
+// cancel between pieces. Fetching the playlist is the owner's job (`NeedCost` / `set_cost`).
+
+const SPOT_SAMPLE_RATE: i64 = 16_000
+const SPOT_BYTES_PER_SAMPLE: i64 = 4
+const CHUNK: i64 = 16_000
+const READAHEAD_MS: i64 = 2_000
+const MAX_SEEK_MISS_MS: f64 = 30_000.0
+const MIN_SPEED_RATIO: f64 = 3.0
+
+const EVENT_SHUTDOWN: i32 = 1i32
+const EVENT_END_FILE: i32 = 7i32
+const EVENT_FILE_LOADED: i32 = 8i32
+const EVENT_PLAYBACK_RESTART: i32 = 21i32
+
+const DECODER_UNAVAILABLE: str = "audio decoder unavailable"
+const CANNOT_SEEK: str = "stream cannot seek"
+
+enum ReadPhase {
+    /// Before the spot at `index`.
+    Between,
+    Playing,
+    /// Loaded and paused until the playlist's cost is known.
+    AwaitingCost,
+    Emitting,
+    Done,
+}
+
+pub enum ReadStep {
+    Working,
+    /// Samples of the current spot, 16 kHz mono.
+    Chunk { samples: Vec<f32>, time_us: i64 },
+    SpotEnd,
+    /// Fetch the playlist's cost for "hls" or "dash" and answer with `set_cost`.
+    NeedCost { format: str },
+    Done { result: AudioSyncSpotResult },
+}
+
+pub struct SpotRead {
+    request: AudioSyncSpotRequest
+    directory: str
+    phase: ReadPhase
+    index: u64 = 0
+    sampled: u64 = 0
+    bytes: i64 = 0
+    failure: Option<str> = .None
+    bytes_per_ms: f64 = 0.0
+    overhead_bytes: i64 = 0
+    margin_ms: i64 = 2_000
+    costs: Vec<(str, PlaylistCost)> = []
+    started_ns: Option<i64> = .None
+    mpv: u64 = 0
+    pcm: str = ""
+    length_ms: i64 = 0
+    started: bool = false
+    too_large: bool = false
+    format: str = ""
+    file_rate: f64 = 0.0
+    fast: bool = false
+    share: i64 = 0
+    offset: i64 = 0
+    total: i64 = 0
+    excess: i64 = 0
+}
+
+/// `directory` is where the decoded sound is written for the moment.
+pub fn SpotRead.new(move request: AudioSyncSpotRequest, directory: str) -> SpotRead {
+    SpotRead { request: move request, directory: directory.clone(), phase: .Between }
+}
+
+fn spot_seconds(ms: i64) -> str {
+    let whole = ms / 1_000
+    let part = ms % 1_000
+    let padded: str = if part < 10 { "00$part" } else if part < 100 { "0$part" } else { "$part" }
+    "$whole.$padded"
+}
+
+fn pcm_samples(path: str) -> i64 needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat(path)?.len.to_i64() / SPOT_BYTES_PER_SAMPLE
+    } catch { std.sys.IoError { .. } => 0i64 }
+}
+
+fn number_of(value: Option<str>) -> Option<f64> {
+    let .Some(text) = value else { return .None }
+    let parsed = try std.num.parse_f64(text)
+    let .Ok(number) = parsed else { return .None }
+    .Some(number)
+}
+
+/// The mpv options of one spot, in the Rust reader's order.
+pub fn spot_options(request: AudioSyncSpotRequest, spot_start_ms: i64, pcm: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [
+        ("config", "no"), ("terminal", "no"),
+        // "no" lets mpv quit before the load command reaches it.
+        ("idle", "once"),
+        // Loaded paused, so the length can be chosen before any audio is decoded.
+        ("pause", "yes"),
+        // Only the audio is wanted: the smallest variant of an adaptive stream.
+        ("hls-bitrate", "min"),
+        ("vid", "no"), ("sid", "no"), ("ytdl", "no"), ("load-scripts", "no"), ("audio-display", "no"),
+        ("input-default-bindings", "no"), ("cache", "no"), ("demuxer-readahead-secs", "2"), ("network-timeout", "20"),
+        ("hr-seek", "yes"), ("ao", "pcm"), ("ao-pcm-file", pcm.clone()), ("ao-pcm-waveheader", "no"), ("audio-format", "float"),
+        ("audio-samplerate", "16000"), ("audio-channels", "mono"),
+        ("start", spot_seconds(spot_start_ms)), ("end", spot_seconds(spot_start_ms + request.spot_ms)),
+    ]
+    if request.audio_language is .Some(language) {
+        if !nuvio.content.is_blank(language) { out.push(("alang", language.clone())) }
+    }
+    for i in 0..request.headers.len() {
+        let (name, value) = request.headers[i].clone()
+        if std.text.eq_ignore_ascii_case(name, "User-Agent") {
+            out.push(("user-agent", value))
+        } else if std.text.eq_ignore_ascii_case(name, "Referer") {
+            out.push(("referrer", value))
+        } else {
+            out.push(("http-header-fields-append", "$name: $value"))
+        }
+    }
+    out
+}
+
+fn SpotRead.fail_with(mut r: SpotRead, why: str) needs { SoundMpv, std.sys.Fs } {
+    r.failure = .Some(why.clone())
+    r.end_spot()
+    r.phase = .Done
+}
+
+fn SpotRead.end_spot(mut r: SpotRead) needs { SoundMpv, std.sys.Fs } {
+    if r.mpv != 0u64 {
+        SoundMpv.destroy(r.mpv)
+        r.mpv = 0u64
+    }
+    if !r.pcm.is_empty() {
+        try { std.sys.Fs.remove(r.pcm)? } catch { std.sys.IoError { .. } => {} }
+        r.pcm = ""
+    }
+}
+
+/// Destroys the mpv instance and removes its file; for a read that is dropped half way.
+pub fn SpotRead.abort(mut r: SpotRead) needs { SoundMpv, std.sys.Fs } {
+    r.end_spot()
+    r.phase = .Done
+}
+
+fn SpotRead.begin_spot(mut r: SpotRead) needs { SoundMpv, std.sys.Fs, std.sys.Clock } {
+    let now = std.time.wall_ns()
+    let started: i64 = r.started_ns ?? now
+    r.started_ns = .Some(started)
+    let elapsed_ms = (now - started).to_f64() / 1_000_000.0
+    r.share = std.num.max(r.request.target_bytes - r.bytes, 0i64) / (r.request.spots_ms.len() - r.index).to_i64()
+    r.fast = r.bytes_per_ms <= 0.0 || elapsed_ms <= 0.0 || r.bytes.to_f64() / elapsed_ms >= MIN_SPEED_RATIO * r.bytes_per_ms
+    r.length_ms = r.request.spot_ms
+    r.started = false
+    r.too_large = false
+    try { std.sys.Fs.make_dir_all(r.directory)? } catch { std.sys.IoError { .. } => {} }
+    r.pcm = "${r.directory}/spot$now-${r.index}.pcm"
+    r.mpv = SoundMpv.create()
+    if r.mpv == 0u64 {
+        r.fail_with(DECODER_UNAVAILABLE)
+        return
+    }
+    let options = spot_options(r.request, r.request.spots_ms[r.index], r.pcm)
+    for i in 0..options.len() { SoundMpv.set_option(r.mpv, options[i].0, options[i].1) }
+    if !SoundMpv.initialize(r.mpv) {
+        r.fail_with(DECODER_UNAVAILABLE)
+        return
+    }
+    SoundMpv.load_file(r.mpv, r.request.url)
+    r.phase = .Playing
+}
+
+/// How long the loaded spot may be, then starts it.
+fn SpotRead.choose_length(mut r: SpotRead, cost: Option<PlaylistCost>) needs { SoundMpv, std.sys.Fs } {
+    let known_rate: f64 = 0.0
+    let known_overhead: i64 = 0
+    let known_margin: i64 = 0
+    let known = false
+    if cost is .Some(found) {
+        match found {
+            .Unusable { reason } => {
+                r.finish_spot(0, reason)
+                return
+            },
+            .Known { bytes_per_ms, overhead_bytes, margin_ms } => {
+                known = true
+                known_rate = bytes_per_ms
+                known_overhead = overhead_bytes
+                known_margin = margin_ms
+            },
+        }
+    }
+    r.bytes_per_ms = if known { known_rate } else { r.file_rate }
+    r.overhead_bytes = if known { known_overhead } else { 0i64 }
+    r.margin_ms = if known { known_margin } else { READAHEAD_MS }
+    let rate = r.bytes_per_ms
+    let spot_ms = r.request.spot_ms
+    let min_ms = r.request.min_spot_ms
+    let length = spot_ms
+    if rate > 0.0 {
+        let remaining = r.request.max_bytes - r.bytes
+        let budget_ms = ((std.num.min(r.share, remaining) - r.overhead_bytes).to_f64() / rate).to_i64() - r.margin_ms
+        // A playlist is fetched in whole segments, so even its shortest spot must fit the limit.
+        let shortest_fits = !known || (min_ms + r.margin_ms).to_f64() * rate + r.overhead_bytes.to_f64() <= remaining.to_f64()
+        length = if budget_ms >= spot_ms {
+            spot_ms
+        } else if budget_ms >= min_ms {
+            budget_ms
+        } else if r.fast && shortest_fits {
+            min_ms
+        } else {
+            0i64
+        }
+        r.too_large = length == 0
+    }
+    if length <= 0 {
+        r.finish_spot(0, "")
+        return
+    }
+    r.length_ms = length
+    SoundMpv.set_property(r.mpv, "end", spot_seconds(r.request.spots_ms[r.index] + length))
+    SoundMpv.set_property(r.mpv, "pause", "no")
+    r.phase = .Playing
+}
+
+/// The answer to `NeedCost`.
+pub fn SpotRead.set_cost(mut r: SpotRead, move cost: PlaylistCost) needs { SoundMpv, std.sys.Fs } {
+    if !(r.phase is .AwaitingCost) { return }
+    r.costs.push((r.format.clone(), cost.duplicate()))
+    r.choose_length(.Some(move cost))
+}
+
+pub fn PlaylistCost.duplicate(c: PlaylistCost) -> PlaylistCost {
+    match c {
+        .Known { bytes_per_ms, overhead_bytes, margin_ms } => PlaylistCost.Known { bytes_per_ms, overhead_bytes, margin_ms },
+        .Unusable { reason } => PlaylistCost.Unusable { reason: reason.clone() },
+    }
+}
+
+/// The spot's mpv is done with: `decoded_ms` of sound is in the file, or `failure` ends the read.
+fn SpotRead.finish_spot(mut r: SpotRead, decoded_ms: i64, failure: str) needs { SoundMpv, std.sys.Fs } {
+    // The file is complete only once mpv is gone.
+    if r.mpv != 0u64 {
+        SoundMpv.destroy(r.mpv)
+        r.mpv = 0u64
+    }
+    if r.too_large && r.sampled == 0 { r.failure = .Some("this stream needs too much data to sample") }
+    if !failure.is_empty() {
+        r.fail_with(failure)
+        return
+    }
+    if decoded_ms <= 0 {
+        r.next_spot()
+        return
+    }
+    if r.bytes_per_ms > 0.0 {
+        r.bytes += ((decoded_ms + r.margin_ms).to_f64() * r.bytes_per_ms).to_i64() + r.overhead_bytes
+    }
+    let decoded = pcm_samples(r.pcm)
+    // On HLS the output opens with a scrap of audio from the start of the segment, before the spot.
+    r.excess = std.num.clamp(decoded - r.length_ms * SPOT_SAMPLE_RATE / 1_000, 0i64, SPOT_SAMPLE_RATE)
+    r.total = decoded - r.excess
+    r.offset = 0
+    if r.total <= 0 { r.next_spot() } else { r.phase = .Emitting }
+}
+
+fn SpotRead.next_spot(mut r: SpotRead) needs { SoundMpv, std.sys.Fs } {
+    r.end_spot()
+    r.index += 1
+    r.phase = .Between
+}
+
+fn SpotRead.decoded_ms(r: SpotRead) -> i64 needs { std.sys.Fs } {
+    std.num.min(pcm_samples(r.pcm) * 1_000 / SPOT_SAMPLE_RATE, r.length_ms)
+}
+
+fn SpotRead.play(mut r: SpotRead) -> ReadStep needs { SoundMpv, std.sys.Fs } {
+    let event = SoundMpv.wait_event(r.mpv)
+    if event == EVENT_FILE_LOADED {
+        if SoundMpv.property(r.mpv, "seekable") == .Some("no") {
+            r.finish_spot(0, CANNOT_SEEK)
+            return .Working
+        }
+        let size: i64 = (number_of(SoundMpv.property(r.mpv, "file-size")) ?? 0.0).to_i64()
+        let duration_ms = (number_of(SoundMpv.property(r.mpv, "duration")) ?? 0.0) * 1_000.0
+        r.file_rate = if size > 0 && duration_ms > 0.0 { size.to_f64() / duration_ms } else { 0.0 }
+        let format: str = SoundMpv.property(r.mpv, "file-format") ?? ""
+        if format == "hls" || format == "dash" {
+            for i in 0..r.costs.len() {
+                if r.costs[i].0 == format {
+                    r.choose_length(.Some(r.costs[i].1.duplicate()))
+                    return .Working
+                }
+            }
+            r.format = format.clone()
+            r.phase = .AwaitingCost
+            return .NeedCost { format: move format }
+        }
+        r.choose_length(.None)
+        return .Working
+    }
+    if event == EVENT_PLAYBACK_RESTART && !r.started {
+        r.started = true
+        if number_of(SoundMpv.property(r.mpv, "time-pos")) is .Some(position) {
+            if std.f64.abs(position * 1_000.0 - r.request.spots_ms[r.index].to_f64()) > MAX_SEEK_MISS_MS {
+                r.finish_spot(0, CANNOT_SEEK)
+                return .Working
+            }
+        }
+    }
+    if event == EVENT_END_FILE || event == EVENT_SHUTDOWN {
+        r.finish_spot(r.decoded_ms(), "")
+        return .Working
+    }
+    // mpv stops at the end set above; this only guards against it reading on.
+    if r.started && pcm_samples(r.pcm) >= (r.length_ms + 2_000) * SPOT_SAMPLE_RATE / 1_000 {
+        r.finish_spot(r.decoded_ms(), "")
+    }
+    .Working
+}
+
+fn read_chunk(path: str, from_byte: i64, count: i64) -> Option<Vec<f32>> needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let bytes = std.sys.Fs.read_exact_at(fd, from_byte.to_u64(), (count * SPOT_BYTES_PER_SAMPLE).to_u64())?
+        let samples: Vec<f32> = Vec.with_capacity(count.to_u64())
+        for i in 0..count.to_u64() {
+            let at = i * 4
+            let bits: u32 = bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8u32) | (bytes[at + 2].to_u32() << 16u32)
+                | (bytes[at + 3].to_u32() << 24u32)
+            samples.push(std.f32.from_bits(bits))
+        }
+        .Some(move samples)
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+fn SpotRead.emit(mut r: SpotRead) -> ReadStep needs { SoundMpv, std.sys.Fs } {
+    if r.offset >= r.total {
+        r.sampled += 1
+        r.next_spot()
+        return .SpotEnd
+    }
+    let count = std.num.min(CHUNK, r.total - r.offset)
+    let .Some(samples) = read_chunk(r.pcm, (r.excess + r.offset) * SPOT_BYTES_PER_SAMPLE, count) else {
+        r.fail_with("the sampled sound could not be read")
+        return .Working
+    }
+    let time_us = r.request.spots_ms[r.index] * 1_000 + r.offset * 1_000_000 / SPOT_SAMPLE_RATE
+    r.offset += count
+    .Chunk { samples: move samples, time_us }
+}
+
+/// One piece of the read. `cancelled` ends the spot in hand and the read.
+pub fn SpotRead.step(mut r: SpotRead, cancelled: bool) -> ReadStep needs { SoundMpv, std.sys.Fs, std.sys.Clock } {
+    if cancelled && !(r.phase is .Done) {
+        r.abort()
+    }
+    match r.phase {
+        .Between => {
+            if r.index >= r.request.spots_ms.len() || r.bytes >= r.request.max_bytes {
+                r.phase = .Done
+            } else {
+                r.begin_spot()
+            }
+            .Working
+        },
+        .Playing => r.play(),
+        .AwaitingCost => .Working,
+        .Emitting => r.emit(),
+        .Done => .Done { result: AudioSyncSpotResult { sampled: r.sampled, bytes: r.bytes,
+            failure: match r.failure { .Some(f) => .Some(f.clone()), .None => .None } } },
+    }
+}

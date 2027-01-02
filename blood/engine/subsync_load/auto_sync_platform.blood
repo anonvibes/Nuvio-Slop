@@ -70,6 +70,8 @@ pub struct AutoSyncHttpResponse {
     pub body: Vec<u8>
     /// The body goes on past `body`.
     pub more: bool = false
+    /// Where the body came from after redirects ("" from a test server).
+    pub final_url: str = ""
 }
 
 pub enum AutoSyncFetchError {
@@ -198,7 +200,7 @@ fn auto_sync_network_get(url: str, headers: Vec<(str, str)>, kind: AutoSyncHttpC
         }
         auto_sync_close(move handle)
         if failed { fail AutoSyncFetchError.Network }
-        return AutoSyncHttpResponse { status, headers: response_headers.clone(), body, more }
+        return AutoSyncHttpResponse { status, headers: response_headers.clone(), body, more, final_url: target }
     }
 }
 

@@ -1,0 +1,135 @@
+namespace nuvio.player_runtime
+
+// The audio fallback from the subtitle search to the player, with a made-up film, libmpv and speech
+// library (audiosync/audio_fakes_tests.blood).
+
+const AUDIO_FILM_MS: i64 = 2700000
+const LATE_MS: i64 = 2500
+
+fn srt_two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+fn clock_text(ms: i64) -> str {
+    let millis = ms % 1000
+    let padded: str = if millis < 10 { "00$millis" } else if millis < 100 { "0$millis" } else { "$millis" }
+    "${srt_two(ms / 3600000)}:${srt_two(ms / 60000 % 60)}:${srt_two(ms / 1000 % 60)},$padded"
+}
+
+/// Dialogue-like lines over the whole film.
+fn spoken_lines() -> Vec<(i64, i64, str)> {
+    let random = nuvio.core.KotlinRandom.new(202i32)
+    let lines: Vec<(i64, i64, str)> = []
+    let at: i64 = 9000
+    while at < AUDIO_FILM_MS - 60000 {
+        let length = 800 + random.index(3700).to_i64()
+        lines.push((at, at + length, nuvio.audiosync.fake_words(lines.len())))
+        at += length + 200 + random.index(if random.index(5) == 0 { 9000 } else { 2500 }).to_i64()
+    }
+    lines
+}
+
+/// The subtitle file, each line `LATE_MS` before it is spoken.
+fn early_srt(lines: [(i64, i64, str)]) -> str {
+    let out = ""
+    for i in 0..lines.len() {
+        out.push("${i + 1}\n${clock_text(lines[i].0 - LATE_MS)} --> ${clock_text(lines[i].1 - LATE_MS)}\n${lines[i].2}\n\n")
+    }
+    out
+}
+
+fn one_byte(name: str) -> nuvio.audiosync.AsrAsset { nuvio.audiosync.AsrAsset { name: name.clone(), size: 1u64, sha256: "" } }
+
+fn audio_sources() -> nuvio.audiosync.AsrSources {
+    let optimized: Vec<nuvio.audiosync.AsrAsset> = [one_byte("encoder.int8.ort")]
+    nuvio.audiosync.AsrSources { ort_version: "fake", optimized: move optimized, ort_base: "", onnx_version: "none",
+        legacy: [one_byte("missing")], onnx_base: "" }
+}
+
+test "with no subtitle to serve as reference the film is listened to and the delay reaches the player" {
+    let lines = spoken_lines()
+    let sound = nuvio.audiosync.new_fake_sound(lines.view_of())
+    let h = new_host()
+    let p = new_recorder()
+    let files: Vec<nuvio.subsync_auto.ServedFile> = [
+        // A video with no subtitle track of its own.
+        nuvio.subsync_auto.served("/video.mkv", std.bytes.of_str("not a container")),
+        nuvio.subsync_auto.served("/external.srt", std.bytes.of_str(early_srt(lines.view_of()))),
+    ]
+    provide { nuvio.subsync_load.AutoSyncHttp.Server(files), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed,
+        std.sys.Stdio.Null, http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h),
+        Player.Recording(p), nuvio.audiosync.SoundMpv.Fake(sound), nuvio.audiosync.SpeechLib.Fake(sound) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let driver = Driver.new()
+        begin_film(app, mut driver)?
+        driver.tick(app, 2000i64)
+        let profile = nuvio.watch.active_profile_id(app)
+        app.player_settings.auto_sync.set_preferred_subtitle_auto_sync_on_start(app.core.storage, profile, true)
+        let settings = nuvio.audiosync.AudioSyncSettings.load(app.core.storage)
+        settings.set_fallback_enabled(app.core.storage, true)
+        std.sys.Fs.make_dir_all("${app.core.storage.root}/audiosync/asr/fake")?
+        std.sys.Fs.write_atomic("${app.core.storage.root}/audiosync/asr/fake/encoder.int8.ort", std.bytes.of_str("x").view_of())?
+        let found = std.mem.replace(mut driver.session, .None)
+        let session = found.get()?
+        session.active.url = "http://test/video.mkv"
+        session.state.snapshot.duration_ms = AUDIO_FILM_MS
+        session.state.snapshot.position_ms = 5000i64
+        session.state.snapshot.is_playing = true
+        session.tracks.sync_on("http://test/external.srt", .SelectedOnly)
+        session.run_subsync(app)
+        app.subsync.audio.post(.Candidates { list: [nuvio.audiosync.AudioSyncReference {
+            url: "http://test/external.srt", language: "en", headers: [] }] })
+        let worker = nuvio.audiosync.AudioWorker.new(audio_sources())
+        assert nuvio.subsync_auto.run_one(app)
+        assert app.subsync.synced.status().get()?.state == .InProgress
+        let path = ""
+        let now: i64 = 1000
+        for turn in 0..2000 {
+            now += 250
+            let _ = nuvio.audiosync.run_one_fetch(app, now)
+            for _ in 0..200 {
+                if !worker.step(app, now) { break }
+            }
+            session.run_subsync(app)
+            let urls = seen_urls(p)
+            if urls.contains("autosync_audio_") {
+                path = urls.clone()
+                break
+            }
+        }
+        assert !path.is_empty()
+        let parts = path.split(" ")
+        let text = std.sys.Fs.read_text(parts[parts.len() - 1])?
+        let cues = nuvio.subsync_load.parse_subtitle_cues(text, .Some("copy.srt"))?
+        // The line in the middle of the film now starts when it is spoken.
+        let wanted = lines[lines.len() / 2]
+        let off: i64 = 1000000
+        for i in 0..cues.len() {
+            if cues[i].text == wanted.2 { off = std.i64.abs(cues[i].start_time_ms - wanted.0) }
+        }
+        assert off < 300i64
+        assert app.subsync.synced.status().get()?.state == .Synced
+        let (created, _, transcriptions, words) = nuvio.audiosync.fake_counts(sound)
+        assert created >= 1u64 && transcriptions >= 1u64 && words >= 4u64
+        // Closing the film drops the engine and every mpv it made.
+        driver.session = .Some(move session)
+        driver.stop(app)
+        let _ = worker.step(app, now + 250)
+        let (made, gone, _, _) = nuvio.audiosync.fake_counts(sound)
+        assert made == gone
+        worker.close(app)
+    }
+}
+
+fn begin_film(app: nuvio.App, mut driver: Driver)
+    needs { PlayerHost, std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
+    let id = app.player.register_stream(film_stream(), .Some(film()), .Some("tt1"), "movie", "tt1")
+    match move prepare_start(app, start_call(app, id))? {
+        .Player { plan } => app.player.send(Command.Start { ticket: 7u64, generation: app.bridge.playback_generation(),
+            plan: move plan }),
+        .External { url } => { assert false },
+        .App { .. } => { assert false },
+        .AskRewatch => { assert false },
+    }
+    driver.run_commands(app, 1000i64)
+}

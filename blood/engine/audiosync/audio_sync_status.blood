@@ -1,7 +1,7 @@
 namespace nuvio.audiosync
 
 /// Progress worth showing to the user.
-@derive(std.Eq)
+@derive(std.Eq, Copy)
 pub enum AudioSyncStatus {
     Failed,
     Unavailable,

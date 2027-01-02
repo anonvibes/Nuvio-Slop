@@ -6,10 +6,14 @@ namespace nuvio.player_runtime
 /// What the last subtitle call means for auto sync.
 pub enum SyncIntent {
     Cancel,
+    /// The user set a delay of their own.
+    ManualDelay,
     Start { url: str, scope: nuvio.subsync_auto.AutoSyncCandidateScope },
 }
 
 pub fn TrackState.sync_off(mut t: TrackState) { t.sync_intent = .Some(.Cancel) }
+
+pub fn TrackState.sync_manual_delay(mut t: TrackState) { t.sync_intent = .Some(.ManualDelay) }
 
 pub fn TrackState.sync_on(mut t: TrackState, url: str, scope: nuvio.subsync_auto.AutoSyncCandidateScope) {
     t.sync_intent = .Some(.Start { url: url.clone(), scope: scope })
@@ -53,6 +57,64 @@ fn Session.begin_sync(s: Session, app: nuvio.App, url: str, scope: nuvio.subsync
         source_headers: s.active.headers.clone(), url: url.clone(),
         headers: header_list(s.active.external_subtitle_headers(url)), language: move language, scope: scope,
         aggressive_mode: prefs.aggressive_mode, tolerance_ms: prefs.sync_tolerance_ms })
+    s.arm_audio_fallback(app, context)
+}
+
+/// Tells the audio fallback which film this is; it listens only if the search finds no fit.
+fn Session.arm_audio_fallback(s: Session, app: nuvio.App, context: TrackContext) needs { std.sys.Fs } {
+    if !nuvio.audiosync.AudioSyncSettings.load(app.core.storage).fallback_enabled { return }
+    app.subsync.audio.post(.Arm { source: nuvio.audiosync.AudioSource { url: s.active.url.clone(),
+        headers: s.active.headers.clone(), profile_id: s.args.profile_id } })
+    let content_type = s.args.playing_content_type()
+    app.subsync.audio.post(.Content {
+        content_type: if nuvio.content.is_blank(content_type) { .None } else { .Some(content_type.clone()) },
+        video_id: if nuvio.content.is_blank(s.active.video_id) { .None } else { .Some(s.active.video_id.clone()) } })
+    let found = auto_sync_candidates(context.addons, s.active)
+    let list: Vec<nuvio.audiosync.AudioSyncReference> = []
+    for i in 0..found.len() {
+        list.push(nuvio.audiosync.AudioSyncReference { url: found[i].url.clone(), language: found[i].language.clone(),
+            headers: header_list(found[i].headers) })
+    }
+    app.subsync.audio.post(.Candidates { list: move list })
+}
+
+/// An auto sync put another subtitle on the player: remember it as the selected one.
+fn Session.note_synced_subtitle(mut s: Session, app: nuvio.App, url: str) needs { Player, std.sys.Fs, std.sys.Clock } {
+    Player.set_subtitle_delay_ms(0i32)
+    let context = s.track_context(app)
+    let outcome = s.tracks.on_auto_sync_applied(url, 0i32, context, mut s.controls)
+    let storage = nuvio.player_settings.PlayerTrackPreferenceStorage { profile_id: s.args.profile_id }
+    if outcome.preference is .Some(preference) { storage.save(app.core.storage, s.args.parent_meta_id, preference) }
+    if outcome.delay_ms is .Some(delay) { storage.save_subtitle_delay_ms(app.core.storage, s.active.video_id, delay) }
+    s.tracks.apply_style(mut s.controls, s.track_context(app), false)
+}
+
+/// Reports the playback to the audio fallback and does what it asks of the player.
+fn Session.run_audio_fallback(mut s: Session, app: nuvio.App) -> bool needs { Player, std.sys.Fs, std.sys.Clock } {
+    if app.subsync.audio.wants_playback() {
+        let language: Option<Option<str>> = .None
+        if app.subsync.audio.language_due(nuvio.audiosync.monotonic_ms()) {
+            let tracks = Player.audio_tracks()
+            let selected: Option<str> = .None
+            for i in 0..tracks.len() {
+                if tracks[i].is_selected && tracks[i].language is .Some(l) && !nuvio.content.is_blank(l) {
+                    selected = .Some(l.clone())
+                    break
+                }
+            }
+            language = .Some(move selected)
+        }
+        app.subsync.audio.report_playback(s.state.snapshot.position_ms, s.state.snapshot.duration_ms, s.state.snapshot.is_playing,
+            language)
+    }
+    let actions = app.subsync.audio.take_actions()
+    for i in 0..actions.len() {
+        match actions[i] {
+            .Show { path } => Player.set_subtitle_uri(path),
+            .Switched { url } => s.note_synced_subtitle(app, url),
+        }
+    }
+    !actions.is_empty()
 }
 
 /// Starts or cancels what the track code asked for, puts a finished fit on the player and refreshes the
@@ -62,22 +124,17 @@ pub fn Session.run_subsync(mut s: Session, app: nuvio.App) needs { Player, Playe
     if intent is .Some(wanted) {
         match wanted {
             .Cancel => app.subsync.cancel(),
+            .ManualDelay => app.subsync.cancel_restoring(),
             .Start { url, scope } => s.begin_sync(app, url, scope, s.track_context(app)),
         }
     }
     if app.subsync.take_applied() is .Some(done) {
         // The retimed copy takes the original's place.
         if done.path is .Some(path) { Player.set_subtitle_uri(path) }
-        Player.set_subtitle_delay_ms(0i32)
-        let context = s.track_context(app)
-        let outcome = s.tracks.on_auto_sync_applied(done.chosen_url, 0i32, context, mut s.controls)
-        let storage = nuvio.player_settings.PlayerTrackPreferenceStorage { profile_id: s.args.profile_id }
-        if outcome.preference is .Some(preference) { storage.save(app.core.storage, s.args.parent_meta_id, preference) }
-        if outcome.delay_ms is .Some(delay) { storage.save_subtitle_delay_ms(app.core.storage, s.active.video_id, delay) }
-        s.tracks.apply_style(mut s.controls, s.track_context(app), false)
+        s.note_synced_subtitle(app, done.chosen_url)
         app.subsync.synced.mark(done.chosen_url, if done.path.is_none() { .NotNeeded } else { .Synced })
     }
-    let changed = false
+    let changed = s.run_audio_fallback(app)
     if app.subsync.take_cues() is .Some(loaded) {
         // Another subtitle picked meanwhile has its own lines.
         if s.selected_addon_url(app) == .Some(loaded.url.clone()) {
@@ -136,7 +193,7 @@ pub fn Session.handle_cue_control(mut s: Session, app: nuvio.App, kind: str, val
         "subtitleAutoSyncCue" => {
             if s.tracks.cues.delay_for_cue(control_amount(value).to_i64()) is .Some(delay) {
                 let set = set_subtitle_delay(mut s.controls, delay)
-                s.tracks.sync_off()
+                s.tracks.sync_manual_delay()
                 let storage = nuvio.player_settings.PlayerTrackPreferenceStorage { profile_id: s.args.profile_id }
                 storage.save_subtitle_delay_ms(app.core.storage, s.active.video_id, set)
             }

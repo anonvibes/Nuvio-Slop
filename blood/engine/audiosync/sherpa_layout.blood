@@ -1,0 +1,56 @@
+namespace nuvio.audiosync
+
+// The parts of sherpa_ffi.rs the offline recogniser uses, as byte offsets (x86-64, repr(C)). The values
+// are what rustc reports for the structs in engine-rs/src/audiosync/sherpa_ffi.rs (sherpa-onnx v1.13.8).
+// Every other byte stays zero, which the library reads as "use the default".
+
+pub const SHERPA_CONFIG_BYTES: u64 = 608
+pub const SHERPA_SAMPLE_RATE_AT: u64 = 0
+pub const SHERPA_FEATURE_DIM_AT: u64 = 4
+pub const SHERPA_ENCODER_AT: u64 = 8
+pub const SHERPA_DECODER_AT: u64 = 16
+pub const SHERPA_JOINER_AT: u64 = 24
+pub const SHERPA_TOKENS_AT: u64 = 104
+pub const SHERPA_NUM_THREADS_AT: u64 = 112
+pub const SHERPA_PROVIDER_AT: u64 = 120
+pub const SHERPA_MODEL_TYPE_AT: u64 = 128
+pub const SHERPA_DECODING_METHOD_AT: u64 = 528
+
+/// SherpaOnnxOfflineRecognizerResult.
+pub const SHERPA_RESULT_TIMESTAMPS_AT: u64 = 8
+pub const SHERPA_RESULT_COUNT_AT: u64 = 16
+pub const SHERPA_RESULT_TOKENS_ARR_AT: u64 = 32
+
+/// The addresses of the C strings the config points at.
+pub struct SherpaStrings {
+    pub encoder: u64
+    pub decoder: u64
+    pub joiner: u64
+    pub tokens: u64
+    pub provider: u64
+    pub model_type: u64
+    pub decoding_method: u64
+}
+
+fn put_u64(mut words: Vec<u64>, at: u64, value: u64) { words[at / 8] = value }
+
+fn put_i32(mut words: Vec<u64>, at: u64, value: i32) {
+    let shift: u32 = if at % 8 == 0 { 0u32 } else { 32u32 }
+    words[at / 8] = (words[at / 8] & ~(0xFFFF_FFFFu64 << shift)) | (value.to_u32().to_u64() << shift)
+}
+
+/// SherpaOnnxOfflineRecognizerConfig for the transducer model, as 64-bit words.
+pub fn sherpa_config(strings: SherpaStrings, threads: i32) -> Vec<u64> {
+    let words: Vec<u64> = Vec.filled(SHERPA_CONFIG_BYTES / 8, 0u64)
+    put_i32(mut words, SHERPA_SAMPLE_RATE_AT, 16_000i32)
+    put_i32(mut words, SHERPA_FEATURE_DIM_AT, 80i32)
+    put_u64(mut words, SHERPA_ENCODER_AT, strings.encoder)
+    put_u64(mut words, SHERPA_DECODER_AT, strings.decoder)
+    put_u64(mut words, SHERPA_JOINER_AT, strings.joiner)
+    put_u64(mut words, SHERPA_TOKENS_AT, strings.tokens)
+    put_i32(mut words, SHERPA_NUM_THREADS_AT, threads)
+    put_u64(mut words, SHERPA_PROVIDER_AT, strings.provider)
+    put_u64(mut words, SHERPA_MODEL_TYPE_AT, strings.model_type)
+    put_u64(mut words, SHERPA_DECODING_METHOD_AT, strings.decoding_method)
+    words
+}
