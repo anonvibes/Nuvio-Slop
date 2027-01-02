@@ -56,13 +56,24 @@ fn art_box(mut v: ui.View<Msg>, s: State, url: str, w: f32, h: f32) {
     }
 }
 
-fn calendar_row(mut v: ui.View<Msg>, s: State, ix: u64, item: std.json.Value, width: f32) {
+/// An episode that is out opens its stream list; one still to come opens the show (React `open`).
+pub fn calendar_open(item: std.json.Value) -> Msg {
     let kind = json_str(item, "type")
     let id = json_str(item, "id")
+    let video = json_str(item, "videoId")
+    if !json_bool(item, "aired") || video.is_empty() { return Msg.Extra(ExtraMsg.Do(Act.Title { kind, id })) }
+    Msg.Extra(ExtraMsg.Do(Act.Episode { card: Continue {
+        kind, id, video, title: json_str(item, "name"), episode_title: json_str(item, "episodeTitle"),
+        season: jint(item, "season", -1i64), episode: jint(item, "episode", -1i64), image: "", poster: json_str(item, "poster"),
+        background: "", logo: "", progress: 0.0, minutes_left: 0i64, next_up: false, released: "", alert: false,
+        new_season: false, can_mark: false, updated: 0i64, seed_season: -1i64, seed_episode: -1i64, seed_updated: 0i64,
+    } }))
+}
+
+fn calendar_row(mut v: ui.View<Msg>, s: State, ix: u64, item: std.json.Value, width: f32) {
     let line = v.style(ui.Style { bg: .Some(rgb(s.look.surface)), hover_bg: .Some(rgb(s.look.raised)), radius: 14.0 })
     v.row_at("item", ix, ui.Box { w: .Fixed { pt: width }, gap: 14.0, align: .Center, pad: ui.Insets.all(10.0), style: line }) { mut v =>
-        // Opens the show; the episode's stream list belongs to the title page.
-        v.on_click(Msg.Extra(ExtraMsg.Do(Act.Title { kind: kind.clone(), id: id.clone() })))
+        v.on_click(calendar_open(item))
         art_box(mut v, s, json_str(item, "poster"), ART_W, ART_H)
         v.col("text", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
             let name = type_style(mut v, 16.0, FACE_STRONG, TEXT)

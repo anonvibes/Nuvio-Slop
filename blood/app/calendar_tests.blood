@@ -1,0 +1,14 @@
+namespace nuvioapp
+
+test "an aired calendar episode opens its stream list, a coming one the show" {
+    let s = State.new()
+    s.screen = .Calendar
+    let coming = std.json.Value.parse("{\"type\":\"series\",\"id\":\"tt1\",\"videoId\":\"tt1:2:3\",\"name\":\"Show\",\"season\":2,\"episode\":3,\"aired\":false}")?
+    update(mut s, calendar_open(coming))
+    assert s.screen == .Details
+    s.screen = .Calendar
+    let aired = std.json.Value.parse("{\"type\":\"series\",\"id\":\"tt1\",\"videoId\":\"tt1:2:3\",\"name\":\"Show\",\"season\":2,\"episode\":3,\"aired\":true}")?
+    update(mut s, calendar_open(aired))
+    assert s.screen == .Streams && s.x.streams_from == .Calendar
+    assert s.mine.video_id == "tt1:2:3" && s.mine.season == 2u64
+}
