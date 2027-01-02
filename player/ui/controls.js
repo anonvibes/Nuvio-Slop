@@ -5,6 +5,9 @@ const volumeControl = document.getElementById("volumeControl");
 const volumeButton = document.getElementById("volumeButton");
 const volumeIcon = document.getElementById("volumeIcon");
 const volumeSlider = document.getElementById("volumeSlider");
+const brightnessControl = document.getElementById("brightnessControl");
+const brightnessButton = document.getElementById("brightnessButton");
+const brightnessSlider = document.getElementById("brightnessSlider");
 const bufferingStatus = document.getElementById("bufferingStatus");
 const playbackError = document.getElementById("playbackError");
 const playbackErrorTitle = document.getElementById("playbackErrorTitle");
@@ -3619,6 +3622,38 @@ seek.addEventListener("change", () => {
   render();
 });
 
+// Brightness of the video only; 0 is the picture as it is. A new player always starts at 0.
+let brightnessLevel = 0;
+let brightnessRestored = false;
+
+const setBrightness = (value, { toast = true } = {}) => {
+  brightnessLevel = Math.round(Math.max(-50, Math.min(50, Number(value) || 0)));
+  const label = `Brightness ${brightnessLevel > 0 ? "+" : ""}${brightnessLevel}`;
+  brightnessControl.style.setProperty("--volume-position", `${brightnessLevel + 50}%`);
+  brightnessSlider.value = String(brightnessLevel);
+  brightnessSlider.setAttribute("aria-valuetext", label);
+  brightnessSlider.setAttribute("title", label);
+  if (toast) showPlayerToast(label);
+  send("brightnessChange", brightnessLevel);
+};
+
+// Once per player: the level the engine asks this playback to start at.
+function restoreBrightness(nextState) {
+  if (brightnessRestored || !nextState || typeof nextState.brightness !== "number") return;
+  brightnessRestored = true;
+  if (nextState.brightness !== 0) setBrightness(nextState.brightness, { toast: false });
+}
+
+brightnessSlider.addEventListener("input", () => {
+  noteChromeActivity();
+  setBrightness(brightnessSlider.value);
+});
+
+brightnessButton.addEventListener("click", () => {
+  noteChromeActivity();
+  setBrightness(0);
+});
+
 volumeSlider.addEventListener("input", event => {
   if (event && !event.isTrusted) return;
   noteChromeActivity();
@@ -3803,6 +3838,7 @@ window.playerControls = nextState => {
     preMuteVolumeLevel = state.volumeLevel;
   }
   hasReceivedPlayerControls = true;
+  if (typeof restoreBrightness === "function") restoreBrightness(nextState);
   const closeToken = Number(state.closeModalsToken) || 0;
   const submitIntroSuccessToken = Number(state.submitIntroSuccessToken) || 0;
   if (closeToken !== previousCloseToken) {

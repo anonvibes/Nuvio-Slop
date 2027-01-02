@@ -86,6 +86,12 @@
             "type": "string"
           }
         },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "listKeys": {
           "type": "array",
           "items": {
@@ -765,6 +771,7 @@
             "library.snapshot",
             "library.add",
             "library.remove",
+            "library.setStatus",
             "settings.snapshot",
             "search.start",
             "details.load",
@@ -772,6 +779,8 @@
             "playback.start",
             "playback.stop",
             "playback.restoreFromPip",
+            "playback.pause",
+            "playback.answerRewatch",
             "app.visibility",
             "app.shutdown",
             "catalog.open",
@@ -840,6 +849,7 @@
             "details.entity",
             "details.entity.page",
             "details.watched.snapshot",
+            "details.rewatch.set",
             "details.watched.toggle",
             "details.watched.toggleEpisode",
             "details.watched.togglePreviousEpisodes",
@@ -1047,6 +1057,7 @@
             "watched.loadMore",
             "calendar.snapshot",
             "advanced.setControllerSounds",
+            "advanced.setControllerInput",
             "advanced.setDns",
             "homePreferences.setFollowAddonsOrder",
             "random.pick",

@@ -636,6 +636,8 @@ fn to_library_item(
             .or_else(|| parse_simkl_utc_epoch_ms(entry.last_watched_at.as_deref()))
             .or(last_synced_at_epoch_ms)
             .unwrap_or(0),
+        status: None,
+        status_updated_at: 0,
     })
 }
 

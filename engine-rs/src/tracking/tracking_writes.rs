@@ -49,23 +49,57 @@ pub enum TrackingSeekScrobblePolicy { #[default] None, StopAndRestart }
 pub struct TrackingHistoryItem {
     pub media: TrackingMediaReference,
     pub watched_at_epoch_ms: Option<i64>,
+    /// A repeat viewing, to be booked in a rewatch session (Simkl).
+    pub is_rewatch: bool,
+    /// The running session the write joins.
+    pub rewatch_id: Option<i64>,
+}
+
+impl TrackingHistoryItem {
+    pub fn new(media: TrackingMediaReference, watched_at_epoch_ms: Option<i64>) -> Self {
+        Self { media, watched_at_epoch_ms, is_rewatch: false, rewatch_id: None }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrackingScrobbleEvent {
     pub media: TrackingMediaReference,
     pub progress_percent: f64,
+    /// Where the credits start, as a percentage of the playback.
+    pub content_end_percent: Option<f64>,
+    /// Sent although no scrobble session is open; only some trackers want to hear it.
+    pub sessionless: bool,
+    /// False when this playback never opened a session (it began above the completion bar).
+    pub has_playback_session: bool,
+    pub start_progress_percent: Option<f64>,
+}
+
+impl TrackingScrobbleEvent {
+    pub fn new(media: TrackingMediaReference, progress_percent: f64) -> Self {
+        Self {
+            media,
+            progress_percent,
+            content_end_percent: None,
+            sessionless: false,
+            has_playback_session: true,
+            start_progress_percent: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct TrackingMutationResolution {
     pub list_status: Option<TrackingListStatus>,
+    /// What the account did with a write that asked for a repeat viewing.
+    pub rewatch_status: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct TrackingMutationResult {
     pub attempted_count: i32,
     pub not_found_count: i32,
+    /// Episodes the account says it actually marked.
+    pub added_count: i32,
     pub resolutions: Vec<TrackingMutationResolution>,
 }
 impl TrackingMutationResult {
@@ -84,4 +118,9 @@ pub trait TrackingScrobbler: Send + Sync {
     fn provider_id(&self) -> TrackingProviderId;
     fn seek_scrobble_policy(&self) -> TrackingSeekScrobblePolicy { TrackingSeekScrobblePolicy::None }
     async fn scrobble(&self, profile_id: i32, action: TrackingScrobbleAction, event: &TrackingScrobbleEvent) -> anyhow::Result<()>;
+    /// Called before a playback begins. True: the user should be asked about a rewatch first.
+    async fn prepare_playback(&self, _profile_id: i32, _media: &TrackingMediaReference, _progress_percent: f64) -> bool {
+        false
+    }
+    fn accepts_sessionless_scrobbles(&self) -> bool { false }
 }

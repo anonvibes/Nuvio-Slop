@@ -2,7 +2,9 @@
 
 mod app_icon;
 mod artwork;
+mod crash_notice;
 mod supervisor;
+mod tray;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -207,10 +209,7 @@ async fn bridge_restart(state: tauri::State<'_, Arc<BridgeManager>>) -> Result<(
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            tray::show_window(app);
         }))
         // Remember the window's size, position and maximized state between launches, like the
         // Kotlin app's DesktopWindowModeStorage. Fullscreen stays with the app's own fullscreen
@@ -224,10 +223,16 @@ fn main() {
                 )
                 .build(),
         )
+        .manage(tray::TrayState::default())
+        .manage(crash_notice::CrashNotice::default())
         .setup(|app| {
+            crash_notice::begin(app.handle());
+            tray::restore(app.handle());
             // The main window starts hidden so the saved geometry is applied before it appears.
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
+                #[cfg(windows)]
+                crash_notice::watch_session_end(&window);
             }
             let bridge = Arc::new(BridgeManager::new(app.handle().clone())?);
             app.manage(bridge.clone());
@@ -258,6 +263,12 @@ fn main() {
                 }
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if app.state::<tray::TrayState>().hides(app) {
+                    api.prevent_close();
+                    tray::hide_window(app);
+                    return;
+                }
                 if let Some(bridge) = window.app_handle().try_state::<Arc<BridgeManager>>() {
                     let bridge = bridge.inner().clone();
                     if bridge.mark_shutting_down() {
@@ -277,7 +288,11 @@ fn main() {
             bridge_restart,
             bridge_report_diagnostic,
             artwork::artwork_image_data_url,
-            app_icon::set_app_icon
+            app_icon::set_app_icon,
+            tray::close_to_tray_get,
+            tray::close_to_tray_set,
+            crash_notice::take_crash_notice,
+            crash_notice::open_log_folder
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Nuvio desktop shell")
@@ -288,6 +303,7 @@ fn main() {
                     // Last chance to stop the engine: the process ends when this returns.
                     tauri::async_runtime::block_on(bridge.shutdown());
                 }
+                crash_notice::end_cleanly(app);
             }
         });
 }

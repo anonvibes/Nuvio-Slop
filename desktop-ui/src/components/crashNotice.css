@@ -1,0 +1,16 @@
+.crash-notice {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 10000;
+  display: grid;
+  gap: 8px;
+  max-width: 440px;
+  padding: 16px;
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 12px;
+  background: #1a1a1a;
+  color: #fff;
+  overflow-wrap: anywhere;
+}
+.crash-notice > div { display: flex; gap: 8px; }

@@ -2,6 +2,7 @@
 //! BridgeHomeLoadingState.kt, features/ProgressiveHomeVisibility.kt.
 //! Bridge methods are registered in `home::register`; these are the parts other areas call.
 
+use crate::tracking::RewatchRunPosition;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -131,6 +132,72 @@ pub(crate) fn up_next_seeds(
     best
 }
 
+fn rewatch_runs(app: &App) -> Vec<RewatchRunPosition> {
+    app.tracking.simkl_sync_repository.ensure_loaded();
+    app.tracking.simkl_sync_repository.state.with(|s| s.snapshot.rewatch_runs.clone())
+}
+
+/// Moves a series being rewatched onto its run, while the run is newer than the watch position.
+fn apply_rewatch_runs(seeds: &mut Vec<UpNextSeed>, runs: &[RewatchRunPosition]) {
+    if runs.is_empty() {
+        return;
+    }
+    for seed in seeds.iter_mut() {
+        let Some(run) = runs.iter().filter(|r| r.matches(Some(seed.id.as_str()))).max_by_key(|r| r.marked_at_epoch_ms)
+        else {
+            continue;
+        };
+        if run.marked_at_epoch_ms >= seed.updated && (run.season_number, run.episode_number) != (seed.season, seed.episode) {
+            (seed.season, seed.episode, seed.updated) = (run.season_number, run.episode_number, run.marked_at_epoch_ms);
+        }
+    }
+    // A run can be the only reason a series belongs in the row.
+    for run in runs {
+        if !seeds.iter().any(|seed| run.matches(Some(seed.id.as_str()))) {
+            seeds.push(UpNextSeed {
+                id: run.content_id.clone(),
+                r#type: "series".into(),
+                season: run.season_number,
+                episode: run.episode_number,
+                updated: run.marked_at_epoch_ms,
+            });
+        }
+    }
+    seeds.sort_by(|a, b| b.updated.cmp(&a.updated));
+}
+
+/// The run a card stands for: one that sits exactly where the card's seed does.
+fn run_for_seed<'a>(runs: &'a [RewatchRunPosition], seed: &UpNextSeed) -> Option<&'a RewatchRunPosition> {
+    runs.iter()
+        .find(|r| r.matches(Some(seed.id.as_str())) && (r.season_number, r.episode_number) == (seed.season, seed.episode))
+}
+
+/// The first step after the run that may be shown: aired ones always, unaired ones only when allowed
+/// and, for a new season, within seven days.
+fn offerable_episode_after_run<'a>(
+    videos: &'a [MetaVideo],
+    run: &RewatchRunPosition,
+    show_unaired: bool,
+    today: &str,
+) -> Option<&'a MetaVideo> {
+    videos
+        .iter()
+        .filter(|v| v.season.is_some() && v.episode.is_some())
+        .filter(|v| compare_episode(v, run.season_number, run.episode_number).is_gt())
+        .filter(|v| {
+            crate::watch::watching_domain::should_surface_next_episode(
+                Some(run.season_number),
+                v.season,
+                today,
+                v.released.as_deref(),
+                show_unaired,
+                v.available,
+                now_millis(),
+            )
+        })
+        .min_by_key(|v| (v.season, v.episode))
+}
+
 fn compare_episode(video: &MetaVideo, season: i32, episode: i32) -> std::cmp::Ordering {
     video.season.unwrap_or(0).cmp(&season).then_with(|| video.episode.unwrap_or(0).cmp(&episode))
 }
@@ -147,13 +214,21 @@ fn current_seeds(
     prefer_furthest: bool,
 ) -> Vec<UpNextSeed> {
     let watched = app.watch.watched_repository.ui_state.with(|s| s.items.clone());
-    up_next_seeds(
+    let runs = rewatch_runs(app);
+    let mut seeds = up_next_seeds(
         entries,
         &watched,
         app.watch.watch_progress_repository.active_provider_owns_completed_history_projection(),
         prefer_furthest,
-        &|id| dismissed.contains(id.trim()) || is_hidden(app, id),
-    )
+        // A running rewatch outranks a saved dismissal, so those are filtered after the runs.
+        &|id| (runs.is_empty() && dismissed.contains(id.trim())) || is_hidden(app, id),
+    );
+    apply_rewatch_runs(&mut seeds, &runs);
+    seeds.retain(|seed| {
+        !is_hidden(app, &seed.id) && (run_for_seed(&runs, seed).is_some() || !dismissed.contains(seed.id.trim()))
+    });
+    seeds.truncate(16);
+    seeds
 }
 
 fn ensure_watch_loaded(app: &App) {
@@ -197,6 +272,8 @@ async fn resolve_up_next(
     let shuffle_profile = app.content.episode_shuffle_repository.ui_state.value();
     let released = |date: Option<&str>| crate::watch::watching_domain::is_released_by(date, true, now_millis());
     let mut out = Vec::new();
+    let runs = rewatch_runs(&app);
+    let today = crate::watch::CurrentDateProvider::today_iso_date();
     for stored in seeds {
         let Some(meta) = app.content.meta_details_repository.fetch(&stored.r#type, &stored.id, true).await else {
             continue;
@@ -216,7 +293,16 @@ async fn resolve_up_next(
                 seed = adjusted.remove(0);
             }
         }
-        let next = meta
+        let run = run_for_seed(&runs, &seed);
+        let run_step = run.and_then(|run| offerable_episode_after_run(&meta.videos, run, show_unaired, &today));
+        // Steps follow the run but none may be shown yet: the run's card waits.
+        if run_step.is_none()
+            && run.is_some()
+            && meta.videos.iter().any(|v| v.season.is_some() && v.episode.is_some() && compare_episode(v, seed.season, seed.episode).is_gt())
+        {
+            continue;
+        }
+        let next = run_step.or_else(|| meta
             .videos
             .iter()
             .filter(|v| v.season.is_some() && v.episode.is_some() && v.season != Some(0))
@@ -230,7 +316,7 @@ async fn resolve_up_next(
                     .iter()
                     .find(|v| v.season.is_some() && v.episode.is_some())
                     .filter(|_| shuffle_profile.settings(&seed.id, &seed.r#type).enabled)
-            });
+            }));
         let Some(next) = next else { continue };
         let (Some(season), Some(episode)) = (next.season, next.episode) else { continue };
         // An episode that aired after the seed was watched (within 60 days) is a "New Episode"/"New Season"
@@ -298,6 +384,7 @@ impl HomeBridge {
         progress.retain(|e| !is_hidden(&app, &e.parent_meta_id));
         progress.sort_by(|a, b| b.last_updated_epoch_ms.cmp(&a.last_updated_epoch_ms));
         progress.truncate(30);
+        let runs = rewatch_runs(&app);
         let upcoming: Vec<Value> = self
             .upcoming
             .state
@@ -305,7 +392,12 @@ impl HomeBridge {
             .into_iter()
             .filter(|item| {
                 let id = text(item, "parentMetaId");
-                !(prefs.dismissed_next_up_keys.contains(id.trim()) || is_hidden(&app, &id))
+                let live_run = runs.iter().any(|r| {
+                    r.matches(Some(id.as_str()))
+                        && item.get("nextUpSeedSeasonNumber").and_then(Value::as_i64) == Some(r.season_number.into())
+                        && item.get("nextUpSeedEpisodeNumber").and_then(Value::as_i64) == Some(r.episode_number.into())
+                });
+                !((!live_run && prefs.dismissed_next_up_keys.contains(id.trim())) || is_hidden(&app, &id))
             })
             .collect();
         let (continue_watching, up_next) =

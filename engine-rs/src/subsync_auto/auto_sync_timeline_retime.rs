@@ -62,6 +62,8 @@ const ACTIVITY_SCALE_DEDUP: f64 = 0.00035;
 
 // Delay-only fast path.
 const DELAY_ONLY_SCALE_TOLERANCE: f64 = 0.0015;
+const ESTIMATED_END_UNIT_SCALE_MIN_START_AGREEMENT: f64 = 0.28;
+const ESTIMATED_END_UNIT_SCALE_START_AGREEMENT_MARGIN: f64 = 0.10;
 const DELAY_ONLY_MAX_DRIFT_MS: f64 = 600.0;
 const DELAY_ONLY_CLOSE_SCORE_MAX_DRIFT_MS: f64 = 1_000.0;
 const DELAY_ONLY_CLOSE_SCORE_EPSILON: f64 = 0.015;
@@ -519,6 +521,58 @@ impl AutoSyncTimelineRetimer {
             || delay_only
                 .as_ref()
                 .is_some_and(|d| allow_ambiguous_delay_only_margin || d.stable_segment_margin_override);
+
+        // With estimated cue ends (no CueDuration) a dense reference can saturate and let a near-1.0 stretch
+        // edge out scale 1.0 on overlap without a confident margin. When 1.0 ties on overlap and clearly wins
+        // on line starts, the delay-only candidate goes on to the structural matching.
+        if !activity_margin_accepted
+            && delay_only.is_none()
+            && !reference_estimated_end_starts_ms.is_empty()
+            && alignment.scale != 1.0
+            && (alignment.scale - 1.0).abs() <= DELAY_ONLY_SCALE_TOLERANCE
+            && alignment.delay_only_seed.is_some()
+            && !reference_activity.starts.is_empty()
+            && !target_activity.starts.is_empty()
+        {
+            let unit = match precomputed_delay_only {
+                Some(d) => Some(d.clone()),
+                None => Self::find_delay_only_alignment_prepared(
+                    reference_activity,
+                    target_activity,
+                    target.len() as i32,
+                    allow_ambiguous_delay_only_margin,
+                    alignment.delay_only_seed.as_deref(),
+                    !allow_ambiguous_delay_only_margin,
+                    f64::INFINITY,
+                    cancellation_check,
+                )?,
+            };
+            if let Some(unit) = unit.filter(|u| alignment.score - u.score <= ACTIVITY_TIE_SCORE_EPSILON) {
+                let starts_agreeing = |scale: f64, intercept_ms: f64| {
+                    start_agreement(
+                        &reference_activity.starts,
+                        &target_activity.starts,
+                        scale,
+                        round_to_long(intercept_ms),
+                    )
+                };
+                let unit_agreement = starts_agreeing(1.0, unit.offset_ms);
+                if unit_agreement >= ESTIMATED_END_UNIT_SCALE_MIN_START_AGREEMENT
+                    && unit_agreement
+                        >= starts_agreeing(alignment.scale, alignment.intercept_ms)
+                            + ESTIMATED_END_UNIT_SCALE_START_AGREEMENT_MARGIN
+                {
+                    candidate_scale = 1.0;
+                    candidate_intercept_ms = unit.offset_ms;
+                    candidate_activity_score = unit.score;
+                    candidate_activity_margin = unit.margin;
+                    activity_margin_accepted = candidate_activity_margin >= required_activity_margin
+                        || allow_ambiguous_delay_only_margin
+                        || unit.stable_segment_margin_override;
+                    delay_only = Some(unit);
+                }
+            }
+        }
 
         // Two-tier wide-offset fallback (+-180s -> +-600s) for long recaps or extended intros.
         if (candidate_activity_score < required_activity_score || !activity_margin_accepted)

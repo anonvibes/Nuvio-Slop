@@ -7,6 +7,7 @@ import { startGamepadPolling, type GamepadDirection, type GamepadEvent, type Pad
 import { CONTENT_ZONE, GAMEPAD_SKIP, NAVIGATION_ZONE, activeScope, adjustSlider, isAdjustable, focusElement, focusables, initialTarget, isFocusable, isTextEntry, keyEvent, moveFocus, visualElement } from './spatialNavigation';
 import { ControllerHintToolbar, hintsFor, type FocusKind } from './ControllerHintToolbar';
 import { loadControllerSoundPreference, playControllerSound } from './controllerSounds';
+import { loadControllerInputPreference, useControllerInputEnabled, controllerInputEnabled } from './controllerInput';
 import { GAMEPAD_SEARCH_EVENT, MAIN_TAB_EVENT } from './mainTabEvent';
 import './gamepad.css';
 
@@ -64,7 +65,9 @@ export function GamepadNavigation() {
 
   // The saved choice can only be read once the backend has connected.
   const bridgeReady = useSelector(current => current.status === 'ready');
-  useEffect(() => { if (bridgeReady) void loadControllerSoundPreference(); }, [bridgeReady]);
+  useEffect(() => { if (bridgeReady) { void loadControllerSoundPreference(); void loadControllerInputPreference(); } }, [bridgeReady]);
+  const inputEnabled = useControllerInputEnabled();
+  useEffect(() => { if (!inputEnabled) setActive(false); }, [inputEnabled]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -87,7 +90,7 @@ export function GamepadNavigation() {
     const handle = (event: GamepadEvent) => {
       const { navigate: go, pathname, canGoBack } = latest.current;
       // The native player overlay handles the controller itself during playback.
-      if (pathname === '/playback') return;
+      if (pathname === '/playback' || !controllerInputEnabled()) return;
       lastInput.current = performance.now();
       const wasActive = latest.current.active;
       if (event.type !== 'scroll' || event.dx !== 0 || event.dy !== 0) setActive(true);
@@ -242,7 +245,7 @@ export function GamepadNavigation() {
   useEffect(() => {
     if (!connected) setActive(false);
     // The webview reports a pad on its first button press; announce it once per connection.
-    if (connected > previousCount.current) setNotice({ id: Date.now(), message: 'Controller detected' });
+    if (connected > previousCount.current && controllerInputEnabled()) setNotice({ id: Date.now(), message: 'Controller detected' });
     previousCount.current = connected;
   }, [connected]);
 

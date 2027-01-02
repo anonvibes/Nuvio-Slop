@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::tracking::rewatch_run_position::RewatchRunPosition;
 use crate::tracking::tracking_writes::TrackingListStatus;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -61,6 +62,12 @@ model!(pub struct SimklLibraryEntry {
     #[serde(rename = "user_rating", skip_serializing_if = "Option::is_none")] pub user_rating: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")] pub status: Option<SimklListStatus>,
     #[serde(rename = "watched_episodes_count")] pub watched_episodes_count: i32,
+    #[serde(rename = "last_watched", skip_serializing_if = "Option::is_none")] pub last_watched: Option<String>,
+    #[serde(rename = "next_to_watch", skip_serializing_if = "Option::is_none")] pub next_to_watch: Option<String>,
+    /// Rows of the `allow_rewatch=yes` read: one per rewatch session.
+    #[serde(rename = "is_rewatch")] pub is_rewatch: bool,
+    #[serde(rename = "rewatch_id", skip_serializing_if = "Option::is_none")] pub rewatch_id: Option<i64>,
+    #[serde(rename = "rewatch_status", skip_serializing_if = "Option::is_none")] pub rewatch_status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub show: Option<SimklMedia>,
     #[serde(skip_serializing_if = "Option::is_none")] pub movie: Option<SimklMedia>,
     #[serde(rename = "anime_type", skip_serializing_if = "Option::is_none")] pub anime_type: Option<String>,
@@ -203,6 +210,11 @@ model!(pub struct SimklSyncSnapshot {
     pub playback: Vec<SimklPlaybackSession>,
     #[serde(rename = "lastSyncedAtEpochMs", skip_serializing_if = "Option::is_none")] pub last_synced_at_epoch_ms: Option<i64>,
     #[serde(rename = "lastCheckedAtEpochMs", skip_serializing_if = "Option::is_none")] pub last_checked_at_epoch_ms: Option<i64>,
+    #[serde(rename = "rewatchRuns")] pub rewatch_runs: Vec<RewatchRunPosition>,
+    /// Kept so a change of the rewatch mode can derive the runs again without reading the account.
+    #[serde(rename = "rewatchSessions")] pub rewatch_sessions: Vec<SimklLibraryEntry>,
+    /// False: the next sync reads all sessions, not only what changed since the watermark.
+    #[serde(rename = "rewatchSessionsComplete")] pub rewatch_sessions_complete: bool,
 });
 
 #[derive(Clone, Debug, PartialEq, Default)]

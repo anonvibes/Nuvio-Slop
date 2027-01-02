@@ -241,10 +241,7 @@ impl TrackingScrobbler for WritesAdapter {
     async fn scrobble(&self, profile_id: i32, action: TrackingScrobbleAction, event: &TrackingScrobbleEvent) -> anyhow::Result<()> {
         let app = self.core.app();
         let scope = app.metadata.mdb_list_tracker.sync.scope_for(profile_id)?;
-        let event = TrackingScrobbleEvent {
-            media: numbered(&self.core, event.media.clone()).await,
-            progress_percent: event.progress_percent,
-        };
+        let event = TrackingScrobbleEvent { media: numbered(&self.core, event.media.clone()).await, ..event.clone() };
         app.metadata.mdb_list_tracker.writes.scrobble(scope, action, event).await
     }
 }
@@ -512,7 +509,7 @@ impl WatchedSyncAdapter for WatchedAdapter {
         let tracker = &app.metadata.mdb_list_tracker;
         let scope = tracker.sync.scope_for(profile_id)?;
         let history = references(&self.core, items).await.into_iter()
-            .map(|(media, at)| TrackingHistoryItem { media, watched_at_epoch_ms: Some(at) })
+            .map(|(media, at)| TrackingHistoryItem::new(media, Some(at)))
             .collect();
         let result = tracker.writes.history_add(scope, history).await?;
         anyhow::ensure!(result.is_complete(), "MDBList could not match {} watched items", result.not_found_count);

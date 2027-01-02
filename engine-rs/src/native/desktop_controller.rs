@@ -52,7 +52,7 @@ pub fn mpv_subtitle_style(core: &Core, style: &SubtitleStyleState) -> MpvSubtitl
         use_libass: !style.appearance.customize_ass,
         strip_sdh: style.strip_sdh,
         font: fonts.mpv_font_name(&style.appearance.font_id),
-        fonts_dir: fonts.fonts_dir(),
+        fonts_dir: fonts.fonts_dir(&style.appearance.font_id),
         shadow_color: shadow.color,
         shadow_offset: shadow.offset,
         shadow_blur: shadow.blur,

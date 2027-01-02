@@ -9,7 +9,7 @@ use crate::app::App;
 use crate::bridge::Params;
 
 /// The methods Kotlin's `dispatch` answers itself; none of them gets the `dispatchFeature` tail.
-const RUNTIME_METHODS: [&str; 36] = [
+const RUNTIME_METHODS: [&str; 39] = [
     "session.snapshot",
     "session.signIn",
     "session.signUp",
@@ -28,6 +28,7 @@ const RUNTIME_METHODS: [&str; 36] = [
     "library.snapshot",
     "library.add",
     "library.remove",
+    "library.setStatus",
     "settings.snapshot",
     "search.start",
     "details.load",
@@ -36,6 +37,8 @@ const RUNTIME_METHODS: [&str; 36] = [
     "playback.hostFullscreenChanged",
     "playback.stop",
     "playback.restoreFromPip",
+    "playback.pause",
+    "playback.answerRewatch",
     "random.pick",
     "app.openExternal",
     "posters.resolve",

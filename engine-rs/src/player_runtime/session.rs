@@ -420,6 +420,14 @@ impl PlaybackSession {
     pub fn enter(self: &Arc<Self>, app: &Arc<App>) {
         app.player_runtime.player_streams_repository.pause_search_for_playback();
         let settings = app.player_settings.player_settings_repository.ui_state.value();
+        self.set_control_scalar("controllerInputEnabled", json!(app.social.controller_input_settings.is_enabled()));
+        // Every playback starts at normal brightness unless the viewer asked to keep it.
+        let brightness = if settings.remember_brightness {
+            app.player_settings.player_settings_repository.playback_brightness()
+        } else {
+            0
+        };
+        self.set_control_scalar("brightness", json!(brightness));
         self.set_control_scalar("holdToSpeedEnabled", json!(settings.hold_to_speed_enabled));
         self.set_control_scalar(
             "holdToSpeedValue",
@@ -1006,6 +1014,9 @@ impl PlaybackSession {
         if previous_is_playing && !snapshot.is_playing && !snapshot.is_loading {
             self.set_pending_seek_scrobble(false);
             self.flush_watch_progress(&app, TrackingScrobbleAction::Pause);
+            if !*app.runtime.desktop_bridge_runtime.app_visible.lock() {
+                self.emit_background_stop_scrobble();
+            }
         }
         self.on_playing_changed(previous_is_playing, snapshot.is_playing);
         if !snapshot.is_loading {

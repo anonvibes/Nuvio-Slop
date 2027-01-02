@@ -1,4 +1,5 @@
 import { useDataSaverEnabled } from '../downloads/useDataSaverEnabled';
+import { LibraryStatusSelect } from '../../components/LibraryStatusSelect';
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { useNavigate, useNavigationType, useParams } from 'react-router-dom';
 import { createPortal } from 'react-dom';
@@ -266,6 +267,7 @@ export function DetailsPage() {
             <div className={`detail-action-expander ${actionsOpen ? 'expanded' : ''}`}>
               <span className="detail-inline-action-slot"><button className={`detail-inline-action ${watched.watched || watched.fullyWatched ? 'active' : ''}`} type="button" aria-label={watched.watched || watched.fullyWatched ? 'Mark unwatched' : 'Mark watched'} title={watched.watched || watched.fullyWatched ? 'Mark unwatched' : 'Mark watched'} disabled={watchBusy || !watched.loaded} onClick={() => void toggleWatched()}><CircleCheck size={21} /></button></span>
               <span className="detail-inline-action-slot"><button className={`detail-inline-action ${saved ? 'active' : ''}`} type="button" aria-label={saved ? 'Remove from library' : 'Add to library'} title={saved ? 'Remove from library' : 'Add to library'} disabled={savedBusy} onClick={() => void toggleSaved()}>{saved ? <Check size={21} /> : <Plus size={21} />}</button></span>
+              {saved && <LibraryStatusSelect type={type} id={id} onError={cause => setActionError(cause instanceof Error ? cause.message : String(cause))} />}
               <button className="detail-more" type="button" aria-label="More title actions" aria-expanded={actionsOpen} onClick={() => setActionsOpen((open) => !open)}><MoreHorizontal size={22} /></button>
             </div>
             {type !== 'movie' && <EpisodeShuffle type={type} id={id} />}

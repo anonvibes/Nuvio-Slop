@@ -589,3 +589,40 @@ async fn a_choice_that_never_lands_does_not_keep_playback_paused() {
         assert_eq!(session.startup_hold(), None);
     }
 }
+
+/// Add-on subtitles usually arrive after the first selection pass, which then found nothing to turn on.
+#[tokio::test]
+async fn a_second_language_addon_subtitle_arriving_later_is_selected() {
+    let runtime = Runtime::new(audio_tracks(), None);
+    let repository = &runtime.app.player_settings.player_settings_repository;
+    repository.set_preferred_audio_language("default".to_string());
+    repository.set_preferred_subtitle_language("no".to_string());
+    repository.set_secondary_preferred_subtitle_language(Some("es".to_string()));
+    *runtime.player.subtitles.lock() = vec![SubtitleTrack {
+        index: 0,
+        id: "s1".to_string(),
+        label: "Portuguese".to_string(),
+        language: Some("por".to_string()),
+        ..Default::default()
+    }];
+    let subtitles = &runtime.app.player_settings.subtitle_repository;
+    subtitles.is_loading.set(true);
+    runtime.with_tracks(|t| t.preferred_subtitle_applied = false);
+    runtime.refresh();
+    runtime.refresh();
+    assert_eq!(runtime.with_tracks(|t| t.selected_addon_id.clone()), None);
+    // The selection is given up on while add-ons are still loading.
+    runtime.with_tracks(|t| t.preferred_subtitle_applied = true);
+
+    let addon = |code: &str| {
+        serde_json::from_value::<AddonSubtitle>(json!({
+            "id": code, "url": format!("https://example.com/{code}.srt"), "language": code, "display": code,
+        }))
+        .expect("subtitle")
+    };
+    subtitles.addon_subtitles.set(vec![addon("ger"), addon("spa")]);
+    subtitles.is_loading.set(false);
+    runtime.refresh();
+    let selected = runtime.with_tracks(|t| t.selected_addon_id.clone());
+    assert!(selected.is_some_and(|key| key.contains("spa.srt")));
+}

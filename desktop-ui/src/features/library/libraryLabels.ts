@@ -50,3 +50,12 @@ export function sortOptionLabel(t: Translate, option: string): string {
   const key = SORT_OPTION_KEYS[option];
   return key ? t(key) : option;
 }
+
+/** The Nuvio library's status lists, and the text key for each. */
+export const libraryStatusLabels: Record<string, string> = {
+  watching: 'library_status_watching',
+  plantowatch: 'library_status_plan_to_watch',
+  hold: 'library_status_on_hold',
+  completed: 'library_status_completed',
+  dropped: 'library_status_dropped',
+};

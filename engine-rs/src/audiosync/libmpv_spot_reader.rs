@@ -31,6 +31,54 @@ const EVENT_PLAYBACK_RESTART: c_int = 21;
 
 type Handle_ = *mut c_void;
 
+struct HeaderConfig {
+    options: Vec<(&'static str, String)>,
+    fields: Vec<String>,
+}
+
+/// Splits a stream's headers into mpv's own options and extra header lines, dropping malformed ones.
+fn header_config<'a>(headers: impl Iterator<Item = (&'a str, &'a str)>) -> HeaderConfig {
+    let (mut user_agent, mut referrer) = (None, None);
+    let mut fields = Vec::new();
+    for (name, value) in headers {
+        let (name, value) = (name.trim(), value.trim());
+        let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+        let control = |c: char| (c < ' ' && c != '\t') || c == '\u{7f}';
+        if name.is_empty() || !name.chars().all(token) || value.is_empty() || value.chars().any(control) {
+            continue;
+        }
+        if name.eq_ignore_ascii_case("User-Agent") {
+            user_agent = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("Referer") {
+            referrer = Some(value.to_string());
+        } else {
+            fields.push(format!("{name}: {value}"));
+        }
+    }
+    let options = [("user-agent", user_agent), ("referrer", referrer)]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|v| (name, v)))
+        .collect();
+    HeaderConfig { options, fields }
+}
+
+/// mpv's option setter cannot append to a list, and a comma-joined list mangles values: each header line is
+/// appended verbatim by command before the file is loaded. Header values are never logged.
+fn load_with_headers(fields: &[String], url: &str, run: impl Fn(&[&str]) -> c_int) -> bool {
+    for field in fields {
+        let status = run(&["change-list", "http-header-fields", "append", field]);
+        if status < 0 {
+            crate::core::log::line("NuvioAudioSync", &format!("libmpv header append failed: status={status}"));
+            return false;
+        }
+    }
+    let status = run(&["loadfile", url]);
+    if status < 0 {
+        crate::core::log::line("NuvioAudioSync", &format!("libmpv loadfile failed: status={status}"));
+    }
+    status >= 0
+}
+
 struct LibMpv {
     create: unsafe extern "C" fn() -> Handle_,
     initialize: unsafe extern "C" fn(Handle_) -> c_int,
@@ -220,23 +268,24 @@ impl LibmpvSpotReader {
         if let Some(language) = request.audio_language.as_deref().filter(|l| !l.trim().is_empty()) {
             player.set_option("alang", language);
         }
-        for (name, value) in &request.headers {
-            if name.eq_ignore_ascii_case("User-Agent") {
-                player.set_option("user-agent", value);
-            } else if name.eq_ignore_ascii_case("Referer") {
-                player.set_option("referrer", value);
-            } else {
-                player.set_option("http-header-fields-append", &format!("{name}: {value}"));
-            }
+        let headers = header_config(request.headers.iter().map(|(n, v)| (n.as_str(), v.as_str())));
+        for (name, value) in &headers.options {
+            player.set_option(name, value);
         }
         // SAFETY: valid handle.
         if unsafe { (mpv.initialize)(handle) } < 0 {
             return Spot::failed(Some("audio decoder unavailable"));
         }
-        let (load, url) = (c_string("loadfile"), c_string(&request.url));
-        let command = [load.as_ptr(), url.as_ptr(), std::ptr::null()];
-        // SAFETY: a NULL-terminated array of NUL-terminated strings.
-        unsafe { (mpv.command)(handle, command.as_ptr()) };
+        let run = |args: &[&str]| {
+            let owned: Vec<_> = args.iter().map(|a| c_string(a)).collect();
+            let mut command: Vec<_> = owned.iter().map(|a| a.as_ptr()).collect();
+            command.push(std::ptr::null());
+            // SAFETY: a NULL-terminated array of NUL-terminated strings, alive for the call.
+            unsafe { (mpv.command)(handle, command.as_ptr()) }
+        };
+        if !load_with_headers(&headers.fields, &request.url, run) {
+            return Spot::failed(Some("audio decoder unavailable"));
+        }
         let mut length_ms = request.spot_ms;
         let mut started = false;
         loop {
@@ -487,5 +536,71 @@ impl AudioSyncSpotReader for LibmpvSpotReader {
             }
         }
         AudioSyncSpotResult { sampled, bytes, failure }
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    #[test]
+    fn dedicated_options_and_custom_fields_are_separated_verbatim() {
+        let config = header_config(
+            [
+                ("user-agent", "Nuvio/1.0"),
+                ("REFERER", "https://ref.example.invalid/watch"),
+                ("Authorization", "Bearer token-123"),
+                ("Cookie", r"a=1, b=2; c=d\e"),
+            ]
+            .into_iter(),
+        );
+        let options: Vec<_> = config.options.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        assert_eq!(options, [("user-agent", "Nuvio/1.0"), ("referrer", "https://ref.example.invalid/watch")]);
+        assert_eq!(config.fields, ["Authorization: Bearer token-123", r"Cookie: a=1, b=2; c=d\e"]);
+    }
+
+    #[test]
+    fn invalid_or_injected_headers_are_skipped() {
+        let config = header_config(
+            [
+                ("  User-Agent  ", "  First  "),
+                ("user-agent", "Second"),
+                ("", "no name"),
+                ("X-Empty", "   "),
+                ("Bad:Name", "v"),
+                ("Bad Name", "v"),
+                ("X-Café", "v"),
+                ("X-CrLf", "good\r\nX-Injected: evil"),
+                ("X-Del", "a\u{7f}b"),
+                ("X-Plex_Token.1", "  ok\tval  "),
+                ("X-Utf8", "café"),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(config.options, [("user-agent", "Second".to_string())]);
+        assert_eq!(config.fields, ["X-Plex_Token.1: ok\tval", "X-Utf8: café"]);
+    }
+
+    #[test]
+    fn headers_are_appended_before_loading_and_a_failure_stops_the_load() {
+        let fields = ["A: 1".to_string(), "B: 2".to_string()];
+        let commands = RefCell::new(Vec::new());
+        let record = |status: c_int| {
+            let commands = &commands;
+            move |args: &[&str]| {
+                commands.borrow_mut().push(args.join("|"));
+                status
+            }
+        };
+        assert!(load_with_headers(&fields, "u", record(0)));
+        assert_eq!(
+            commands.take(),
+            ["change-list|http-header-fields|append|A: 1", "change-list|http-header-fields|append|B: 2", "loadfile|u"]
+        );
+        assert!(!load_with_headers(&fields, "u", record(-1)));
+        assert_eq!(commands.take(), ["change-list|http-header-fields|append|A: 1"]);
+        assert!(!load_with_headers(&[], "u", record(-1)));
     }
 }

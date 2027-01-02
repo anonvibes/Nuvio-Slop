@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::core::Core;
 
+use super::tracking_media::TrackingMediaReference;
 use super::tracking_provider::TrackingProviderId;
 use super::tracking_writes::{TrackingScrobbleAction, TrackingScrobbleEvent, TrackingScrobbler, TrackingSeekScrobblePolicy};
 
@@ -23,6 +24,21 @@ impl TrackingScrobbleCoordinator {
     }
     pub async fn scrobble_seek(&self, profile_id: i32, action: TrackingScrobbleAction, event: &TrackingScrobbleEvent) -> Vec<TrackingScrobbleFailure> {
         self.send(profile_id, action, event, true).await
+    }
+
+    /// True when a connected tracker wants the user asked about a rewatch before playback.
+    pub async fn prepare_playback(&self, profile_id: i32, media: &TrackingMediaReference, progress_percent: f64) -> bool {
+        let app = self.core.app();
+        if profile_id != app.account.profile_repository.active_profile_id() {
+            return false;
+        }
+        let registry = &app.tracking.tracking_provider_registry;
+        registry.ensure_loaded();
+        let mut ask = false;
+        for scrobbler in registry.connected_scrobblers() {
+            ask |= scrobbler.prepare_playback(profile_id, media, progress_percent).await;
+        }
+        ask
     }
 
     async fn send(&self, profile_id: i32, action: TrackingScrobbleAction, event: &TrackingScrobbleEvent, seek: bool) -> Vec<TrackingScrobbleFailure> {
@@ -59,7 +75,8 @@ pub async fn dispatch_tracking_seek_scrobble(scrobblers: &[Arc<dyn TrackingScrob
 }
 
 pub async fn dispatch_tracking_scrobble(scrobblers: &[Arc<dyn TrackingScrobbler>], profile_id: i32, action: TrackingScrobbleAction, event: &TrackingScrobbleEvent) -> Vec<TrackingScrobbleFailure> {
-    futures::future::join_all(scrobblers.iter().map(|scrobbler| async move {
+    let listening = scrobblers.iter().filter(|s| !event.sessionless || s.accepts_sessionless_scrobbles());
+    futures::future::join_all(listening.map(|scrobbler| async move {
         scrobbler
             .scrobble(profile_id, action, event)
             .await

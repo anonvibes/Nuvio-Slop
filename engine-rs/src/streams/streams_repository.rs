@@ -201,6 +201,7 @@ pub fn plugin_result_to_stream_item(
         url: Some(result.url.clone()),
         info_hash: result.info_hash.clone(),
         source_name: Some(scraper.name.clone()),
+        addon_logo: scraper.logo.as_deref().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string),
         addon_name: addon_name.to_string(),
         addon_id: addon_id.to_string(),
         stream_type: normalize_stream_type(result.type_.as_deref()),
@@ -1195,5 +1196,37 @@ mod search_race_tests {
         .expect("viewer finished");
         assert_eq!(results, [refreshed]);
         let _ = first_gate.send(true);
+    }
+}
+
+#[cfg(test)]
+mod plugin_logo_tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_logo_belongs_to_the_provider_even_in_a_repository_group() {
+        let scraper = PluginScraper {
+            id: "one".into(),
+            repository_url: "https://example.org/manifest.json".into(),
+            name: "First".into(),
+            description: String::new(),
+            version: "1".into(),
+            filename: "one.js".into(),
+            supported_types: vec!["movie".into()],
+            enabled: true,
+            manifest_enabled: true,
+            has_settings: false,
+            logo: Some("https://example.org/one.png".into()),
+            content_language: Vec::new(),
+            formats: None,
+            code: String::new(),
+        };
+        let result: PluginRuntimeResult =
+            serde_json::from_value(serde_json::json!({"title": "Movie", "url": "https://example.org/v.mp4"})).unwrap();
+        let grouped = plugin_result_to_stream_item(&result, &scraper, "Repository", "repo", false);
+        assert_eq!(grouped.addon_name, "Repository");
+        assert_eq!(grouped.addon_logo, scraper.logo);
+        let blank = PluginScraper { logo: Some(" ".into()), ..scraper };
+        assert_eq!(plugin_result_to_stream_item(&result, &blank, "Repository", "repo", false).addon_logo, None);
     }
 }

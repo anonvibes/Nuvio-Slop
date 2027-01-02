@@ -5,6 +5,7 @@ use super::simkl_anime_id_preference::SimklAnimeIdPreference;
 use super::simkl_mutation_receipt::*;
 use super::simkl_mutation_repository::epoch_ms_to_utc_iso;
 use super::simkl_playback_reconciliation::reconcile_watched_playback;
+use super::simkl_rewatch_runs::derive_simkl_rewatch_runs;
 use super::simkl_scrobble_reconciliation::{apply_scrobble_result, matches_target};
 use super::simkl_scrobble_result::*;
 use super::simkl_sync_models::*;
@@ -19,7 +20,8 @@ pub fn apply_mutation_receipt(
     let updated = match &receipt.mutation {
         SimklCommittedMutation::MoveToList(items) => with_list_mutations(snapshot, items, &committed_at),
         SimklCommittedMutation::AddToHistory(items) => with_history_mutations(snapshot, items, committed_at_epoch_ms, preference),
-        SimklCommittedMutation::RemoveFromHistory(items) => without_history(snapshot, items),
+        SimklCommittedMutation::RemoveFromHistory(items, None) => without_history(snapshot, items),
+        SimklCommittedMutation::RemoveFromHistory(items, Some(id)) => without_rewatch(snapshot, items, *id, preference),
     };
     reconcile_watched_playback(preference, updated)
 }
@@ -89,6 +91,8 @@ fn with_history_mutations(
                 ..Default::default()
             }),
             watched_at: request.watched_at_epoch_ms.and_then(epoch_ms_to_utc_iso),
+            rewatch_id: None,
+            rewatch_status: None,
         };
         updated = apply_scrobble_result(&updated, &result, committed_at_epoch_ms, preference);
         with_resolved_history_status(&mut updated, mutation);
@@ -124,7 +128,7 @@ fn without_history(snapshot: &SimklSyncSnapshot, mutations: &[TrackingMediaRefer
         match &mutation.episode {
             Some(episode) if mutation.kind != TrackingMediaKind::Movie => {
                 for entry in updated.iter_mut().filter(|e| matches(e)) {
-                    without_watched_episode(entry, episode.season, episode.number);
+                    without_watched_episode(entry, episode.season, episode.number, false);
                 }
             }
             _ => updated.retain(|e| !matches(e)),
@@ -133,14 +137,53 @@ fn without_history(snapshot: &SimklSyncSnapshot, mutations: &[TrackingMediaRefer
     SimklSyncSnapshot { entries: updated, ..snapshot.clone() }
 }
 
-fn without_watched_episode(entry: &mut SimklLibraryEntry, season: Option<i32>, number: i32) {
+/// Drops the episodes from the named rewatch session. The library entries are left alone: the
+/// original watch is what keeps the watched check while the run is open.
+fn without_rewatch(
+    snapshot: &SimklSyncSnapshot,
+    mutations: &[TrackingMediaReference],
+    rewatch_id: i64,
+    preference: SimklAnimeIdPreference,
+) -> SimklSyncSnapshot {
+    if mutations.is_empty() {
+        return snapshot.clone();
+    }
+    let mut sessions = snapshot.rewatch_sessions.clone();
+    for mutation in mutations {
+        let target = to_simkl_media(mutation);
+        let Some(episode) = &mutation.episode else { continue };
+        for entry in sessions.iter_mut().filter(|e| {
+            e.rewatch_id == Some(rewatch_id) && e.media().is_some_and(|m| matches_target(m, &target))
+        }) {
+            without_watched_episode(entry, episode.season, episode.number, true);
+        }
+    }
+    SimklSyncSnapshot {
+        rewatch_runs: derive_simkl_rewatch_runs(&sessions, !snapshot.rewatch_runs.is_empty(), preference),
+        rewatch_sessions: sessions,
+        ..snapshot.clone()
+    }
+}
+
+/// `drop`: remove the episode from the list instead of only clearing its date (a rewatch session
+/// dates an undated episode by its row, which would draw it as rewatched again).
+fn without_watched_episode(entry: &mut SimklLibraryEntry, season: Option<i32>, number: i32, drop: bool) {
     let target_season = Some(season.unwrap_or(1));
     for candidate in &mut entry.seasons {
+        // A flat anime session lists its episodes without a season, or as season 1.
         let season_number = candidate.number;
-        for episode in &mut candidate.episodes {
-            let canonical = season_number == target_season && episode.number == Some(number);
-            let tvdb = episode.tvdb.as_ref().is_some_and(|t| t.season == target_season && t.episode == Some(number));
-            if canonical || tvdb {
+        let matches = |episode: &SimklEpisode| {
+            let canonical = episode.number == Some(number)
+                && (season_number == target_season || (season.is_none() && season_number.is_none()));
+            let tvdb = episode.tvdb.as_ref().is_some_and(|t| {
+                (t.season == target_season || (season.is_none() && t.season.is_none())) && t.episode == Some(number)
+            });
+            canonical || tvdb
+        };
+        if drop {
+            candidate.episodes.retain(|e| !matches(e));
+        } else {
+            for episode in candidate.episodes.iter_mut().filter(|e| matches(e)) {
                 episode.watched_at = None;
             }
         }
@@ -218,7 +261,7 @@ mod reconciliation_tests {
         }))
     }
     fn history_item(media: TrackingMediaReference, at: Option<i64>) -> TrackingHistoryItem {
-        TrackingHistoryItem { media, watched_at_epoch_ms: at }
+        TrackingHistoryItem::new(media, at)
     }
     fn movie_history_receipt(poster: &str) -> SimklMutationReceipt {
         let request = TrackingMediaReference { poster_url: Some(poster.into()), ..movie_ref() };
@@ -317,7 +360,8 @@ mod reconciliation_tests {
         assert_eq!(entry.status, Some(SimklListStatus::Watching));
         assert_eq!(entry.anime_type.as_deref(), Some("tv"));
         assert_eq!(entry.seasons[0].episodes[0].watched_at.as_deref(), Some(COMMIT_ISO));
-        assert!(!receipt.requires_reconciliation);
+        // The refresh keeps the optimistic Continue Watching row current after an anime episode.
+        assert!(receipt.requires_reconciliation);
     }
 
     #[test]
@@ -330,8 +374,7 @@ mod reconciliation_tests {
 
         let receipt = to_history_removal_receipt(
             &response(json!({"deleted": {"movies": 0, "shows": 0, "episodes": 1}, "not_found": {"movies": [], "shows": []}})),
-            &[show_ref(Some((Some(1), 2)))],
-        );
+            &[show_ref(Some((Some(1), 2)))], None);
         let snapshot = SimklSyncSnapshot {
             entries: vec![SimklLibraryEntry {
                 media_type: SimklMediaType::Shows,
@@ -359,8 +402,7 @@ mod reconciliation_tests {
     fn a_whole_title_removal_deletes_the_local_entry() {
         let receipt = to_history_removal_receipt(
             &response(json!({"deleted": {"movies": 1, "shows": 0, "episodes": 0}, "not_found": {"movies": [], "shows": []}})),
-            &[movie_ref()],
-        );
+            &[movie_ref()], None);
         let snapshot = SimklSyncSnapshot {
             entries: vec![SimklLibraryEntry {
                 media_type: SimklMediaType::Movies,
@@ -389,7 +431,8 @@ mod reconciliation_tests {
     }
     fn scrobble(outcome: SimklScrobbleOutcome, id: i64, progress: f64, media_type: SimklMediaType, media: SimklMedia,
         episode: Option<SimklPlaybackEpisode>) -> SimklScrobbleResult {
-        SimklScrobbleResult { outcome, playback_id: Some(id), progress, media_type, media, episode, watched_at: None }
+        SimklScrobbleResult { outcome, playback_id: Some(id), progress, media_type, media, episode, watched_at: None,
+            rewatch_id: None, rewatch_status: None }
     }
     fn episode_two() -> Option<SimklPlaybackEpisode> {
         Some(SimklPlaybackEpisode { season: Some(1), number: Some(2), ..Default::default() })

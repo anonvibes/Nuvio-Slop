@@ -233,6 +233,7 @@ pub fn snapshot(app: &Arc<App>) -> Value {
     );
     put!("streamAutoPlayTimeoutSeconds", state.stream_auto_play_timeout_seconds);
     put!("decoderPriority", state.decoder_priority);
+    put!("rememberBrightness", state.remember_brightness);
     put!("holdToSpeedEnabled", state.hold_to_speed_enabled);
     put!("holdToSpeedValue", state.hold_to_speed_value);
     put!("skipIntroEnabled", state.skip_intro_enabled);
@@ -456,6 +457,7 @@ fn set(app: &Arc<App>, params: &Params) -> BridgeResult {
             }
             repository.set_decoder_priority(priority);
         }
+        "rememberBrightness" => repository.set_remember_brightness(flag()?),
         "holdToSpeedEnabled" => repository.set_hold_to_speed_enabled(flag()?),
         "holdToSpeedValue" => {
             let speed = float()?;

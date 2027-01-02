@@ -9,6 +9,7 @@ use super::watching_domain::build_playback_video_id;
 pub const WATCH_PROGRESS_COMPLETION_PERCENT_THRESHOLD: f32 = 90.0;
 pub const WATCH_PROGRESS_SOURCE_LOCAL: &str = "local";
 pub const WATCH_PROGRESS_SOURCE_SIMKL_PLAYBACK: &str = "simkl_playback";
+pub const WATCH_PROGRESS_SOURCE_MDBLIST_PLAYBACK: &str = "mdblist_playback";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ContinueWatchingSectionStyle { #[default] Card, Wide, Poster }
@@ -60,6 +61,10 @@ pub struct WatchProgressEntry {
 impl WatchProgressEntry {
     pub fn normalized_progress_percent(&self) -> Option<f32> { self.progress_percent.map(|p| p.clamp(0.0, 100.0)) }
     pub fn is_effectively_completed(&self) -> bool {
+        // A paused MDBList row is a spot to resume at any percentage; a real watch arrives as history.
+        if self.source == WATCH_PROGRESS_SOURCE_MDBLIST_PLAYBACK {
+            return self.is_completed;
+        }
         self.is_completed
             || self.normalized_progress_percent().map(|p| p >= WATCH_PROGRESS_COMPLETION_PERCENT_THRESHOLD) == Some(true)
             || (self.duration_ms > 0

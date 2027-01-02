@@ -14,6 +14,7 @@ use crate::tracking::tracking_provider::{
 use crate::tracking::tracking_reads::TrackingRefreshIntent;
 
 use super::simkl_api_client::{SimklApiRequest, SimklHttpMethod, SimklRetryPolicy};
+use super::simkl_rewatch_mode::{is_simkl_rewatch_plan_eligible, SIMKL_FREE_PLAN};
 use super::simkl_auth_models::{
     simkl_settings_refresh_action, SimklAuthError, SimklAuthUiState, SimklConnectionMode, SimklSettingsRefreshAction,
     SimklStoredAuthState,
@@ -168,6 +169,28 @@ impl SimklAuthRepository {
                 self.fetch_and_store_user_settings(activity_watermark).await;
             }
         }
+    }
+
+    /// The plan, read again unless it already allows rewatches (it may have been upgraded).
+    pub async fn ensure_plan_loaded(&self) -> Option<String> {
+        let current = || self.inner.lock().stored_state.account_type.clone();
+        if self.authorized_access_token().is_none() || is_simkl_rewatch_plan_eligible(current().as_deref()) {
+            return current();
+        }
+        self.fetch_and_store_user_settings(None).await;
+        current()
+    }
+
+    /// Simkl said a rewatch needs a paid plan: the cached plan was out of date.
+    pub fn mark_plan_as_free(&self) {
+        let mut inner = self.inner.lock();
+        if !is_simkl_rewatch_plan_eligible(inner.stored_state.account_type.as_deref()) {
+            return;
+        }
+        inner.stored_state.account_type = Some(SIMKL_FREE_PLAN.to_string());
+        self.persist_metadata(&inner);
+        let loading = self.ui_state.with(|s| s.is_loading);
+        self.publish(&inner, loading, None);
     }
 
     fn start_pin_authorization(&self, inner: &mut Inner) -> Option<String> {
@@ -366,6 +389,9 @@ impl SimklAuthRepository {
                 return;
             }
             inner.stored_state.username = settings.user.and_then(|u| u.name);
+            if let Some(kind) = settings.account.as_ref().and_then(|a| a.r#type.clone()).filter(|t| !t.trim().is_empty()) {
+                inner.stored_state.account_type = Some(kind);
+            }
             inner.stored_state.account_id = settings.account.and_then(|a| a.id);
             inner.stored_state.has_fetched_user_settings = true;
             if let Some(watermark) = activity_watermark {
@@ -414,6 +440,7 @@ impl SimklAuthRepository {
             self.persist_metadata(&inner);
         }
         self.core.app().tracking.simkl_sync_repository.clear_local_state();
+        self.core.app().tracking.simkl_rewatch_consent.clear();
         let inner = self.inner.lock();
         self.publish(&inner, false, error);
     }
@@ -448,6 +475,7 @@ impl SimklAuthRepository {
             credentials_configured: self.has_required_credentials(),
             is_loading,
             username: stored.username.clone(),
+            account_type: stored.account_type.clone(),
             pending_pin_user_code: stored.pending_pin_user_code.clone(),
             pending_pin_verification_url: stored.pending_pin_verification_url.clone(),
             error,
@@ -474,6 +502,7 @@ struct SimklUser {
 #[derive(Deserialize)]
 struct SimklAccount {
     id: Option<i64>,
+    r#type: Option<String>,
 }
 
 /// The registry's view of `SimklAuthRepository`.

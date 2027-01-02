@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
-import { CheckCircle, CircleCheck, Download, LoaderCircle, ListChecks, Play, Star } from 'lucide-react';
+import { CheckCircle, CircleCheck, Download, LoaderCircle, ListChecks, Play, Star, RotateCcw } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { call, refreshFeature, useFeatureSnapshot, useSelector } from '../../bridge';
 import type { Media } from '../../generated/contract';
@@ -15,6 +15,7 @@ import { TrailerOverlay } from './TrailerOverlay';
 import { initials } from './personShared';
 import { RatingSheet, formatRating, useUserRating } from './UserRating';
 import { Toast } from '../../components/Toast';
+import { translateActive as t } from '../../i18n/strings';
 import { QualityDownloadSheet } from '../downloads/QualityDownloadButton';
 import { DownloadProgressBadge, isDownloadInProgress, useDownloadsByVideoId } from '../downloads/DownloadProgressBadge';
 import { useActiveProfileId } from '../../navigation/scrollStore';
@@ -41,7 +42,7 @@ export type ExtrasMeta = {
   seasonPosters: Record<string, string>; videos: Video[];
 };
 export type DetailsPrimaryAction = { label: string; videoId: string; seasonNumber: number | null; episodeNumber: number | null; episodeTitle: string | null; episodeThumbnail: string | null; resumePositionMs: number | null; durationMs?: number | null };
-type WatchedSnapshot = { loaded: boolean; episodeProgress?: Record<string, number>; watchedKeys: string[]; watched?: boolean; fullyWatched?: boolean; episodes?: Array<{ season: number | null; episode: number | null; videoId: string | null; key: string }> };
+type WatchedSnapshot = { loaded: boolean; episodeProgress?: Record<string, number>; watchedKeys: string[]; watched?: boolean; fullyWatched?: boolean; rewatchedEpisodes?: Array<{ season: number; episode: number }>; episodes?: Array<{ season: number | null; episode: number | null; videoId: string | null; key: string }> };
 type MetadataSettings = {
   items: Array<{ key: string; title: string; enabled: boolean; order: number; tabGroup: number | null }>;
   tabLayout: boolean; episodeCardStyle: 'horizontal' | 'list'; blurUnwatchedEpisodes: boolean;
@@ -213,6 +214,17 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
     setSelectedEpisode(null);
     return setWatchedBy('details.watched.togglePreviousEpisodes', { videoId: video.id, season: video.season, episode: video.episode });
   };
+  const setRewatched = async (video: Video, rewatched: boolean) => {
+    if (!meta) return;
+    setSelectedEpisode(null);
+    setMutationBusy(true);
+    try {
+      const result = await call<{ message: string; snapshot: WatchedSnapshot }>('details.rewatch.set', { type: meta.type, id: meta.id, videoId: video.id, season: video.season, episode: video.episode, rewatched });
+      setWatched(result.snapshot);
+      setRatingNotice({ id: ++ratingNoticeId.current, message: t(result.message) });
+    } catch { setError(t('detail_rewatch_update_failed')); }
+    finally { setMutationBusy(false); }
+  };
   const openTrailer = async (url: string) => {
     setTrailerError(null);
     try { await call('app.openExternal', { url }); }
@@ -224,6 +236,8 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
   if (!meta) return null;
 
   const watchedVideo = (video: Video) => watched?.episodes?.some((item) => item.season === video.season && item.episode === video.episode) ?? false;
+  const rewatchedVideo = (video: Video) => watched?.rewatchedEpisodes?.some((item) => item.season === video.season && item.episode === video.episode) ?? false;
+  const hasRewatch = (watched?.rewatchedEpisodes?.length ?? 0) > 0;
   const renderMediaRail = (title: string, items: Media[], subtitle?: string) => items.length > 0 && <section style={sectionStyle} key={title}>
     <div className="details-media-heading" style={headingStyle}><div><h2>{title}</h2>{subtitle && <p className="muted">{subtitle}</p>}</div></div>
     <HorizontalRail label={title}>{stableKeys(items, (item) => mediaKey(item.type, item.id)).map((itemKey, index) => <Poster key={itemKey} item={items[index]} />)}</HorizontalRail>
@@ -286,6 +300,7 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
       showRatings={settings?.showOverallRatings !== false}
       ratingsVisibility={settings?.episodeRatingsVisibility ?? 'show_all'}
       isWatched={watchedVideo}
+      isRewatched={rewatchedVideo}
       progressByVideoId={watched?.episodeProgress}
       downloadsByVideoId={downloadsByVideoId}
       onEpisodeDownload={(video) => { if (isDownloadInProgress(downloadsByVideoId[video.id])) navigate('/library/downloads'); else setDownloadEpisode(video); }}
@@ -336,7 +351,9 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
         <span className="episode-actions-handle" aria-hidden="true" />
         <header><strong>{selectedEpisode.title}</strong><span>{actionEpisodeCode(selectedEpisode)}{selectedEpisode.season != null ? ` • Season ${selectedEpisode.season}` : ' • Specials'}</span></header>
         <div className="episode-actions-divider" />
-        <button type="button" className="episode-action-row" disabled={mutationBusy} onClick={() => void toggleEpisode(selectedEpisode)}><span className="episode-action-icon"><CheckCircle size={20} /></span><span>{watchedVideo(selectedEpisode) ? 'Mark as unwatched' : 'Mark as watched'}</span></button>
+        {hasRewatch && watchedVideo(selectedEpisode) && <button type="button" className="episode-action-row" disabled={mutationBusy} onClick={() => void setRewatched(selectedEpisode, !rewatchedVideo(selectedEpisode))}><span className="episode-action-icon"><RotateCcw size={20} /></span><span>{t(rewatchedVideo(selectedEpisode) ? 'episode_mark_not_rewatched' : 'episode_mark_rewatched')}</span></button>}
+        {/* A recorded rewatch owns the episode until it is removed. */}
+        {!rewatchedVideo(selectedEpisode) && <button type="button" className="episode-action-row" disabled={mutationBusy} onClick={() => void toggleEpisode(selectedEpisode)}><span className="episode-action-icon"><CheckCircle size={20} /></span><span>{watchedVideo(selectedEpisode) ? 'Mark as unwatched' : 'Mark as watched'}</span></button>}
         {previousEpisodes.length > 0 && <button type="button" className="episode-action-row" disabled={mutationBusy} onClick={() => void togglePreviousEpisodes(selectedEpisode)}><span className="episode-action-icon"><ListChecks size={20} /></span><span>Mark previous episodes {previousEpisodesWatched ? 'unwatched' : 'watched'}</span></button>}
         {selectedSeasonEpisodes.length > 0 && <button type="button" className="episode-action-row" disabled={mutationBusy} onClick={() => { setSelectedEpisode(null); void toggleSeason(selectedEpisode.season ?? 0); }}><span className="episode-action-icon"><CircleCheck size={20} /></span><span>Mark Season {selectedEpisode.season ?? 0} as {selectedSeasonWatched ? 'unwatched' : 'watched'}</span></button>}
         {episodeRating.state?.available && <button type="button" className="episode-action-row" onClick={() => { setEpisodeToRate(selectedEpisode); afterSheetExit.current = () => setRatingSheetOpen(true); setSelectedEpisode(null); }}><span className="episode-action-icon"><Star size={20} fill={episodeRating.state.rating != null ? 'currentColor' : 'none'} /></span><span>Rate episode</span>{episodeRating.state.rating != null && <strong className="episode-action-rating">{formatRating(episodeRating.state.rating)}</strong>}</button>}

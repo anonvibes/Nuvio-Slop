@@ -784,8 +784,7 @@ async fn shared_scrobbler_uses_the_seek_policy_and_rejects_the_wrong_profile_bef
     s.h.tracker().register();
     let scrobbler = s.h.app.tracking.tracking_provider_registry.scrobbler(TrackingProviderId::Mdblist).expect("scrobbler");
     assert_eq!(TrackingSeekScrobblePolicy::StopAndRestart, scrobbler.seek_scrobble_policy());
-    let event = TrackingScrobbleEvent {
-        media: TrackingMediaReference {
+    let event = TrackingScrobbleEvent::new(TrackingMediaReference {
             kind: TrackingMediaKind::Movie,
             title: None,
             year: None,
@@ -793,9 +792,7 @@ async fn shared_scrobbler_uses_the_seek_policy_and_rejects_the_wrong_profile_bef
             episode: None::<TrackingEpisode>,
             catalog: None,
             poster_url: None,
-        },
-        progress_percent: 50.45989227294922,
-    };
+        }, 50.45989227294922);
     let error = scrobbler.scrobble(2, TrackingScrobbleAction::Pause, &event).await.err().unwrap();
     assert!(is_cancelled(&error));
     assert_eq!(0, s.h.engine.count());

@@ -19,7 +19,8 @@ pub struct SimklMutationReceipt {
 pub enum SimklCommittedMutation {
     MoveToList(Vec<SimklResolvedListMutation>),
     AddToHistory(Vec<SimklResolvedHistoryMutation>),
-    RemoveFromHistory(Vec<TrackingMediaReference>),
+    /// With a rewatch id, only that session loses the episodes; the original watch stays.
+    RemoveFromHistory(Vec<TrackingMediaReference>, Option<i64>),
 }
 
 pub struct SimklResolvedListMutation {
@@ -112,7 +113,8 @@ struct HistoryStatus {
 
 pub fn to_history_mutation_receipt(response: &SimklApiResponse, candidates: &[TrackingHistoryItem]) -> SimklMutationReceipt {
     let payload = payload(&response.body);
-    let result = to_tracking_mutation_result(&payload, candidates.len());
+    let mut result = to_tracking_mutation_result(&payload, candidates.len());
+    result.added_count = object_value(&payload, "added").and_then(|a| int_value(a, "episodes")).unwrap_or(0);
     let not_found = not_found_targets(&payload);
     let statuses = history_statuses(&payload);
     let matches = |target: &SimklMedia, media: &TrackingMediaReference| matches_target(target, &to_simkl_media(media));
@@ -130,12 +132,16 @@ pub fn to_history_mutation_receipt(response: &SimklApiResponse, candidates: &[Tr
         })
         .collect();
     let requires_reconciliation = accepted.iter().any(|r| {
-        r.status.is_none() || r.request.media.kind != TrackingMediaKind::Movie && r.request.media.episode.is_none()
+        r.status.is_none() || r.request.media.kind != TrackingMediaKind::Movie
     });
     SimklMutationReceipt { result, mutation: SimklCommittedMutation::AddToHistory(accepted), requires_reconciliation }
 }
 
-pub fn to_history_removal_receipt(response: &SimklApiResponse, candidates: &[TrackingMediaReference]) -> SimklMutationReceipt {
+pub fn to_history_removal_receipt(
+    response: &SimklApiResponse,
+    candidates: &[TrackingMediaReference],
+    rewatch_id: Option<i64>,
+) -> SimklMutationReceipt {
     let payload = payload(&response.body);
     let result = to_tracking_mutation_result(&payload, candidates.len());
     let not_found = not_found_targets(&payload);
@@ -145,7 +151,7 @@ pub fn to_history_removal_receipt(response: &SimklApiResponse, candidates: &[Tra
         .cloned()
         .collect();
     let requires_reconciliation = accepted.iter().any(|c| c.kind != TrackingMediaKind::Movie && c.episode.is_some());
-    SimklMutationReceipt { result, mutation: SimklCommittedMutation::RemoveFromHistory(accepted), requires_reconciliation }
+    SimklMutationReceipt { result, mutation: SimklCommittedMutation::RemoveFromHistory(accepted, rewatch_id), requires_reconciliation }
 }
 
 fn to_tracking_mutation_result(payload: &Object, attempted: usize) -> TrackingMutationResult {
@@ -153,6 +159,7 @@ fn to_tracking_mutation_result(payload: &Object, attempted: usize) -> TrackingMu
     TrackingMutationResult {
         attempted_count: attempted as i32,
         not_found_count: not_found_count as i32,
+        added_count: 0,
         resolutions: object_value(payload, "added").map(to_mutation_resolutions).unwrap_or_default(),
     }
 }
@@ -205,8 +212,12 @@ fn to_mutation_resolutions(added: &Object) -> Vec<TrackingMutationResolution> {
 }
 
 fn to_mutation_resolution(object: &Object, status_key: &str) -> Option<TrackingMutationResolution> {
-    let status = TrackingListStatus::from_wire_value(string_value(object, status_key).as_deref())?;
-    Some(TrackingMutationResolution { list_status: Some(status) })
+    let list_status = TrackingListStatus::from_wire_value(string_value(object, status_key).as_deref());
+    let rewatch_status = string_value(object, "rewatch_status");
+    if list_status.is_none() && rewatch_status.is_none() {
+        return None;
+    }
+    Some(TrackingMutationResolution { list_status, rewatch_status })
 }
 
 fn to_list_status(value: &str) -> Option<SimklListStatus> {

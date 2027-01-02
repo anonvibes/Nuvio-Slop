@@ -8,6 +8,7 @@ import { ResumeBadge } from '../../components/ResumeBadge';
 import { InlineError } from '../../components/Status';
 import { Dialog } from '../../components/Dialog';
 import { notifyDownloadStarted } from '../downloads/DownloadNotifications';
+import { translateActive as t } from '../../i18n/strings';
 import type { Addons, Stream } from '../../generated/contract';
 import { createPortal } from 'react-dom';
 import { useMenuNav } from '../../components/useMenuNav';
@@ -135,6 +136,7 @@ export function StreamsPage() {
   useEffect(() => {
     if (selection?.selectedAddonId) setProvider(selection.selectedAddonId);
   }, [selection?.selectedAddonId]);
+  const [rewatchAsk, setRewatchAsk] = useState<{ streamId: string; automatic: boolean } | null>(null);
   const play = async (streamId: string, automatic = false) => {
     setBusy(streamId); setError('');
     cancelStartingPlayback.current = false;
@@ -156,7 +158,12 @@ export function StreamsPage() {
         if (result.host === 'tauri-window') navigate('/playback', { replace: true });
         else navigate(-1);
       }
-      else { startingStreamId.current = null; setPlaybackStarting(null); }
+      else {
+        startingStreamId.current = null;
+        setPlaybackStarting(null);
+        // Playback starts once the question is answered.
+        if (result.askRewatch) { setRewatchAsk({ streamId, automatic }); return; }
+      }
       await call('streams.autoplay.consume').catch(() => {});
     } catch (cause) {
       if (cancelStartingPlayback.current) { startingStreamId.current = null; return; }
@@ -177,6 +184,14 @@ export function StreamsPage() {
       } else if (automatic) await call('streams.autoplay.skip', { streamId }).catch(() => {});
     } finally { pendingPlayback.current = false; setBusy(''); }
   };
+  const answerRewatch = async (answer: 'yes' | 'no' | 'dismiss') => {
+    const asked = rewatchAsk;
+    if (!asked) return;
+    setRewatchAsk(null);
+    await call('playback.answerRewatch', { answer }).catch(() => {});
+    void play(asked.streamId, asked.automatic);
+  };
+  const rewatchDialog = rewatchAsk && <Dialog label={t('rewatch_prompt_title')} onClose={() => void answerRewatch('dismiss')}><h2>{t('rewatch_prompt_title')}</h2><p>{t('rewatch_prompt_subtitle')}</p><div className="dialog-actions"><button type="button" className="button secondary" onClick={() => void answerRewatch('no')}>{t('rewatch_prompt_dismiss')}</button><button type="button" className="button primary" onClick={() => void answerRewatch('yes')}>{t('rewatch_prompt_confirm')}</button></div></Dialog>;
   useEffect(() => { void refreshFeature('streamSelection', 'streams.snapshot').catch(() => {}); }, [streams.requestId]);
   useEffect(() => {
     let active = true;
@@ -283,6 +298,7 @@ export function StreamsPage() {
   if (playbackStarting || waitingForAutomaticSelection) return <div className="streams-page streams-opening-page">
     <StreamsBackdrop url={heroArtwork} />
     <div className="streams-backdrop-shade" />
+    {rewatchDialog}
     <div className="streams-opening-overlay" role="status" aria-live="polite">
       <nav className="streams-opening-actions" aria-label="Player actions">
         <FullscreenButton inline onError={setError} />
@@ -349,6 +365,7 @@ export function StreamsPage() {
       </section>
     </div>
     <button className="streams-back" aria-label={`Back to ${title}`} onClick={() => navigate(-1)}><ArrowLeft size={20} /></button>
+    {rewatchDialog}
     {replace && <Dialog label="Replace download" onClose={() => setReplace(null)}><h2>Replace {replace.title}?</h2><p>The existing download and its local file will be removed before the new download starts.</p><div className="dialog-actions"><button className="button secondary" onClick={() => setReplace(null)}>Keep existing</button><button className="button primary" disabled={!!busy} onClick={() => void download(replace.id, true)}>Replace download</button></div></Dialog>}
     {contextMenu && <StreamContextMenu stream={contextMenu.stream} x={contextMenu.x} y={contextMenu.y} onClose={() => setContextMenu(null)} onCopy={() => void copyStreamLink(contextMenu.stream)} onDownload={() => { setContextMenu(null); void download(contextMenu.stream.id); }} />}
   </div>;

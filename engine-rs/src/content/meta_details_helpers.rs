@@ -148,7 +148,11 @@ fn people(obj: Option<&Map<String, Value>>, name: &str) -> Vec<MetaPerson> {
                     name: trimmed(o, "name")?,
                     role: trimmed(o, "character"),
                     photo: trimmed(o, "photo"),
-                    tmdb_id: None,
+                    tmdb_id: o
+                        .get("tmdbId")
+                        .and_then(content)
+                        .and_then(|v| v.parse::<i32>().ok())
+                        .filter(|id| *id > 0),
                 }),
                 primitive => content(primitive).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).map(plain_person),
             })
@@ -179,6 +183,7 @@ fn cast(meta: &Map<String, Value>, links: &[MetaLink]) -> Vec<MetaPerson> {
                 let existing = &mut merged[i];
                 existing.role = existing.role.take().or(p.role);
                 existing.photo = existing.photo.take().or(p.photo);
+                existing.tmdb_id = existing.tmdb_id.or(p.tmdb_id);
             }
             None => {
                 index.insert(name.to_lowercase(), merged.len());
@@ -542,6 +547,82 @@ impl MetaDetails {
             show_unaired_next_up,
             allow_rewatch,
         )
+    }
+
+    /// Where Play goes while a rewatch run is open: its next step, or the one after it when that step
+    /// was just watched. None lets the usual watch position decide (no run, or a watch moved past it).
+    pub fn rewatch_play_action(
+        &self,
+        run: &crate::tracking::RewatchRunPosition,
+        entries: &[WatchProgressEntry],
+        watched_items: &[WatchedItem],
+        today_iso_date: &str,
+        show_unaired_next_up: bool,
+    ) -> Option<crate::watch::WatchingSeriesPrimaryAction> {
+        let content = self.content_ref();
+        let episodes: Vec<_> = self.videos.iter().map(MetaVideo::to_domain_released_episode).collect();
+        let after = |season, episode| {
+            domain::next_released_episode_after(
+                &content,
+                &episodes,
+                season,
+                episode,
+                today_iso_date,
+                show_unaired_next_up,
+            )
+        };
+        let next = after(Some(run.season_number), Some(run.episode_number))?;
+        let mine = |id: &str| id.eq_ignore_ascii_case(&content.id);
+        // The newest completed viewing of any episode of this series.
+        let latest = watched_items
+            .iter()
+            .filter(|w| mine(&w.id))
+            .filter_map(|w| {
+                Some((crate::watch::normalize_watched_marked_at_epoch_ms(w.marked_at_epoch_ms), w.season?, w.episode?))
+            })
+            .chain(entries.iter().filter(|e| e.is_completed && mine(&e.parent_meta_id)).filter_map(|e| {
+                Some((e.last_updated_epoch_ms, e.season_number?, e.episode_number?))
+            }))
+            .max();
+        let step = (next.season_number.unwrap_or(0), next.episode_number.unwrap_or(0));
+        let episode = match latest {
+            Some((at, season, episode)) if run.marked_at_epoch_ms > 0 && at > run.marked_at_epoch_ms => {
+                if (season, episode) > step {
+                    return None;
+                }
+                if (season, episode) == step {
+                    after(next.season_number, next.episode_number)?
+                } else {
+                    next
+                }
+            }
+            _ => next,
+        };
+        let resume = entries.iter().find(|e| {
+            mine(&e.parent_meta_id)
+                && e.season_number == episode.season_number
+                && e.episode_number == episode.episode_number
+                && !e.is_completed
+                && e.last_position_ms > 0
+        });
+        Some(crate::watch::WatchingSeriesPrimaryAction {
+            label: if resume.is_some() {
+                domain::resume_label(episode.season_number, episode.episode_number)
+            } else {
+                crate::watch::release_date::localized_up_next_label(episode.season_number, episode.episode_number)
+            },
+            video_id: domain::build_playback_video_id(
+                &content.id,
+                episode.season_number,
+                episode.episode_number,
+                Some(&episode.video_id),
+            ),
+            season_number: episode.season_number,
+            episode_number: episode.episode_number,
+            episode_title: episode.title.clone(),
+            episode_thumbnail: episode.thumbnail.clone(),
+            resume_position_ms: resume.map(|e| e.last_position_ms),
+        })
     }
 
     /// The overload that is told which content the entries belong to (an add-on may know the show under
@@ -1043,5 +1124,30 @@ mod series_resolver_tests {
         let marks = [watched(2, 2, 300)];
         assert_eq!(action(&meta, &resume, &marks, true, false), expect("Resume S2 E4", "show:2:4", Some(15_000)));
         assert_eq!(action(&meta, &resume, &marks, false, false), expect("Next Up • S2 E3", "show:2:3", None));
+    }
+}
+
+#[cfg(test)]
+mod cast_id_tests {
+    use serde_json::json;
+
+    use super::cast;
+
+    #[test]
+    fn addon_cast_ids_survive_duplicate_entries() {
+        let meta = json!({
+            "cast": ["Jessica Chastain", "Glenn Close"],
+            "app_extras": {"cast": [
+                {"name": "Jessica Chastain", "character": "Mom"},
+                {"name": "jessica chastain", "tmdbId": 83002},
+                {"name": "Glenn Close", "tmdbId": "515"},
+                {"name": "No ID", "tmdbId": {"unexpected": 7}},
+                {"name": "Invalid ID", "tmdbId": 0}
+            ]}
+        });
+        let result = cast(meta.as_object().unwrap(), &[]);
+        assert_eq!(result.iter().map(|p| p.tmdb_id).collect::<Vec<_>>(), vec![Some(83002), Some(515), None, None]);
+        assert_eq!(result[0].name, "Jessica Chastain");
+        assert_eq!(result[0].role.as_deref(), Some("Mom"));
     }
 }

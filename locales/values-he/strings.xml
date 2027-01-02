@@ -170,4 +170,5 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <!-- Person & TMDB entity detail (pass7) -->
     <string name="subtitle_appearance">מראה</string>
     <string name="subtitle_outline_width">עובי המתאר</string>
+    <string name="settings_tracking_mdblist_section">תכונות MDBList</string>
 </resources>

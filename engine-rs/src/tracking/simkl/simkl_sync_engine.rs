@@ -6,11 +6,14 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::core::Core;
+use crate::tracking::rewatch_run_position::RewatchRunPosition;
 
 use super::simkl_api_client::{SimklApiRequest, SimklHttpMethod};
 use super::simkl_playback_merge::merge_fetched_playback;
 use super::simkl_anime_id_preference::SimklAnimeIdPreference;
 use super::simkl_playback_reconciliation::reconcile_watched_playback;
+use super::simkl_rewatch_mode::{is_simkl_rewatch_plan_eligible, SimklRewatchMode};
+use super::simkl_rewatch_runs::{derive_simkl_rewatch_runs, merge_rewatch_sessions};
 use super::simkl_scrobble_reconciliation::matches_target;
 use super::simkl_sync_models::*;
 
@@ -25,6 +28,11 @@ pub trait SimklSyncRemote: Send + Sync {
     async fn fetch_activities(&self) -> anyhow::Result<SimklActivities>;
     async fn fetch_all_items(&self, request: SimklAllItemsRequest) -> anyhow::Result<SimklAllItemsResponse>;
     async fn fetch_playback(&self) -> anyhow::Result<Vec<SimklPlaybackSession>>;
+    /// The rows of the `allow_rewatch=yes` read of shows and anime, changed since `date_from`.
+    async fn fetch_rewatch_sessions(&self, date_from: Option<&str>) -> anyhow::Result<Vec<SimklLibraryEntry>> {
+        let _ = date_from;
+        Ok(Vec::new())
+    }
 }
 
 /// Kotlin `SimklApiSyncRemote`.
@@ -81,6 +89,44 @@ impl SimklSyncRemote for SimklApiSyncRemote {
     async fn fetch_playback(&self) -> anyhow::Result<Vec<SimklPlaybackSession>> {
         decode(&self.get("/sync/playback".into(), Vec::new()).await?)
     }
+    async fn fetch_rewatch_sessions(&self, date_from: Option<&str>) -> anyhow::Result<Vec<SimklLibraryEntry>> {
+        let mut sessions = Vec::new();
+        // A movie session has no episodes, so it never becomes a run.
+        for media_type in [SimklMediaType::Shows, SimklMediaType::Anime] {
+            let mut query: Vec<(String, String)> = [
+                ("extended", "full_anime_seasons"),
+                ("episode_tvdb_id", "yes"),
+                ("allow_rewatch", "yes"),
+                ("episode_watched_at", "yes"),
+                ("language", "en"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .into();
+            if let Some(date_from) = date_from {
+                query.push(("date_from".to_string(), date_from.to_string()));
+            }
+            let path = format!("/sync/all-items/{}", media_type.api_value());
+            sessions.extend(decode_all_items(&self.get(path, query).await?)?.entries_for(media_type));
+        }
+        Ok(sessions)
+    }
+}
+
+/// What decides whether the rewatch sessions are read.
+#[derive(Clone, Debug, Default)]
+pub struct SimklRewatchReadSettings {
+    pub mode: SimklRewatchMode,
+    pub account_type: Option<String>,
+    /// A "Sync now": read even though nothing seems to have changed.
+    pub force: bool,
+}
+
+#[derive(Default)]
+struct SimklRewatchRead {
+    runs: Vec<RewatchRunPosition>,
+    sessions: Vec<SimklLibraryEntry>,
+    /// False: the next read must not be limited to what changed since the watermark.
+    complete: bool,
 }
 
 pub struct SimklSyncEngine<'a> {
@@ -88,6 +134,7 @@ pub struct SimklSyncEngine<'a> {
     pub now_epoch_ms: &'a (dyn Fn() -> i64 + Send + Sync),
     /// The anime ID choice the playback rows are compared by.
     pub preference: SimklAnimeIdPreference,
+    pub rewatch: SimklRewatchReadSettings,
 }
 
 impl SimklSyncEngine<'_> {
@@ -96,7 +143,7 @@ impl SimklSyncEngine<'_> {
             return self.initial_sync().await;
         }
         let activities = self.remote.fetch_activities().await?;
-        if activities.all == current.watermark {
+        if activities.all == current.watermark && !self.rewatch.force && current.rewatch_sessions_complete {
             return Ok(SimklSyncSnapshot {
                 activities: Some(activities),
                 last_checked_at_epoch_ms: Some((self.now_epoch_ms)()),
@@ -121,7 +168,20 @@ impl SimklSyncEngine<'_> {
             current.playback.clone()
         };
         let now = (self.now_epoch_ms)();
+        let rewatch_activity = previous.is_none_or(|p| p.tv_shows != activities.tv_shows || p.anime != activities.anime);
+        let rewatch = if self.rewatch.force || !current.rewatch_sessions_complete || rewatch_activity {
+            self.read_rewatch_runs(Some(current)).await
+        } else {
+            SimklRewatchRead {
+                runs: current.rewatch_runs.clone(),
+                sessions: current.rewatch_sessions.clone(),
+                complete: current.rewatch_sessions_complete,
+            }
+        };
         Ok(reconcile_watched_playback(self.preference, SimklSyncSnapshot {
+            rewatch_runs: rewatch.runs,
+            rewatch_sessions: rewatch.sessions,
+            rewatch_sessions_complete: rewatch.complete,
             watermark: activities.all.clone(),
             activities: Some(activities),
             entries,
@@ -143,7 +203,11 @@ impl SimklSyncEngine<'_> {
         let now = (self.now_epoch_ms)();
         let mut seen = std::collections::HashSet::new();
         entries.retain(|e| seen.insert(e.stable_key()));
+        let rewatch = self.read_rewatch_runs(None).await;
         Ok(reconcile_watched_playback(self.preference, SimklSyncSnapshot {
+            rewatch_runs: rewatch.runs,
+            rewatch_sessions: rewatch.sessions,
+            rewatch_sessions_complete: rewatch.complete,
             is_initialized: true,
             watermark: activities.all.clone(),
             activities: Some(activities),
@@ -152,6 +216,33 @@ impl SimklSyncEngine<'_> {
             last_synced_at_epoch_ms: Some(now),
             last_checked_at_epoch_ms: Some(now),
         }))
+    }
+
+    /// Reads the account's rewatch sessions. A failed read keeps what the last one found.
+    async fn read_rewatch_runs(&self, current: Option<&SimklSyncSnapshot>) -> SimklRewatchRead {
+        let kept = |runs: bool| SimklRewatchRead {
+            runs: current.filter(|_| runs).map(|c| c.rewatch_runs.clone()).unwrap_or_default(),
+            sessions: current.map(|c| c.rewatch_sessions.clone()).unwrap_or_default(),
+            complete: current.is_some_and(|c| c.rewatch_sessions_complete),
+        };
+        let settings = &self.rewatch;
+        if !settings.mode.is_enabled() || !is_simkl_rewatch_plan_eligible(settings.account_type.as_deref()) {
+            // A plan not read yet is unknown, not ineligible: the runs stay.
+            return kept(settings.mode.is_enabled() && settings.account_type.is_none());
+        }
+        let date_from = current.filter(|c| c.rewatch_sessions_complete).and_then(|c| c.watermark.clone());
+        match self.remote.fetch_rewatch_sessions(date_from.as_deref()).await {
+            Ok(read) => {
+                let stored = current.map(|c| c.rewatch_sessions.as_slice()).unwrap_or_default();
+                let sessions = merge_rewatch_sessions(&read, stored);
+                let runs = derive_simkl_rewatch_runs(&sessions, true, self.preference);
+                SimklRewatchRead { runs, sessions, complete: true }
+            }
+            Err(error) => {
+                crate::core::log::line("SimklSync", &format!("Simkl rewatch sessions could not be read: {error}"));
+                SimklRewatchRead { complete: false, ..kept(true) }
+            }
+        }
     }
 }
 
@@ -168,6 +259,7 @@ pub fn merge_delta(current: &[SimklLibraryEntry], delta: &SimklAllItemsResponse)
             put(&mut merged, key, entry.clone());
         }
     }
+    let mut arrived: Vec<(String, SimklLibraryEntry)> = Vec::new();
     for media_type in delta.present_types() {
         for entry in delta.entries_for(media_type) {
             let Some(key) = entry.stable_key() else { continue };
@@ -179,8 +271,16 @@ pub fn merge_delta(current: &[SimklLibraryEntry], delta: &SimklAllItemsResponse)
                         && held.media().is_some_and(|m| matches_target(m, media)))
                 });
             }
+            arrived.push((key.clone(), entry.clone()));
             put(&mut merged, key, entry);
         }
+    }
+    // A title can arrive under a new key while it is still held under the old one.
+    for (key, entry) in &arrived {
+        let Some(media) = entry.media() else { continue };
+        merged.retain(|(held_key, held)| {
+            held_key == key || held.media_type != entry.media_type || !held.media().is_some_and(|m| matches_target(m, media))
+        });
     }
     sorted(merged.into_iter().map(|(_, e)| e).collect())
 }
@@ -306,7 +406,7 @@ mod tests {
 
     async fn run(remote: &ScriptedRemote, now: i64, current: &SimklSyncSnapshot) -> anyhow::Result<SimklSyncSnapshot> {
         let clock = move || now;
-        let engine = SimklSyncEngine { remote, now_epoch_ms: &clock, preference: preference() };
+        let engine = SimklSyncEngine { remote, now_epoch_ms: &clock, preference: preference(), rewatch: Default::default() };
         engine.synchronize(current).await
     }
 
@@ -436,6 +536,36 @@ mod tests {
 
     fn playback_ids(snapshot: &SimklSyncSnapshot) -> Vec<String> {
         snapshot.playback.iter().filter_map(|p| p.media().and_then(|m| simkl_id_value(&m.ids))).collect()
+    }
+
+    fn show_with(ids: serde_json::Value) -> SimklLibraryEntry {
+        SimklLibraryEntry {
+            media_type: SimklMediaType::Shows,
+            status: Some(SimklListStatus::Watching),
+            show: Some(SimklMedia { title: some("Show"), ids: ids.as_object().cloned().expect("ids"), ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn delta_merge_drops_a_row_the_same_media_is_already_held_by_under_another_key() {
+        let unidentified = show_with(json!({ "tmdb": 555 }));
+        let identified = show_with(json!({ "simkl": 20, "tmdb": 555 }));
+        // Either side can be the one that arrives without the Simkl id.
+        for (old, fresh) in [(unidentified.clone(), identified.clone()), (identified, unidentified)] {
+            assert_eq!(merge_delta(&[old], &response_of(fresh.clone())), vec![fresh]);
+        }
+    }
+
+    #[test]
+    fn id_disagreement_resolves_on_the_tv_ids_before_the_anime_ids() {
+        use super::super::simkl_scrobble_reconciliation::matches_target;
+        let media = |imdb: &str, mal: i64| SimklMedia {
+            ids: json!({ "imdb": imdb, "mal": mal }).as_object().cloned().expect("ids"),
+            ..Default::default()
+        };
+        assert!(!matches_target(&media("tt100", 111), &media("tt200", 111)));
+        assert!(matches_target(&media("tt100", 111), &media("tt100", 222)));
     }
 
     #[test]

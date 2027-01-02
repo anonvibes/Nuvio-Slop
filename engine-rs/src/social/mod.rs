@@ -46,6 +46,7 @@ pub struct Service {
     pub episode_release_notifications_repository: EpisodeReleaseNotificationsRepository,
     pub discord_presence_manager: DiscordPresenceManager,
     pub controller_sound_settings: BoolSetting,
+    pub controller_input_settings: BoolSetting,
 }
 
 impl Service {
@@ -61,7 +62,8 @@ impl Service {
             app_presence_state: AppPresenceState::new(),
             episode_release_notifications_repository: EpisodeReleaseNotificationsRepository::new(core.clone()),
             discord_presence_manager: DiscordPresenceManager::new(core.clone()),
-            controller_sound_settings: BoolSetting::new(core, CONTROLLER_SOUND_STORE, true),
+            controller_sound_settings: BoolSetting::new(core.clone(), CONTROLLER_SOUND_STORE, true),
+            controller_input_settings: BoolSetting::new(core, CONTROLLER_INPUT_STORE, true),
         }
     }
 }

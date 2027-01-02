@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::home::{MetaPreview, PosterShape};
 use crate::content::MetaDetails;
+use crate::tracking::TrackingListStatus;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,9 +55,18 @@ pub struct LibraryItem {
     #[serde(default)]
     pub tracking_source_url: Option<String>,
     pub saved_at_epoch_ms: i64,
+    /// The status list this saved title is on; none for libraries saved before status lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<TrackingListStatus>,
+    #[serde(default)]
+    pub status_updated_at: i64,
 }
 
 impl LibraryItem {
+    /// A title without a status counts as plan to watch.
+    pub fn effective_status(&self) -> TrackingListStatus {
+        self.status.unwrap_or(TrackingListStatus::PlanToWatch)
+    }
     /// Kotlin `LibraryItem.toMetaPreview()`.
     pub fn to_meta_preview(&self) -> MetaPreview {
         MetaPreview {
@@ -150,6 +160,8 @@ pub(crate) fn blank_library_item(id: &str, r#type: &str, name: &str, saved_at_ep
         tracking_provider_item_id: None,
         tracking_source_url: None,
         saved_at_epoch_ms,
+        status: None,
+        status_updated_at: 0,
     }
 }
 

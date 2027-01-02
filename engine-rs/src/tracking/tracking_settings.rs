@@ -9,8 +9,9 @@ use crate::core::storage::profile_key;
 use crate::core::{Core, StateFlow};
 use crate::library::LibrarySourceMode;
 
-use super::simkl::{SimklAnimeIdPreference, DEFAULT_SIMKL_ANIME_ID_PREFERENCE};
+use super::simkl::{SimklAnimeIdPreference, SimklRewatchMode, DEFAULT_SIMKL_ANIME_ID_PREFERENCE};
 use super::tracking_provider::TrackingProviderId;
+use super::tracking_reads::TrackingRefreshIntent;
 use super::tracking_sources::{
     library_source_mode_from_storage, WatchProgressSource, DEFAULT_LIBRARY_SOURCE_MODE, DEFAULT_WATCH_PROGRESS_SOURCE,
 };
@@ -29,6 +30,10 @@ impl MoreLikeThisSourcePreference {
 }
 pub const DEFAULT_MORE_LIKE_THIS_SOURCE: MoreLikeThisSourcePreference = MoreLikeThisSourcePreference::Tmdb;
 
+/// Where a playback counts as watched, as the user set it (in percent).
+pub const DEFAULT_WATCHED_THRESHOLD_PERCENT: i32 = 80;
+pub fn coerce_watched_threshold_percent(percent: i32) -> i32 { percent.clamp(80, 100) }
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrackingSettingsUiState {
     pub watch_progress_source: WatchProgressSource,
@@ -36,6 +41,9 @@ pub struct TrackingSettingsUiState {
     pub more_like_this_source: MoreLikeThisSourcePreference,
     pub simkl_anime_id_preference: SimklAnimeIdPreference,
     pub rating_source: Option<TrackingProviderId>,
+    pub mdblist_watched_threshold_percent: i32,
+    pub simkl_watched_threshold_percent: i32,
+    pub simkl_rewatch_mode: SimklRewatchMode,
 }
 impl Default for TrackingSettingsUiState {
     fn default() -> Self {
@@ -45,6 +53,9 @@ impl Default for TrackingSettingsUiState {
             more_like_this_source: DEFAULT_MORE_LIKE_THIS_SOURCE,
             simkl_anime_id_preference: DEFAULT_SIMKL_ANIME_ID_PREFERENCE,
             rating_source: None,
+            mdblist_watched_threshold_percent: DEFAULT_WATCHED_THRESHOLD_PERCENT,
+            simkl_watched_threshold_percent: DEFAULT_WATCHED_THRESHOLD_PERCENT,
+            simkl_rewatch_mode: SimklRewatchMode::Off,
         }
     }
 }
@@ -59,6 +70,9 @@ pub struct StoredTrackingSettings {
     #[serde(default)] pub more_like_this_source: Option<String>,
     #[serde(default)] pub simkl_anime_id_preference: Option<String>,
     #[serde(default)] pub rating_source: Option<String>,
+    #[serde(default, rename = "mdbListWatchedThresholdPercent")] pub mdblist_watched_threshold_percent: Option<i32>,
+    #[serde(default)] pub simkl_watched_threshold_percent: Option<i32>,
+    #[serde(default)] pub simkl_rewatch_mode: Option<String>,
 }
 fn default_days_cap() -> i32 { 60 }
 
@@ -156,6 +170,60 @@ impl TrackingSettingsRepository {
         self.persist(&local, &next);
     }
 
+    pub fn set_mdblist_watched_threshold_percent(&self, percent: i32) {
+        self.ensure_loaded();
+        let local = self.local.lock();
+        let current = self.ui_state.value();
+        let percent = coerce_watched_threshold_percent(percent);
+        if current.mdblist_watched_threshold_percent == percent {
+            return;
+        }
+        let next = TrackingSettingsUiState { mdblist_watched_threshold_percent: percent, ..current };
+        self.ui_state.set(next.clone());
+        self.persist(&local, &next);
+    }
+
+    pub fn set_simkl_watched_threshold_percent(&self, percent: i32) {
+        self.ensure_loaded();
+        let local = self.local.lock();
+        let current = self.ui_state.value();
+        let percent = coerce_watched_threshold_percent(percent);
+        if current.simkl_watched_threshold_percent == percent {
+            return;
+        }
+        let next = TrackingSettingsUiState { simkl_watched_threshold_percent: percent, ..current };
+        self.ui_state.set(next.clone());
+        self.persist(&local, &next);
+    }
+
+    pub fn set_simkl_rewatch_mode(&self, mode: SimklRewatchMode) {
+        self.ensure_loaded();
+        {
+            let local = self.local.lock();
+            let current = self.ui_state.value();
+            if current.simkl_rewatch_mode == mode {
+                return;
+            }
+            let next = TrackingSettingsUiState { simkl_rewatch_mode: mode, ..current };
+            self.ui_state.set(next.clone());
+            self.persist(&local, &next);
+        }
+        let app = self.core.app();
+        if !mode.is_enabled() {
+            app.tracking.simkl_rewatch_consent.clear();
+        }
+        // The stored sessions show or hide their runs at once; turning it on also reads the account.
+        let on = mode.is_enabled();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            tokio::spawn(async move {
+                app.tracking.simkl_sync_repository.refresh_rewatch_runs().await;
+                if on {
+                    app.tracking.simkl_sync_repository.refresh_async(TrackingRefreshIntent::UserInitiated);
+                }
+            });
+        }
+    }
+
     fn load_from_disk(&self, local: &mut LocalSettings) {
         *local = LocalSettings { has_loaded: true, ..LocalSettings::default() };
         let payload = TrackingSettingsStorage::load_payload(&self.core).unwrap_or_default();
@@ -175,6 +243,13 @@ impl TrackingSettingsRepository {
             more_like_this_source: MoreLikeThisSourcePreference::from_storage(stored.more_like_this_source.as_deref()),
             simkl_anime_id_preference: SimklAnimeIdPreference::from_storage(stored.simkl_anime_id_preference.as_deref()),
             rating_source: TrackingProviderId::from_storage(stored.rating_source.as_deref()),
+            mdblist_watched_threshold_percent: coerce_watched_threshold_percent(
+                stored.mdblist_watched_threshold_percent.unwrap_or(DEFAULT_WATCHED_THRESHOLD_PERCENT),
+            ),
+            simkl_watched_threshold_percent: coerce_watched_threshold_percent(
+                stored.simkl_watched_threshold_percent.unwrap_or(DEFAULT_WATCHED_THRESHOLD_PERCENT),
+            ),
+            simkl_rewatch_mode: SimklRewatchMode::from_storage(stored.simkl_rewatch_mode.as_deref()),
         });
     }
 
@@ -192,6 +267,9 @@ impl TrackingSettingsRepository {
             more_like_this_source: or_retired(&local.retired_more_like_this_source, state.more_like_this_source.name()),
             simkl_anime_id_preference: Some(state.simkl_anime_id_preference.name().into()),
             rating_source: state.rating_source.map(|r| r.storage_id().into()),
+            mdblist_watched_threshold_percent: Some(state.mdblist_watched_threshold_percent),
+            simkl_watched_threshold_percent: Some(state.simkl_watched_threshold_percent),
+            simkl_rewatch_mode: Some(state.simkl_rewatch_mode.name().into()),
         };
         // Kotlin's Json writes `"ratingSource":null` too (explicitNulls defaults to true).
         if let Ok(payload) = serde_json::to_string(&stored) {

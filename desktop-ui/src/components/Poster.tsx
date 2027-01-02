@@ -1,4 +1,5 @@
 import { ArtworkImage } from './ArtworkImage';
+import { LibraryStatusSelect } from './LibraryStatusSelect';
 import { memo, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { Bookmark, Check, CircleCheck, MoreHorizontal, Plus, Trash2 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -154,6 +155,6 @@ export const Poster = memo(function Poster({ item, showRating = true, onRemoveAc
     </button>
     {screen !== 'search' && screen !== 'library' && screen !== 'details' && screen !== 'collections' && !pathname.startsWith('/entity/') && <button className="poster-menu-button" aria-label={`Actions for ${item.name}`} onClick={openActions}><MoreHorizontal size={18}/></button>}
     {rect&&<PosterHoverPreview anchorRef={button} visible={hover} item={item} rect={rect} saved={saved} watched={isWatchedOnCard} trailer={cardStyle?.hoverPreviewTrailerEnabled && !dataSaverOn ? { soundEnabled: cardStyle.hoverPreviewTrailerSoundEnabled, startSeconds: cardStyle.hoverPreviewTrailerStartSeconds } : null} onOpen={open} onToggleWatched={()=>void markWatched()} onToggleSaved={()=>void toggleSaved()} onMouseEnter={()=>clearTimeout(timer.current)} onMouseLeave={hidePreview} />}
-    {menu&&<HomeActionDialog title={item.name} poster={poster} subtitle={item.releaseInfo??undefined} sourceKey={sourceKey} sourceRect={sourceRect} onClose={()=>setMenu(false)}>{error&&<p role="alert">{error}</p>}<button className={saved?'destructive':''} onClick={()=>{setMenu(false);void toggleSaved();}}><span>{saved?'Remove from library':'Add to library'}</span>{saved?<Trash2 size={19}/>:<Plus size={19}/>}</button><button className={isWatchedOnCard ? 'active' : undefined} onClick={()=>{setMenu(false);void markWatched();}}><span>{isWatchedOnCard?'Mark as unwatched':'Mark as watched'}</span><CircleCheck size={19}/></button></HomeActionDialog>}
+    {menu&&<HomeActionDialog title={item.name} poster={poster} subtitle={item.releaseInfo??undefined} sourceKey={sourceKey} sourceRect={sourceRect} onClose={()=>setMenu(false)}>{error&&<p role="alert">{error}</p>}<button className={saved?'destructive':''} onClick={()=>{setMenu(false);void toggleSaved();}}><span>{saved?'Remove from library':'Add to library'}</span>{saved?<Trash2 size={19}/>:<Plus size={19}/>}</button>{saved&&<LibraryStatusSelect type={item.type} id={item.id} onError={showActionError}/>}<button className={isWatchedOnCard ? 'active' : undefined} onClick={()=>{setMenu(false);void markWatched();}}><span>{isWatchedOnCard?'Mark as unwatched':'Mark as watched'}</span><CircleCheck size={19}/></button></HomeActionDialog>}
   </div>;
 })

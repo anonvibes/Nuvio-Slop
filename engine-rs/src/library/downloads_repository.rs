@@ -183,7 +183,16 @@ impl DownloadsRepository {
         };
         let stream_label = stream.stream_label();
         let file_name =
-            build_file_name(title, season_number, episode_number, episode_title, &stream_label, &source_url, &id);
+            build_file_name(
+                title,
+                season_number,
+                episode_number,
+                episode_title,
+                &stream_label,
+                &source_url,
+                stream.behavior_hints.filename.as_deref(),
+                &id,
+            );
         let app = self.app();
         let extras = SubtitleRequestExtras::from(&stream.behavior_hints, Some(&source_url));
         let owned = |v: Option<&str>| v.map(str::to_string);
@@ -590,6 +599,7 @@ fn build_file_name(
     episode_title: Option<&str>,
     fallback_title: &str,
     source_url: &str,
+    source_file_name: Option<&str>,
     download_id: &str,
 ) -> String {
     static UNSAFE: Lazy<Regex> = Lazy::new(|| Regex::new("[^A-Za-z0-9._ -]").expect("fixed pattern"));
@@ -607,17 +617,16 @@ fn build_file_name(
     let sanitized = UNSAFE.replace_all(base.trim(), "_");
     let sanitized = if sanitized.trim().is_empty() { "download" } else { &sanitized };
     let short: String = sanitized.chars().take(92).collect();
-    format!("{short}_{download_id}.{}", file_extension_from_url(source_url))
+    let extension = file_extension_from_url(source_url)
+        .or_else(|| source_file_name.and_then(file_extension_from_url))
+        .unwrap_or_else(|| "mp4".to_string());
+    format!("{short}_{download_id}.{extension}")
 }
 
-fn file_extension_from_url(url: &str) -> String {
+fn file_extension_from_url(url: &str) -> Option<String> {
     let without_query = url.split('?').next().unwrap_or_default().split('#').next().unwrap_or_default();
     let suffix = without_query.rsplit_once('.').map(|(_, s)| s.to_lowercase().trim().to_string()).unwrap_or_default();
-    if (2..=5).contains(&suffix.chars().count()) && suffix.chars().all(char::is_alphanumeric) {
-        suffix
-    } else {
-        "mp4".to_string()
-    }
+    ((2..=5).contains(&suffix.chars().count()) && suffix.chars().all(char::is_alphanumeric)).then_some(suffix)
 }
 
 fn is_supported_download_url(url: &str) -> bool {
@@ -797,5 +806,18 @@ mod placeholder_tests {
         assert!(!is_placeholder_download(18_408, None));
         assert!(!is_placeholder_download(2 * MB, Some(50 * MB)));
         assert!(!is_placeholder_download(400 * MB, Some(3_000 * MB)));
+    }
+}
+
+#[cfg(test)]
+mod file_name_tests {
+    use super::build_file_name;
+
+    #[test]
+    fn the_extension_falls_back_to_the_stream_file_name() {
+        let name = |url: &str, file: Option<&str>| build_file_name("Movie", None, None, None, "", url, file, "1");
+        assert_eq!(name("https://example.com/download", Some("Movie.MKV")), "Movie_1.mkv");
+        assert_eq!(name("https://example.com/a.webm", Some("Movie.mkv")), "Movie_1.webm");
+        assert_eq!(name("https://example.com/download", None), "Movie_1.mp4");
     }
 }

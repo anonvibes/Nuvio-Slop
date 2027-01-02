@@ -33,6 +33,7 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
         "details.watched.toggleEpisode",
         "details.watched.togglePreviousEpisodes",
         "details.watched.toggleSeason",
+        "details.rewatch.set",
         "calendar.snapshot",
     ];
     // Lookups that only read and may wait on the network: they must not hold up other calls.
@@ -209,6 +210,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Params) -> BridgeResult 
             app.watch.watching_actions.toggle_episodes_watched(&meta, &episodes, all);
             Ok(watched_snapshot(app, Some(&meta.type_), Some(&meta.id)))
         }
+        "details.rewatch.set" => set_rewatch(app, &params).await,
         "calendar.snapshot" => {
             app.content.calendar_repository.open();
             // The runtime publishes the "calendar" topic after the call, as for every feature method.
@@ -323,6 +325,68 @@ async fn require_meta(app: &Arc<App>, type_: &str, id: &str) -> Result<MetaDetai
     repository.fetch(type_, id, true).await.ok_or_else(|| BridgeError::failed("Title details are unavailable"))
 }
 
+/// The episodes the running Simkl rewatch of a title has covered.
+fn rewatched_episodes(app: &App, id: &str) -> Vec<(i32, i32)> {
+    let repository = &app.tracking.simkl_sync_repository;
+    repository.ensure_loaded();
+    let preference = repository.anime_id_preference();
+    let mut episodes: Vec<(i32, i32)> = repository.state.with(|s| {
+        let Some(run) = s.snapshot.rewatch_runs.iter().find(|r| r.matches(Some(id))) else { return Vec::new() };
+        crate::tracking::simkl::rewatched_catalogue_episodes_of(&s.snapshot.rewatch_sessions, &run.content_id, preference)
+            .into_iter()
+            .collect()
+    });
+    episodes.sort_unstable();
+    episodes
+}
+
+/// "Mark as rewatched" and its opposite: only Simkl hears of it, the watched mark stays.
+async fn set_rewatch(app: &Arc<App>, params: &Params) -> BridgeResult {
+    let meta = require_meta(app, &params.str("type")?, &params.str("id")?).await?;
+    let episode = find_episode(&meta, params)?;
+    let rewatched = params.opt_bool("rewatched").unwrap_or(true);
+    let media = meta.rating_reference(Some(&episode));
+    let profile_id = app.account.profile_repository.active_profile_id();
+    let port = crate::tracking::simkl::SimklMutationPort::new(app.core.clone());
+    let message = if rewatched {
+        let item = crate::tracking::TrackingHistoryItem {
+            is_rewatch: true,
+            ..crate::tracking::TrackingHistoryItem::new(media, None)
+        };
+        match crate::tracking::TrackingHistoryWriter::add_to_history(&port, profile_id, &[item]).await {
+            Ok(result) if result.is_complete() => {
+                let status = result
+                    .resolutions
+                    .iter()
+                    .find_map(|r| r.rewatch_status.as_deref())
+                    .map(|s| s.trim().to_lowercase());
+                if crate::tracking::simkl::simkl_history_rewatch_was_recorded(status.as_deref(), result.added_count) {
+                    "detail_episode_marked_rewatched"
+                } else if status.as_deref() == Some("too_soon") {
+                    "detail_rewatch_too_soon"
+                } else {
+                    "detail_rewatch_not_recorded"
+                }
+            }
+            _ => "detail_rewatch_update_failed",
+        }
+    } else {
+        match port.remove_rewatch_from_history(profile_id, &media).await {
+            Ok(Some(result)) if result.is_complete() => {
+                // Simkl publishes the removal a moment later.
+                let app = app.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+                    app.tracking.simkl_sync_repository.refresh_async(crate::tracking::TrackingRefreshIntent::UserInitiated);
+                });
+                "detail_episode_marked_not_rewatched"
+            }
+            _ => "detail_rewatch_update_failed",
+        }
+    };
+    Ok(json!({ "message": message, "snapshot": watched_snapshot(app, Some(&meta.type_), Some(&meta.id)) }))
+}
+
 fn snapshot_for(app: &Arc<App>, params: &Params) -> Value {
     watched_snapshot(app, params.opt_str("type").as_deref(), params.opt_str("id").as_deref())
 }
@@ -360,6 +424,11 @@ pub fn watched_snapshot(app: &Arc<App>, type_: Option<&str>, id: Option<&str>) -
             }
         }
         out.insert("episodeProgress".into(), Value::Object(progress_map));
+        let rewatched: Vec<Value> = rewatched_episodes(app, &id)
+            .into_iter()
+            .map(|(season, episode)| json!({ "season": season, "episode": episode }))
+            .collect();
+        out.insert("rewatchedEpisodes".into(), Value::Array(rewatched));
         let episodes: Vec<Value> = watched
             .items
             .iter()
@@ -476,7 +545,17 @@ fn primary_action_json(app: &Arc<App>, meta: &MetaDetails) -> Value {
             .continue_watching_preferences_repository
             .ui_state
             .with(|s| s.up_next_from_furthest_episode);
-        meta.series_primary_action(
+        app.tracking.simkl_sync_repository.ensure_loaded();
+        let run = app.tracking.simkl_sync_repository.state.with(|s| {
+            s.snapshot.rewatch_runs.iter().find(|r| r.matches(Some(meta.id.as_str()))).cloned()
+        });
+        let today = CurrentDateProvider::today_iso_date();
+        let show_unaired = app
+            .watch
+            .continue_watching_preferences_repository
+            .ui_state
+            .with(|s| s.show_unaired_next_up);
+        run.and_then(|run| meta.rewatch_play_action(&run, &entries, &watched.items, &today, show_unaired)).or_else(|| meta.series_primary_action(
             &entries,
             &watched.items,
             &CurrentDateProvider::today_iso_date(),
@@ -484,7 +563,7 @@ fn primary_action_json(app: &Arc<App>, meta: &MetaDetails) -> Value {
             false,
             &watched.watched_keys,
             true,
-        )
+        ))
     } else {
         None
     };

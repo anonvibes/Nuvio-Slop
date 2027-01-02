@@ -140,4 +140,5 @@
     <string name="media_tv">电视</string>
     <!-- Person & TMDB entity detail (pass7) -->
     <string name="subtitle_appearance">外观</string>
+    <string name="settings_tracking_mdblist_section">MDBList 功能</string>
 </resources>

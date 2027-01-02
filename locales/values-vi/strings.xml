@@ -158,4 +158,34 @@
     <!-- Person & TMDB entity detail (pass7) -->
     <string name="subtitle_appearance">Giao diện</string>
     <string name="subtitle_outline_width">Độ rộng viền</string>
+    <string name="rewatch_prompt_title">Bạn đã xem xong nội dung này.</string>
+    <string name="rewatch_prompt_subtitle">Bắt đầu phiên xem lại trên Simkl?</string>
+    <string name="rewatch_prompt_confirm">Có</string>
+    <string name="rewatch_prompt_dismiss">Không</string>
+    <string name="settings_tracking_rewatch_title">Theo dõi xem lại</string>
+    <string name="settings_tracking_rewatch_subtitle">Ghi nhận các lần xem lại nội dung đã xong hơn 2 ngày trước thành các phiên xem lại riêng biệt trên Simkl, và theo dõi các lần xem đang diễn ra trong Tiếp tục xem.</string>
+    <string name="settings_tracking_rewatch_dialog_title">Theo dõi xem lại</string>
+    <string name="settings_tracking_rewatch_dialog_subtitle">Phiên xem lại yêu cầu Simkl PRO hoặc VIP và chỉ được tạo cho các nội dung bạn đã xem xong.</string>
+    <string name="settings_tracking_rewatch_off">Tắt</string>
+    <string name="settings_tracking_rewatch_off_description">Không ghi nhận các lần xem lại vào Simkl hoặc hiển thị các phiên xem lại đang diễn ra trong Tiếp tục xem.</string>
+    <string name="settings_tracking_rewatch_semi_automatic">Bán tự động</string>
+    <string name="settings_tracking_rewatch_semi_automatic_description">Hỏi một lần trước khi bắt đầu một phiên xem lại mới. Khi phiên đã hoạt động, các tập còn lại trong lần xem đó sẽ được ghi nhận tự động.</string>
+    <string name="settings_tracking_rewatch_automatic">Tự động</string>
+    <string name="settings_tracking_rewatch_automatic_description">Tự động bắt đầu một phiên xem lại và ghi nhận các lần xem lại mỗi khi bạn phát lại một nội dung đã xem xong.</string>
+    <string name="settings_tracking_rewatch_pro_title">Theo dõi xem lại yêu cầu Simkl PRO hoặc VIP</string>
+    <string name="settings_tracking_rewatch_pro_description">Simkl chỉ ghi nhận các lần xem lại cho tài khoản Pro hoặc VIP. Các phiên đã có trên tài khoản Simkl vẫn được giữ lại nếu gói dịch vụ của bạn thay đổi.</string>
+    <string name="settings_tracking_rewatch_pro_upgrade">Nâng cấp</string>
+    <string name="settings_tracking_rewatch_pro_not_now">Không phải bây giờ</string>
+    <string name="settings_tracking_completion_title">Ngưỡng đã xem</string>
+    <string name="settings_tracking_completion_subtitle">Phần trăm phát lại cần thiết để đánh dấu đã xem một nội dung. Ưu tiên mốc đánh dấu danh đề kết thúc khi có sẵn.</string>
+    <string name="settings_tracking_completion_value">%1$s%</string>
+    <string name="episode_mark_rewatched">Đánh dấu đã xem lại</string>
+    <string name="episode_mark_not_rewatched">Đánh dấu chưa xem lại</string>
+    <string name="episode_cd_rewatched">Đã xem lại</string>
+    <string name="detail_episode_marked_rewatched">Đã đánh dấu tập phim đã xem lại</string>
+    <string name="detail_episode_marked_not_rewatched">Đã đánh dấu tập phim chưa xem lại</string>
+    <string name="detail_rewatch_too_soon">Simkl không ghi nhận lần xem lại này: tập phim đã được xem cách đây chưa đến 48 giờ.</string>
+    <string name="detail_rewatch_not_recorded">Simkl không ghi nhận lần xem lại này.</string>
+    <string name="detail_rewatch_update_failed">Không thể cập nhật xem lại trên Simkl.</string>
+    <string name="settings_tracking_mdblist_section">Tính năng MDBList</string>
 </resources>

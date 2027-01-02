@@ -203,6 +203,9 @@ pub fn tracking_snapshot(app: &App) -> Value {
         "ratingSource": state.rating_source.map_or("OFF", |p| p.name()),
         "effectiveRatingSource": state.rating_source.filter(|p| connected.is(*p)).map_or("OFF", |p| p.name()),
         "simklConnected": connected.simkl, "mdblistConnected": connected.mdblist,
+        "simklWatchedThresholdPercent": state.simkl_watched_threshold_percent,
+        "mdblistWatchedThresholdPercent": state.mdblist_watched_threshold_percent,
+        "simklRewatchMode": state.simkl_rewatch_mode.name(),
         "isRefreshingProgress": transition.is_refreshing,
         "lastProgressRefreshSucceeded": transition.last_refresh_succeeded,
     })
@@ -647,6 +650,31 @@ async fn set_tracking(app: &App, params: &Params) -> BridgeResult {
             let entries = [SimklAnimeIdPreference::Imdb, SimklAnimeIdPreference::Mal, SimklAnimeIdPreference::Kitsu, SimklAnimeIdPreference::Tvdb]
                 .map(|p| (p.name(), p));
             settings.set_simkl_anime_id_preference(enum_value(&string_of(&value, &key)?, "SimklAnimeIdPreference", &entries)?);
+        }
+        "simklWatchedThresholdPercent" | "mdblistWatchedThresholdPercent" => {
+            let percent = string_of(&value, &key)?
+                .parse::<i32>()
+                .map_err(|_| argument(format!("{key} must be a whole number")))?;
+            if key == "simklWatchedThresholdPercent" {
+                settings.set_simkl_watched_threshold_percent(percent);
+            } else {
+                settings.set_mdblist_watched_threshold_percent(percent);
+            }
+        }
+        "simklRewatchMode" => {
+            let entries = [SimklRewatchMode::Off, SimklRewatchMode::SemiAutomatic, SimklRewatchMode::Automatic]
+                .map(|m| (m.name(), m));
+            let mode = enum_value(&string_of(&value, &key)?, "SimklRewatchMode", &entries)?;
+            if mode.is_enabled() {
+                if !connected.simkl {
+                    return Err(account_required("Connect Simkl before turning rewatch tracking on"));
+                }
+                let plan = app.tracking.simkl_auth_repository.ensure_plan_loaded().await;
+                if !is_simkl_rewatch_mode_selectable(mode, plan.as_deref()) {
+                    return Err(BridgeError::new("SIMKL_PRO_REQUIRED", "Rewatch tracking requires Simkl PRO or VIP."));
+                }
+            }
+            settings.set_simkl_rewatch_mode(mode);
         }
         _ => return Err(BridgeError::new("UNKNOWN_SETTING", format!("Unknown tracking setting: {key}"))),
     }

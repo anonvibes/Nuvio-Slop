@@ -496,10 +496,11 @@ export const actions = {
     catch (error) { update((current) => current.streams.requestId === rid ? { ...current, streams: { ...current.streams, loading: false, error: errorMessage(error) } } : current); }
   },
   async playback(streamId: string, extras: Record<string, unknown> = {}) {
-    return call<{ started: boolean; host?: string }>('playback.start', { streamId, ...extras });
+    return call<{ started: boolean; host?: string; askRewatch?: boolean }>('playback.start', { streamId, ...extras });
   },
   addToLibrary(type: string, id: string) { return call('library.add', { type, id }); },
   removeFromLibrary(type: string, id: string) { return call('library.remove', { type, id }); },
+  setLibraryStatus(type: string, id: string, status: string) { return call('library.setStatus', { type, id, status }); },
   installAddon(manifestUrl: string, acceptTracking = false) { return call('addons.install', acceptTracking ? { url: manifestUrl, acceptTracking: true } : { url: manifestUrl }); },
   toggleAddon(id: string, enabled: boolean) { return call('addons.toggle', { id, enabled }); },
   removeAddon(id: string) { return call('addons.remove', { id }); },

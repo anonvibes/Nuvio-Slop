@@ -14,6 +14,8 @@ pub struct SimklAuthUiState {
     pub credentials_configured: bool,
     pub is_loading: bool,
     pub username: Option<String>,
+    /// The Simkl plan (`free`, `pro`, `vip`), once the account's settings were read.
+    pub account_type: Option<String>,
     pub pending_pin_user_code: Option<String>,
     pub pending_pin_verification_url: Option<String>,
     pub error: Option<SimklAuthError>,
@@ -24,6 +26,7 @@ pub struct SimklAuthUiState {
 pub struct SimklStoredAuthState {
     pub username: Option<String>,
     pub account_id: Option<i64>,
+    pub account_type: Option<String>,
     pub has_fetched_user_settings: bool,
     pub settings_activity_watermark: Option<String>,
     pub pending_pin_user_code: Option<String>,

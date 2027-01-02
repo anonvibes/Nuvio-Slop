@@ -1,5 +1,6 @@
 //! LibraryLocalState.kt, LibraryStoragePayload.kt, LibrarySyncReconciler.kt.
 
+use super::library_status::LibraryStatusChange;
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -37,11 +38,18 @@ pub struct LibraryLocalSnapshot {
     pub items: Vec<LibraryItem>,
     pub delta_cursor_event_id: i64,
     pub delta_initialized: bool,
+    pub snapshot_version: i32,
     pub pending_upsert_keys: Vec<LibrarySyncKey>,
     pub pending_delete_keys: Vec<LibrarySyncKey>,
 }
 
+/// Raised when saved items gain a field the change feed alone would never fill in.
+pub const LIBRARY_SNAPSHOT_VERSION: i32 = 1;
+
 impl LibraryLocalSnapshot {
+    pub fn needs_server_snapshot(&self) -> bool {
+        !self.delta_initialized || self.snapshot_version < LIBRARY_SNAPSHOT_VERSION
+    }
     pub fn has_pending_push(&self) -> bool {
         !self.pending_upsert_keys.is_empty() || !self.pending_delete_keys.is_empty()
     }
@@ -75,6 +83,7 @@ struct Inner {
     items_by_id: OrderedMap<LibraryItem>,
     delta_cursor_event_id: i64,
     delta_initialized: bool,
+    snapshot_version: i32,
     pending_upserts: OrderedMap<LibrarySyncKey>,
     pending_deletes: OrderedMap<LibrarySyncKey>,
     push_job: Option<PushJob>,
@@ -93,6 +102,7 @@ impl Inner {
             items: self.items_by_id.values().cloned().collect(),
             delta_cursor_event_id: self.delta_cursor_event_id,
             delta_initialized: self.delta_initialized,
+            snapshot_version: self.snapshot_version,
             pending_upsert_keys: self.pending_upserts.values().cloned().collect(),
             pending_delete_keys: self.pending_deletes.values().cloned().collect(),
         }
@@ -113,6 +123,7 @@ impl Inner {
         self.items_by_id = OrderedMap::default();
         self.delta_cursor_event_id = 0;
         self.delta_initialized = false;
+        self.snapshot_version = 0;
         self.pending_upserts = OrderedMap::default();
         self.pending_deletes = OrderedMap::default();
         LibraryStateTransition { snapshot: self.snapshot(), detached_push_job }
@@ -139,6 +150,7 @@ impl Default for LibraryLocalState {
                 items_by_id: OrderedMap::default(),
                 delta_cursor_event_id: 0,
                 delta_initialized: false,
+                snapshot_version: 0,
                 pending_upserts: OrderedMap::default(),
                 pending_deletes: OrderedMap::default(),
                 push_job: None,
@@ -207,6 +219,7 @@ impl LibraryLocalState {
         s.items_by_id = items;
         s.delta_cursor_event_id = payload.delta_cursor_event_id.max(0);
         s.delta_initialized = payload.delta_initialized;
+        s.snapshot_version = payload.snapshot_version;
         s.pending_upserts = upserts;
         s.pending_deletes = deletes;
         s.has_loaded = true;
@@ -231,6 +244,10 @@ impl LibraryLocalState {
         let mut s = self.inner.lock();
         if !s.is_current_token(pull_snapshot.token) {
             return None;
+        }
+        // A server that has not filled in statuses yet is asked again next time.
+        if server_items.iter().all(|item| item.status.is_some()) {
+            s.snapshot_version = LIBRARY_SNAPSHOT_VERSION;
         }
         let r = reconcile_library_snapshot(server_items, &s.items_by_id, &s.pending_upserts, &s.pending_deletes);
         s.items_by_id = r.items_by_key;
@@ -257,9 +274,36 @@ impl LibraryLocalState {
         s.revision += 1;
         Some(s.snapshot())
     }
+    /// Applies status changes that are newer than what is saved. Returns how many took effect.
+    pub fn set_statuses(&self, token: Option<LibraryProfileToken>, changes: &[LibraryStatusChange]) -> (LibraryLocalSnapshot, usize) {
+        let mut s = self.inner.lock();
+        let mut count = 0;
+        if token.is_none_or(|t| s.is_current_token(t)) {
+            for change in changes {
+                let key = library_item_key(&change.content_id, &change.content_type);
+                let Some(existing) = s.items_by_id.get(&key) else { continue };
+                if existing.status == Some(change.status) || change.status_updated_at <= existing.status_updated_at {
+                    continue;
+                }
+                let updated = LibraryItem {
+                    status: Some(change.status),
+                    status_updated_at: change.status_updated_at,
+                    ..existing.clone()
+                };
+                s.pending_upserts.insert(key.clone(), updated.to_library_sync_key());
+                s.items_by_id.insert(key, updated);
+                count += 1;
+            }
+        }
+        if count > 0 {
+            s.bump();
+        }
+        (s.snapshot(), count)
+    }
     pub fn upsert(&self, item: LibraryItem) -> LibraryLocalSnapshot {
         let mut s = self.inner.lock();
         let key = item_key(&item);
+        let item = with_local_status(item, s.items_by_id.get(&key));
         s.pending_upserts.insert(key.clone(), item.to_library_sync_key());
         s.pending_deletes.shift_remove(&key);
         s.items_by_id.insert(key, item);
@@ -277,6 +321,7 @@ impl LibraryLocalState {
                 false
             }
             None => {
+                let item = with_local_status(item, None);
                 s.pending_upserts.insert(key.clone(), item.to_library_sync_key());
                 s.pending_deletes.shift_remove(&key);
                 s.items_by_id.insert(key, item);
@@ -348,6 +393,22 @@ impl LibraryLocalState {
     }
 }
 
+/// Keeps the saved status when the new copy has none, and stamps one otherwise.
+fn with_local_status(mut item: LibraryItem, existing: Option<&LibraryItem>) -> LibraryItem {
+    match existing {
+        Some(existing) if item.status.is_none() => {
+            item.status = existing.status;
+            item.status_updated_at = existing.status_updated_at;
+        }
+        _ if item.status.is_none() || item.status_updated_at == 0 => {
+            item.status = Some(item.effective_status());
+            item.status_updated_at = item.saved_at_epoch_ms;
+        }
+        _ => {}
+    }
+    item
+}
+
 // ---- LibraryStoragePayload.kt ----
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -356,6 +417,7 @@ pub struct StoredLibraryPayload {
     pub items: Vec<LibraryItem>,
     pub delta_cursor_event_id: i64,
     pub delta_initialized: bool,
+    pub snapshot_version: i32,
     pub pending_upsert_keys: Vec<LibrarySyncKey>,
     pub pending_delete_keys: Vec<LibrarySyncKey>,
 }
@@ -371,6 +433,7 @@ pub fn encode_library_payload(snapshot: &LibraryLocalSnapshot) -> String {
         items,
         delta_cursor_event_id: snapshot.delta_cursor_event_id,
         delta_initialized: snapshot.delta_initialized,
+        snapshot_version: snapshot.snapshot_version,
         pending_upsert_keys: snapshot.pending_upsert_keys.clone(),
         pending_delete_keys: snapshot.pending_delete_keys.clone(),
     })
@@ -392,6 +455,24 @@ pub struct LibraryDeltaReconciliation {
     pub cursor_event_id: i64,
 }
 
+/// A server row without a status keeps the local one.
+fn with_preserved_status(mut item: LibraryItem, local: Option<&LibraryItem>) -> LibraryItem {
+    if let Some(local) = local.filter(|l| item.status.is_none() && l.status.is_some()) {
+        item.status = local.status;
+        item.status_updated_at = local.status_updated_at;
+    }
+    item
+}
+
+/// A change still waiting to be sent loses only to a newer status from another device.
+fn with_newer_status(mut item: LibraryItem, remote: Option<&LibraryItem>) -> LibraryItem {
+    if let Some(remote) = remote.filter(|r| r.status.is_some() && r.status_updated_at > item.status_updated_at) {
+        item.status = remote.status;
+        item.status_updated_at = remote.status_updated_at;
+    }
+    item
+}
+
 pub fn reconcile_library_snapshot(
     server_items: Vec<LibraryItem>,
     local_items_by_key: &OrderedMap<LibraryItem>,
@@ -400,14 +481,17 @@ pub fn reconcile_library_snapshot(
 ) -> LibrarySnapshotReconciliation {
     let mut server = OrderedMap::default();
     for item in server_items {
-        server.insert(item_key(&item), item);
+        let key = item_key(&item);
+        let item = with_preserved_status(item, local_items_by_key.get(&key));
+        server.insert(key, item);
     }
     for key in pending_deletes.keys() {
         server.shift_remove(key);
     }
     for key in pending_upserts.keys() {
         if let Some(item) = local_items_by_key.get(key) {
-            server.insert(key.clone(), item.clone());
+            let item = with_newer_status(item.clone(), server.get(key));
+            server.insert(key.clone(), item);
         }
     }
     LibrarySnapshotReconciliation {
@@ -430,12 +514,23 @@ pub fn reconcile_library_delta(
     ordered.sort_by_key(|e| e.event_id);
     for event in ordered {
         let key = item_key(&event.item);
-        if pending_upserts.contains_key(&key) || pending_deletes.contains_key(&key) {
+        let operation = event.operation.trim().to_lowercase();
+        if pending_deletes.contains_key(&key) {
             continue;
         }
-        match event.operation.trim().to_lowercase().as_str() {
+        if pending_upserts.contains_key(&key) {
+            if operation == "upsert" {
+                if let Some(item) = items.get(&key) {
+                    let item = with_newer_status(item.clone(), Some(&event.item));
+                    items.insert(key, item);
+                }
+            }
+            continue;
+        }
+        match operation.as_str() {
             "upsert" => {
-                items.insert(key, event.item.clone());
+                let item = with_preserved_status(event.item.clone(), items.get(&key));
+                items.insert(key, item);
             }
             "delete" => {
                 items.shift_remove(&key);

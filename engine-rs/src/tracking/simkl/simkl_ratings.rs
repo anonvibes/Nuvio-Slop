@@ -47,7 +47,7 @@ impl TrackingRatingProvider for SimklRatingsPort {
     async fn rate(&self, profile_id: i32, media: &TrackingMediaReference, rating: Option<i32>) -> anyhow::Result<TrackingMutationResult> {
         let app = self.core.app();
         if profile_id != app.account.profile_repository.active_profile_id() {
-            return Ok(TrackingMutationResult { attempted_count: 1, not_found_count: 1, resolutions: Vec::new() });
+            return Ok(TrackingMutationResult { attempted_count: 1, not_found_count: 1, added_count: 0, resolutions: Vec::new() });
         }
         let repository = &app.tracking.simkl_sync_repository;
         let generation = repository.write_generation();
@@ -65,7 +65,7 @@ impl TrackingRatingProvider for SimklRatingsPort {
         if not_found == 0 {
             repository.commit_rating(media, rating, generation).await;
         }
-        Ok(TrackingMutationResult { attempted_count: 1, not_found_count: not_found.min(1) as i32, resolutions: Vec::new() })
+        Ok(TrackingMutationResult { attempted_count: 1, not_found_count: not_found.min(1) as i32, added_count: 0, resolutions: Vec::new() })
     }
 }
 

@@ -21,6 +21,7 @@ import { StreamsPage } from './features/streams/StreamsPage';
 import { playPath } from './features/party/PartyButton';
 import { PlaybackSurfacePage } from './features/player/PlaybackSurfacePage';
 import { GamepadNavigation } from './gamepad/GamepadNavigation';
+import { CrashNotice } from './components/CrashNotice';
 import { GAMEPAD_SEARCH_EVENT } from './gamepad/mainTabEvent';
 import { ProfileEditorPage } from './features/profiles/ProfileEditorPage';
 import { ProfileChooser } from './features/profiles/ProfileChooser';
@@ -264,6 +265,7 @@ function AppContent() {
     {import.meta.env.MODE !== 'test' && <LaunchAnimation ready={!startupLoading || showSavedPicker || offlineDownloads || state.status === 'disconnected'} />}
     <GamepadNavigation />
     <DownloadNotifications key={state.session.activeProfile} />
+    <CrashNotice />
     {offlineDownloads && state.status === 'ready'
       ? <Shell offlineDownloads welcomePending={welcome.pending} />
       : state.session.status === 'loading' && state.status === 'disconnected'

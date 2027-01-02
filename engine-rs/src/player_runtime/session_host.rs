@@ -113,6 +113,13 @@ impl NativePlayback {
     }
 
     /// Aborts the running start, if any. Its `StartGuard` reports and tears down what it began.
+    /// The app window left the foreground.
+    pub fn on_app_hidden(&self) {
+        if let Some(session) = self.session.lock().clone() {
+            session.runtime.on_app_hidden();
+        }
+    }
+
     pub fn cancel_pending_start(&self) {
         if let Some((_, running)) = self.starting.lock().take() {
             running.abort();
@@ -806,6 +813,36 @@ pub fn open_external_url(raw_url: &str) {
     let _ = user_browser_open(url.as_str());
 }
 
+async fn ask_about_rewatch(
+    app: &Arc<App>,
+    meta: Option<&crate::content::MetaDetails>,
+    video_id: Option<&str>,
+    from_beginning: bool,
+) -> bool {
+    let Some(meta) = meta else { return false };
+    let video_id = video_id.unwrap_or(meta.id.as_str());
+    let video = meta.videos.iter().find(|v| v.id == video_id);
+    // Without the episode a series cannot be told apart from its other episodes.
+    if video.is_none() && meta.videos.iter().any(|v| v.season.is_some() || v.episode.is_some()) {
+        return false;
+    }
+    let repository = &app.watch.watch_progress_repository;
+    repository.ensure_loaded();
+    let progress = if from_beginning {
+        0.0
+    } else {
+        repository
+            .progress_for_video(video_id, Some(&meta.id), video.and_then(|v| v.season), video.and_then(|v| v.episode))
+            .filter(|p| !p.is_completed)
+            .map_or(0.0, |p| f64::from(p.progress_fraction()) * 100.0)
+    };
+    let profile_id = app.account.profile_repository.active_profile_id();
+    app.tracking
+        .tracking_scrobble_coordinator
+        .prepare_playback(profile_id, &meta.rating_reference(video), progress)
+        .await
+}
+
 /// Registers every `playback.*` method (DesktopBridgeRuntime.kt dispatch).
 pub fn register(app: &Arc<App>, bridge: &Bridge) {
     let a = app.clone();
@@ -840,13 +877,19 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
             if app.core.bridge.epoch() != ctx.epoch {
                 return Err(BridgeError::new("CANCELLED", "Playback start was cancelled"));
             }
+            let from_beginning = params.opt_bool("startFromBeginning").unwrap_or(false);
+            // A connected tracker may want the user asked about a rewatch first; the screen answers
+            // and starts again.
+            if ask_about_rewatch(&app, meta.as_ref(), record.video_id.as_deref(), from_beginning).await {
+                return Ok(json!({ "started": false, "askRewatch": true }));
+            }
             let result = playback_host()
                 .start(
                     &app,
                     record.stream.clone(),
                     meta,
                     record.video_id.clone(),
-                    params.opt_bool("startFromBeginning").unwrap_or(false),
+                    from_beginning,
                     params.opt_i64("tauriHostWindow"),
                     params.opt_bool("tauriHostFullscreen").unwrap_or(false),
                 )
@@ -891,6 +934,32 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
     });
 
     let a = app.clone();
+    let consent = app.clone();
+    bridge.register("playback.answerRewatch", MethodOptions::SERIAL, move |params: Params, _ctx: CallContext| {
+        let app = consent.clone();
+        async move {
+            let answer = match params.str("answer")?.as_str() {
+                "yes" => crate::tracking::simkl::SimklRewatchAnswer::Yes,
+                "no" => crate::tracking::simkl::SimklRewatchAnswer::No,
+                _ => crate::tracking::simkl::SimklRewatchAnswer::Dismiss,
+            };
+            app.tracking.simkl_rewatch_consent.answer(answer);
+            Ok(serde_json::json!({ "answered": true }))
+        }
+    });
+
+    // The window is about to be hidden in the tray: nothing should keep playing out of sight.
+    bridge.register("playback.pause", MethodOptions::SERIAL, move |_params: Params, _ctx: CallContext| {
+        async move {
+            let host = playback_host();
+            let current = host.session.lock().clone();
+            match current {
+                Some(current) => current.runtime.apply_native_playback_state(false),
+                None => host.cancel_pending_start(),
+            }
+            Ok(serde_json::json!({ "paused": true }))
+        }
+    });
     bridge.register("playback.restoreFromPip", MethodOptions::SERIAL, move |_params: Params, _ctx: CallContext| {
         let app = a.clone();
         async move {

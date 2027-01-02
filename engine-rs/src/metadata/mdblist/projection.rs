@@ -95,7 +95,7 @@ impl MdbListProgressProjection {
             let key = format!("{}:{}:{}:{}", session.r#type.name(), session.media.ids.key(),
                 session.season.unwrap_or(-1), session.episode.unwrap_or(-1));
             let newer = history.get(&key).is_none_or(|w| time(&session.updated_at) > time(&w.watched_at));
-            if !(session.progress < COMPLETION_PERCENT && !out.is_hidden(&session.media.ids.content_id(), session.season) && newer) {
+            if out.is_hidden(&session.media.ids.content_id(), session.season) || !newer {
                 continue;
             }
             let entry = out.entry(session.r#type, &session.media, session.season, session.episode,
@@ -227,7 +227,7 @@ impl MdbListProgressProjection {
             last_stream_subtitle: None,
             pause_description: None,
             last_source_url: None,
-            is_completed: percent >= COMPLETION_PERCENT,
+            is_completed: source != "mdblist_playback" && percent >= COMPLETION_PERCENT,
             progress_percent: Some(percent),
             source: source.into(),
             tracking_provider_id: Some("mdblist".into()),
@@ -662,7 +662,7 @@ mod projection_tests {
     }
 
     #[test]
-    fn playback_uses_runtime_and_stops_at_the_completion_threshold() {
+    fn paused_playback_uses_runtime_and_stays_in_progress_at_any_percentage() {
         let mut row = playback(79.99, AT);
         row.media.runtime_minutes = Some(100);
         let projection = MdbListProgressProjection::new(&snapshot(Vec::new(), vec![row.clone()]));
@@ -672,8 +672,11 @@ mod projection_tests {
         assert_eq!(entry.last_position_ms, (6_000_000.0 * f64::from(79.99f32) / 100.0) as i64);
         assert!(!entry.is_effectively_completed());
         assert_eq!(entry.source, "mdblist_playback");
-        row.progress = 80.0;
-        assert!(MdbListProgressProjection::new(&snapshot(Vec::new(), vec![row])).progress.is_empty());
+        for percent in [80.0, 92.0, 100.0] {
+            row.progress = percent;
+            let projection = MdbListProgressProjection::new(&snapshot(Vec::new(), vec![row.clone()]));
+            assert!(!projection.progress[0].is_effectively_completed());
+        }
     }
 
     #[test]

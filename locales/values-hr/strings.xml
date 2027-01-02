@@ -138,4 +138,5 @@
     <string name="media_movies">Filmovi</string>
     <string name="media_series">Serije</string>
     <string name="media_tv">TV</string>
+    <string name="settings_tracking_mdblist_section">MDBList značajke</string>
 </resources>

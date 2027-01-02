@@ -289,6 +289,8 @@ fn observe(app: &Arc<App>) {
         follow(&app, app.home.home_bridge.updates(), "homeExtras");
         follow(&app, &app.watch.continue_watching_preferences_repository.ui_state, "homeExtras");
         follow_history(&app, &app.watch.watched_repository.ui_state);
+        // A rewatch run moving on changes what Up Next offers.
+        follow_history(&app, &app.tracking.simkl_sync_repository.state);
         follow(&app, &app.home.collection_repository.collections, "collections");
         follow(&app, &app.home.collection_editor_repository.ui_state, "collectionEditor");
         follow(&app, &app.home.folder_detail_repository.ui_state, "folderDetail");

@@ -1,14 +1,17 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { Link } from 'react-router-dom';
 import { call, refreshFeature, useFeatureSnapshot } from '../../bridge';
 import { PageHeader } from '../../components/ui';
 import { InlineError } from '../../components/Status';
 import { setControllerSoundsEnabled } from '../../gamepad/controllerSounds';
+import { setControllerInputEnabled } from '../../gamepad/controllerInput';
 
 type Advanced = {
   discordPresenceEnabled: boolean;
   controllerSoundsEnabled?: boolean;
+  controllerInputEnabled?: boolean;
   dnsProvider?: string;
   dnsRestartRequired?: boolean;
 };
@@ -61,6 +64,29 @@ function DnsSettings({ savedProvider, restartRequired, busy, save }: {
   </section>;
 }
 
+/** Kept by the desktop shell, not the engine, so it is read and saved on its own. */
+function WindowSettings() {
+  const [enabled, setEnabled] = useState(false);
+  const [busy, setBusy] = useState(true);
+  const [message, setMessage] = useState('');
+  useEffect(() => {
+    void invoke<boolean>('close_to_tray_get').then(setEnabled).catch(() => {}).finally(() => setBusy(false));
+  }, []);
+  const change = (wanted: boolean) => {
+    setBusy(true);
+    setMessage('');
+    void invoke<boolean>('close_to_tray_set', { enabled: wanted })
+      .then(on => { setEnabled(on); if (wanted && !on) setMessage('The tray icon could not be created, so this stays off.'); })
+      .catch(() => setMessage('This setting could not be saved.'))
+      .finally(() => setBusy(false));
+  };
+  return <section className="settings-section">
+    <div className="settings-section-heading"><div><h2>Window</h2></div></div>
+    <div className="settings-control-row"><span className="settings-control-copy"><strong>Close to system tray</strong><span>Keep Nuvio running near the clock when you close its window. Playback is paused. Off by default.</span></span><label className="switch" aria-label="Close to system tray"><input type="checkbox" checked={enabled} disabled={busy} onChange={event => change(event.target.checked)} /><span /></label></div>
+    {message && <InlineError message={message} />}
+  </section>;
+}
+
 export function AdvancedSettingsPage() {
   const snapshot = useFeatureSnapshot<Advanced>('advanced');
   const profilePreference = useFeatureSnapshot<ProfilePreference>('profiles');
@@ -105,8 +131,10 @@ export function AdvancedSettingsPage() {
       </section>}
       <section className="settings-section">
         <div className="settings-section-heading"><div><h2>Navigation</h2></div></div>
+        <div className="settings-control-row"><span className="settings-control-copy"><strong>Controller Input</strong><span>Use a gamepad to navigate and control playback. Turn this off if another app maps your controller to keyboard shortcuts.</span></span><label className="switch" aria-label="Controller Input"><input type="checkbox" checked={snapshot.controllerInputEnabled ?? true} disabled={busy} onChange={event => { const enabled = event.target.checked; setControllerInputEnabled(enabled); void run('advanced.setControllerInput', { enabled }).then(saved => { if (!saved) setControllerInputEnabled(!enabled); }); }} /><span /></label></div>
         <div className="settings-control-row"><span className="settings-control-copy"><strong>Controller &amp; Keyboard Sounds</strong><span>Play audio feedback during keyboard and controller navigation.</span></span><label className="switch" aria-label="Controller & Keyboard Sounds"><input type="checkbox" checked={snapshot.controllerSoundsEnabled ?? true} disabled={busy} onChange={event => { setControllerSoundsEnabled(event.target.checked); void run('advanced.setControllerSounds', { enabled: event.target.checked }); }} /><span /></label></div>
       </section>
+      {isTauri() && <WindowSettings />}
       <section className="settings-section">
         <div className="settings-section-heading"><div><h2>Discord</h2></div></div>
         <div className="settings-control-row"><span className="settings-control-copy"><strong>Discord Rich Presence</strong><span>Show what you're browsing or watching on your Discord profile. Off by default.</span></span><label className="switch" aria-label="Discord Rich Presence"><input type="checkbox" checked={snapshot.discordPresenceEnabled} disabled={busy} onChange={event => void run('advanced.setDiscordPresence', { enabled: event.target.checked })} /><span /></label></div>

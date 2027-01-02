@@ -1,11 +1,14 @@
 //! SimklScrobbleReconciliation.kt.
-use crate::tracking::tracking_media::TrackingExternalIds;
+use crate::tracking::tracking_media::{TrackingExternalIds, TrackingMediaReference};
 
 use super::simkl_anime_id_preference::SimklAnimeIdPreference;
 use super::simkl_mutation_repository::epoch_ms_to_utc_iso;
 use super::simkl_playback_reconciliation::reconcile_watched_playback;
+use super::simkl_rewatch_mode::SimklPriorWatch;
 use super::simkl_projections::{parse_simkl_utc_epoch_ms, to_tracking_external_ids};
-use super::simkl_scrobble_result::{merge_missing, SimklScrobbleOutcome, SimklScrobbleResult};
+use super::simkl_scrobble_result::{
+    merge_missing, to_simkl_media, to_simkl_media_type, SimklScrobbleOutcome, SimklScrobbleResult,
+};
 use super::simkl_sync_models::*;
 
 pub fn apply_scrobble_result(
@@ -203,12 +206,150 @@ fn comparable_match(a: &TrackingExternalIds, b: &TrackingExternalIds) -> Option<
         let filled = |v: &Option<String>| v.as_ref().filter(|s| !s.trim().is_empty()).map(|s| s.to_lowercase());
         filled(x).zip(filled(y)).map(|(x, y)| x == y)
     };
+    // Most trustworthy first: sibling anime of one show share the anime-side ids, so they come last.
     number(a.simkl, b.simkl)
+        .or_else(|| text(&a.imdb, &b.imdb))
+        .or_else(|| number(a.tmdb, b.tmdb))
+        .or_else(|| text(&a.tvdb, &b.tvdb))
         .or_else(|| number(a.mal, b.mal))
         .or_else(|| number(a.anidb, b.anidb))
         .or_else(|| number(a.anilist, b.anilist))
         .or_else(|| number(a.kitsu, b.kitsu))
-        .or_else(|| text(&a.tvdb, &b.tvdb))
-        .or_else(|| text(&a.imdb, &b.imdb))
-        .or_else(|| number(a.tmdb, b.tmdb))
+}
+
+/// Kotlin `priorWatchForScrobble`: was this item watched before, and when.
+fn prior_watch(snapshot: &SimklSyncSnapshot, result: &SimklScrobbleResult) -> SimklPriorWatch {
+    let Some(entry) = index_of_matching_entry(&snapshot.entries, result).map(|i| &snapshot.entries[i]) else {
+        return SimklPriorWatch::NONE;
+    };
+    let is_movie = result.media_type == SimklMediaType::Movies
+        || (result.media_type == SimklMediaType::Anime
+            && (entry.anime_type.as_deref() == Some("movie") || result.episode.is_none()));
+    let watched = |at: Option<&str>| SimklPriorWatch { was_watched: true, watched_at_epoch_ms: parse_simkl_utc_epoch_ms(at) };
+    if is_movie {
+        if entry.status == Some(SimklListStatus::PlanToWatch) {
+            return SimklPriorWatch::NONE;
+        }
+        return watched(entry.last_watched_at.as_deref());
+    }
+    let Some(target) = &result.episode else { return SimklPriorWatch::NONE };
+    let Some(number) = target.number else { return SimklPriorWatch::NONE };
+    let season = target.season.unwrap_or(1);
+    // A flat anime row carries the catalogue's TVDB mapping, so a seasoned catalogue episode
+    // can still be found in it.
+    let mapping = target.tvdb_season.zip(target.tvdb_number).or_else(|| {
+        target.season.filter(|_| result.media_type == SimklMediaType::Anime).map(|s| (s, number))
+    });
+    let found = entry
+        .seasons
+        .iter()
+        .flat_map(|s| s.episodes.iter().map(|e| (s.number, e)))
+        .find(|(season_number, episode)| {
+            let mapped = mapping.is_some_and(|(s, e)| {
+                episode.tvdb.as_ref().is_some_and(|t| t.season == Some(s) && t.episode == Some(e))
+            });
+            mapped || (*season_number == Some(season) && episode.number == Some(number))
+        })
+        .and_then(|(_, episode)| episode.watched_at.as_deref());
+    // A flat anime without season numbers: only a unique episode number decides.
+    let flat = || {
+        if result.media_type != SimklMediaType::Anime || target.season.is_some() {
+            return None;
+        }
+        let mut same = entry.seasons.iter().flat_map(|s| &s.episodes).filter(|e| e.number == Some(number));
+        let first = same.next()?;
+        same.next().is_none().then_some(first)?.watched_at.as_deref()
+    };
+    match found.or_else(flat) {
+        Some(at) => watched(Some(at)),
+        None => SimklPriorWatch::NONE,
+    }
+}
+
+/// A reference in the shape the matcher reads.
+fn as_result(media: &TrackingMediaReference) -> SimklScrobbleResult {
+    SimklScrobbleResult {
+        outcome: SimklScrobbleOutcome::Start,
+        playback_id: None,
+        progress: 0.0,
+        media_type: to_simkl_media_type(media.kind),
+        media: to_simkl_media(media),
+        episode: media.episode.as_ref().map(|e| SimklPlaybackEpisode {
+            season: e.season,
+            number: Some(e.number),
+            title: e.title.clone(),
+            ..Default::default()
+        }),
+        watched_at: None,
+        rewatch_id: None,
+        rewatch_status: None,
+    }
+}
+
+/// The prior watch of an item, from the Simkl-native reference (flat anime numbering) or the
+/// catalogue one, or from the title's summary when the account returned no episode rows.
+pub fn prior_watch_for_mark(
+    snapshot: &SimklSyncSnapshot,
+    catalogue: &TrackingMediaReference,
+    resolved: &TrackingMediaReference,
+) -> SimklPriorWatch {
+    let native = prior_watch(snapshot, &as_result(resolved));
+    if native.was_watched {
+        return native;
+    }
+    if resolved != catalogue {
+        let listed = prior_watch(snapshot, &as_result(catalogue));
+        if listed.was_watched {
+            return listed;
+        }
+    }
+    let summary = summary_prior_watch(snapshot, resolved);
+    if summary.was_watched || resolved == catalogue {
+        return summary;
+    }
+    summary_prior_watch(snapshot, catalogue)
+}
+
+/// The summary names the last watched and the next episode as `SxxEyy`.
+fn summary_prior_watch(snapshot: &SimklSyncSnapshot, media: &TrackingMediaReference) -> SimklPriorWatch {
+    let Some(entry) = index_of_matching_entry(&snapshot.entries, &as_result(media)).map(|i| &snapshot.entries[i]) else {
+        return SimklPriorWatch::NONE;
+    };
+    if entry.seasons.iter().any(|s| s.episodes.iter().any(|e| e.watched_at.is_some())) {
+        return SimklPriorWatch::NONE;
+    }
+    let Some(target) = &media.episode else { return SimklPriorWatch::NONE };
+    if target.season.is_some_and(|s| s <= 0) {
+        return SimklPriorWatch::NONE;
+    }
+    // Seasons are only comparable when both sides name one, or neither does.
+    let compare = |marker: (Option<i32>, i32)| match (target.season, marker.0) {
+        (Some(a), Some(b)) => Some((a, target.number).cmp(&(b, marker.1))),
+        (None, None) => Some(target.number.cmp(&marker.1)),
+        _ => None,
+    };
+    let watched = match (
+        parse_summary_episode(entry.next_to_watch.as_deref()),
+        parse_summary_episode(entry.last_watched.as_deref()),
+    ) {
+        (Some(next), _) => compare(next).is_some_and(|o| o.is_lt()),
+        (None, Some(last)) => compare(last).is_some_and(|o| o.is_le()),
+        _ => false,
+    };
+    if !watched {
+        return SimklPriorWatch::NONE;
+    }
+    SimklPriorWatch { was_watched: true, watched_at_epoch_ms: parse_simkl_utc_epoch_ms(entry.last_watched_at.as_deref()) }
+}
+
+/// `S02E07` or `E7`.
+fn parse_summary_episode(value: Option<&str>) -> Option<(Option<i32>, i32)> {
+    let value = value?.trim().to_ascii_uppercase();
+    let (season, episode) = value.split_once('E')?;
+    let digits = |s: &str| (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<i32>().ok()).flatten();
+    let season = match season {
+        "" => None,
+        s => Some(digits(s.strip_prefix('S')?)?),
+    };
+    Some((season, digits(episode)?))
 }

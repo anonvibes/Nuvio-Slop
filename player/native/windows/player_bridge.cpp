@@ -1140,6 +1140,13 @@ public:
         mpvApi().setProperty(mpv, "volume", MPV_FORMAT_DOUBLE, &next);
     }
 
+    void setBrightness(double level) {
+        std::lock_guard<std::mutex> lock(mpvMutex);
+        if (!mpv) return;
+        double next = std::max(-100.0, std::min(100.0, level));
+        mpvApi().setProperty(mpv, "brightness", MPV_FORMAT_DOUBLE, &next);
+    }
+
     double volume() {
         return std::max(0.0, std::min(kMaxVolumePercent, doubleProperty("volume", 100.0))) / 100.0;
     }
@@ -2200,6 +2207,8 @@ private:
             sendPlayerEvent(type, value);
             return;
         }
+        // The video is changed here; the engine also hears of it to remember the level.
+        if (type == "brightnessChange") setBrightness(value);
         if (type == "dragWindow") {
             beginWindowResize(HTCAPTION);
             return;

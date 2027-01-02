@@ -142,4 +142,5 @@
     <!-- Person & TMDB entity detail (pass7) -->
     <string name="subtitle_appearance">Aparência</string>
     <string name="subtitle_outline_width">Largura do contorno</string>
+    <string name="settings_tracking_mdblist_section">Funcionalidades do MDBList</string>
 </resources>

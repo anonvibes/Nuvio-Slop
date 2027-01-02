@@ -17,6 +17,7 @@ use super::player_language_preferences::{normalize_language_code, AudioLanguageO
 use super::player_settings_storage::PlayerSettingsStorage;
 use super::player_track_selection::has_preferred_subtitle_language;
 use super::subtitle_appearance::{decode_ass_subtitle_style, decode_subtitle_appearance, encode_ass_style};
+use super::subtitle_fonts::SubtitleFonts;
 use super::subtitle_audio_models::{
     subtitle_color_from_storage, SubtitleStyleState, SUBTITLE_FONT_SIZE_RANGE_SP, SUBTITLE_OUTLINE_WIDTH_RANGE,
 };
@@ -48,6 +49,7 @@ pub struct PlayerSettingsUiState {
     pub seek_preview_enabled: bool,
     pub show_parental_guide: bool,
     pub resize_mode: PlayerResizeMode,
+    pub remember_brightness: bool,
     pub hold_to_speed_enabled: bool,
     pub hold_to_speed_value: f32,
     pub external_player_enabled: bool,
@@ -103,6 +105,7 @@ impl Default for PlayerSettingsUiState {
             seek_preview_enabled: true,
             show_parental_guide: true,
             resize_mode: PlayerResizeMode::Fit,
+            remember_brightness: false,
             hold_to_speed_enabled: true,
             hold_to_speed_value: 2.0,
             external_player_enabled: false,
@@ -260,6 +263,7 @@ impl PlayerSettingsRepository {
             Some("Stretch") => PlayerResizeMode::Stretch,
             _ => PlayerResizeMode::Fit,
         };
+        v.remember_brightness = flag("remember_brightness", false);
         v.hold_to_speed_enabled = flag("hold_to_speed_enabled", true);
         v.hold_to_speed_value = store.load_float("hold_to_speed_value").unwrap_or(2.0);
         v.external_player_enabled = flag("desktop_external_player_enabled", false);
@@ -299,6 +303,18 @@ impl PlayerSettingsRepository {
             appearance: decode_subtitle_appearance(text("subtitle_appearance").as_deref()),
         };
         v.ass_subtitle_style = decode_ass_subtitle_style(text("subtitle_ass_style").as_deref());
+        // A saved font may still carry an id from before ids came from the file.
+        let fonts = SubtitleFonts::new(self.core.clone());
+        let font_id = fonts.current_id(&v.subtitle_style.appearance.font_id);
+        if font_id != v.subtitle_style.appearance.font_id {
+            v.subtitle_style.appearance.font_id = font_id;
+            store.save_string("subtitle_appearance", Some(&v.subtitle_style.appearance.encode()));
+        }
+        let font_id = fonts.current_id(&v.ass_subtitle_style.appearance.font_id);
+        if font_id != v.ass_subtitle_style.appearance.font_id {
+            v.ass_subtitle_style.appearance.font_id = font_id;
+            store.save_string("subtitle_ass_style", Some(&encode_ass_style(&v.ass_subtitle_style)));
+        }
         v.stream_reuse_last_link_enabled = flag("stream_reuse_last_link_enabled", false);
         v.stream_reuse_last_link_cache_hours = int("stream_reuse_last_link_cache_hours", 24);
         v.stream_auto_play_fallback_on_failure = flag("stream_auto_play_fallback_on_failure", false);
@@ -433,6 +449,21 @@ impl PlayerSettingsRepository {
             PlayerResizeMode::Zoom => "Zoom",
             PlayerResizeMode::Stretch => "Stretch",
         }));
+    }
+
+    pub fn set_remember_brightness(&self, value: bool) {
+        self.set_value(value, |v| &mut v.remember_brightness, "remember_brightness", PlayerSettingsStorage::save_bool);
+    }
+
+    /// The video brightness last chosen on this computer (-50 to 50, 0 = normal). Not synced.
+    pub fn playback_brightness(&self) -> i32 {
+        let _loaded = self.loaded();
+        self.storage().load_int("playback_brightness").unwrap_or(0).clamp(-50, 50)
+    }
+
+    pub fn set_playback_brightness(&self, level: i32) {
+        let _loaded = self.loaded();
+        self.storage().save_int("playback_brightness", level);
     }
 
     pub fn set_hold_to_speed_enabled(&self, value: bool) {

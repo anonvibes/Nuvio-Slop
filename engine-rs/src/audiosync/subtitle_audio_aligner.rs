@@ -32,6 +32,8 @@ const INTERVAL_MAX_LAGS: i64 = 256;
 const SCALE_PREFERENCE_MARGIN: f64 = 0.01;
 /// Frames either side of a frame compared by `speech_starts`: about 100 ms.
 const START_SPAN_FRAMES: usize = 3;
+/// About 30 s: the windows long stretches are split into when each is centred on its own mean.
+const WINDOW_CHUNK_FRAMES: usize = 938;
 /// Rises on a peak's slope smaller than this are noise, not the start of another peak.
 const LOBE_TOLERANCE: f64 = 0.02;
 
@@ -89,6 +91,7 @@ struct Part {
     g_length: usize,
     /// No unknown frames: the mask terms are plain window sums.
     fully_known: bool,
+    known_count: usize,
 }
 
 fn floor_frames(shift_ms: f64) -> i64 {
@@ -103,26 +106,69 @@ pub fn prepare(
     max_shift_ms: f64,
     detector_bias_ms: f64,
 ) -> Option<PreparedSpeech> {
+    prepare_centered(segments, min_shift_ms, max_shift_ms, detector_bias_ms, false)
+}
+
+/// Splits long stretches into about 30 s windows so silent openings cannot dominate the mean.
+fn split_into_windows(segments: &[SpeechSegment]) -> Vec<SpeechSegment> {
+    let chunk = WINDOW_CHUNK_FRAMES;
+    let mut out = Vec::with_capacity(segments.len());
+    for segment in segments {
+        let n = segment.probabilities.len();
+        if n <= chunk * 3 / 2 {
+            out.push(segment.clone());
+            continue;
+        }
+        let mut pos = 0;
+        while pos < n {
+            let remaining = n - pos;
+            let take = if remaining < chunk * 3 / 2 { remaining } else { chunk };
+            let slice = segment.probabilities[pos..pos + take].to_vec();
+            out.push(SpeechSegment::new(segment.from_frame + pos as i32, slice));
+            pos += take;
+        }
+    }
+    out
+}
+
+/// Like `prepare`; with `per_window_center` every window is compared against its own mean.
+pub fn prepare_centered(
+    segments: &[SpeechSegment],
+    min_shift_ms: f64,
+    max_shift_ms: f64,
+    detector_bias_ms: f64,
+    per_window_center: bool,
+) -> Option<PreparedSpeech> {
     let frame_ms = FRAME_DURATION_MS;
     let min_lag = floor_frames(min_shift_ms + detector_bias_ms);
     let max_lag = floor_frames(max_shift_ms + detector_bias_ms) + 1;
     let lag_count = max_lag - min_lag + 1;
 
-    // One mean and norm over every known frame, as if the stretches were a single array.
+    let windows;
+    let segments = if per_window_center {
+        windows = split_into_windows(segments);
+        &windows[..]
+    } else {
+        segments
+    };
+    // One mean and norm over every known frame (or a mean per window).
+    let known_sum = |segment: &SpeechSegment| {
+        segment.probabilities.iter().filter(|p| !p.is_nan()).fold((0i64, 0.0f64), |(c, s), p| (c + 1, s + *p as f64))
+    };
     let mut count = 0i64;
     let mut sum = 0.0f64;
     for segment in segments {
-        for p in &segment.probabilities {
-            if !p.is_nan() {
-                count += 1;
-                sum += *p as f64;
-            }
+        let (known, total) = known_sum(segment);
+        if per_window_center && known < 2 {
+            continue;
         }
+        count += known;
+        sum += total;
     }
     if count < 2 {
         return None;
     }
-    let mean = sum / count as f64;
+    let global_mean = sum / count as f64;
     let mut energy = 0.0;
     let mut speech_seconds = 0.0;
     let mut parts = Vec::with_capacity(segments.len());
@@ -131,6 +177,11 @@ pub fn prepare(
         if n == 0 {
             continue;
         }
+        let (segment_known, segment_sum) = known_sum(segment);
+        if segment_known == 0 || (per_window_center && segment_known < 2) {
+            continue;
+        }
+        let mean = if per_window_center { segment_sum / segment_known as f64 } else { global_mean };
         // g covers frames [from_frame - max_lag, from_frame + n - min_lag).
         let g_length = (n as i64 + lag_count - 1).max(0) as usize;
         let interval = lag_count <= INTERVAL_MAX_LAGS;
@@ -172,6 +223,7 @@ pub fn prepare(
             from_frame: segment.from_frame,
             g_length,
             fully_known: known == n,
+            known_count: known,
         });
     }
     if energy <= 1e-9 || parts.is_empty() {
@@ -185,6 +237,8 @@ pub fn prepare(
         min_lag,
         max_lag,
         detector_bias_ms,
+        per_window_center,
+        offset_penalties: Vec::new(),
         correlations: HashMap::new(),
     })
 }
@@ -198,7 +252,40 @@ pub struct PreparedSpeech {
     min_lag: i64,
     max_lag: i64,
     detector_bias_ms: f64,
+    per_window_center: bool,
+    /// Built on the first fallback search.
+    offset_penalties: Vec<f64>,
     correlations: HashMap<(u64, u64), Vec<f64>>,
+}
+
+/// The line starts of the speech, shared by a batch of alternative files.
+pub struct JointStarts {
+    pub rises: Vec<SpeechSegment>,
+    pub prepared: PreparedSpeech,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct JointMatch {
+    pub scale: f64,
+    pub shift_ms: f64,
+    pub overlap: f64,
+    pub onset: f64,
+    pub margin: f64,
+    pub family_margin: f64,
+    pub overlap_loss: f64,
+    pub onset_loss: f64,
+}
+
+fn rate_penalty(scale: f64) -> f64 {
+    if scale == 1.0 {
+        0.0
+    } else if scale == 25.0 / 23.976 || scale == 23.976 / 25.0 {
+        0.025
+    } else if scale == 25.0 / 24.0 || scale == 24.0 / 25.0 {
+        0.065
+    } else {
+        0.045
+    }
 }
 
 impl PreparedSpeech {
@@ -249,25 +336,12 @@ impl PreparedSpeech {
         for (position, &scale) in ratios.iter().enumerate() {
             let Some(cached) = self.correlations.get(&(track.id, scale.to_bits())) else { continue };
             let correlation = &cached[from_index..to_index];
-            let Some(mut estimate) =
-                correlation_peak(correlation, range_max_lag, scale, frame_ms, self.detector_bias_ms)
+            let Some(estimate) =
+                correlation_peak(correlation, range_max_lag, scale, frame_ms, self.detector_bias_ms, None)
             else {
                 continue;
             };
-            estimate.cue_count = self
-                .parts
-                .iter()
-                .map(|part| {
-                    track.count_cues_in(
-                        part.from_frame as f64 * frame_ms,
-                        (part.from_frame as i64 + part.n as i64) as f64 * frame_ms,
-                        scale,
-                        estimate.shift_ms,
-                    )
-                })
-                .sum();
-            estimate.analysed_seconds = self.count as f64 * frame_ms / 1_000.0;
-            estimate.speech_seconds = self.speech_seconds;
+            let estimate = self.with_evidence(estimate, track);
             if scale == 1.0 {
                 unit = Some((position, estimate));
             }
@@ -282,6 +356,144 @@ impl PreparedSpeech {
             }
         }
         best.map(|b| b.1)
+    }
+
+    fn with_evidence(&self, mut estimate: Estimate, track: &SubtitleSpeechTrack) -> Estimate {
+        let frame_ms = FRAME_DURATION_MS;
+        estimate.cue_count = self
+            .parts
+            .iter()
+            .map(|part| {
+                track.count_cues_in(
+                    part.from_frame as f64 * frame_ms,
+                    (part.from_frame as i64 + part.n as i64) as f64 * frame_ms,
+                    estimate.scale,
+                    estimate.shift_ms,
+                )
+            })
+            .sum();
+        estimate.analysed_seconds = self.count as f64 * frame_ms / 1_000.0;
+        estimate.speech_seconds = self.speech_seconds;
+        estimate
+    }
+
+    /// Searches all rate/shift pairs together on coverage and line starts: a long opening without
+    /// dialogue can make coverage alone look good at many offsets. `prefer_common` is the fallback
+    /// ranking that discounts large offsets and unusual release rates.
+    pub fn joint_match(
+        &mut self,
+        track: &SubtitleSpeechTrack,
+        evidence: &mut JointStarts,
+        prefer_common: bool,
+    ) -> Option<JointMatch> {
+        let starts = &mut evidence.prepared;
+        if track.size() == 0
+            || (self.min_lag, self.max_lag, self.detector_bias_ms)
+                != (starts.min_lag, starts.max_lag, starts.detector_bias_ms)
+        {
+            return None;
+        }
+        let missing: Vec<f64> = CANDIDATE_SCALES
+            .iter()
+            .copied()
+            .filter(|s| !self.correlations.contains_key(&(track.id, s.to_bits())))
+            .collect();
+        self.compute_correlations(track, &missing);
+        // Only the current file keeps its line-start scores.
+        let line_starts = track.starts();
+        if starts.correlations.len() != CANDIDATE_SCALES.len()
+            || starts.correlations.keys().any(|k| k.0 != line_starts.id)
+        {
+            starts.correlations.clear();
+            starts.compute_correlations(line_starts, &CANDIDATE_SCALES);
+        }
+        if prefer_common && self.offset_penalties.is_empty() {
+            self.offset_penalties = (0..=self.max_lag - self.min_lag)
+                .map(|i| {
+                    let offset = ((self.max_lag - i) as f64 * FRAME_DURATION_MS - self.detector_bias_ms).abs();
+                    0.02 * (1.0 + offset / 1_800.0).ln()
+                })
+                .collect();
+        }
+        let score = |x: f64, y: f64, scale: f64, i: usize| {
+            if prefer_common {
+                x + 0.8 * y - rate_penalty(scale) - self.offset_penalties[i]
+            } else {
+                x + y
+            }
+        };
+        let mut top = 0.0;
+        let mut best: Option<(usize, f64, f64, f64)> = None;
+        let (mut max_overlap, mut max_onset) = (0.0f64, 0.0f64);
+        for &scale in &CANDIDATE_SCALES {
+            let x = self.correlations.get(&(track.id, scale.to_bits()))?;
+            let y = starts.correlations.get(&(line_starts.id, scale.to_bits()))?;
+            for i in 0..x.len() {
+                // `max` ignores NaN.
+                max_overlap = max_overlap.max(x[i]);
+                max_onset = max_onset.max(y[i]);
+                let value = score(x[i], y[i], scale, i);
+                if value > top {
+                    top = value;
+                    best = Some((i, scale, x[i], y[i]));
+                }
+            }
+        }
+        let (best, rate, overlap, onset) = best?;
+        let (mut rival, mut family) = (0.0f64, 0.0f64);
+        for &scale in &CANDIDATE_SCALES {
+            let x = self.correlations.get(&(track.id, scale.to_bits()))?;
+            let y = starts.correlations.get(&(line_starts.id, scale.to_bits()))?;
+            for i in 0..x.len() {
+                if scale == rate && i.abs_diff(best) as f64 * FRAME_DURATION_MS <= 1_000.0 {
+                    continue;
+                }
+                let value = score(x[i], y[i], scale, i);
+                rival = rival.max(value);
+                if (scale - rate).abs() > 0.002 {
+                    family = family.max(value);
+                }
+            }
+        }
+        Some(JointMatch {
+            scale: rate,
+            shift_ms: (self.max_lag - best as i64) as f64 * FRAME_DURATION_MS - self.detector_bias_ms,
+            overlap,
+            onset,
+            margin: top - rival,
+            family_margin: top - family,
+            overlap_loss: max_overlap - overlap,
+            onset_loss: max_onset - onset,
+        })
+    }
+
+    /// The ordinary sub-frame overlap timing when both peaks agree (the earlier of the two, since line
+    /// starts can lead speech); otherwise the joint lag. Only independent scene or file support
+    /// (`allow_weaker_overlap`) may overrule a better coverage peak.
+    pub fn joint_estimate(
+        &mut self,
+        track: &SubtitleSpeechTrack,
+        fit: &JointMatch,
+        allow_weaker_overlap: bool,
+    ) -> Option<Estimate> {
+        let ordinary = self.estimate(track, &[fit.scale], None, None)?;
+        if (0.0..=400.0).contains(&(fit.shift_ms - ordinary.shift_ms)) {
+            return Some(ordinary);
+        }
+        let frame_ms = FRAME_DURATION_MS;
+        let index = self.max_lag - kround((fit.shift_ms + self.detector_bias_ms) / frame_ms);
+        let peak = correlation_peak(
+            self.correlations.get(&(track.id, fit.scale.to_bits()))?,
+            self.max_lag,
+            fit.scale,
+            frame_ms,
+            self.detector_bias_ms,
+            Some(index),
+        )?;
+        if !allow_weaker_overlap && peak.separation < 0.0 {
+            return None;
+        }
+        Some(self.with_evidence(peak, track))
     }
 
     /// Masked Pearson correlation of `track` at each of `scales` for every prepared lag (NaN where
@@ -304,9 +516,20 @@ impl PreparedSpeech {
                     out
                 })
                 .collect();
+            // Centred per window, each part's own variance is what adds up.
+            let (mut part_cm, mut part_cm2) = if self.per_window_center {
+                (vec![vec![0.0; lag_count]; scales.len()], vec![vec![0.0; lag_count]; scales.len()])
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            let (m, m2) =
+                if self.per_window_center { (&mut part_cm, &mut part_cm2) } else { (&mut cm, &mut cm2) };
             let Some(fft) = part.fft.as_ref() else {
                 for j in 0..scales.len() {
-                    accumulate_interval_terms(part, &g[j], lag_count, &mut c1[j], &mut cm[j], &mut cm2[j]);
+                    accumulate_interval_terms(part, &g[j], lag_count, &mut c1[j], &mut m[j], &mut m2[j]);
+                }
+                if self.per_window_center {
+                    add_window_variance(&mut cm, &mut cm2, &part_cm, &part_cm2, part.known_count);
                 }
                 continue;
             };
@@ -324,19 +547,23 @@ impl PreparedSpeech {
                     );
                 }
                 for j in 0..scales.len() {
-                    accumulate_window_sums(&g[j], part.n, lag_count, &mut cm[j], &mut cm2[j]);
+                    accumulate_window_sums(&g[j], part.n, lag_count, &mut m[j], &mut m2[j]);
                 }
             } else {
                 for j in 0..scales.len() {
-                    accumulate_terms(fft, part, &g[j], lag_count, &mut c1[j], &mut cm[j], &mut cm2[j]);
+                    accumulate_terms(fft, part, &g[j], lag_count, &mut c1[j], &mut m[j], &mut m2[j]);
                 }
+            }
+            if self.per_window_center {
+                add_window_variance(&mut cm, &mut cm2, &part_cm, &part_cm2, part.known_count);
             }
         }
         let count = self.count as f64;
         for j in 0..scales.len() {
             let correlation = (0..lag_count)
                 .map(|k| {
-                    let variance = cm2[j][k] - cm[j][k] * cm[j][k] / count;
+                    let variance =
+                        if self.per_window_center { cm2[j][k] } else { cm2[j][k] - cm[j][k] * cm[j][k] / count };
                     if variance > 1e-6 * count && cm[j][k] > 0.5 {
                         c1[j][k] / (self.norm * variance.sqrt())
                     } else {
@@ -345,6 +572,24 @@ impl PreparedSpeech {
                 })
                 .collect();
             self.correlations.insert((track.id, scales[j].to_bits()), correlation);
+        }
+    }
+}
+
+fn add_window_variance(
+    sum_g: &mut [Vec<f64>],
+    var_g: &mut [Vec<f64>],
+    part_cm: &[Vec<f64>],
+    part_cm2: &[Vec<f64>],
+    known: usize,
+) {
+    for j in 0..sum_g.len() {
+        for k in 0..sum_g[j].len() {
+            sum_g[j][k] += part_cm[j][k];
+            let variance = part_cm2[j][k] - part_cm[j][k] * part_cm[j][k] / known as f64;
+            if variance > 0.0 {
+                var_g[j][k] += variance;
+            }
         }
     }
 }
@@ -501,20 +746,26 @@ fn correlation_peak(
     scale: f64,
     frame_ms: f64,
     detector_bias_ms: f64,
+    selected_index: Option<i64>,
 ) -> Option<Estimate> {
     let lag_count = correlation.len() as i64;
     let at = |k: i64| correlation[k as usize];
-    let mut peak_index = -1i64;
-    for k in 0..lag_count {
-        let value = at(k);
-        if !value.is_nan() && (peak_index < 0 || value > at(peak_index)) {
-            peak_index = k;
+    let mut peak_index = selected_index.unwrap_or(-1);
+    if selected_index.is_none() {
+        for k in 0..lag_count {
+            let value = at(k);
+            if !value.is_nan() && (peak_index < 0 || value > at(peak_index)) {
+                peak_index = k;
+            }
         }
     }
-    if peak_index < 0 {
+    if peak_index < 0 || peak_index >= lag_count {
         return None;
     }
     let peak = at(peak_index);
+    if peak.is_nan() {
+        return None;
+    }
     let exclusion = (PROMINENCE_EXCLUSION_MS / frame_ms) as i64;
     let mut runner_up = f64::NEG_INFINITY;
     for k in 0..lag_count {
@@ -558,7 +809,7 @@ fn correlation_peak(
         }
     }
     let mut refined_index = peak_index as f64;
-    if peak_index >= 1 && peak_index < lag_count - 1 {
+    if selected_index.is_none() && peak_index >= 1 && peak_index < lag_count - 1 {
         let left = at(peak_index - 1);
         let right = at(peak_index + 1);
         let curvature = left - 2.0 * peak + right;
@@ -604,6 +855,26 @@ pub fn speech_starts(segments: &[SpeechSegment]) -> Vec<SpeechSegment> {
                 })
                 .collect();
             Some(SpeechSegment::new(segment.from_frame + START_SPAN_FRAMES as i32, rises))
+        })
+        .collect()
+}
+
+/// Two short box filters give the speech rises a triangular tolerance for subtitle lead-in. Unknown
+/// frames stay unknown, including the edges of gaps.
+pub fn smooth_starts(segments: &[SpeechSegment]) -> Vec<SpeechSegment> {
+    speech_starts(segments)
+        .into_iter()
+        .map(|part| {
+            let mut x = part.probabilities;
+            for _ in 0..2 {
+                x = (0..x.len())
+                    .map(|i| {
+                        let sum: f32 = x[i.saturating_sub(4)..(i + 5).min(x.len())].iter().sum();
+                        sum / 9.0
+                    })
+                    .collect();
+            }
+            SpeechSegment::new(part.from_frame, x)
         })
         .collect()
 }

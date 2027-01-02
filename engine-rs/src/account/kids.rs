@@ -396,7 +396,7 @@ impl KidsBridge {
             if text("parentMetaId").is_some() { "parentMetaId" } else { "videoId" }
         } else if (method.starts_with("details.")
             && !matches!(method, "details.person" | "details.entity" | "details.entity.page"))
-            || matches!(method, "library.add" | "library.remove")
+            || matches!(method, "library.add" | "library.remove" | "library.setStatus")
         {
             "id"
         } else {

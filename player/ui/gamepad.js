@@ -73,7 +73,8 @@
     const connected = pads.filter(pad => pad && pad.connected);
     if (!connected.length) { pressedButtons.clear(); heldDirections.clear(); return; }
     frame = requestAnimationFrame(tick);
-    if (document.visibilityState !== "visible" || !document.hasFocus()) {
+    // Turned off in Advanced settings.
+    if (state.controllerInputEnabled === false || document.visibilityState !== "visible" || !document.hasFocus()) {
       pressedButtons.clear(); heldDirections.clear(); return;
     }
     const now = performance.now();

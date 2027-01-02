@@ -17,11 +17,13 @@ use super::simkl_mutation_receipt::SimklMutationReceipt;
 use super::simkl_mutation_reconciliation::apply_mutation_receipt;
 use super::simkl_platform::{should_run_simkl_refresh, SimklSyncStorage};
 use super::simkl_playback_reconciliation::SimklHiddenContentIndex;
+use super::simkl_auth_models::SimklConnectionMode;
 use super::simkl_ratings::with_rating;
+use super::simkl_rewatch_runs::{derive_simkl_rewatch_runs, merge_rewatch_sessions};
 use super::simkl_scrobble_reconciliation::apply_scrobble_result;
 use super::simkl_scrobble_result::SimklScrobbleResult;
-use super::simkl_sync_engine::{SimklApiSyncRemote, SimklSyncEngine};
-use super::simkl_sync_models::{SimklSyncSnapshot, SimklSyncUiState};
+use super::simkl_sync_engine::{SimklApiSyncRemote, SimklRewatchReadSettings, SimklSyncEngine};
+use super::simkl_sync_models::{SimklLibraryEntry, SimklSyncSnapshot, SimklSyncUiState};
 
 #[derive(Default)]
 struct Inner {
@@ -102,7 +104,7 @@ impl SimklSyncRepository {
                         && self.is_authenticated()
                         && should_run_simkl_refresh(intent, last_checked, now_millis(), has_error)
                 },
-                || self.refresh_snapshot(requested_generation),
+                || self.refresh_snapshot(requested_generation, intent == TrackingRefreshIntent::UserInitiated),
             )
             .await;
         requested_generation == self.generation()
@@ -115,14 +117,30 @@ impl SimklSyncRepository {
         generation != self.generation() || profile_id != self.active_profile_id()
     }
 
-    async fn refresh_snapshot(&self, generation: i64) {
+    async fn refresh_snapshot(&self, generation: i64, force_rewatch_read: bool) {
         let _guard = self.snapshot_mutex.lock().await;
         let profile_id = self.active_profile_id();
         let previous = self.state.value();
         self.state.set(SimklSyncUiState { is_loading: true, error_message: None, ..previous.clone() });
 
         let remote = SimklApiSyncRemote(self.core.clone());
-        let engine = SimklSyncEngine { remote: &remote, now_epoch_ms: &now_millis, preference: self.anime_id_preference() };
+        // Both are read through a load: their defaults would read as "rewatches off".
+        let app = self.core.app();
+        app.tracking.tracking_settings_repository.ensure_loaded();
+        let mode = app.tracking.tracking_settings_repository.ui_state.with(|s| s.simkl_rewatch_mode);
+        let auth = app.tracking.simkl_auth_repository.snapshot();
+        let unread = mode.is_enabled() && auth.mode == SimklConnectionMode::Connected && auth.account_type.is_none();
+        let account_type = if unread {
+            app.tracking.simkl_auth_repository.ensure_plan_loaded().await
+        } else {
+            auth.account_type
+        };
+        let engine = SimklSyncEngine {
+            remote: &remote,
+            now_epoch_ms: &now_millis,
+            preference: self.anime_id_preference(),
+            rewatch: SimklRewatchReadSettings { mode, account_type, force: force_rewatch_read },
+        };
         let result = match engine.synchronize(&previous.snapshot).await {
             Ok(result) => result,
             Err(error) => {
@@ -150,6 +168,35 @@ impl SimklSyncRepository {
         self.save(&result);
         self.state.set(SimklSyncUiState { snapshot: result.clone(), has_loaded: true, ..Default::default() });
         log_snapshot("network-commit", &result, self.anime_id_preference());
+    }
+
+    /// Takes a sessions read made outside a sync (the read-back after a write).
+    pub async fn adopt_rewatch_sessions(&self, read: &[SimklLibraryEntry]) {
+        self.derive_runs("rewatch-read", |stored| merge_rewatch_sessions(read, stored)).await;
+    }
+
+    /// Shows or hides the stored runs after the rewatch mode changed, without reading the account.
+    pub async fn refresh_rewatch_runs(&self) {
+        self.derive_runs("rewatch-mode", |stored| stored.to_vec()).await;
+    }
+
+    async fn derive_runs(&self, stage: &str, sessions: impl FnOnce(&[SimklLibraryEntry]) -> Vec<SimklLibraryEntry>) {
+        self.ensure_loaded();
+        let generation = self.generation();
+        let app = self.core.app();
+        let settings = &app.tracking.tracking_settings_repository;
+        settings.ensure_loaded();
+        let preference = self.anime_id_preference();
+        self.commit_snapshot(stage, generation, |current| {
+            let sessions = sessions(&current.rewatch_sessions);
+            let offer = settings.ui_state.with(|s| s.simkl_rewatch_mode.is_enabled());
+            SimklSyncSnapshot {
+                rewatch_runs: derive_simkl_rewatch_runs(&sessions, offer, preference),
+                rewatch_sessions: sessions,
+                ..current.clone()
+            }
+        })
+        .await;
     }
 
     fn save(&self, snapshot: &SimklSyncSnapshot) {
@@ -241,6 +288,7 @@ impl SimklSyncRepository {
             inner.has_loaded = false;
             self.state.set(SimklSyncUiState::default());
         }
+        self.core.app().tracking.simkl_rewatch_consent.clear();
         self.ensure_loaded();
     }
 

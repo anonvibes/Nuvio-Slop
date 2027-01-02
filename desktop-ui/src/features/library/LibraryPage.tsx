@@ -16,6 +16,7 @@ import { Link } from 'react-router-dom';
 import './library.css';
 import type { AppearanceSnapshot } from '../settings/appearanceStore';
 import { projectLibraryItems } from './libraryProjection';
+import { libraryStatusLabels } from './libraryLabels';
 import { projectLibraryVertical } from './libraryVertical';
 import { mediaTypeLabel, sortOptionLabel, watchedRowTitle, watchedSortOptionLabel } from './libraryLabels';
 import type { Media } from '../../generated/contract';
@@ -111,7 +112,8 @@ export function LibraryPage() {
   usePlacementFlip(gridRef, false, placementKey, active);
   const targetLayout = layout === 'horizontal' ? 'vertical' : 'horizontal';
   const sectionTitle = (section: { type: string; title: string }) => {
-    const resource = ({ 'simkl:status:watching': 'library_status_watching', 'simkl:status:plantowatch': 'library_status_plan_to_watch', 'simkl:status:hold': 'library_status_on_hold', 'simkl:status:completed': 'library_status_completed', 'simkl:status:dropped': 'library_status_dropped' } as Record<string, string>)[section.type];
+    const status = /^(?:simkl|local):status:(.+)$/.exec(section.type)?.[1];
+    const resource = status && libraryStatusLabels[status];
     return resource ? t(resource) : section.title;
   };
   const targetLayoutLabel = targetLayout === 'vertical' ? t('library_layout_show_vertical') : t('library_layout_show_horizontal');

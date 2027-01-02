@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type SyntheticEvent } from 'react';
-import { Check, Download } from 'lucide-react';
+import { Check, Download, RotateCcw } from 'lucide-react';
 import { FallbackImage } from '../../components/FallbackImage';
 import { HorizontalRail } from '../../components/HorizontalRail';
 import { useFeatureSnapshot } from '../../bridge';
@@ -29,6 +29,8 @@ export type Props = {
   showRatings: boolean;
   ratingsVisibility: 'show_all' | 'hide_episodes' | 'hide_unwatched_episodes';
   isWatched: (video: Video) => boolean;
+  /** Covered by the running Simkl rewatch. */
+  isRewatched?: (video: Video) => boolean;
   onEpisodeClick: (video: Video) => void;
   onEpisodeLongPress: (video: Video) => void;
   onToggleSeason: (season: number) => void;
@@ -39,7 +41,7 @@ const seasonViewKey = 'nuvio.details.seasonViewMode';
 // Survives leaving the details page (e.g. opening streams and coming back) for the app session.
 const rememberedSeasons = new Map<string, number>();
 
-export function SeriesEpisodes({ rememberKey, videos, preferredSeason, poster, background, seasonPosters, cardStyle, blurUnwatched, showRatings, ratingsVisibility, isWatched, onEpisodeClick, onEpisodeLongPress, onToggleSeason, mutationBusy, progressByVideoId, downloadsByVideoId, onEpisodeDownload }: Props) {
+export function SeriesEpisodes({ rememberKey, videos, preferredSeason, poster, background, seasonPosters, cardStyle, blurUnwatched, showRatings, ratingsVisibility, isWatched, isRewatched, onEpisodeClick, onEpisodeLongPress, onToggleSeason, mutationBusy, progressByVideoId, downloadsByVideoId, onEpisodeDownload }: Props) {
   const grouped = useMemo(() => {
     const groups = new Map<number, Video[]>();
     for (const video of videos.filter((item) => item.season != null || item.episode != null)) {
@@ -125,19 +127,19 @@ export function SeriesEpisodes({ rememberKey, videos, preferredSeason, poster, b
       </div></div>
     </div>}
     <div className={`series-episode-content ${cardStyle === 'list' ? 'list-style' : 'horizontal-style'}`}>
-      {outgoingSeason != null && <div className="series-episode-season outgoing" aria-hidden="true" style={{ '--season-direction': `${direction * -1 * 20}px` } as CSSProperties}><EpisodeCollection progressByVideoId={progressByVideoId} downloadsByVideoId={downloadsByVideoId} onEpisodeDownload={onEpisodeDownload} episodes={oldEpisodes} season={outgoingSeason} cardStyle={cardStyle} fallbackImage={fallbackImage} blurUnwatched={blurUnwatched} showRatings={showRatings} ratingsVisibility={ratingsVisibility} isWatched={isWatched} onEpisodeClick={onEpisodeClick} onEpisodeLongPress={onEpisodeLongPress} onToggleSeason={onToggleSeason} mutationBusy={mutationBusy} /></div>}
+      {outgoingSeason != null && <div className="series-episode-season outgoing" aria-hidden="true" style={{ '--season-direction': `${direction * -1 * 20}px` } as CSSProperties}><EpisodeCollection progressByVideoId={progressByVideoId} downloadsByVideoId={downloadsByVideoId} onEpisodeDownload={onEpisodeDownload} episodes={oldEpisodes} season={outgoingSeason} cardStyle={cardStyle} fallbackImage={fallbackImage} blurUnwatched={blurUnwatched} showRatings={showRatings} ratingsVisibility={ratingsVisibility} isWatched={isWatched} isRewatched={isRewatched} onEpisodeClick={onEpisodeClick} onEpisodeLongPress={onEpisodeLongPress} onToggleSeason={onToggleSeason} mutationBusy={mutationBusy} /></div>}
       <div className="series-episode-season incoming" key={currentSeason} style={{ '--season-direction': `${direction * 20}px` } as CSSProperties}>
-        <EpisodeCollection progressByVideoId={progressByVideoId} downloadsByVideoId={downloadsByVideoId} onEpisodeDownload={onEpisodeDownload} episodes={currentEpisodes} season={currentSeason} cardStyle={cardStyle} fallbackImage={fallbackImage} blurUnwatched={blurUnwatched} showRatings={showRatings} ratingsVisibility={ratingsVisibility} isWatched={isWatched} onEpisodeClick={onEpisodeClick} onEpisodeLongPress={onEpisodeLongPress} onToggleSeason={onToggleSeason} mutationBusy={mutationBusy} />
+        <EpisodeCollection progressByVideoId={progressByVideoId} downloadsByVideoId={downloadsByVideoId} onEpisodeDownload={onEpisodeDownload} episodes={currentEpisodes} season={currentSeason} cardStyle={cardStyle} fallbackImage={fallbackImage} blurUnwatched={blurUnwatched} showRatings={showRatings} ratingsVisibility={ratingsVisibility} isWatched={isWatched} isRewatched={isRewatched} onEpisodeClick={onEpisodeClick} onEpisodeLongPress={onEpisodeLongPress} onToggleSeason={onToggleSeason} mutationBusy={mutationBusy} />
       </div>
     </div>
   </section>;
 }
 
-function EpisodeCollection({ episodes, season, cardStyle, fallbackImage, blurUnwatched, showRatings, ratingsVisibility, isWatched, onEpisodeClick, onEpisodeLongPress, onToggleSeason, mutationBusy, progressByVideoId, downloadsByVideoId, onEpisodeDownload }: {
+function EpisodeCollection({ episodes, season, cardStyle, fallbackImage, blurUnwatched, showRatings, ratingsVisibility, isWatched, isRewatched, onEpisodeClick, onEpisodeLongPress, onToggleSeason, mutationBusy, progressByVideoId, downloadsByVideoId, onEpisodeDownload }: {
   progressByVideoId?: Record<string, number>;
   downloadsByVideoId?: Record<string, DownloadBadgeState>;
   onEpisodeDownload?: Props['onEpisodeDownload'];
-  episodes: Video[]; season: number; cardStyle: Props['cardStyle']; fallbackImage: string | null; blurUnwatched: boolean; showRatings: boolean; ratingsVisibility: Props['ratingsVisibility']; isWatched: Props['isWatched']; onEpisodeClick: Props['onEpisodeClick']; onEpisodeLongPress: Props['onEpisodeLongPress']; onToggleSeason: Props['onToggleSeason']; mutationBusy: boolean;
+  episodes: Video[]; season: number; cardStyle: Props['cardStyle']; fallbackImage: string | null; blurUnwatched: boolean; showRatings: boolean; ratingsVisibility: Props['ratingsVisibility']; isWatched: Props['isWatched']; isRewatched?: Props['isRewatched']; onEpisodeClick: Props['onEpisodeClick']; onEpisodeLongPress: Props['onEpisodeLongPress']; onToggleSeason: Props['onToggleSeason']; mutationBusy: boolean;
 }) {
   const episodeLongPressTimer = useRef<number | null>(null);
   const longPressTriggered = useRef(false);
@@ -175,7 +177,7 @@ function EpisodeCollection({ episodes, season, cardStyle, fallbackImage, blurUnw
           if (held && event.detail !== 0) { event.preventDefault(); event.stopPropagation(); return; }
           click();
         }} onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); if (episodeLongPressTimer.current != null) window.clearTimeout(episodeLongPressTimer.current); episodeLongPressTimer.current = null; longPressTriggered.current = true; onEpisodeLongPress(video); }} title={video.available ? 'Click to find streams · Right-click or hold for episode actions' : 'Right-click or hold for episode actions'}>
-          <span className={`series-episode-art ${depthOn?'depth-frame':''}`}><FallbackImage sources={[video.thumbnail, fallbackImage]} style={{ filter: blurUnwatched && !watched ? 'blur(18px)' : undefined }} /><span className="series-episode-code">{episodeCode(video)}</span>{unavailable && <span className="series-episode-unavailable">{t("episodes_unavailable")}</span>}{watched && <span className="series-episode-watched"><Check size={14} /></span>}{!watched && Number.isFinite(progress) && progress > 0 && progress < 1 && <span className="series-episode-progress" role="progressbar" aria-label={`${video.title} playback progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}><span style={{ width: `${progress * 100}%` }} /></span>}</span>
+          <span className={`series-episode-art ${depthOn?'depth-frame':''}`}><FallbackImage sources={[video.thumbnail, fallbackImage]} style={{ filter: blurUnwatched && !watched ? 'blur(18px)' : undefined }} /><span className="series-episode-code">{episodeCode(video)}</span>{unavailable && <span className="series-episode-unavailable">{t("episodes_unavailable")}</span>}{watched && <span className="series-episode-watched"><Check size={14} /></span>}{isRewatched?.(video) && <span className="series-episode-rewatched" role="img" aria-label={t('episode_cd_rewatched')} title={t('episode_cd_rewatched')}><RotateCcw size={14} /></span>}{!watched && Number.isFinite(progress) && progress > 0 && progress < 1 && <span className="series-episode-progress" role="progressbar" aria-label={`${video.title} playback progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}><span style={{ width: `${progress * 100}%` }} /></span>}</span>
           <span className="series-episode-copy"><strong>{displayTitle}</strong><small>{formatReleaseDate(video.released)}{showRating && video.rating != null && video.rating > 0 && <span className="series-episode-rating"><span aria-hidden="true"> · </span><ImdbLogo /><span><span className="sr-only">IMDb </span>{video.rating.toFixed(1)}</span></span>}{video.runtime && cardStyle === 'horizontal' ? ` · ${video.runtime} min` : ''}</small>{video.overview && <span className="series-episode-overview">{video.overview}</span>}</span>
           {download && <EpisodeDownloadControl video={video} state={download} onOpen={onEpisodeDownload} />}
         </button>;

@@ -77,6 +77,10 @@ struct LibrarySyncItem {
     addon_base_url: Option<String>,
     #[serde(default)]
     added_at: i64,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    status_updated_at: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +102,8 @@ fn to_library_item(s: LibrarySyncItem) -> LibraryItem {
         genres: s.genres,
         poster_shape: to_poster_shape(Some(s.poster_shape.trim())),
         addon_base_url: s.addon_base_url,
+        status: crate::tracking::TrackingListStatus::from_wire_value(s.status.as_deref()),
+        status_updated_at: s.status_updated_at.unwrap_or(0),
         ..blank_library_item(&s.content_id, &s.content_type, &s.name, s.added_at)
     }
 }
@@ -122,6 +128,8 @@ fn to_sync_item(i: &LibraryItem) -> LibrarySyncItem {
         genres: i.genres.clone(),
         addon_base_url: i.addon_base_url.clone(),
         added_at: i.saved_at_epoch_ms,
+        status: i.status.map(|s| s.wire_value().to_string()),
+        status_updated_at: i.status.map(|_| i.status_updated_at),
     }
 }
 

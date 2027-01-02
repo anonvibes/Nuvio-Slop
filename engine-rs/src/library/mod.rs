@@ -27,6 +27,7 @@ pub mod library_local_state;
 pub mod library_sync;
 pub mod library_models;
 pub mod library_repository;
+pub mod library_status;
 pub mod library_watched;
 
 pub use cloud_library_models::*;
@@ -44,6 +45,7 @@ pub use library_local_state::*;
 pub use library_sync::*;
 pub use library_models::*;
 pub use library_repository::*;
+pub use library_status::*;
 pub use library_watched::*;
 
 pub struct Service {

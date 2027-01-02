@@ -28,10 +28,10 @@ fn number(season: i32, number: i32, tmdb_id: Option<i64>) -> TrackingEpisode {
     TrackingEpisode { season: Some(season), number, title: None, tmdb_id, tvdb_id: None, uses_tvdb_season_mapping: false }
 }
 fn item(id: i64) -> TrackingHistoryItem {
-    TrackingHistoryItem {
-        media: reference(TrackingMediaKind::Movie, &format!("tt{id}"), Some(format!("Movie {id}")), None),
-        watched_at_epoch_ms: Some(timestamp_ms(TIME).unwrap()),
-    }
+    TrackingHistoryItem::new(
+        reference(TrackingMediaKind::Movie, &format!("tt{id}"), Some(format!("Movie {id}")), None),
+        Some(timestamp_ms(TIME).unwrap()),
+    )
 }
 fn writes(s: &SyncHarness) -> &MdbListWrites {
     &s.h.tracker().writes
@@ -165,10 +165,7 @@ async fn late_history_response_cannot_write_into_another_profile() {
 // ---- MdbListScrobbleServiceTest ----
 
 fn event(progress: f64) -> TrackingScrobbleEvent {
-    TrackingScrobbleEvent {
-        media: reference(TrackingMediaKind::Movie, "tt1", Some("Movie".into()), None),
-        progress_percent: progress,
-    }
+    TrackingScrobbleEvent::new(reference(TrackingMediaKind::Movie, "tt1", Some("Movie".into()), None), progress)
 }
 async fn scrobble(s: &SyncHarness, action: TrackingScrobbleAction, event: TrackingScrobbleEvent) -> anyhow::Result<()> {
     writes(s).scrobble(scope(s), action, event).await
@@ -195,9 +192,9 @@ async fn fractional_player_progress_survives_start_pause_resume_and_exit_for_mov
             let response_action = if start { "start" } else { "pause" };
             let stamp = if start { "started_at" } else { "paused_at" };
             s.h.ok(&format!(r#"{{"action":"{response_action}","progress":{expected},"{stamp}":"{TIME}"}}"#));
-            scrobble(&s, action, TrackingScrobbleEvent { media: media.clone(), progress_percent: progress }).await.unwrap();
+            scrobble(&s, action, TrackingScrobbleEvent::new(media.clone(), progress)).await.unwrap();
             let request = s.h.engine.last();
-            assert_eq!(format!("/scrobble/{}", action.wire_value()), request.path);
+            assert_eq!(format!("/v2/scrobble/{}", action.wire_value()), request.path);
             // The body nests nothing around progress.
             assert_eq!(expected, body_text(&request.body, "progress").unwrap().parse::<f64>().unwrap());
             assert!(current(&s).watched.is_empty());
@@ -221,7 +218,7 @@ async fn start_replaces_paused_progress_without_marking_history_even_above_eight
     scrobble(&s, TrackingScrobbleAction::Start, event(90.0)).await.unwrap();
     assert!(current(&s).watched.is_empty());
     assert!(current(&s).playback.is_empty());
-    assert_eq!(vec!["/scrobble/start"], s.h.engine.paths());
+    assert_eq!(vec!["/v2/scrobble/start"], s.h.engine.paths());
 }
 
 #[tokio::test]
@@ -255,6 +252,48 @@ async fn minimal_stop_response_still_saves_resumable_progress_without_inventing_
     assert_eq!(35.0, snapshot.playback[0].progress);
 }
 
+#[tokio::test]
+async fn scrobbles_carry_the_threshold_and_the_app_name() {
+    let s = SyncHarness::new();
+    s.h.app.tracking.tracking_settings_repository.set_mdblist_watched_threshold_percent(90);
+    s.h.ok(r#"{"action":"pause","progress":85,"paused_at":"2026-09-06T01:00:00Z"}"#);
+    scrobble(&s, TrackingScrobbleAction::Stop, event(85.0)).await.unwrap();
+    let request = s.h.engine.last();
+    assert!(request.query.iter().any(|(k, v)| k == "min_progress" && v == "90"), "{:?}", request.query);
+    assert_eq!(Some("NuvioMobile".to_string()), body_text(&request.body, "app_name"));
+    assert!(body_text(&request.body, "app_version").is_some());
+    assert_eq!(1, current(&s).playback.len());
+    assert!(current(&s).watched.is_empty());
+}
+
+#[tokio::test]
+async fn the_server_answer_decides_and_a_skip_changes_nothing() {
+    for (answer, progress, watched) in [("pause", 95.0, false), ("scrobble", 60.0, true)] {
+        let s = SyncHarness::new();
+        s.h.ok(&format!(r#"{{"action":"{answer}","progress":{progress},"watched_at":"2026-09-06T01:00:00Z"}}"#));
+        scrobble(&s, TrackingScrobbleAction::Stop, event(progress)).await.unwrap();
+        assert_eq!(watched, !current(&s).watched.is_empty());
+        assert_eq!(watched, current(&s).playback.is_empty());
+    }
+    let s = SyncHarness::new();
+    s.seed_with(MdbListSyncSnapshot { playback: vec![playback(40.0, TIME)], ..s.snapshot(42) });
+    s.h.ok(r#"{"action":"skip","progress":0.5}"#);
+    scrobble(&s, TrackingScrobbleAction::Stop, event(0.5)).await.unwrap();
+    assert_eq!(40.0, current(&s).playback[0].progress);
+}
+
+#[tokio::test]
+async fn a_repeated_stop_counts_as_watched_but_a_conflicting_pause_fails() {
+    let s = SyncHarness::new();
+    s.h.reply(409, "{}");
+    scrobble(&s, TrackingScrobbleAction::Stop, event(95.0)).await.unwrap();
+    assert!(!current(&s).watched.is_empty());
+    let s = SyncHarness::new();
+    s.h.reply(409, "{}");
+    assert!(scrobble(&s, TrackingScrobbleAction::Pause, event(95.0)).await.is_err());
+    assert!(current(&s).watched.is_empty());
+}
+
 fn target(kind: MdbListItemType, season: Option<i32>, episode: Option<i32>) -> MdbListMutationTarget {
     MdbListMutationTarget {
         r#type: kind,
@@ -281,7 +320,7 @@ fn paused_timestamp_never_falls_back_to_an_old_session_start_time() {
         r#"{"action":"pause","progress":30,"started_at":"2026-09-05T00:00:00Z"}"#,
         Some("Sun, 06 Sep 2026 01:00:00 GMT"),
     );
-    let receipt = decode_scrobble_receipt(&response, &target(MdbListItemType::Movie, None, None), TrackingScrobbleAction::Pause, 0).unwrap();
+    let receipt = decode_scrobble_receipt(&response, &target(MdbListItemType::Movie, None, None), TrackingScrobbleAction::Pause, 0, 80.0).unwrap();
     assert_eq!("2026-09-06T01:00:00Z", receipt.timestamp);
 }
 
@@ -293,7 +332,7 @@ fn server_resolved_episode_coordinates_and_ids_are_applied_to_local_history() {
         None,
     );
     let target = target(MdbListItemType::Episode, Some(1), Some(12));
-    let receipt = decode_scrobble_receipt(&response, &target, TrackingScrobbleAction::Stop, 0).unwrap();
+    let receipt = decode_scrobble_receipt(&response, &target, TrackingScrobbleAction::Stop, 0, 80.0).unwrap();
     let snapshot = apply_scrobble(MdbListSyncSnapshot::new(42), &receipt);
     assert_eq!(1, snapshot.watched.len());
     let watched = &snapshot.watched[0];

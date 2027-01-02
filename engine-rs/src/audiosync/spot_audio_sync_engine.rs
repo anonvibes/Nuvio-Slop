@@ -952,7 +952,7 @@ impl SpotAudioSyncEngine {
             self.adopt_handover(
                 current,
                 Arc::new(winner.model.clone()),
-                format!("LOCK of the chosen subtitle through the recognised reference: {}", winner.model),
+                format!("LOCK of the chosen subtitle via {}: {}", winner.method, winner.model),
             );
             return;
         }

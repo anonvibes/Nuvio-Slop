@@ -13,6 +13,26 @@ use super::simkl_sync_models::{SimklMedia, SimklMediaType, SimklPlaybackEpisode}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SimklScrobbleOutcome { Start, Pause, Scrobble }
 
+/// What a scrobble or history write that allowed a rewatch was answered with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SimklRewatchStatus { Active, Completed, Closed, FirstWatch, TooSoon, NotEligible, ProRequired, Unknown }
+
+impl SimklRewatchStatus {
+    pub fn from_wire(value: Option<&str>) -> Option<Self> {
+        Some(match value?.trim().to_lowercase().as_str() {
+            "" => return None,
+            "active" => Self::Active,
+            "completed" => Self::Completed,
+            "closed" => Self::Closed,
+            "first_watch" => Self::FirstWatch,
+            "too_soon" => Self::TooSoon,
+            "not_eligible" => Self::NotEligible,
+            "pro_required" => Self::ProRequired,
+            _ => Self::Unknown,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SimklScrobbleResult {
     pub outcome: SimklScrobbleOutcome,
@@ -22,12 +42,15 @@ pub struct SimklScrobbleResult {
     pub media: SimklMedia,
     pub episode: Option<SimklPlaybackEpisode>,
     pub watched_at: Option<String>,
+    pub rewatch_id: Option<i64>,
+    pub rewatch_status: Option<SimklRewatchStatus>,
 }
 
 pub fn to_simkl_scrobble_result(
     response: &SimklApiResponse,
     requested_action: TrackingScrobbleAction,
     event: &TrackingScrobbleEvent,
+    completion_threshold_percent: f64,
 ) -> SimklScrobbleResult {
     let payload = payload(&response.body);
     let response_type = response_media_type(&payload);
@@ -59,7 +82,7 @@ pub fn to_simkl_scrobble_result(
             .unwrap_or_else(|| match requested_action {
                 TrackingScrobbleAction::Start => SimklScrobbleOutcome::Start,
                 TrackingScrobbleAction::Pause => SimklScrobbleOutcome::Pause,
-                TrackingScrobbleAction::Stop if progress >= 80.0 => SimklScrobbleOutcome::Scrobble,
+                TrackingScrobbleAction::Stop if progress >= completion_threshold_percent => SimklScrobbleOutcome::Scrobble,
                 TrackingScrobbleAction::Stop => SimklScrobbleOutcome::Pause,
             })
     };
@@ -75,6 +98,8 @@ pub fn to_simkl_scrobble_result(
         },
         episode,
         watched_at: string_value(&payload, "watched_at").filter(|v| parse_simkl_utc_epoch_ms(Some(v)).is_some()),
+        rewatch_id: long("rewatch_id"),
+        rewatch_status: SimklRewatchStatus::from_wire(string_value(&payload, "rewatch_status").as_deref()),
     }
 }
 

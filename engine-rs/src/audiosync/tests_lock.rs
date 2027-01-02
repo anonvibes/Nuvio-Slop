@@ -7,14 +7,15 @@ use std::sync::Arc;
 use super::asr::{AsrSyncEngine, HeardWord, SpeechSegmenter, SpeechToText};
 use super::audio_sync_platform::kround;
 use super::audio_sync_tracker::{
-    is_lockable, rival_rate, AudioSyncTracker, Outcome, SubtitleSyncModel, SubtitleSyncSegment, ACCEPT_SEPARATION,
+    is_lockable, joint_lock, prepare_joint_starts, rival_rate, AudioSyncTracker, Outcome, SubtitleSyncModel,
+    SubtitleSyncSegment, ACCEPT_SEPARATION, MAX_ANALYSIS_FRAMES,
 };
 use super::dialogue_spot_planner;
 use super::silero_vad::{self, SileroVad};
 use super::speech_analyzer::SpeechAnalyzer;
-use super::speech_timeline::{SpeechTimeline, DEFAULT_JOIN_GAP_FRAMES, FRAME_DURATION_MS};
-use super::subtitle_audio_aligner::{self, CANDIDATE_SCALES, DETECTOR_BIAS_MS};
-use super::subtitle_candidate_pool::{language_key, SubtitleCandidatePool, Winner};
+use super::speech_timeline::{SpeechSegment, SpeechTimeline, DEFAULT_JOIN_GAP_FRAMES, FRAME_DURATION_MS};
+use super::subtitle_audio_aligner::{self, JointMatch, JointStarts, PreparedSpeech, CANDIDATE_SCALES, DETECTOR_BIAS_MS};
+use super::subtitle_candidate_pool::{agreement, language_key, SubtitleCandidatePool, Winner};
 use super::subtitle_speech_track::{Cue, SubtitleSpeechTrack};
 use super::tests_asr::{frame_of as frames_of, hear, script_with as script, track_of, vocabulary};
 use crate::core::random::KotlinRandom;
@@ -736,4 +737,326 @@ fn other_regions_still_share_the_language() {
     }
     assert_eq!(None, language_key(None));
     assert_eq!(None, language_key(Some("  ")));
+}
+
+// Tests of the speech-and-line-starts matching.
+
+fn hear_range(from: &SpeechTimeline, to: &SpeechTimeline, first: i32, end: i32) {
+    for (i, p) in from.snapshot(first, end).into_iter().enumerate() {
+        if !p.is_nan() {
+            to.record(first + i as i32, p);
+        }
+    }
+}
+
+fn all_of(timeline: &SpeechTimeline) -> Vec<SpeechSegment> {
+    timeline.segments(0, i32::MAX, DEFAULT_JOIN_GAP_FRAMES, MAX_ANALYSIS_FRAMES)
+}
+
+fn full_search(segments: &[SpeechSegment]) -> PreparedSpeech {
+    subtitle_audio_aligner::prepare(segments, -60_000.0, 60_000.0, DETECTOR_BIAS_MS).expect("speech")
+}
+
+fn scenes(audio: &SpeechTimeline) -> Vec<SpeechSegment> {
+    [2_000, 63_000, 140_000].map(|first| SpeechSegment::new(first, audio.snapshot(first, first + 1_875))).to_vec()
+}
+
+#[test]
+fn weak_distant_overlap_needs_speech_starts_even_when_the_halves_agree() {
+    let cues = synthetic_cues(188, 8 * 60_000);
+    let track = SubtitleSpeechTrack::from_cues(&cues);
+    let heard = all_of(&speech_under(&cues, 1.0, 40_000.0, 189));
+    let mut estimate = full_search(&heard).estimate(&track, &CANDIDATE_SCALES, None, None).unwrap();
+    estimate.peak = 0.50;
+    let frames: i32 = heard.iter().map(SpeechSegment::known_frames).sum();
+    assert!(is_lockable(&estimate, &heard, frames, &track, None));
+    // Same normalised overlap and offsets, without the distinct speech attacks.
+    let flat: Vec<SpeechSegment> = heard
+        .iter()
+        .map(|part| {
+            SpeechSegment::new(part.from_frame, part.probabilities.iter().map(|p| 0.4 + 0.05 * p).collect())
+        })
+        .collect();
+    assert!(!is_lockable(&estimate, &flat, frames, &track, None));
+}
+
+#[test]
+fn sparse_dialogue_confirms_after_more_scenes_arrive() {
+    let starts = [0, 40_000, 95_000, 130_000];
+    let mut random = KotlinRandom::new(185);
+    let mut cues: Vec<Cue> = Vec::new();
+    for frame in starts {
+        for line in 0..5 {
+            let t = frame as i64 * 32 + 3_000 + line * 10_000 + random.long(4_000);
+            cues.push((t, t + 2_500, format!("line {line}")));
+        }
+    }
+    let full = speech_under(&cues, 1.0, 2_000.0, 186);
+    let heard = SpeechTimeline::new();
+    let mut tracker = AudioSyncTracker::new(track_of(&cues));
+    let pool = pool_for(&synthetic_cues(187, 90 * 60_000), None);
+    assert!(pool.add_candidate("matching", &cues));
+    for frame in &starts[..3] {
+        hear_range(&full, &heard, *frame, frame + 1_875);
+    }
+    let Outcome::Locked(model, estimate) = tracker.update(&heard, 0) else { panic!("no sparse match") };
+    assert_eq!(Some(estimate), tracker.last_estimate);
+    assert_eq!(1.0, estimate.scale);
+    assert!((estimate.shift_ms - 2_000.0).abs() < 150.0);
+    let winner = pool.update(&heard, None, 0).expect("a winner");
+    assert_eq!("matching", winner.key);
+    assert_eq!(model.segments, winner.model.segments);
+}
+
+#[test]
+fn speech_and_line_starts_recover_rate_and_delay_across_distant_scenes() {
+    let cues = synthetic_cues(180, 90 * 60_000);
+    let (scale, shift) = (25.0 / 23.976, -14_200.0);
+    let segments = scenes(&speech_under(&cues, scale, shift, 181));
+    let mut speech = full_search(&segments);
+    let track = SubtitleSpeechTrack::from_cues(&cues);
+    let mut shared = prepare_joint_starts(&segments).unwrap();
+    let fit = joint_lock(&mut speech, &mut shared, &track).expect("a joint lock");
+    assert_eq!(scale, fit.scale);
+    assert!((fit.shift_ms - shift).abs() < 120.0, "{fit:?}");
+    let other = SubtitleSpeechTrack::from_cues(&synthetic_cues(182, 90 * 60_000));
+    assert!(joint_lock(&mut speech, &mut shared, &other).is_none());
+    assert_eq!(fit.shift_ms, joint_lock(&mut speech, &mut shared, &track).unwrap().shift_ms);
+    let early = &segments[..2];
+    // Two scenes are too little audio for this search.
+    assert!(prepare_joint_starts(early).is_none());
+}
+
+#[test]
+fn joint_search_leaves_small_drift_with_large_offsets_to_the_ordinary_tracker() {
+    let cues = synthetic_cues(180, 90 * 60_000);
+    let scale = 23.976 / 24.0;
+    let segments = scenes(&speech_under(&cues, scale, 20_000.0, 181));
+    let mut speech = full_search(&segments);
+    let track = SubtitleSpeechTrack::from_cues(&cues);
+    let mut starts = prepare_joint_starts(&segments).unwrap();
+    assert_eq!(scale, speech.joint_match(&track, &mut starts, false).unwrap().scale);
+    assert!(joint_lock(&mut speech, &mut starts, &track).is_none());
+}
+
+#[test]
+fn a_match_confined_to_one_scene_cannot_confirm_the_whole_file() {
+    let cues = synthetic_cues(183, 30 * 60_000);
+    let audio = speech_under(&cues, 1.0, 4_000.0, 184);
+    let segments =
+        vec![SpeechSegment::new(0, audio.snapshot(0, 4_000)), SpeechSegment::new(40_000, vec![0.0; 1_000])];
+    let track = SubtitleSpeechTrack::from_cues(&cues);
+    let mut starts = prepare_joint_starts(&segments).unwrap();
+    assert!(joint_lock(&mut full_search(&segments), &mut starts, &track).is_none());
+}
+
+#[test]
+fn repeated_dialogue_with_several_equally_good_offsets_does_not_confirm() {
+    let cues: Vec<Cue> = (0..1_000).map(|i| (i * 4_000, i * 4_000 + 1_600, "repeat".to_string())).collect();
+    let segments = [5_000, 41_000, 85_000]
+        .map(|first| {
+            let p = (0..1_875).map(|i| if (6..=55).contains(&(i % 125)) { 1.0 } else { 0.0 }).collect();
+            SpeechSegment::new(first, p)
+        })
+        .to_vec();
+    let track = SubtitleSpeechTrack::from_cues(&cues);
+    let mut starts = prepare_joint_starts(&segments).unwrap();
+    assert!(joint_lock(&mut full_search(&segments), &mut starts, &track).is_none());
+}
+
+#[test]
+fn batched_scales_match_direct_scoring_across_gaps() {
+    let cues = synthetic_cues(91, 5 * 60_000);
+    let track = SubtitleSpeechTrack::from_cues(&cues);
+    let audio = speech_under(&cues, 1.0, 700.0, 92);
+    for gap_count in [0, 1, 7, 8, 15] {
+        let mut p = audio.snapshot(0, 6_000);
+        for i in 0..gap_count {
+            p[100 + i * 350..130 + i * 350].fill(f32::NAN);
+        }
+        let segments = [SpeechSegment::new(0, p)];
+        let mut wide = full_search(&segments);
+        let mut narrow =
+            subtitle_audio_aligner::prepare(&segments, -2_000.0, 2_000.0, DETECTOR_BIAS_MS).unwrap();
+        let expected = narrow.estimate(&track, &CANDIDATE_SCALES, None, None).unwrap();
+        let actual = wide.estimate(&track, &CANDIDATE_SCALES, Some(-2_000.0), Some(2_000.0)).unwrap();
+        assert_eq!(expected.scale, actual.scale);
+        assert!((expected.shift_ms - actual.shift_ms).abs() < 1e-6);
+        assert!((expected.peak - actual.peak).abs() < 1e-9);
+        assert!((expected.separation - actual.separation).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn fallback_keeps_raw_scores_and_uses_the_current_files_line_starts() {
+    let mut random = KotlinRandom::new(523);
+    let cues: Vec<Cue> = (0..80)
+        .map(|i| {
+            let start = i * 2_500 + random.long(800);
+            (start, start + 600 + random.long(900), "dialogue".to_string())
+        })
+        .collect();
+    let track = SubtitleSpeechTrack::from_cues(&cues);
+    let other = SubtitleSpeechTrack::from_cues(&moved(&cues, 10_000));
+    let shift = 1_500.0;
+    let mut samples = vec![0.02f32; (205_000.0 / FRAME_DURATION_MS) as usize];
+    for (start, end) in track.starts_ms.iter().zip(&track.ends_ms) {
+        let from = ((*start as f64 + shift + DETECTOR_BIAS_MS) / FRAME_DURATION_MS) as usize;
+        let to = from + ((end - start) as f64 / FRAME_DURATION_MS) as usize;
+        samples[from..to].fill(0.9);
+    }
+    let segments = [SpeechSegment::new(0, samples)];
+    let mut speech = full_search(&segments);
+    let rises = subtitle_audio_aligner::smooth_starts(&segments);
+    let prepared = full_search(&rises);
+    let mut starts = JointStarts { rises, prepared };
+    let raw = speech.joint_match(&track, &mut starts, false).unwrap();
+    let first = speech.joint_match(&track, &mut starts, true).unwrap();
+    let second = speech.joint_match(&other, &mut starts, true).unwrap();
+    assert!((first.shift_ms - shift).abs() < 150.0);
+    assert!((second.shift_ms - (shift - 10_000.0)).abs() < 150.0);
+    let again = speech.joint_match(&track, &mut starts, false).unwrap();
+    assert_eq!(format!("{raw:?}"), format!("{again:?}"));
+}
+
+#[test]
+fn projected_coverage_merges_overlapping_lines_and_accounts_for_rate_and_offset() {
+    let lines: [(i64, i64); 4] = [(0, 3_000), (2_000, 4_000), (40_000, 43_000), (90_000, 91_000)];
+    let cues = |map: &dyn Fn(i64) -> i64| -> Vec<Cue> {
+        lines.iter().map(|(a, b)| (map(*a), map(*b), "a".to_string())).collect()
+    };
+    let target = SubtitleSpeechTrack::from_cues(&cues(&|t| t));
+    let translated = SubtitleSpeechTrack::from_cues(&cues(&|t| (t + 5_000) * 24 / 25));
+    let original = JointMatch {
+        scale: 1.0,
+        shift_ms: 0.0,
+        overlap: 0.0,
+        onset: 0.0,
+        margin: 0.0,
+        family_margin: 0.0,
+        overlap_loss: 0.0,
+        onset_loss: 0.0,
+    };
+    let corrected = JointMatch { scale: 25.0 / 24.0, shift_ms: -5_000.0, ..original };
+    assert!((agreement(&target, &original, &translated, &corrected) - 1.0).abs() < 1e-8);
+    assert!(agreement(&target, &original, &translated, &original) < 0.2);
+    // Cues of 20 s and more are dropped, so a solid hour of dialogue is many short lines.
+    let continuous: Vec<Cue> = (0..10).map(|i| (i * 10_000, (i + 1) * 10_000, "a".to_string())).collect();
+    let continuous = SubtitleSpeechTrack::from_cues(&continuous);
+    assert_eq!(0.0, agreement(&target, &original, &continuous, &original));
+    let empty = SubtitleSpeechTrack::from_cues(&[]);
+    assert_eq!(0.0, agreement(&target, &original, &empty, &original));
+}
+
+#[test]
+fn sparse_dialogue_needs_consistent_starts_before_confirming_a_pal_conversion() {
+    let (scale, shift) = (25.0 / 23.976, 1_600.0);
+    let scene_starts: [i64; 3] = [60_000, 590_000, 1_410_000];
+    let mut random = KotlinRandom::new(5231);
+    let mut cues: Vec<Cue> = Vec::new();
+    for scene in scene_starts {
+        for i in 0..4 {
+            let start = scene + i * 10_000 + random.long(5_000);
+            cues.push((start, start + 1_500 + random.long(1_500), "line".to_string()));
+        }
+    }
+    let speech = speech_under(&cues, scale, shift, 5232);
+    let mut tracker = AudioSyncTracker::new(track_of(&cues));
+    let heard = SpeechTimeline::new();
+    for scene in scene_starts {
+        let first = ((scene as f64 * scale - 5_000.0) / FRAME_DURATION_MS) as i32;
+        hear_range(&speech, &heard, first, first + (60_000.0 / FRAME_DURATION_MS) as i32);
+        tracker.update(&heard, 0);
+        if scene != scene_starts[2] {
+            assert!(tracker.model.is_none());
+        }
+    }
+    let segment = tracker.model.as_ref().expect("a lock").segments[0];
+    assert_eq!(scale, segment.scale);
+    assert!((segment.shift_ms - shift).abs() < 150.0);
+}
+
+fn dense_cues(seed: i32, duration_ms: i64) -> Vec<Cue> {
+    let mut random = KotlinRandom::new(seed);
+    let mut cues = Vec::new();
+    let mut t = 5_000;
+    while t < duration_ms {
+        let length = 4_000 + random.long(3_000);
+        cues.push((t, t + length, format!("line {}", cues.len())));
+        let bound = if random.index(8) == 0 { 3_000 } else { 300 };
+        t += length + 100 + random.long(bound);
+    }
+    cues
+}
+
+fn frames_in(ms: i64) -> i32 {
+    (ms as f64 / FRAME_DURATION_MS) as i32
+}
+
+#[test]
+fn a_silent_opening_with_spotted_dialogue_restores_separation_and_locks() {
+    let shift = 8_500.0;
+    let cues: Vec<Cue> = dense_cues(801, 75 * 60_000).into_iter().filter(|c| c.0 >= 5 * 60_000).collect();
+    let speech = speech_under(&cues, 1.0, shift, 802);
+    let track = SubtitleSpeechTrack::from_cues(&cues);
+    let heard = SpeechTimeline::new();
+    for f in 0..frames_in(90_000) {
+        heard.record(f, 0.02);
+    }
+    for start in [15 * 60_000, 40 * 60_000, 65 * 60_000] {
+        hear_range(&speech, &heard, frames_in(start), frames_in(start) + frames_in(30_000));
+    }
+    let segments = all_of(&heard);
+    let global = full_search(&segments).estimate(&track, &CANDIDATE_SCALES, None, None).unwrap();
+    let within = subtitle_audio_aligner::prepare_centered(&segments, -60_000.0, 60_000.0, DETECTOR_BIAS_MS, true)
+        .unwrap()
+        .estimate(&track, &CANDIDATE_SCALES, None, None)
+        .unwrap();
+    assert!(within.separation > global.separation, "{within:?} {global:?}");
+    let mut tracker = AudioSyncTracker::new(track_of(&cues));
+    tracker.update(&heard, 90_000);
+    let segment = tracker.model.as_ref().expect("a lock").segments[0];
+    assert_eq!(1.0, segment.scale);
+    assert!((segment.shift_ms - shift).abs() < 150.0, "{segment:?}");
+}
+
+#[test]
+fn one_speech_rich_stretch_cannot_confirm_itself() {
+    let cues: Vec<Cue> = synthetic_cues(901, 30 * 60_000)
+        .into_iter()
+        .filter(|c| (10 * 60_000..=25 * 60_000).contains(&c.0))
+        .collect();
+    let speech = speech_under(&cues, 1.0, 3_200.0, 902);
+    let track = SubtitleSpeechTrack::from_cues(&cues);
+    let heard = SpeechTimeline::new();
+    for f in 0..frames_in(90_000) {
+        heard.record(f, 0.01);
+    }
+    for silent in [5 * 60_000, 25 * 60_000] {
+        for i in 0..frames_in(30_000) {
+            heard.record(frames_in(silent) + i, 0.01);
+        }
+    }
+    let active = frames_in(15 * 60_000);
+    hear_range(&speech, &heard, active, active + frames_in(30_000));
+    let segments = all_of(&heard);
+    let known: i32 = segments.iter().map(SpeechSegment::known_frames).sum();
+    let estimate = full_search(&segments).estimate(&track, &[1.0], None, None).unwrap();
+    assert!(!is_lockable(&estimate, &segments, known, &track, None));
+}
+
+#[test]
+fn refining_does_not_jump_more_than_a_second_onto_an_adjacent_line() {
+    let cues = synthetic_cues(951, 10 * 60_000);
+    let frames = frames_in(3 * 60_000);
+    let live = SpeechTimeline::new();
+    hear_range(&speech_under(&cues, 1.0, 0.0, 952), &live, 0, frames);
+    let mut tracker = AudioSyncTracker::new(track_of(&cues));
+    tracker.update(&live, 3 * 60_000);
+    let segment = tracker.model.as_ref().expect("a first lock").segments[0];
+    assert!(segment.shift_ms.abs() < 120.0);
+    let shifted = SpeechTimeline::new();
+    hear_range(&speech_under(&cues, 1.0, 1_250.0, 953), &shifted, 0, frames);
+    let outcome = tracker.update(&shifted, 3 * 60_000);
+    assert!(!matches!(outcome, Outcome::Refined(..)), "{outcome:?}");
 }

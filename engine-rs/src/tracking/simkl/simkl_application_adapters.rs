@@ -160,9 +160,8 @@ impl WatchedSyncAdapter for SimklWatchedSyncAdapter {
         let history: Vec<TrackingHistoryItem> = repository.state.with(|s| {
             pushable
                 .iter()
-                .map(|item| TrackingHistoryItem {
-                    media: watched_reference(&s.snapshot, item, preference),
-                    watched_at_epoch_ms: Some(item.marked_at_epoch_ms),
+                .map(|item| {
+                    TrackingHistoryItem::new(watched_reference(&s.snapshot, item, preference), Some(item.marked_at_epoch_ms))
                 })
                 .collect()
         });

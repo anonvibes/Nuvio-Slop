@@ -141,4 +141,5 @@
     <string name="media_tv">TV</string>
     <!-- Person & TMDB entity detail (pass7) -->
     <string name="subtitle_appearance">外観</string>
+    <string name="settings_tracking_mdblist_section">MDBListの機能</string>
 </resources>

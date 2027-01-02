@@ -950,6 +950,10 @@ button:disabled {
   gap: 8px;
 }
 
+.player.pip-mode #brightnessControl {
+  display: none;
+}
+
 .player.pip-mode .volume-slider {
   width: 76px;
 }

@@ -459,6 +459,9 @@ pub fn library_json(app: &App) -> Value {
             "description": item.description, "releaseInfo": item.release_info,
             "rating": item.imdb_rating, "genres": item.genres,
             "listKeys": item.list_keys,
+            // Only the Nuvio library has status lists of its own.
+            "status": (state.source_mode == crate::library::LibrarySourceMode::Local)
+                .then(|| item.effective_status().wire_value()),
         })).collect::<Vec<_>>(),
     })
 }
@@ -1018,6 +1021,15 @@ fn register_methods(app: &Arc<App>, bridge: &Bridge) {
         }
         Ok(library_json(&app))
     });
+    reg(bridge, app, "library.setStatus", MethodOptions::SERIAL, |app, params, _ctx| async move {
+        let status = crate::tracking::TrackingListStatus::from_wire_value(Some(params.str("status")?.as_str()))
+            .ok_or_else(|| BridgeError::failed("Unknown list"))?;
+        app.library
+            .library_repository
+            .set_status(&params.str("id")?, &params.str("type")?, status)
+            .map_err(|error| BridgeError::failed(error.to_string()))?;
+        Ok(library_json(&app))
+    });
     reg(bridge, app, "settings.snapshot", MethodOptions::SERIAL, |app, _params, _ctx| async move { Ok(settings_json(&app)) });
     reg(bridge, app, "search.start", MethodOptions::SERIAL, |app, params, ctx| async move {
         let runtime = &app.runtime.desktop_bridge_runtime;
@@ -1075,6 +1087,8 @@ fn register_methods(app: &Arc<App>, bridge: &Bridge) {
                 registration.account.device_session_registration.register_if_authenticated(false).await;
             });
             app.account.member_access_repository.refresh_if_stale();
+        } else {
+            crate::player_runtime::session_host::playback_host().on_app_hidden();
         }
         runtime.update_profile_sync(&app);
         Ok(json!({"visible": visible}))

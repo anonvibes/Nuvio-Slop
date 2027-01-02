@@ -322,10 +322,17 @@ pub struct MdbListScrobbleReceipt {
     pub progress: f32,
     pub timestamp: String,
     pub playback_id: Option<i64>,
+    pub completion_percent: f32,
+    /// What the server says it did.
+    pub server_action: String,
 }
 impl MdbListScrobbleReceipt {
     pub fn is_watched(&self) -> bool {
-        self.action != TrackingScrobbleAction::Start && self.progress >= super::projection::COMPLETION_PERCENT
+        match self.server_action.as_str() {
+            "scrobble" => true,
+            "pause" | "start" | "skip" => false,
+            _ => self.action != TrackingScrobbleAction::Start && self.progress >= self.completion_percent,
+        }
     }
 }
 
@@ -334,13 +341,12 @@ pub fn decode_scrobble_receipt(
     target: &MdbListMutationTarget,
     action: TrackingScrobbleAction,
     now_epoch_ms: i64,
+    completion_percent: f32,
 ) -> Decoded<MdbListScrobbleReceipt> {
     let root = response_element(&response.body)?;
     let body = object(&root)?;
-    let accepted: &[&str] = if action == TrackingScrobbleAction::Start { &["start"] } else { &["pause", "stop", "scrobble"] };
-    if !text(body, &["action"]).is_some_and(|a| accepted.contains(&a.as_str())) {
-        return Err(MdbListDecodingException);
-    }
+    let accepted: &[&str] = if action == TrackingScrobbleAction::Start { &["start"] } else { &["pause", "stop", "scrobble", "skip"] };
+    let server_action = text(body, &["action"]).filter(|a| accepted.contains(&a.as_str())).ok_or(MdbListDecodingException)?;
     let progress = text(body, &["progress"]).and_then(|p| p.parse::<f32>().ok())
         .filter(|p| p.is_finite() && (0.0..=100.0).contains(p))
         .ok_or(MdbListDecodingException)?;
@@ -387,10 +393,21 @@ pub fn decode_scrobble_receipt(
                 .unwrap_or_else(|| millis_to_iso(now_epoch_ms))
         }
     };
-    Ok(MdbListScrobbleReceipt { target: resolved, action, progress, timestamp, playback_id: number(body, &["id"]).filter(|i| *i > 0) })
+    Ok(MdbListScrobbleReceipt {
+        target: resolved,
+        action,
+        progress,
+        timestamp,
+        playback_id: number(body, &["id"]).filter(|i| *i > 0),
+        completion_percent,
+        server_action,
+    })
 }
 
 pub fn apply_scrobble(mut snapshot: MdbListSyncSnapshot, receipt: &MdbListScrobbleReceipt) -> MdbListSyncSnapshot {
+    if receipt.server_action == "skip" {
+        return snapshot;
+    }
     let target = &receipt.target;
     let previous_id = snapshot.playback.iter().find(|p| target.matches_playback(p)).and_then(|p| p.id);
     snapshot.playback.retain(|p| !target.matches_playback(p));
@@ -421,8 +438,12 @@ pub fn apply_scrobble(mut snapshot: MdbListSyncSnapshot, receipt: &MdbListScrobb
 // ---- MdbListHistoryService.kt / ScrobbleService.kt / UserRatings.kt ----
 
 use super::sync::MdbListSyncRepository;
+use crate::core::config::VERSION_NAME;
 use crate::core::Core;
 use std::sync::Arc;
+
+const MIN_PROGRESS_QUERY_KEY: &str = "min_progress";
+const SCROBBLE_APP_NAME: &str = "NuvioMobile";
 
 #[derive(Clone)]
 pub struct MdbListWrites {
@@ -434,7 +455,7 @@ impl MdbListWrites {
         self.history(scope, items, false).await
     }
     pub async fn history_remove(&self, scope: MdbListAuthScope, items: Vec<TrackingMediaReference>) -> anyhow::Result<TrackingMutationResult> {
-        let items = items.into_iter().map(|media| TrackingHistoryItem { media, watched_at_epoch_ms: None }).collect();
+        let items = items.into_iter().map(|media| TrackingHistoryItem::new(media, None)).collect();
         self.history(scope, items, true).await
     }
 
@@ -458,7 +479,7 @@ impl MdbListWrites {
                 let size = batch.len() as i32;
                 let mut next = (*snapshot).clone();
                 if changes.is_empty() {
-                    return Ok((next, TrackingMutationResult { attempted_count: size, not_found_count: size, resolutions: Vec::new() }));
+                    return Ok((next, TrackingMutationResult { attempted_count: size, not_found_count: size, added_count: 0, resolutions: Vec::new() }));
                 }
                 let q = if remove { Vec::new() } else { query(&[("report_added", "true")]) };
                 let path = if remove { "/sync/watched/remove" } else { "/sync/watched" };
@@ -502,6 +523,7 @@ impl MdbListWrites {
                     TrackingMutationResult {
                         attempted_count: size,
                         not_found_count: (size - mapped_count + receipt.not_found_count).min(size),
+                        added_count: 0,
                         resolutions: Vec::new(),
                     },
                 ))
@@ -512,7 +534,7 @@ impl MdbListWrites {
         if sync.current_snapshot().is_some_and(|s| !s.invalidated_buckets.is_empty()) {
             sync.refresh_async(TrackingRefreshIntent::Invalidated);
         }
-        Ok(TrackingMutationResult { attempted_count: items.len() as i32, not_found_count: failed, resolutions: Vec::new() })
+        Ok(TrackingMutationResult { attempted_count: items.len() as i32, not_found_count: failed, added_count: 0, resolutions: Vec::new() })
     }
 
     pub async fn scrobble(&self, scope: MdbListAuthScope, action: TrackingScrobbleAction, event: TrackingScrobbleEvent) -> anyhow::Result<()> {
@@ -521,15 +543,42 @@ impl MdbListWrites {
         }
         let app = self.core.app();
         let tracker = &app.metadata.mdb_list_tracker;
+        let settings = &app.tracking.tracking_settings_repository;
+        settings.ensure_loaded();
+        let setting = settings.ui_state.with(|s| s.mdblist_watched_threshold_percent);
+        // The credits marker, when there is a usable one, outranks the setting.
+        let threshold = crate::tracking::simkl::simkl_completion_threshold_percent(setting, event.content_end_percent) as i32;
         tracker.sync.write(scope, &[MdbListSyncBucket::Watched, MdbListSyncBucket::Playback], |snapshot| async move {
             let next = (*snapshot).clone();
             let Some(target) = mutation_target(&snapshot, &event.media) else { return Ok((next, ())) };
             if target.r#type == MdbListItemType::Show || !target.scrobble_coordinates_resolved {
                 return Ok((next, ()));
             }
-            let body = target.scrobble_body(Some(event.progress_percent.clamp(0.0, 100.0)))?.to_string();
-            let response = tracker.api.post(&format!("/scrobble/{}", action.wire_value()), &body, scope, &[]).await?;
-            let receipt = decode_scrobble_receipt(&response, &target, action, now_millis())?;
+            let progress = event.progress_percent.clamp(0.0, 100.0);
+            let mut body = target.scrobble_body(Some(progress))?;
+            body["app_name"] = SCROBBLE_APP_NAME.into();
+            body["app_version"] = Some(VERSION_NAME).filter(|v| !v.trim().is_empty()).unwrap_or("dev").into();
+            let path = format!("/v2/scrobble/{}", action.wire_value());
+            let q = query(&[(MIN_PROGRESS_QUERY_KEY, &threshold.to_string())]);
+            let now = now_millis();
+            let receipt = match tracker.api.post(&path, &body.to_string(), scope, &q).await {
+                Ok(response) => decode_scrobble_receipt(&response, &target, action, now, threshold as f32)?,
+                // A repeated stop within a day: the watch is already recorded.
+                Err(error) if action == TrackingScrobbleAction::Stop
+                    && error.downcast_ref::<MdbListApiException>().and_then(|e| e.status) == Some(409) =>
+                {
+                    MdbListScrobbleReceipt {
+                        target,
+                        action,
+                        progress: progress as f32,
+                        timestamp: millis_to_iso(now),
+                        playback_id: None,
+                        completion_percent: threshold as f32,
+                        server_action: "scrobble".to_string(),
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            };
             Ok((apply_scrobble(next, &receipt), ()))
         })
         .await
@@ -593,7 +642,7 @@ impl MdbListWrites {
     }
 
     pub async fn rate(&self, profile_id: i32, media: &TrackingMediaReference, rating: Option<i32>) -> anyhow::Result<TrackingMutationResult> {
-        let result = |not_found| TrackingMutationResult { attempted_count: 1, not_found_count: not_found, resolutions: Vec::new() };
+        let result = |not_found| TrackingMutationResult { attempted_count: 1, not_found_count: not_found, added_count: 0, resolutions: Vec::new() };
         let app = self.core.app();
         let tracker = &app.metadata.mdb_list_tracker;
         let scope = tracker.sync.current_scope()?;

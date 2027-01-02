@@ -520,6 +520,16 @@ impl BridgeManager {
         self.request(&request).await.map(|_| ())
     }
 
+    pub async fn pause_playback(&self) -> Result<(), BridgeCallError> {
+        let request = crate::BridgeRequest {
+            id: format!("pause-{}", self.generation.load(Ordering::Acquire)),
+            method: "playback.pause".into(),
+            params: Map::new(),
+            epoch: None,
+        };
+        self.request(&request).await.map(|_| ())
+    }
+
     pub async fn sync_host_fullscreen(&self) -> Result<(), BridgeCallError> {
         // Read at send time and serialize acknowledgements so a resize cannot
         // overwrite a newer toggle with a stale mode.
@@ -773,6 +783,10 @@ async fn run_worker(
         }
         status = child.wait() => {
             append_diagnostic(&diagnostic_log, "shutdown", &format!("Engine bridge exited (generation={generation}, status={status:?})"));
+            // Ending on request (app.shutdown) is normal; ending by itself is not.
+            if manager.upgrade().is_some_and(|manager| !manager.shutting_down.load(Ordering::Acquire)) {
+                crate::crash_notice::record_engine_exit(&app);
+            }
         }
     }
     cancellation.cancel();

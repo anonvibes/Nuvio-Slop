@@ -140,4 +140,5 @@
     <string name="media_tv">TV</string>
     <string name="subtitle_appearance">Apariencia</string>
     <string name="subtitle_outline_width">Grosor del contorno</string>
+    <string name="settings_tracking_mdblist_section">Funciones de MDBList</string>
 </resources>

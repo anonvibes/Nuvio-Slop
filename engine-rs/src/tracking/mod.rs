@@ -8,6 +8,7 @@ use crate::bridge::Bridge;
 use crate::core::Core;
 
 pub mod integrations_bridge;
+pub mod rewatch_run_position;
 pub mod simkl;
 pub mod tracking_library_membership;
 pub mod tracking_library_sorter;
@@ -23,6 +24,7 @@ pub mod tracking_settings;
 pub mod tracking_sources;
 pub mod tracking_writes;
 
+pub use rewatch_run_position::*;
 pub use simkl::*;
 pub use tracking_library_membership::*;
 pub use tracking_library_sorter::*;
@@ -50,6 +52,7 @@ pub struct Service {
     pub simkl_progress_repository: SimklProgressRepository,
     pub simkl_library_repository: SimklLibraryRepository,
     pub simkl_related_repository: SimklRelatedRepository,
+    pub simkl_rewatch_consent: SimklRewatchConsentRepository,
 }
 
 impl Service {
@@ -66,6 +69,7 @@ impl Service {
             simkl_progress_repository: SimklProgressRepository::new(core.clone()),
             simkl_library_repository: SimklLibraryRepository::new(core.clone()),
             simkl_related_repository: SimklRelatedRepository::new(core.clone()),
+            simkl_rewatch_consent: SimklRewatchConsentRepository::default(),
         }
     }
 }

@@ -34,6 +34,7 @@ const SYNC_KEYS: &[(&str, Kind)] = &[
     ("seek_preview_enabled", Kind::Bool),
     ("show_parental_guide", Kind::Bool),
     ("resize_mode", Kind::Str),
+    ("remember_brightness", Kind::Bool),
     ("hold_to_speed_enabled", Kind::Bool),
     ("hold_to_speed_value", Kind::Float),
     ("touch_gestures_enabled", Kind::Bool),

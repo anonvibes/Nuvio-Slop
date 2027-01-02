@@ -12,8 +12,15 @@ use crate::tracking::tracking_writes::*;
 
 use super::simkl_api_client::{SimklApiClient, SimklApiRequest, SimklApiResponse, SimklHttpMethod, SimklRetryPolicy};
 use super::simkl_mutation_receipt::*;
-use super::simkl_projections::{enrich_media_reference, resolve_anime_episode_for_simkl};
-use super::simkl_scrobble_result::{to_simkl_scrobble_result, SimklScrobbleResult};
+use super::simkl_anime_id_preference::SimklAnimeIdPreference;
+use super::simkl_auth_models::SimklConnectionMode;
+use super::simkl_projections::{canonical_content_id_with, enrich_media_reference, resolve_anime_episode_for_simkl};
+use super::simkl_rewatch_mode::*;
+use super::simkl_rewatch_runs::*;
+use super::simkl_scrobble_reconciliation::prior_watch_for_mark;
+use super::simkl_scrobble_result::{to_simkl_media, to_simkl_scrobble_result, SimklRewatchStatus, SimklScrobbleResult};
+use super::simkl_sync_engine::{SimklApiSyncRemote, SimklSyncRemote};
+use super::simkl_sync_models::{SimklLibraryEntry, SimklSyncSnapshot};
 
 fn validated(all: bool) -> anyhow::Result<()> {
     anyhow::ensure!(all, "Simkl mutation requires a media ID or title for every item");
@@ -46,12 +53,34 @@ impl SimklMutationService<'_> {
         Ok(Some(to_list_mutation_receipt(&response, items)))
     }
 
+    /// Removes one viewing from a rewatch session; the original watch stays.
+    pub async fn remove_rewatch_from_history(
+        &self,
+        items: &[TrackingMediaReference],
+        rewatch_id: i64,
+    ) -> anyhow::Result<Option<SimklMutationReceipt>> {
+        validated(items.iter().all(TrackingMediaReference::has_resolvable_identity))?;
+        if items.is_empty() {
+            return Ok(None);
+        }
+        let response = self.write("/sync/history/remove", build_simkl_rewatch_removal_body(items, rewatch_id)).await?;
+        Ok(Some(to_history_removal_receipt(&response, items, Some(rewatch_id))))
+    }
+
     pub async fn add_to_history(&self, items: &[TrackingHistoryItem]) -> anyhow::Result<Option<SimklMutationReceipt>> {
         validated(items.iter().all(|i| i.media.has_resolvable_identity()))?;
         if items.is_empty() {
             return Ok(None);
         }
-        let response = self.write("/sync/history", build_simkl_history_mutation_body(items)).await?;
+        let mut request = SimklApiRequest::new(SimklHttpMethod::Post, "/sync/history");
+        request.body = build_simkl_history_mutation_body(items);
+        request.retry_policy = SimklRetryPolicy::SyncWrite;
+        // One repeat makes Simkl read the whole request through its rewatch rules.
+        if items.iter().any(|i| i.is_rewatch) {
+            request.query = allow_rewatch_query();
+            request.scrobble_stop_conflict_is_success = true;
+        }
+        let response = self.client.execute(request).await?;
         Ok(Some(to_history_mutation_receipt(&response, items)))
     }
 
@@ -61,10 +90,16 @@ impl SimklMutationService<'_> {
             return Ok(None);
         }
         let response = self.write("/sync/history/remove", build_simkl_history_removal_body(items)).await?;
-        Ok(Some(to_history_removal_receipt(&response, items)))
+        Ok(Some(to_history_removal_receipt(&response, items, None)))
     }
 
-    pub async fn scrobble(&self, action: TrackingScrobbleAction, event: &TrackingScrobbleEvent) -> anyhow::Result<SimklScrobbleResult> {
+    pub async fn scrobble(
+        &self,
+        action: TrackingScrobbleAction,
+        event: &TrackingScrobbleEvent,
+        record_rewatch: bool,
+        completion_threshold_percent: f64,
+    ) -> anyhow::Result<SimklScrobbleResult> {
         anyhow::ensure!(event.media.has_resolvable_identity(), "Simkl scrobble requires a media ID or title");
         anyhow::ensure!(
             event.media.kind == TrackingMediaKind::Movie || event.media.episode.is_some(),
@@ -72,10 +107,11 @@ impl SimklMutationService<'_> {
         );
         let mut request = SimklApiRequest::new(SimklHttpMethod::Post, format!("/scrobble/{}", action.wire_value()));
         request.body = build_simkl_scrobble_body(event);
+        request.query = simkl_scrobble_query(completion_threshold_percent, record_rewatch);
         request.retry_policy = SimklRetryPolicy::Never;
         request.scrobble_stop_conflict_is_success = action == TrackingScrobbleAction::Stop;
         let response = self.client.execute(request).await?;
-        Ok(to_simkl_scrobble_result(&response, action, event))
+        Ok(to_simkl_scrobble_result(&response, action, event, completion_threshold_percent))
     }
 }
 
@@ -119,24 +155,43 @@ impl SimklMutationPort {
 
 #[async_trait]
 impl TrackingHistoryWriter for SimklMutationPort {
+    /// A mark of something already watched is a repeat: Simkl ignores a plain add of it, so it
+    /// travels as a rewatch while the mode and the plan allow that.
     async fn add_to_history(&self, profile_id: i32, items: &[TrackingHistoryItem]) -> anyhow::Result<TrackingMutationResult> {
         if !self.is_active_profile(profile_id) {
             return Ok(TrackingMutationResult::default());
         }
         let app = self.core.app();
         app.tracking.simkl_sync_repository.ensure_loaded();
-        let resolved: Vec<TrackingHistoryItem> = app.tracking.simkl_sync_repository.state.with(|state| {
-            items
-                .iter()
-                .map(|item| TrackingHistoryItem {
-                    media: resolve_anime_episode_for_simkl(&enrich_media_reference(&state.snapshot, &item.media)),
-                    watched_at_epoch_ms: item.watched_at_epoch_ms,
-                })
-                .collect()
-        });
+        let (mode, account_type) = self.rewatch_settings();
+        let preference = app.tracking.simkl_sync_repository.anime_id_preference();
+        let snapshot = app.tracking.simkl_sync_repository.state.with(|s| s.snapshot.clone());
+        let mut writes: Vec<TrackingHistoryItem> = items
+            .iter()
+            .map(|item| {
+                let catalogue = enrich_media_reference(&snapshot, &item.media);
+                let media = resolve_anime_episode_for_simkl(&catalogue);
+                let repeat = prior_watch_for_mark(&snapshot, &catalogue, &media).was_watched
+                    || mark_continues_running_rewatch(&snapshot, &media, preference);
+                let rewatch =
+                    should_record_simkl_rewatch_on_mark(mode, account_type.as_deref(), repeat, item.is_rewatch);
+                let rewatch_id = rewatch
+                    .then(|| active_rewatch_session_id(&snapshot.rewatch_sessions, &media, &snapshot.entries, preference))
+                    .flatten();
+                TrackingHistoryItem { media, watched_at_epoch_ms: item.watched_at_epoch_ms, is_rewatch: rewatch, rewatch_id }
+            })
+            .collect();
+        // One show entry carries one answer: a mix of repeats and first watches travels as first watches.
+        let mixed: Vec<String> = writes.iter().filter(|w| !w.is_rewatch).map(|w| w.media.stable_key()).collect();
+        for write in writes.iter_mut().filter(|w| mixed.contains(&w.media.stable_key())) {
+            write.is_rewatch = false;
+            write.rewatch_id = None;
+        }
         let generation = app.tracking.simkl_sync_repository.write_generation();
-        let receipt = SimklMutationService { client: &app.tracking.simkl_api }.add_to_history(&resolved).await?;
-        Ok(self.commit(receipt, generation).await)
+        let receipt = SimklMutationService { client: &app.tracking.simkl_api }.add_to_history(&writes).await?;
+        let result = self.commit(receipt, generation).await;
+        self.follow_rewatch_mark(&snapshot, &writes, &result, preference);
+        Ok(result)
     }
 
     async fn remove_from_history(&self, profile_id: i32, items: &[TrackingMediaReference]) -> anyhow::Result<TrackingMutationResult> {
@@ -150,25 +205,225 @@ impl TrackingHistoryWriter for SimklMutationPort {
     }
 }
 
+impl SimklMutationPort {
+    fn rewatch_settings(&self) -> (SimklRewatchMode, Option<String>) {
+        let app = self.core.app();
+        app.tracking.tracking_settings_repository.ensure_loaded();
+        (
+            app.tracking.tracking_settings_repository.ui_state.with(|s| s.simkl_rewatch_mode),
+            app.tracking.simkl_auth_repository.snapshot().account_type,
+        )
+    }
+
+    /// Reads the sessions back after a mark Simkl booked as a rewatch.
+    fn follow_rewatch_mark(
+        &self,
+        snapshot: &SimklSyncSnapshot,
+        writes: &[TrackingHistoryItem],
+        result: &TrackingMutationResult,
+        preference: SimklAnimeIdPreference,
+    ) {
+        let recorded = result.resolutions.iter().any(|r| {
+            simkl_history_rewatch_was_recorded(r.rewatch_status.as_deref(), result.added_count)
+        });
+        let Some(item) = writes.iter().find(|w| w.is_rewatch).filter(|_| recorded && result.is_complete()) else {
+            return;
+        };
+        let target = item.media.clone();
+        let Some(episode) = target.episode.clone() else { return };
+        let session_id = item.rewatch_id.and_then(|id| {
+            snapshot
+                .rewatch_sessions
+                .iter()
+                .find(|s| s.rewatch_id == Some(id) && is_running_rewatch_session(s))
+                .and_then(|s| s.media())
+                .and_then(|m| canonical_content_id_with(m, preference))
+        });
+        let Some(content_id) = session_id
+            .or_else(|| canonical_content_id_with(&to_simkl_media(&target), preference))
+            .or_else(|| target.catalog.as_ref().map(|c| c.content_id.clone()).filter(|c| !c.trim().is_empty()))
+        else {
+            return;
+        };
+        let pinned = item.rewatch_id;
+        let flat = target.kind == TrackingMediaKind::Anime && episode.season.is_none();
+        self.read_rewatch_sessions_until(move |sessions| {
+            let holds = if flat {
+                flat_anime_write_holds(sessions, &target, episode.number)
+            } else {
+                rewatch_session_holds(sessions, &content_id, target.kind, episode.season, episode.number, preference)
+            };
+            holds || pinned.is_some_and(|id| rewatch_session_ended(sessions, id))
+        });
+    }
+
+    /// Simkl publishes a session change some time after the write, so the reads are spaced out. The
+    /// last read is stored even when it never showed the change.
+    fn read_rewatch_sessions_until(&self, settled: impl Fn(&[SimklLibraryEntry]) -> bool + Send + 'static) {
+        let core = self.core.clone();
+        tokio::spawn(async move {
+            let app = core.app();
+            let generation = app.tracking.simkl_sync_repository.write_generation();
+            let profile = app.account.profile_repository.active_profile_id();
+            let date_from = app.tracking.simkl_sync_repository.state.with(|s| s.snapshot.watermark.clone());
+            let remote = SimklApiSyncRemote(core.clone());
+            let read = |date_from: Option<String>| {
+                let remote = &remote;
+                async move {
+                    remote
+                        .fetch_rewatch_sessions(date_from.as_deref())
+                        .await
+                        .map_err(|e| crate::core::log::line("SimklMutation", &format!("Could not read the rewatch sessions back: {e}")))
+                        .ok()
+                }
+            };
+            let mut latest = None;
+            let mut done = false;
+            for delay in SIMKL_REWATCH_SESSION_READ_DELAYS_MS {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                if let Some(sessions) = read(date_from.clone()).await {
+                    done = settled(&sessions);
+                    latest = Some(sessions);
+                }
+                if done {
+                    break;
+                }
+            }
+            // A change can sit behind the watermark: one whole read before giving up.
+            if !done && date_from.is_some() {
+                latest = read(None).await.or(latest);
+            }
+            let same_account = generation == app.tracking.simkl_sync_repository.write_generation()
+                && profile == app.account.profile_repository.active_profile_id();
+            if let Some(sessions) = latest.filter(|_| same_account) {
+                app.tracking.simkl_sync_repository.adopt_rewatch_sessions(&sessions).await;
+            }
+        });
+    }
+
+    /// Takes an episode out of the running rewatch. None when no session holds it.
+    pub async fn remove_rewatch_from_history(
+        &self,
+        profile_id: i32,
+        item: &TrackingMediaReference,
+    ) -> anyhow::Result<Option<TrackingMutationResult>> {
+        if !self.is_active_profile(profile_id) {
+            return Ok(None);
+        }
+        let app = self.core.app();
+        app.tracking.simkl_sync_repository.ensure_loaded();
+        let preference = app.tracking.simkl_sync_repository.anime_id_preference();
+        let snapshot = app.tracking.simkl_sync_repository.state.with(|s| s.snapshot.clone());
+        let media = enrich_media_reference(&snapshot, item);
+        let resolved = resolve_anime_episode_for_simkl(&media);
+        let Some(episode) = media.episode.clone() else { return Ok(None) };
+        let Some(rewatch_id) = active_rewatch_session_id_for_removal(
+            &snapshot.rewatch_sessions,
+            &media,
+            episode.season,
+            episode.number,
+            resolved.episode.as_ref().map(|e| e.number),
+            &snapshot.entries,
+            preference,
+        ) else {
+            return Ok(None);
+        };
+        let generation = app.tracking.simkl_sync_repository.write_generation();
+        let receipt = SimklMutationService { client: &app.tracking.simkl_api }
+            .remove_rewatch_from_history(std::slice::from_ref(&resolved), rewatch_id)
+            .await?;
+        Ok(Some(self.commit(receipt, generation).await))
+    }
+}
+
 #[async_trait]
 impl TrackingScrobbler for SimklMutationPort {
     fn provider_id(&self) -> TrackingProviderId { TrackingProviderId::Simkl }
+
+    /// Simkl keeps its own "watching now" state, so a playback no session owns is welcome too.
+    fn accepts_sessionless_scrobbles(&self) -> bool { true }
+
+    async fn prepare_playback(&self, profile_id: i32, media: &TrackingMediaReference, progress_percent: f64) -> bool {
+        let app = self.core.app();
+        if !self.is_active_profile(profile_id)
+            || app.tracking.simkl_auth_repository.snapshot().mode != SimklConnectionMode::Connected
+        {
+            return false;
+        }
+        app.tracking.simkl_sync_repository.ensure_loaded();
+        let (mode, account_type) = self.rewatch_settings();
+        let preference = app.tracking.simkl_sync_repository.anime_id_preference();
+        let snapshot = app.tracking.simkl_sync_repository.state.with(|s| s.snapshot.clone());
+        let catalogue = enrich_media_reference(&snapshot, media);
+        let resolved = resolve_anime_episode_for_simkl(&catalogue);
+        let consent = &app.tracking.simkl_rewatch_consent;
+        if active_rewatch_session_id(&snapshot.rewatch_sessions, &resolved, &snapshot.entries, preference).is_some() {
+            consent.release_grant(&resolved);
+            return false;
+        }
+        should_ask_to_start_simkl_rewatch(
+            mode,
+            account_type.as_deref(),
+            prior_watch_for_mark(&snapshot, &catalogue, &resolved),
+            crate::core::time::now_millis(),
+            progress_percent,
+        ) && consent.ask(&resolved)
+    }
 
     async fn scrobble(&self, profile_id: i32, action: TrackingScrobbleAction, event: &TrackingScrobbleEvent) -> anyhow::Result<()> {
         if !self.is_active_profile(profile_id) {
             return Ok(());
         }
         let app = self.core.app();
-        let generation = app.tracking.simkl_sync_repository.write_generation();
-        let enriched =
-            app.tracking.simkl_sync_repository.state.with(|s| enrich_media_reference(&s.snapshot, &event.media));
-        let event = TrackingScrobbleEvent {
-            media: resolve_anime_episode_for_simkl(&enriched),
+        app.tracking.simkl_sync_repository.ensure_loaded();
+        let (mode, account_type) = self.rewatch_settings();
+        let threshold_setting =
+            app.tracking.tracking_settings_repository.ui_state.with(|s| s.simkl_watched_threshold_percent);
+        let preference = app.tracking.simkl_sync_repository.anime_id_preference();
+        let snapshot = app.tracking.simkl_sync_repository.state.with(|s| s.snapshot.clone());
+        let media = resolve_anime_episode_for_simkl(&enrich_media_reference(&snapshot, &event.media));
+        // The credits marker when there is one, else the user's percentage; sent as `min_progress`,
+        // so the account and this client judge a stop by the same number.
+        let threshold = simkl_completion_threshold_percent(threshold_setting, event.content_end_percent);
+        let consent = &app.tracking.simkl_rewatch_consent;
+        let running = active_rewatch_session_id(&snapshot.rewatch_sessions, &media, &snapshot.entries, preference);
+        if running.is_some() {
+            consent.release_grant(&media);
+        }
+        let record = should_record_simkl_rewatch_on_stop(SimklRewatchStop {
+            mode,
+            account_type: account_type.as_deref(),
+            action,
             progress_percent: event.progress_percent,
-        };
-        let result = SimklMutationService { client: &app.tracking.simkl_api }.scrobble(action, &event).await?;
+            completion_threshold_percent: threshold,
+            has_running_session: running.is_some(),
+            consented: consent.granted_for(&media),
+            has_playback_session: simkl_playback_had_session(
+                event.has_playback_session,
+                event.start_progress_percent,
+                threshold,
+            ),
+        });
+        let sent = TrackingScrobbleEvent { media: media.clone(), ..event.clone() };
+        let generation = app.tracking.simkl_sync_repository.write_generation();
+        let result = SimklMutationService { client: &app.tracking.simkl_api }
+            .scrobble(action, &sent, record, threshold)
+            .await?;
         if action != TrackingScrobbleAction::Start {
             app.tracking.simkl_sync_repository.commit_scrobble(&result, generation).await;
+        }
+        if result.rewatch_status == Some(SimklRewatchStatus::ProRequired) {
+            app.tracking.simkl_auth_repository.mark_plan_as_free();
+        }
+        if action == TrackingScrobbleAction::Stop {
+            consent.clear_dismissal(&media);
+            if result.rewatch_id.is_some() {
+                // Movie sessions are never read, so this is their only release.
+                if media.kind == TrackingMediaKind::Movie {
+                    consent.release_grant(&media);
+                }
+                app.tracking.simkl_sync_repository.refresh_async(TrackingRefreshIntent::Invalidated);
+            }
         }
         Ok(())
     }
@@ -217,8 +472,15 @@ pub fn build_simkl_history_mutation_body(items: &[TrackingHistoryItem]) -> Strin
 }
 
 pub fn build_simkl_history_removal_body(items: &[TrackingMediaReference]) -> String {
-    let history: Vec<_> =
-        items.iter().map(|m| TrackingHistoryItem { media: m.clone(), watched_at_epoch_ms: None }).collect();
+    let history: Vec<_> = items.iter().map(|m| TrackingHistoryItem::new(m.clone(), None)).collect();
+    build_history_request(&history, false).to_string()
+}
+
+pub fn build_simkl_rewatch_removal_body(items: &[TrackingMediaReference], rewatch_id: i64) -> String {
+    let history: Vec<_> = items
+        .iter()
+        .map(|m| TrackingHistoryItem { rewatch_id: Some(rewatch_id), ..TrackingHistoryItem::new(m.clone(), None) })
+        .collect();
     build_history_request(&history, false).to_string()
 }
 
@@ -270,7 +532,11 @@ fn build_history_request(items: &[TrackingHistoryItem], include_watched_at: bool
     let movies: Vec<Value> = items
         .iter()
         .filter(|i| i.media.kind == TrackingMediaKind::Movie)
-        .map(|i| Value::Object(history_item(&i.media, i.watched_at_epoch_ms, None)))
+        .map(|i| {
+            let mut object = history_item(&i.media, i.watched_at_epoch_ms.filter(|_| include_watched_at), None);
+            add_rewatch_fields(&mut object, i.is_rewatch, i.rewatch_id.filter(|_| i.is_rewatch || !include_watched_at));
+            Value::Object(object)
+        })
         .collect();
     let mut groups: Vec<(String, Vec<&TrackingHistoryItem>)> = Vec::new();
     for item in items.iter().filter(|i| i.media.kind != TrackingMediaKind::Movie) {
@@ -286,9 +552,18 @@ fn build_history_request(items: &[TrackingHistoryItem], include_watched_at: bool
 
 fn build_show_history_item(items: &[&TrackingHistoryItem], include_watched_at: bool) -> Value {
     let Some(first) = items.first() else { return Value::Null };
+    // The show entry, not the episode, carries the session.
+    let is_rewatch = items.iter().all(|i| i.is_rewatch);
+    let mut ids = items.iter().filter_map(|i| i.rewatch_id);
+    let rewatch_id = ids
+        .next()
+        .filter(|first| ids.all(|id| id == *first))
+        .filter(|_| is_rewatch || !include_watched_at);
     if let Some(parent) = items.iter().rev().find(|i| i.media.episode.is_none()) {
         let status = include_watched_at.then(|| TrackingListStatus::Completed.wire_value());
-        return Value::Object(history_item(&parent.media, parent.watched_at_epoch_ms, status));
+        let mut object = history_item(&parent.media, parent.watched_at_epoch_ms, status);
+        add_rewatch_fields(&mut object, is_rewatch, rewatch_id);
+        return Value::Object(object);
     }
     let mut flat: Vec<Value> = Vec::new();
     let mut flat_numbers = Vec::new();
@@ -330,7 +605,17 @@ fn build_show_history_item(items: &[&TrackingHistoryItem], include_watched_at: b
     if use_tvdb_anime_seasons {
         object.insert("use_tvdb_anime_seasons".into(), json!(true));
     }
+    add_rewatch_fields(&mut object, is_rewatch, rewatch_id);
     Value::Object(object)
+}
+
+fn add_rewatch_fields(object: &mut Map<String, Value>, is_rewatch: bool, rewatch_id: Option<i64>) {
+    if is_rewatch {
+        object.insert("is_rewatch".into(), json!(true));
+    }
+    if let Some(id) = rewatch_id {
+        object.insert("rewatch_id".into(), json!(id));
+    }
 }
 
 pub fn to_simkl_json_object(ids: &TrackingExternalIds) -> Option<Map<String, Value>> {
@@ -455,11 +740,11 @@ mod tests {
     }
 
     fn watched(media: TrackingMediaReference, at: i64) -> TrackingHistoryItem {
-        TrackingHistoryItem { media, watched_at_epoch_ms: Some(at) }
+        TrackingHistoryItem::new(media, Some(at))
     }
 
     fn event(media: TrackingMediaReference, progress_percent: f64) -> TrackingScrobbleEvent {
-        TrackingScrobbleEvent { media, progress_percent }
+        TrackingScrobbleEvent::new(media, progress_percent)
     }
 
     fn parse(body: String) -> Value {
@@ -581,7 +866,7 @@ mod tests {
             .expect("the list write succeeds")
             .expect("the list write is committed");
         let scrobble = service
-            .scrobble(TrackingScrobbleAction::Stop, &event(movie(), 90.0))
+            .scrobble(TrackingScrobbleAction::Stop, &event(movie(), 90.0), false, 80.0)
             .await
             .expect("a duplicate stop is a success");
 
@@ -617,7 +902,7 @@ mod tests {
         let (_app, client, engine) = test_client(&[(503, ""), (200, "")]);
         let service = SimklMutationService { client: &client };
 
-        let result = service.scrobble(TrackingScrobbleAction::Pause, &event(movie(), 45.0)).await;
+        let result = service.scrobble(TrackingScrobbleAction::Pause, &event(movie(), 45.0), false, 80.0).await;
 
         let error = result.err().expect("a 503 fails the scrobble");
         assert!(error.downcast_ref::<SimklApiException>().is_some());
@@ -633,7 +918,7 @@ mod tests {
         let service = SimklMutationService { client: &client };
 
         let result = service
-            .scrobble(TrackingScrobbleAction::Pause, &event(movie(), 45.0))
+            .scrobble(TrackingScrobbleAction::Pause, &event(movie(), 45.0), false, 80.0)
             .await
             .expect("the pause succeeds");
 
@@ -652,7 +937,7 @@ mod tests {
         let service = SimklMutationService { client: &client };
 
         let result = service
-            .scrobble(TrackingScrobbleAction::Stop, &event(movie(), 30.0))
+            .scrobble(TrackingScrobbleAction::Stop, &event(movie(), 30.0), false, 80.0)
             .await
             .expect("the stop succeeds");
 

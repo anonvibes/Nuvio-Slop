@@ -141,4 +141,5 @@
     <!-- 人物與 TMDB 實體詳細資料（pass7） -->
     <string name="subtitle_appearance">外觀</string>
     <string name="subtitle_outline_width">外框寬度</string>
+    <string name="settings_tracking_mdblist_section">MDBList 功能</string>
 </resources>

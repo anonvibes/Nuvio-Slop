@@ -142,4 +142,5 @@
     <string name="media_tv">ТБ</string>
     <!-- Person & TMDB entity detail (pass7) -->
     <string name="subtitle_appearance">Вигляд</string>
+    <string name="settings_tracking_mdblist_section">Функції MDBList</string>
 </resources>

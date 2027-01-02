@@ -10,6 +10,8 @@ use crate::content::{AddonPlayerAction, AddonPlayerEventTarget};
 use crate::tracking::{build_tracking_media_reference, TrackingMediaReference, TrackingScrobbleAction, TrackingScrobbleEvent};
 use crate::watch::is_short_placeholder_duration;
 
+use super::skip::player_next_episode_rules::OUTRO_SEGMENT_TYPES;
+
 use super::session::PlaybackSession;
 
 /// `shouldSendStopScrobble`
@@ -27,6 +29,11 @@ pub struct ScrobbleState {
     pending_seek_scrobble: bool,
     start_requested: bool,
     sent_completion: bool,
+    /// A "watching now" start went out for a playback that was already past the completion bar.
+    sent_start_above_bar: bool,
+    /// A session was opened below the bar, even if a pause has since closed it.
+    opened_session: bool,
+    start_percent: Option<f32>,
     media: Option<TrackingMediaReference>,
     last_addon_action: Option<AddonPlayerAction>,
     active_addon_target: Option<AddonPlayerEventTarget>,
@@ -41,6 +48,9 @@ impl PlaybackSession {
         events.pending_seek_scrobble = false;
         events.start_requested = false;
         events.sent_completion = false;
+        events.sent_start_above_bar = false;
+        events.opened_session = false;
+        events.start_percent = None;
         events.media = None;
     }
 
@@ -91,11 +101,33 @@ impl PlaybackSession {
         )
     }
 
+    /// Where the credits start (5 seconds early), as a percentage of this playback.
+    fn content_end_percent(&self) -> Option<f64> {
+        let duration_ms = self.snapshot().duration_ms;
+        if duration_ms <= 0 {
+            return None;
+        }
+        let start = self
+            .current_skip_intervals()
+            .iter()
+            .filter(|i| i.r#type == "movie-credits" || OUTRO_SEGMENT_TYPES.contains(&i.r#type.as_str()))
+            .map(|i| i.start_time)
+            .min_by(f64::total_cmp)?;
+        let start_ms = start * 1_000.0;
+        if !start_ms.is_finite() || start_ms <= 0.0 || start_ms >= duration_ms as f64 {
+            return None;
+        }
+        Some(((start_ms - 5_000.0) / duration_ms as f64 * 100.0).max(0.0))
+    }
+
     /// Sends one scrobble after the previous one.
     fn send_scrobble(&self, action: TrackingScrobbleAction, media: TrackingMediaReference, percent: f32, seek: bool) {
+        self.send_scrobble_event(action, TrackingScrobbleEvent::new(media, percent as f64), seek);
+    }
+
+    fn send_scrobble_event(&self, action: TrackingScrobbleAction, event: TrackingScrobbleEvent, seek: bool) {
         let Some(app) = self.app() else { return };
         let profile_id = self.args.profile_id;
-        let event = TrackingScrobbleEvent { media, progress_percent: percent as f64 };
         let mut events = self.events.lock();
         let previous = events.sending.take();
         events.sending = Some(tokio::spawn(async move {
@@ -113,8 +145,26 @@ impl PlaybackSession {
 
     /// `emitTrackingScrobbleStart`
     fn emit_scrobble_start(&self) {
-        if is_short_placeholder_duration(self.snapshot().duration_ms) || self.events.lock().start_requested {
+        if is_short_placeholder_duration(self.snapshot().duration_ms) {
             return;
+        }
+        let percent = self.current_progress_percent();
+        // Past the bar the start only says "watching now": it opens no session.
+        let above_bar = percent >= 80.0;
+        {
+            let mut events = self.events.lock();
+            if above_bar {
+                if events.sent_start_above_bar {
+                    return;
+                }
+            } else {
+                events.sent_start_above_bar = false;
+                events.opened_session = true;
+                events.start_percent = Some(percent);
+                if events.start_requested {
+                    return;
+                }
+            }
         }
         let media = self.build_current_media();
         if !media.has_resolvable_identity() {
@@ -122,11 +172,19 @@ impl PlaybackSession {
         }
         {
             let mut events = self.events.lock();
-            events.start_requested = true;
+            events.sent_completion = false;
+            if above_bar {
+                events.sent_start_above_bar = true;
+                events.start_percent = Some(percent);
+            } else {
+                events.start_requested = true;
+            }
             events.media = Some(media.clone());
         }
-        let percent = self.current_progress_percent();
-        self.send_scrobble(TrackingScrobbleAction::Start, media, percent, false);
+        let mut event = TrackingScrobbleEvent::new(media, percent as f64);
+        event.sessionless = above_bar;
+        event.has_playback_session = !above_bar;
+        self.send_scrobble_event(TrackingScrobbleAction::Start, event, false);
     }
 
     /// `emitTrackingScrobbleTerminal`
@@ -134,17 +192,36 @@ impl PlaybackSession {
         if is_short_placeholder_duration(self.snapshot().duration_ms) {
             return;
         }
-        if !self.events.lock().start_requested && progress_percent.unwrap_or(0.0) < 80.0 {
+        let percent = progress_percent.unwrap_or_else(|| self.current_progress_percent());
+        let content_end_percent = self.content_end_percent();
+        let (active, above, opened, start_percent) = {
+            let events = self.events.lock();
+            (events.start_requested, events.sent_start_above_bar, events.opened_session, events.start_percent)
+        };
+        let pause = action == TrackingScrobbleAction::Pause;
+        let allowed = if pause { active || above } else { should_send_stop_scrobble(active || above, percent) };
+        if !allowed {
             return;
         }
-        let percent = progress_percent.unwrap_or_else(|| self.current_progress_percent());
+        // Trackers that record a watch on a stop must not hear about a playback no session owns.
+        let sessionless = if pause {
+            !active && above
+        } else {
+            !opened || (!active && above && percent < 80.0)
+        };
         let remembered = self.events.lock().media.take();
         let media = remembered.unwrap_or_else(|| self.build_current_media());
         if media.has_resolvable_identity() {
-            self.send_scrobble(action, media, percent, false);
+            let mut event = TrackingScrobbleEvent::new(media, percent as f64);
+            event.content_end_percent = content_end_percent;
+            event.sessionless = sessionless;
+            event.has_playback_session = opened;
+            event.start_progress_percent = start_percent.map(f64::from);
+            self.send_scrobble_event(action, event, false);
         }
         let mut events = self.events.lock();
         events.start_requested = false;
+        events.sent_start_above_bar = false;
         events.pending_seek_scrobble = false;
     }
 
@@ -153,10 +230,11 @@ impl PlaybackSession {
         if is_short_placeholder_duration(self.snapshot().duration_ms) {
             return;
         }
-        let percent = self.current_progress_percent();
+        // A playback that reached its natural end counts as 100%.
+        let percent = if self.snapshot().is_ended { 100.0 } else { self.current_progress_percent() };
         {
             let mut events = self.events.lock();
-            if !should_send_stop_scrobble(events.start_requested, percent) {
+            if !should_send_stop_scrobble(events.start_requested || events.sent_start_above_bar, percent) {
                 return;
             }
             if percent >= 80.0 {
@@ -167,6 +245,22 @@ impl PlaybackSession {
             }
         }
         self.emit_scrobble_terminal(TrackingScrobbleAction::Stop, Some(percent));
+    }
+
+    /// `emitBackgroundStopScrobble`: paused in the credits with the app in the background.
+    pub(super) fn emit_background_stop_scrobble(&self) {
+        if self.current_progress_percent() < 80.0 {
+            return;
+        }
+        self.emit_stop_scrobble_for_current_progress();
+    }
+
+    /// The app left the foreground (`ON_STOP`).
+    pub(super) fn on_app_hidden(&self) {
+        let snapshot = self.snapshot();
+        if !snapshot.is_playing && !snapshot.is_loading {
+            self.emit_background_stop_scrobble();
+        }
     }
 
     /// `emitTrackingSeekScrobbleStart`

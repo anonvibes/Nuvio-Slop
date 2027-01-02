@@ -2,10 +2,11 @@ import './trackingSettings.css';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, LoaderCircle, RefreshCw } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { call, refreshFeature, useFeatureSnapshot, useSelector } from '../../bridge';
+import { BridgeError, call, refreshFeature, useFeatureSnapshot, useSelector } from '../../bridge';
 import { Dialog } from '../../components/Dialog';
 import { BottomSheetPresence } from '../../components/BottomSheetPresence';
 import { InlineError } from '../../components/Status';
+import { SteppedSlider } from './SteppedSlider';
 import { PageHeader } from '../../components/ui';
 import { translateActive as t } from '../../i18n/strings';
 
@@ -15,6 +16,7 @@ type Tracking = {
   moreLikeThisSource: string; effectiveMoreLikeThisSource: string;
   ratingSource?: string; effectiveRatingSource?: string;
   simklAnimeIdPreference: string; simklConnected: boolean; mdblistConnected: boolean;
+  simklWatchedThresholdPercent?: number; mdblistWatchedThresholdPercent?: number; simklRewatchMode?: string;
   isRefreshingProgress: boolean; lastProgressRefreshSucceeded: boolean | null;
 };
 type Simkl = { connected: boolean; mode: string; username: string | null; credentialsConfigured: boolean; isLoading: boolean;pendingPinUserCode: string | null; pendingPinVerificationUrl: string | null; error: string | null; isSyncing: boolean; syncErrorMessage: string | null };
@@ -22,6 +24,7 @@ type MdbAccount = { connected: boolean; mode: string; username: string | null; c
 type Option = { value: string; title: string; description: string; unavailable?: string };
 type Picker = { key: string; title: string; subtitle: string; selected: string; options: Option[] };
 const sourceLabel = (value: string) => ({ OFF: 'Off', LOCAL: 'Nuvio Library', NUVIO_SYNC: 'Nuvio Sync', SIMKL: 'Simkl', MDBLIST: 'MDBList', TMDB: 'TMDB' }[value] ?? value);
+const rewatchKey = (value: string) => 'settings_tracking_rewatch_' + value.toLowerCase();
 const animeLabel = (value: string) => t('settings_tracking_anime_id_' + value.toLowerCase());
 
 export function TrackingSettingsPage() {
@@ -30,6 +33,7 @@ export function TrackingSettingsPage() {
   const [error, setError] = useState('');
   const [picker, setPicker] = useState<Picker | null>(null);
   const [savingProgress, setSavingProgress] = useState(false);
+  const [needsPro, setNeedsPro] = useState(false);
   const refresh = useCallback(async () => {
     try { await refreshFeature('trackingSettings'); setError(''); }
     catch (cause) { setError(message(cause)); }
@@ -40,7 +44,10 @@ export function TrackingSettingsPage() {
     setPicker(null); setError('');
     if (key === 'watchProgressSource') setSavingProgress(true);
     try { await call('trackingSettings.set', { key, value }); await refreshFeature('trackingSettings'); }
-    catch (cause) { setError(message(cause)); }
+    catch (cause) {
+      if (cause instanceof BridgeError && cause.code === 'SIMKL_PRO_REQUIRED') setNeedsPro(true);
+      else setError(message(cause));
+    }
     finally { setSavingProgress(false); }
   }
   async function retryProgress() {
@@ -83,10 +90,21 @@ export function TrackingSettingsPage() {
         { value: 'MDBLIST', title: 'MDBList', description: t('settings_tracking_ratings_mdblist_description'), unavailable: s.mdblistConnected ? undefined : t('settings_tracking_connect_first', ['MDBList']) },
       ] })} />}
     </section>
-    {s.simklConnected && <><h2 className="settings-group-title">{t('settings_tracking_anime_section')}</h2><section className="settings-section"><PreferenceRow title={t('settings_tracking_anime_id_title')} description={t('settings_tracking_anime_id_subtitle')} value={animeLabel(s.simklAnimeIdPreference)} onClick={() => setPicker({ key: 'simklAnimeIdPreference', title: t('settings_tracking_anime_id_dialog_title'), subtitle: t('settings_tracking_anime_id_dialog_subtitle'), selected: s.simklAnimeIdPreference, options: ['IMDB', 'MAL', 'KITSU', 'TVDB'].map((value) => ({ value, title: animeLabel(value), description: t('settings_tracking_anime_id_' + value.toLowerCase() + '_description') })) })} /></section></>}
+    {s.simklConnected && <><h2 className="settings-group-title">{t('settings_tracking_anime_section')}</h2><section className="settings-section"><PreferenceRow title={t('settings_tracking_anime_id_title')} description={t('settings_tracking_anime_id_subtitle')} value={animeLabel(s.simklAnimeIdPreference)} onClick={() => setPicker({ key: 'simklAnimeIdPreference', title: t('settings_tracking_anime_id_dialog_title'), subtitle: t('settings_tracking_anime_id_dialog_subtitle'), selected: s.simklAnimeIdPreference, options: ['IMDB', 'MAL', 'KITSU', 'TVDB'].map((value) => ({ value, title: animeLabel(value), description: t('settings_tracking_anime_id_' + value.toLowerCase() + '_description') })) })} />
+      <ThresholdRow value={s.simklWatchedThresholdPercent ?? 80} onSave={(value) => void save('simklWatchedThresholdPercent', String(value))} />
+      <PreferenceRow title={t('settings_tracking_rewatch_title')} description={t('settings_tracking_rewatch_subtitle')} value={t(rewatchKey(s.simklRewatchMode ?? 'OFF'))} onClick={() => setPicker({ key: 'simklRewatchMode', title: t('settings_tracking_rewatch_dialog_title'), subtitle: t('settings_tracking_rewatch_dialog_subtitle'), selected: s.simklRewatchMode ?? 'OFF', options: ['OFF', 'SEMI_AUTOMATIC', 'AUTOMATIC'].map((value) => ({ value, title: t(rewatchKey(value)), description: t(rewatchKey(value) + '_description') })) })} />
+    </section></>}
+    {s.mdblistConnected && <><h2 className="settings-group-title">{t('settings_tracking_mdblist_section')}</h2><section className="settings-section">
+      <ThresholdRow value={s.mdblistWatchedThresholdPercent ?? 80} onSave={(value) => void save('mdblistWatchedThresholdPercent', String(value))} />
+    </section></>}
     </>}
+    {needsPro && <Dialog label={t('settings_tracking_rewatch_pro_title')} onClose={() => setNeedsPro(false)} className="tracking-dialog"><h2>{t('settings_tracking_rewatch_pro_title')}</h2><p>{t('settings_tracking_rewatch_pro_description')}</p><div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setNeedsPro(false)}>{t('settings_tracking_rewatch_pro_not_now')}</button><button type="button" className="button primary" onClick={() => { setNeedsPro(false); void call('app.openExternal', { url: 'https://simkl.com/vip/' }).catch(() => setError(t('settings_tracking_failed_open_browser'))); }}>{t('settings_tracking_rewatch_pro_upgrade')}</button></div></Dialog>}
     <BottomSheetPresence narrowOnly>{picker && <Dialog label={picker.title} className="tracking-picker" onClose={() => setPicker(null)}><h2>{picker.title}</h2><p className="tracking-picker-subtitle">{picker.subtitle}</p><div role="radiogroup" aria-label={picker.title} className="tracking-picker-options">{picker.options.map((option) => <button type="button" role="radio" aria-checked={picker.selected === option.value} disabled={!!option.unavailable} key={option.value} onClick={() => void save(picker.key, option.value)}><span><strong>{option.title}</strong><small>{option.description}{option.unavailable && <><br />{option.unavailable}</>}</small></span>{picker.selected === option.value && <Check size={22} aria-hidden="true" />}</button>)}</div><div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setPicker(null)}>Close</button></div></Dialog>}</BottomSheetPresence>
   </div>;
+}
+
+function ThresholdRow({ value, onSave }: { value: number; onSave: (value: number) => void }) {
+  return <SteppedSlider title={t('settings_tracking_completion_title')} description={t('settings_tracking_completion_subtitle')} value={value} min={80} max={100} suffix="%" onSave={onSave} />;
 }
 
 function PreferenceRow({ title, description, value, supporting, loading, onClick }: { title: string; description: string; value: string; supporting?: string; loading?: boolean; onClick: () => void }) {

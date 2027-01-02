@@ -70,7 +70,7 @@ fn event(progress_percent: f64) -> TrackingScrobbleEvent {
         "kind": TrackingMediaKind::Movie, "ids": TrackingExternalIds { imdb: Some("tt0111161".to_string()), ..Default::default() },
     }))
     .expect("media");
-    TrackingScrobbleEvent { media, progress_percent }
+    TrackingScrobbleEvent::new(media, progress_percent)
 }
 
 #[tokio::test]

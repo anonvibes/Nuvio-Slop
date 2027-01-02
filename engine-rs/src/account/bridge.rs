@@ -612,6 +612,11 @@ pub fn register_about(app: &Arc<App>, bridge: &Bridge) {
         app.social.controller_sound_settings.set_enabled(enabled);
         Ok(advanced_snapshot_json(&app))
     });
+    reg(app, bridge, "advanced.setControllerInput", serial, |app, params| async move {
+        let enabled = boolean(&params, "enabled")?;
+        app.social.controller_input_settings.set_enabled(enabled);
+        Ok(advanced_snapshot_json(&app))
+    });
     reg(app, bridge, "advanced.setDns", serial, |app, params| async move {
         app.core
             .dns_settings
@@ -707,6 +712,7 @@ fn advanced_snapshot_json(app: &App) -> Value {
     json!({
         "discordPresenceEnabled": app.account.discord_rich_presence_repository.enabled.value(),
         "controllerSoundsEnabled": app.social.controller_sound_settings.is_enabled(),
+        "controllerInputEnabled": app.social.controller_input_settings.is_enabled(),
         "dnsProvider": app.core.dns_settings.provider(),
         "dnsRestartRequired": app.core.dns_settings.restart_required(),
     })

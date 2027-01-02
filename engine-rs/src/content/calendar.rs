@@ -722,7 +722,8 @@ fn simkl_status(item: &LibraryItem) -> Option<SimklListStatus> {
 }
 
 fn is_paused_or_dropped(item: &LibraryItem) -> bool {
-    matches!(simkl_status(item), Some(SimklListStatus::Dropped | SimklListStatus::OnHold))
+    matches!(item.status, Some(crate::tracking::TrackingListStatus::Dropped | crate::tracking::TrackingListStatus::OnHold))
+        || matches!(simkl_status(item), Some(SimklListStatus::Dropped | SimklListStatus::OnHold))
 }
 
 fn follow_rank(item: &LibraryItem) -> i32 {

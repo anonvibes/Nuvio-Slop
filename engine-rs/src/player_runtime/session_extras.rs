@@ -15,6 +15,18 @@ const CHAPTER_RETRIES: u32 = 8;
 
 impl PlaybackSession {
     /// Returns true when `kind` was handled here (or deliberately ignored).
+    /// The player's brightness slider; the video already shows the level.
+    fn change_brightness(self: &Arc<Self>, value: f64) {
+        let level = (value.round() as i32).clamp(-50, 50);
+        // Kept for a player rebuilt during this playback.
+        self.set_control_scalar("brightness", serde_json::json!(level));
+        let Some(app) = self.app() else { return };
+        let repository = &app.player_settings.player_settings_repository;
+        if repository.ui_state.value().remember_brightness {
+            repository.set_playback_brightness(level);
+        }
+    }
+
     pub(super) fn handle_session_control(self: &Arc<Self>, kind: &str, value: f64) -> bool {
         match kind {
             "cursorActivity" | "keepChromeVisible" => self.set_controls_visible(true),
@@ -26,6 +38,7 @@ impl PlaybackSession {
                 }
                 self.push_controls();
             }
+            "brightnessChange" => self.change_brightness(value),
             "selectChapter" => self.select_chapter(value as i32),
             "skipInterval" => self.skip_active_interval(),
             _ => {

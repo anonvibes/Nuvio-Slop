@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::audio_sync_platform::kround;
 use super::speech_timeline::{SpeechSegment, SpeechTimeline, DEFAULT_JOIN_GAP_FRAMES, FRAME_DURATION_MS};
 use super::subtitle_audio_aligner::{
-    self as aligner, Estimate, PreparedSpeech, CANDIDATE_SCALES, DETECTOR_BIAS_MS, EDGE_MARGIN_MS,
+    self as aligner, Estimate, JointMatch, JointStarts, PreparedSpeech, CANDIDATE_SCALES, DETECTOR_BIAS_MS, EDGE_MARGIN_MS,
 };
 use super::subtitle_speech_track::SubtitleSpeechTrack;
 
@@ -110,9 +110,12 @@ const MIN_LOCAL_FRAMES: i32 = (120.0 * FRAMES_PER_SECOND) as i32;
 const SEARCH_MIN_NEW_FRAMES: i32 = (30.0 * FRAMES_PER_SECOND) as i32;
 const SEARCH_SKIP_FROM_FRAMES: i32 = (5.0 * 60.0 * FRAMES_PER_SECOND) as i32;
 const SEARCH_SKIP_MAX_PEAK: f64 = 0.15;
+const JOINT_RETRY_FRAMES: i32 = (15.0 * FRAMES_PER_SECOND) as i32;
+const JOINT_MIN_FRAMES: i32 = (150.0 * FRAMES_PER_SECOND) as i32;
 const LOCAL_BACK_FRAMES: i32 = (180.0 * FRAMES_PER_SECOND) as i32;
 const LOCAL_AHEAD_FRAMES: i32 = (180.0 * FRAMES_PER_SECOND) as i32;
 pub const MAX_SHIFT_MS: f64 = 60_000.0;
+const DISTANT_SHIFT_MS: f64 = MAX_SHIFT_MS / 2.0;
 const RATE_CHECK_MIN_FRAMES: i32 = (15.0 * 60.0 * FRAMES_PER_SECOND) as i32;
 const RATE_CHECK_EVERY_RUNS: i32 = 6;
 const NEAR_RATE: f64 = 24_000.0 / 23_976.0;
@@ -121,20 +124,21 @@ const RATE_FAMILY_MARGIN: f64 = 0.03;
 const RATE_STARTS_MARGIN: f64 = 0.03;
 const MIN_CUES: i32 = 20;
 const MIN_HALF_CUES: i32 = 8;
-const HALF_AGREEMENT_MS: f64 = 400.0;
+pub const HALF_AGREEMENT_MS: f64 = 400.0;
 const NON_STANDARD_RATE_PENALTY: f64 = 0.04;
 const MIN_LOCAL_CUES: i32 = 15;
 const MIN_SPEECH_SECONDS: f64 = 12.0;
+const MIN_HALF_SPEECH_SECONDS: f64 = 4.0;
 pub const ACCEPT_PROMINENCE: f64 = 0.12;
 /// Lock threshold on `Estimate::separation`.
 pub const ACCEPT_SEPARATION: f64 = 0.12;
 const ACCEPT_START_SEPARATION: f64 = 0.07;
-const START_MIN_KNOWN_FRAMES: i32 = (90.0 * FRAMES_PER_SECOND) as i32;
+pub const START_MIN_KNOWN_FRAMES: i32 = (90.0 * FRAMES_PER_SECOND) as i32;
 const LOCAL_RATE_MARGIN: f64 = 0.001;
 const STRETCH_OVERLAP_MARGIN: f64 = 0.005;
 const STRETCH_STARTS_MARGIN: f64 = 0.005;
 const STARTS_AGREEMENT_MS: f64 = 250.0;
-const NEAR_SHIFT_MS: f64 = 8_000.0;
+pub const NEAR_SHIFT_MS: f64 = 8_000.0;
 const FAR_SHIFT_PENALTY: f64 = 0.04;
 const REVALIDATE_FRAMES: i32 = (45.0 * FRAMES_PER_SECOND) as i32;
 const RELOCK_MIN_MS: f64 = 1_000.0;
@@ -144,6 +148,7 @@ const SUPPORT_WINDOW_MS: f64 = 100.0;
 const STABLE_SHIFT_TOLERANCE_MS: f64 = 250.0;
 const JUMP_THRESHOLD_MS: f64 = 1_000.0;
 const REFINE_RANGE_MS: f64 = 1_500.0;
+const REFINE_MAX_STEP_MS: f64 = JUMP_THRESHOLD_MS;
 const REFINE_MIN_PROMINENCE: f64 = 0.05;
 const REFINE_MIN_MOVEMENT_MS: f64 = 40.0;
 const MIN_SEGMENT_MS: i64 = 30_000;
@@ -207,6 +212,7 @@ pub struct AudioSyncTracker {
     pub last_estimate: Option<Estimate>,
     /// Why speech detection has not confirmed a mapping.
     pub waiting_reason: String,
+    last_joint_frames: i32,
     follow_runs: i32,
     pending_jump: Option<Estimate>,
     live_confirmed: bool,
@@ -228,6 +234,7 @@ impl AudioSyncTracker {
             streak_start_analysed_seconds: 0.0,
             last_estimate: None,
             waiting_reason: "Waiting for analysed audio".to_string(),
+            last_joint_frames: 0,
             follow_runs: 0,
             pending_jump: None,
             live_confirmed: false,
@@ -297,18 +304,28 @@ impl AudioSyncTracker {
         };
         self.last_estimate = Some(estimate);
         let rival = rival_rate(&mut speech, &track, &estimate, &CANDIDATE_SCALES);
-        let blocker = lock_blocker(&estimate, &segments, known_frames, &track, rival.as_ref(), &mut starts);
+        let blocker = lock_blocker(&estimate, &segments, known_frames, &track, rival.as_ref(), &mut starts, false);
         let Some(blocker) = blocker else {
-            self.waiting_reason = String::new();
-            let locked = SubtitleSyncModel::single(estimate.scale, estimate.shift_ms);
-            self.model = Some(locked.clone());
-            self.provisional_model = None;
-            self.live_confirmed = false;
-            self.revalidated_frames = known_frames;
-            return Outcome::Locked(locked, estimate);
+            return self.commit_lock(estimate, known_frames);
         };
         if let Some(outcome) = self.local_lock(timeline, &segments, playback_position_ms) {
             return outcome;
+        }
+        if joint_search_due(&estimate, known_frames, self.last_joint_frames) {
+            self.last_joint_frames = known_frames;
+            if let Some(mut joint) = prepare_joint_starts(&segments) {
+                if let Some(raw) = speech.joint_match(&track, &mut joint, false) {
+                    let timing = confirmed_joint_match(&joint, &track, raw)
+                        .and_then(|fit| speech.joint_estimate(&track, &fit, false))
+                        .or_else(|| fallback_timing(&mut speech, &mut joint, &track, raw))
+                        .or_else(|| {
+                            within_window_timing(&track, &segments, known_frames, &estimate, &mut joint, &mut starts)
+                        });
+                    if let Some(timing) = timing {
+                        return self.commit_lock(timing, known_frames);
+                    }
+                }
+            }
         }
         self.waiting_reason = blocker;
         let candidate = if estimate.scale == 1.0 {
@@ -339,7 +356,18 @@ impl AudioSyncTracker {
         if self.provisional_blocked {
             return Outcome::Searching(Some(estimate));
         }
-        self.provisional(best, use_near.is_some()).unwrap_or(Outcome::Searching(Some(estimate)))
+        self.provisional(best, &segments, use_near.is_some()).unwrap_or(Outcome::Searching(Some(estimate)))
+    }
+
+    fn commit_lock(&mut self, estimate: Estimate, known_frames: i32) -> Outcome {
+        self.waiting_reason = String::new();
+        let locked = SubtitleSyncModel::single(estimate.scale, estimate.shift_ms);
+        self.last_estimate = Some(estimate);
+        self.model = Some(locked.clone());
+        self.provisional_model = None;
+        self.live_confirmed = false;
+        self.revalidated_frames = known_frames;
+        Outcome::Locked(locked, estimate)
     }
 
     /// Locks on the audio around the playhead alone when it passes every lock check by itself.
@@ -362,7 +390,7 @@ impl AudioSyncTracker {
         let estimate = speech.estimate(&track, &CANDIDATE_SCALES, None, None)?;
         let rival = rival_rate(&mut speech, &track, &estimate, &CANDIDATE_SCALES);
         let mut starts = Starts::default();
-        if lock_blocker(&estimate, &local, local_frames, &track, rival.as_ref(), &mut starts).is_some() {
+        if lock_blocker(&estimate, &local, local_frames, &track, rival.as_ref(), &mut starts, false).is_some() {
             return None;
         }
         // A few minutes can't tell a rate from its 0.1% neighbour. Wait until the rate is clear.
@@ -388,7 +416,7 @@ impl AudioSyncTracker {
     }
 
     /// Applies the current best guess early when it repeats on consecutive runs.
-    fn provisional(&mut self, estimate: Estimate, near: bool) -> Option<Outcome> {
+    fn provisional(&mut self, estimate: Estimate, segments: &[SpeechSegment], near: bool) -> Option<Outcome> {
         let previous = self.previous_candidate.replace(estimate);
         let min_prominence = if near { PROVISIONAL_NEAR_MIN_PROMINENCE } else { PROVISIONAL_MIN_PROMINENCE };
         let credible = !estimate.at_search_edge
@@ -426,6 +454,9 @@ impl AudioSyncTracker {
             {
                 return None;
             }
+        }
+        if !distant_shift_supported(segments, &self.track, &estimate) {
+            return None;
         }
         let updated = SubtitleSyncModel::single(estimate.scale, estimate.shift_ms);
         self.provisional_model = Some(updated.clone());
@@ -551,7 +582,7 @@ impl AudioSyncTracker {
             return Outcome::Unchanged(Some(refined));
         }
         let movement = (refined.shift_ms - segment.shift_ms).abs();
-        if movement < REFINE_MIN_MOVEMENT_MS || movement > REFINE_RANGE_MS - 2.0 * frame_ms {
+        if movement < REFINE_MIN_MOVEMENT_MS || movement > REFINE_MAX_STEP_MS {
             return Outcome::Unchanged(Some(refined));
         }
         let mut segments = current.segments.clone();
@@ -605,12 +636,19 @@ impl AudioSyncTracker {
             }
         }
         let mut starts = Starts::default();
-        let fresh = speech.estimate(&track, &CANDIDATE_SCALES, None, None)?;
-        let fresh = stretched_when_clear(&track, &mut speech, &mut starts, &heard, fresh);
-        let rival = rival_rate(&mut speech, &track, &fresh, &CANDIDATE_SCALES);
-        if lock_blocker(&fresh, &heard, heard_frames, &track, rival.as_ref(), &mut starts).is_some() {
+        let peak = speech.estimate(&track, &CANDIDATE_SCALES, None, None)?;
+        let candidate = stretched_when_clear(&track, &mut speech, &mut starts, &heard, peak);
+        let rival = rival_rate(&mut speech, &track, &candidate, &CANDIDATE_SCALES);
+        let fresh = if lock_blocker(&candidate, &heard, heard_frames, &track, rival.as_ref(), &mut starts, false)
+            .is_none()
+        {
+            candidate
+        } else if !self.live_confirmed && supports_correction(&mut speech, &track, &heard, segment, peak) {
+            // A small rate adjustment can disguise an offset error: the original peak is checked unstretched.
+            peak
+        } else {
             return None;
-        }
+        };
         // Compare where the two mappings put a line in the middle of what was heard.
         let middle = heard.get(heard.len() / 2)?;
         let mid_ms = (middle.from_frame + middle.probabilities.len() as i32 / 2) as f64 * FRAME_DURATION_MS;
@@ -634,6 +672,7 @@ impl AudioSyncTracker {
         self.previous_candidate = None;
         self.pending_jump = None;
         self.live_confirmed = false;
+        self.last_joint_frames = 0;
         self.agreeing_runs = 0;
         self.disagreeing_runs = 0;
         self.last_estimate = Some(support);
@@ -731,7 +770,7 @@ pub fn is_lockable(
     track: &SubtitleSpeechTrack,
     rival: Option<&Estimate>,
 ) -> bool {
-    lock_blocker(estimate, segments, known_frames, track, rival, &mut Starts::default()).is_none()
+    lock_blocker(estimate, segments, known_frames, track, rival, &mut Starts::default(), false).is_none()
 }
 
 /// Best match of `track` at a rate of another family than `estimate`'s, among `scales`.
@@ -824,6 +863,7 @@ fn lock_blocker(
     track: &SubtitleSpeechTrack,
     rival: Option<&Estimate>,
     starts: &mut Starts,
+    per_window_center: bool,
 ) -> Option<String> {
     // Separation, not prominence; other rates and far offsets need a clearer winner.
     let mut required = ACCEPT_SEPARATION;
@@ -851,8 +891,10 @@ fn lock_blocker(
             && starts_agree(segments, estimate, track, required - ACCEPT_SEPARATION, starts))
     {
         "Several timings match similarly; waiting for a clearer match".to_string()
-    } else if !confirmed_by_both_halves(segments, estimate, track) {
+    } else if !confirmed_by_both_halves(segments, estimate, track, per_window_center) {
         "Timing does not agree across both halves of the analysed audio".to_string()
+    } else if !distant_shift_supported(segments, track, estimate) {
+        "Timing lacks support from speech starts".to_string()
     } else {
         return None;
     };
@@ -900,15 +942,74 @@ fn has_enough_evidence(estimate: &Estimate, min_cues: i32) -> bool {
 }
 
 /// A real match shows up in both halves of the audio.
-fn confirmed_by_both_halves(segments: &[SpeechSegment], estimate: &Estimate, track: &SubtitleSpeechTrack) -> bool {
-    split_by_known_frames(segments).iter().all(|half| {
-        aligner::estimate(half, track, &[estimate.scale], -MAX_SHIFT_MS, MAX_SHIFT_MS, DETECTOR_BIAS_MS)
+fn confirmed_by_both_halves(
+    segments: &[SpeechSegment],
+    estimate: &Estimate,
+    track: &SubtitleSpeechTrack,
+    per_window_center: bool,
+) -> bool {
+    let frame_halves = split_by_known_frames(segments);
+    if halves_agree(&frame_halves, estimate, track, per_window_center) {
+        return true;
+    }
+    if segments.len() < 2 {
+        return false;
+    }
+    // Speech-balanced halves only when one half is speech-starved (a silent opening).
+    let speech = |half: &[SpeechSegment]| half.iter().map(speech_sum).sum::<f64>();
+    let (first, second) = (speech(&frame_halves[0]), speech(&frame_halves[1]));
+    let total = first + second;
+    if total <= 0.0 || first.min(second) >= total * 0.25 {
+        return false;
+    }
+    split_segments_by_speech(segments)
+        .is_some_and(|halves| halves_agree(&halves, estimate, track, per_window_center))
+}
+
+fn speech_sum(segment: &SpeechSegment) -> f64 {
+    segment.probabilities.iter().filter(|p| !p.is_nan()).map(|p| *p as f64).sum()
+}
+
+fn halves_agree(
+    halves: &[Vec<SpeechSegment>; 2],
+    estimate: &Estimate,
+    track: &SubtitleSpeechTrack,
+    per_window_center: bool,
+) -> bool {
+    halves.iter().all(|half| {
+        aligner::prepare_centered(half, -MAX_SHIFT_MS, MAX_SHIFT_MS, DETECTOR_BIAS_MS, per_window_center)
+            .and_then(|mut s| s.estimate(track, &[estimate.scale], None, None))
             .is_some_and(|r| {
                 !r.at_search_edge
                     && r.cue_count >= MIN_HALF_CUES
                     && (r.shift_ms - estimate.shift_ms).abs() <= HALF_AGREEMENT_MS
             })
     })
+}
+
+/// Splits at a segment boundary into parts with balanced speech. None unless at least two segments
+/// carry meaningful speech, so a single noisy stretch can never confirm itself.
+fn split_segments_by_speech(segments: &[SpeechSegment]) -> Option<[Vec<SpeechSegment>; 2]> {
+    if segments.len() < 2 {
+        return None;
+    }
+    let minimum = MIN_HALF_SPEECH_SECONDS * FRAMES_PER_SECOND;
+    let per_segment: Vec<f64> = segments.iter().map(speech_sum).collect();
+    let total: f64 = per_segment.iter().sum();
+    if per_segment.iter().filter(|s| **s >= minimum).count() < 2 {
+        return None;
+    }
+    let mut best: Option<(usize, f64)> = None;
+    let mut seen = 0.0;
+    for (i, speech) in per_segment.iter().enumerate().take(segments.len() - 1) {
+        seen += speech;
+        let difference = (seen - total / 2.0).abs();
+        if seen >= minimum && total - seen >= minimum && best.map_or(true, |b| difference < b.1) {
+            best = Some((i + 1, difference));
+        }
+    }
+    let (split, _) = best?;
+    Some([segments[..split].to_vec(), segments[split..].to_vec()])
 }
 
 /// Splits `segments` in time into two parts holding half of the known frames each.
@@ -939,4 +1040,417 @@ fn split_by_known_frames(segments: &[SpeechSegment]) -> [Vec<SpeechSegment>; 2] 
         seen += frames;
     }
     [first, second]
+}
+
+pub fn is_standard_rate(scale: f64) -> bool {
+    (scale - 1.0).abs() < 0.002
+}
+
+/// Reuses the initial search. A weak peak can still have strong line starts, but a long rolling
+/// window would repeatedly test chance matches.
+pub fn joint_search_due(estimate: &Estimate, frames: i32, previous: i32) -> bool {
+    (JOINT_MIN_FRAMES..=SEARCH_SKIP_FROM_FRAMES).contains(&frames)
+        && frames - previous >= JOINT_RETRY_FRAMES
+        && estimate.speech_seconds >= MIN_SPEECH_SECONDS
+        && estimate.peak >= MIN_LOCK_SUPPORT
+}
+
+pub fn prepare_joint_starts(segments: &[SpeechSegment]) -> Option<JointStarts> {
+    if segments.len() < 2 || known(segments) < JOINT_MIN_FRAMES {
+        return None;
+    }
+    let rises = aligner::smooth_starts(segments);
+    let prepared = aligner::prepare(&rises, -MAX_SHIFT_MS, MAX_SHIFT_MS, DETECTOR_BIAS_MS)?;
+    Some(JointStarts { rises, prepared })
+}
+
+/// A late second opinion for a dispersed set of samples: the same mapping must be near the best on
+/// both channels and beat every competing rate.
+pub fn joint_lock(
+    speech: &mut PreparedSpeech,
+    starts: &mut JointStarts,
+    track: &SubtitleSpeechTrack,
+) -> Option<JointMatch> {
+    let fit = speech.joint_match(track, starts, false)?;
+    confirmed_joint_match(starts, track, fit)
+}
+
+fn confirmed_joint_match(starts: &JointStarts, track: &SubtitleSpeechTrack, fit: JointMatch) -> Option<JointMatch> {
+    let offset = fit.shift_ms.abs();
+    // A small adjustment at normal speed is not worth taking over from the file.
+    if fit.scale == 1.0 && offset < HALF_AGREEMENT_MS {
+        return None;
+    }
+    // A small rate change can hide an edit between samples.
+    if fit.scale != 1.0 && is_standard_rate(fit.scale) && offset > NEAR_SHIFT_MS {
+        return None;
+    }
+    if offset >= MAX_SHIFT_MS - EDGE_MARGIN_MS
+        || fit.overlap < 0.4
+        || fit.onset < 0.16
+        || fit.margin < 0.025
+        || fit.family_margin < 0.07
+        || (fit.scale != 1.0 && fit.margin < 0.04)
+        || fit.overlap_loss > 0.015
+        || fit.onset_loss > 0.015
+    {
+        return None;
+    }
+    let support = start_support(&starts.rises, track, fit.scale, fit.shift_ms);
+    if support.scenes < 2 || support.hits < 8 || support.cues < 12 {
+        return None;
+    }
+    if support.hits < 12 && fit.margin < ACCEPT_START_SEPARATION {
+        return None;
+    }
+    // At normal speed three separate scenes can independently confirm the delay.
+    let consistent = fit.scale == 1.0 && fit.overlap >= 0.60 && support.strong_scenes >= 3;
+    let required = if offset > DISTANT_SHIFT_MS
+        || (fit.scale != 1.0 && offset > NEAR_SHIFT_MS && fit.family_margin < ACCEPT_SEPARATION)
+    {
+        5.5
+    } else if consistent && offset <= NEAR_SHIFT_MS && support.hits >= MIN_CUES {
+        3.5
+    } else if consistent && fit.margin >= ACCEPT_SEPARATION {
+        4.0
+    } else if support.hits < 12 {
+        5.0
+    } else if offset > NEAR_SHIFT_MS {
+        4.75
+    } else {
+        4.25
+    };
+    (support.score >= required).then_some(fit)
+}
+
+/// A poor coverage score can still have many precisely timed starts across scenes.
+fn fallback_timing(
+    speech: &mut PreparedSpeech,
+    starts: &mut JointStarts,
+    track: &SubtitleSpeechTrack,
+    raw: JointMatch,
+) -> Option<Estimate> {
+    let onset = start_support(&starts.rises, track, raw.scale, raw.shift_ms);
+    let raw_offset = raw.shift_ms.abs();
+    let strong_onset_only = raw.overlap >= 0.15
+        && onset.hits >= 15
+        && onset.strong_scenes >= 3
+        && ((raw_offset < NEAR_SHIFT_MS
+            && raw.onset >= 0.20
+            && raw.margin >= 0.03
+            && raw.family_margin >= 0.04
+            && onset.score >= 5.0)
+            || (raw_offset < DISTANT_SHIFT_MS
+                && raw.onset >= 0.22
+                && raw.margin >= 0.06
+                && raw.family_margin >= 0.10
+                && onset.score >= 5.5
+                && (raw.scale == 1.0 || !is_standard_rate(raw.scale))));
+    if strong_onset_only {
+        return speech.joint_estimate(track, &raw, true);
+    }
+    // A tiny drift should not overrule a materially better overlap peak.
+    if raw.scale != 1.0
+        && is_standard_rate(raw.scale)
+        && raw_offset < NEAR_SHIFT_MS
+        && raw.overlap_loss <= RATE_FAMILY_MARGIN
+        && raw.overlap >= 0.70
+        && raw.onset >= 0.25
+        && raw.margin >= 0.02
+        && raw.family_margin >= 0.05
+        && onset.score >= 4.0
+        && onset.hits >= 12
+        && onset.scenes >= 2
+    {
+        return speech.joint_estimate(track, &raw, true);
+    }
+    // Resolve close rivals in favour of common frame rates and smaller offsets. The preference only ranks
+    // candidates: coverage and line starts are still checked unweighted.
+    let fit = speech.joint_match(track, starts, true)?;
+    let offset = fit.shift_ms.abs();
+    if offset > MAX_SHIFT_MS - EDGE_MARGIN_MS {
+        return None;
+    }
+    let support = if fit.scale == raw.scale && fit.shift_ms == raw.shift_ms {
+        onset
+    } else {
+        start_support(&starts.rises, track, fit.scale, fit.shift_ms)
+    };
+    let pal_conversion = fit.scale == 25.0 / 23.976 || fit.scale == 23.976 / 25.0;
+    // Sparse dialogue can miss the normal cue minimum even late in the search.
+    let sparse_pal = pal_conversion
+        && offset <= NEAR_SHIFT_MS
+        && support.cues < MIN_CUES
+        && fit.family_margin >= 2.0 * ACCEPT_SEPARATION
+        && fit.overlap >= 0.6
+        && fit.onset >= 0.2
+        && fit.margin >= 0.025
+        && support.score >= 4.0
+        && support.hits >= 4
+        && support.hits * 3 >= support.cues
+        && support.strong_scenes >= 1
+        && known(&starts.rises) >= JOINT_MIN_FRAMES + JOINT_RETRY_FRAMES;
+    let small_offset = fit.scale == 1.0 && (HALF_AGREEMENT_MS..=NEAR_SHIFT_MS).contains(&offset);
+    let dense = small_offset
+        && support.scenes >= 3
+        && support.cues >= 12
+        && support.hits >= MIN_HALF_CUES
+        && support.score >= 2.0
+        && fit.overlap >= 0.75
+        && fit.overlap_loss <= NEAR_PEAK_TOLERANCE
+        && fit.family_margin >= ACCEPT_SEPARATION;
+    if sparse_pal || dense {
+        // Coverage alone and the weighted search must agree on rate and offset.
+        let peak = speech.estimate(track, &CANDIDATE_SCALES, None, None)?;
+        if fit.scale == peak.scale && (fit.shift_ms - peak.shift_ms).abs() <= HALF_AGREEMENT_MS {
+            return Some(peak);
+        }
+    }
+    if support.scenes < 2 || support.cues < 12 || support.hits < 6 {
+        return None;
+    }
+    let precise_starts = small_offset
+        && fit.overlap >= 0.5
+        && fit.onset >= 0.2
+        && fit.margin >= ACCEPT_START_SEPARATION
+        && fit.family_margin >= ACCEPT_SEPARATION
+        && support.score >= 5.0
+        && support.strong_scenes >= 2;
+    let consistent = support.strong_scenes >= 3
+        && offset <= NEAR_SHIFT_MS
+        && fit.margin >= ACCEPT_START_SEPARATION
+        && fit.family_margin >= ACCEPT_SEPARATION;
+    let strong = fit.onset >= 0.25
+        && fit.overlap >= 0.6
+        && support.score >= 4.5
+        && (fit.margin >= ACCEPT_SEPARATION || consistent);
+    let near = small_offset
+        && fit.overlap >= 0.75
+        && fit.onset >= 0.16
+        && fit.margin >= 0.02
+        && fit.family_margin >= ACCEPT_SEPARATION
+        && support.score >= 2.7
+        && support.hits >= MIN_HALF_CUES;
+    // For a large PAL conversion also require the unweighted overlap peak at the same lag.
+    let pal = pal_conversion
+        && offset > NEAR_SHIFT_MS
+        && offset <= DISTANT_SHIFT_MS
+        && fit.overlap >= 0.6
+        && fit.onset >= 0.17
+        && fit.margin >= 0.04
+        && fit.family_margin >= 0.04
+        && fit.overlap_loss <= 0.01
+        && support.score >= 2.7
+        && support.strong_scenes >= 2
+        && support.hits >= 8
+        && {
+            let unweighted = speech.estimate(track, &[fit.scale], None, None)?;
+            (0.0..=HALF_AGREEMENT_MS).contains(&(fit.shift_ms - unweighted.shift_ms))
+        };
+    if !precise_starts && !strong && !near && !pal {
+        return None;
+    }
+    speech.joint_estimate(track, &fit, true)
+}
+
+/// A quiet opening can make a step-shaped plateau across segments. Centring each window on its own mean
+/// removes the difference between them and restores the peak.
+fn within_window_timing(
+    track: &SubtitleSpeechTrack,
+    segments: &[SpeechSegment],
+    known_frames: i32,
+    global: &Estimate,
+    joint: &mut JointStarts,
+    starts: &mut Starts,
+) -> Option<Estimate> {
+    if segments.len() < 2 {
+        return None;
+    }
+    let mut within = aligner::prepare_centered(segments, -MAX_SHIFT_MS, MAX_SHIFT_MS, DETECTOR_BIAS_MS, true)?;
+    if let Some(raw) = within.estimate(track, &CANDIDATE_SCALES, None, None) {
+        let candidate = match rate_23976_for(raw.scale) {
+            Some(rate) => pal_rate(track, &mut within, starts, segments, raw, rate),
+            None => raw,
+        };
+        let agrees_with_global =
+            candidate.scale == global.scale && (candidate.shift_ms - global.shift_ms).abs() <= HALF_AGREEMENT_MS;
+        let rate_trusted = candidate.scale == 1.0 || !is_standard_rate(candidate.scale) || agrees_with_global;
+        let penalty = (if candidate.scale != 1.0 { NON_STANDARD_RATE_PENALTY } else { 0.0 })
+            + (if candidate.shift_ms.abs() > NEAR_SHIFT_MS { FAR_SHIFT_PENALTY } else { 0.0 });
+        if rate_trusted {
+            let rival = rival_rate(&mut within, track, &candidate, &CANDIDATE_SCALES);
+            if lock_blocker(&candidate, segments, known_frames, track, rival.as_ref(), starts, true).is_none()
+                && (agrees_with_global
+                    || (starts_agree(segments, &candidate, track, penalty, starts) && {
+                        let support = start_support(&joint.rises, track, candidate.scale, candidate.shift_ms);
+                        support.scenes >= 2 && support.hits >= 8 && support.score >= 3.5
+                    }))
+            {
+                return Some(candidate);
+            }
+        }
+    }
+    let fit = within.joint_match(track, joint, false)?;
+    let offset = fit.shift_ms.abs();
+    if offset >= MAX_SHIFT_MS - EDGE_MARGIN_MS
+        || (fit.scale == 1.0 && offset < HALF_AGREEMENT_MS)
+        || (fit.scale != 1.0 && is_standard_rate(fit.scale) && offset > NEAR_SHIFT_MS)
+    {
+        return None;
+    }
+    let distant_or_rated = fit.scale != 1.0 || offset > NEAR_SHIFT_MS;
+    let min_margin = if distant_or_rated { 0.12 } else { 0.10 };
+    let min_family_margin = if distant_or_rated { 0.14 } else { 0.12 };
+    if fit.overlap < 0.30
+        || fit.onset < 0.16
+        || fit.margin < min_margin
+        || fit.family_margin < min_family_margin
+        || fit.overlap_loss > 0.02
+        || fit.onset_loss > 0.02
+    {
+        return None;
+    }
+    let support = start_support(&joint.rises, track, fit.scale, fit.shift_ms);
+    if support.scenes < 2 || support.hits < 8 || support.cues < 12 || support.score < 4.5 {
+        return None;
+    }
+    within.joint_estimate(track, &fit, false)
+}
+
+/// A lock made from distant samples can fail both the two-half test and the local jump test once playback
+/// reaches a different scene. It is only replaced when the full overlap peak and line starts beat it.
+fn supports_correction(
+    speech: &mut PreparedSpeech,
+    track: &SubtitleSpeechTrack,
+    heard: &[SpeechSegment],
+    old: SubtitleSyncSegment,
+    fresh: Estimate,
+) -> bool {
+    if fresh.scale != 1.0
+        || fresh.shift_ms.abs() > NEAR_SHIFT_MS
+        || fresh.peak < 0.55
+        || fresh.separation < ACCEPT_START_SEPARATION
+        || !has_enough_evidence(&fresh, MIN_CUES)
+    {
+        return false;
+    }
+    if old.scale == fresh.scale && (fresh.shift_ms - old.shift_ms).abs() <= RELOCK_MIN_MS {
+        return false;
+    }
+    let Some(previous) = speech.estimate(
+        track,
+        &[old.scale],
+        Some(old.shift_ms - SUPPORT_WINDOW_MS),
+        Some(old.shift_ms + SUPPORT_WINDOW_MS),
+    ) else {
+        return false;
+    };
+    if previous.peak + RATE_FAMILY_MARGIN > fresh.peak {
+        return false;
+    }
+    let Some(mut starts) = prepare_joint_starts(heard) else { return false };
+    let Some(fit) = speech.joint_match(track, &mut starts, false) else { return false };
+    if fit.scale != fresh.scale
+        || (fit.shift_ms - fresh.shift_ms).abs() > HALF_AGREEMENT_MS
+        || fit.family_margin < ACCEPT_SEPARATION
+    {
+        return false;
+    }
+    let support = start_support(&starts.rises, track, fit.scale, fit.shift_ms);
+    if support.scenes < 2 || support.hits < MIN_LOCAL_CUES {
+        return false;
+    }
+    // Nearby rates often tie. When coverage improves decisively, agreement across one more scene is asked.
+    let decisive =
+        fresh.peak - previous.peak >= ACCEPT_START_SEPARATION && support.scenes >= 3 && support.score >= 3.5;
+    decisive || (fit.margin >= RATE_FAMILY_MARGIN && support.score >= 4.0)
+}
+
+/// Weak coverage, a rate change or a long shift can align unrelated stretches of dialogue on both halves:
+/// the line boundaries are checked before such a match is shown.
+fn distant_shift_supported(segments: &[SpeechSegment], track: &SubtitleSpeechTrack, estimate: &Estimate) -> bool {
+    let offset = estimate.shift_ms.abs();
+    if (offset <= NEAR_SHIFT_MS && (estimate.scale == 1.0 || estimate.peak >= 0.5))
+        || (offset <= DISTANT_SHIFT_MS && estimate.peak >= 0.65)
+        || estimate.peak >= 0.70
+    {
+        return true;
+    }
+    let support = start_support(&aligner::smooth_starts(segments), track, estimate.scale, estimate.shift_ms);
+    if estimate.scale == 1.0
+        && offset <= DISTANT_SHIFT_MS
+        && support.scenes >= 2
+        && support.hits >= 5
+        && estimate.peak >= 0.55
+    {
+        return true;
+    }
+    support.hits >= 4 && support.score >= 2.5
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct StartSupport {
+    pub score: f64,
+    pub hits: i32,
+    pub cues: i32,
+    pub scenes: i32,
+    pub strong_scenes: i32,
+}
+
+/// How far the middle value stands out from the others, in standard deviations.
+fn centre_score(values: &[f64]) -> f64 {
+    let n = values.len() as f64;
+    let mean = values.iter().sum::<f64>() / n;
+    let deviation = (values.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / n).sqrt();
+    if deviation > 0.0 {
+        (values[values.len() / 2] - mean) / deviation
+    } else {
+        0.0
+    }
+}
+
+/// Tests the coincidence of line starts against other placements in the same scenes. This discounts
+/// dense dialogue where almost any offset looks good.
+pub fn start_support(rises: &[SpeechSegment], track: &SubtitleSpeechTrack, scale: f64, shift_ms: f64) -> StartSupport {
+    // 100 placements either side in 128 ms steps. The centre is the proposed mapping.
+    const CENTRE: i64 = 100;
+    let mut sums = [0.0f64; 2 * CENTRE as usize + 1];
+    let mut support = StartSupport { score: 0.0, hits: 0, cues: 0, scenes: 0, strong_scenes: 0 };
+    for part in rises {
+        let p = &part.probabilities;
+        if (p.len() as f64) < 10.0 * FRAMES_PER_SECOND {
+            continue;
+        }
+        let mut local = 0;
+        let mut local_sums = [0.0f64; 2 * CENTRE as usize + 1];
+        for &start in &track.starts_ms {
+            let frame = kround((start as f64 * scale + shift_ms + DETECTOR_BIAS_MS) / FRAME_DURATION_MS)
+                - part.from_frame as i64;
+            if frame < 0 || frame >= p.len() as i64 || p[frame as usize].is_nan() {
+                continue;
+            }
+            support.cues += 1;
+            if p[frame as usize] >= 0.18 {
+                local += 1;
+            }
+            for (i, sum) in local_sums.iter_mut().enumerate() {
+                let value = p[(frame + (i as i64 - CENTRE) * 4).rem_euclid(p.len() as i64) as usize];
+                if !value.is_nan() {
+                    *sum += value as f64;
+                }
+            }
+        }
+        support.hits += local;
+        for (sum, value) in sums.iter_mut().zip(&local_sums) {
+            *sum += value;
+        }
+        if local >= 2 {
+            support.scenes += 1;
+            if centre_score(&local_sums) >= 1.5 {
+                support.strong_scenes += 1;
+            }
+        }
+    }
+    support.score = centre_score(&sums);
+    support
 }

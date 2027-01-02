@@ -548,6 +548,8 @@ impl MdbListLibraryProjection {
                     tracking_provider_item_id: media.ids.mdblist.clone(),
                     tracking_source_url: super::projection::source_url(&media, item.r#type),
                     saved_at_epoch_ms: previous.map_or(0, |p| p.saved_at_epoch_ms).max(item.listed_at),
+                    status: None,
+                    status_updated_at: 0,
                 };
                 let at = match at {
                     Some(i) => {

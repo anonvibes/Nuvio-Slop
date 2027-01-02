@@ -141,4 +141,34 @@
     <string name="media_tv">TV</string>
     <!-- Person & TMDB entity detail (pass7) -->
     <string name="subtitle_appearance">Aparência</string>
+    <string name="rewatch_prompt_title">Você já terminou este título.</string>
+    <string name="rewatch_prompt_subtitle">Iniciar uma sessão de revisão no Simkl?</string>
+    <string name="rewatch_prompt_confirm">Sim</string>
+    <string name="rewatch_prompt_dismiss">Não</string>
+    <string name="settings_tracking_rewatch_title">Acompanhar revisões</string>
+    <string name="settings_tracking_rewatch_subtitle">Registrar visualizações repetidas de títulos terminados há mais de 2 dias como sessões de revisão separadas no Simkl e acompanhar sequências ativas em Continuar assistindo.</string>
+    <string name="settings_tracking_rewatch_dialog_title">Acompanhar revisões</string>
+    <string name="settings_tracking_rewatch_dialog_subtitle">Sessões de revisão exigem Simkl PRO ou VIP e só são criadas para títulos que você já terminou.</string>
+    <string name="settings_tracking_rewatch_off">Desativado</string>
+    <string name="settings_tracking_rewatch_off_description">Não registrar visualizações repetidas no Simkl nem exibir sessões de revisão ativas em Continuar assistindo.</string>
+    <string name="settings_tracking_rewatch_semi_automatic">Semiautomático</string>
+    <string name="settings_tracking_rewatch_semi_automatic_description">Perguntar uma vez antes de iniciar uma nova sessão de revisão. Depois de ativa, os episódios restantes da sequência são registrados automaticamente.</string>
+    <string name="settings_tracking_rewatch_automatic">Automático</string>
+    <string name="settings_tracking_rewatch_automatic_description">Iniciar automaticamente uma sessão de revisão e registrar visualizações repetidas sempre que você reproduzir um título concluído.</string>
+    <string name="settings_tracking_rewatch_pro_title">O acompanhamento de revisões exige Simkl PRO ou VIP.</string>
+    <string name="settings_tracking_rewatch_pro_description">O Simkl registra revisões apenas para contas Pro ou VIP. Sessões já existentes na sua conta Simkl permanecem lá se o seu plano mudar.</string>
+    <string name="settings_tracking_rewatch_pro_upgrade">Fazer upgrade</string>
+    <string name="settings_tracking_rewatch_pro_not_now">Agora não</string>
+    <string name="settings_tracking_completion_title">Limite de assistido</string>
+    <string name="settings_tracking_completion_subtitle">Porcentagem de reprodução necessária para marcar um título como assistido. Marcadores de créditos finais têm prioridade quando disponíveis.</string>
+    <string name="settings_tracking_completion_value">%1$s%</string>
+    <string name="episode_mark_rewatched">Marcar como revisto</string>
+    <string name="episode_mark_not_rewatched">Marcar como não revisto</string>
+    <string name="episode_cd_rewatched">Revisto</string>
+    <string name="detail_episode_marked_rewatched">Episódio marcado como revisto</string>
+    <string name="detail_episode_marked_not_rewatched">Episódio marcado como não revisto</string>
+    <string name="detail_rewatch_too_soon">O Simkl não registrou esta revisão: o episódio foi assistido há menos de 48 horas.</string>
+    <string name="detail_rewatch_not_recorded">O Simkl não registrou esta revisão.</string>
+    <string name="detail_rewatch_update_failed">Não foi possível atualizar a revisão no Simkl.</string>
+    <string name="settings_tracking_mdblist_section">Recursos do MDBList</string>
 </resources>

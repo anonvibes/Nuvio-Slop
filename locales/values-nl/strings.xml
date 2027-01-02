@@ -141,4 +141,5 @@
     <string name="media_tv">TV</string>
     <!-- Person & TMDB entity detail (pass7) -->
     <string name="subtitle_appearance">Uiterlijk</string>
+    <string name="settings_tracking_mdblist_section">MDBList-functies</string>
 </resources>

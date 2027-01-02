@@ -853,3 +853,63 @@ async fn ass_fansub_with_fonts_karaoke_signs_and_sdh_keeps_sign_timing() {
     assert!((start_of(r"{\k15}la") - (tenth + 150)).abs() <= 30);
     assert!((start_of(r"{\k15}ti") - (tenth + 300)).abs() <= 30);
 }
+
+/// A dialogue-dense episode: estimated cue ends saturate the reference's activity.
+#[test]
+fn dense_estimated_ends_keep_unit_scale() {
+    let mut random = KotlinRandom::new(42);
+    let (mut reference, mut target) = (Vec::new(), Vec::new());
+    let mut t = 4_000i64;
+    for i in 0..1_020 {
+        let gap = if i > 0 && i % 35 == 0 {
+            6_500 + random.index(4_500) as i64
+        } else {
+            1_400 + random.index(1_900) as i64
+        };
+        let next = t + gap;
+        let duration = (gap - 100).min(1_100 + random.index(1_300) as i64);
+        let estimated_end = next.min(t + 4_000).max(t + 100);
+        let sound_only = i % 8 == 3;
+        let text = if sound_only { "[music]".to_string() } else { format!("line {i}") };
+        reference.push(cue(t, estimated_end, text));
+        if !sound_only {
+            target.push(cue(t, t + duration, format!("translated {i}")));
+        }
+        t = next;
+    }
+    let estimated: HashSet<i64> = reference.iter().map(|c| c.start_time_ms).collect();
+    let result = retime_with(&reference, &target, true, &estimated, None).expect("a result");
+    assert!(result.confident, "{:?}", result.reject_reason);
+    assert!((result.alignment_scale - 1.0).abs() < 1e-6, "{}", result.alignment_scale);
+    let moved = result.cues[0].start_time_ms - result.cues[0].original_start_time_ms;
+    assert!(moved.abs() <= 100, "{moved}");
+}
+
+#[test]
+fn dense_estimated_ends_still_reject_unrelated_timing() {
+    let mut random = KotlinRandom::new(99);
+    let (mut reference, mut decoy) = (Vec::new(), Vec::new());
+    let (mut at, mut decoy_at) = (4_000i64, 4_000i64);
+    for i in 0..1_020 {
+        let gap = if i > 0 && i % 35 == 0 {
+            7_000 + random.index(4_000) as i64
+        } else {
+            1_400 + random.index(1_900) as i64
+        };
+        reference.push(cue(at, (at + gap).min(at + 4_000).max(at + 100), format!("ref {i}")));
+        at += gap;
+        if i < 880 {
+            let gap = if i > 0 && i % 29 == 0 {
+                8_000 + random.index(5_000) as i64
+            } else {
+                1_600 + random.index(2_200) as i64
+            };
+            let duration = (gap - 100).min(1_100 + random.index(1_400) as i64);
+            decoy.push(cue(decoy_at, decoy_at + duration, format!("decoy {i}")));
+            decoy_at += gap;
+        }
+    }
+    let estimated: HashSet<i64> = reference.iter().map(|c| c.start_time_ms).collect();
+    let result = retime_with(&reference, &decoy, true, &estimated, None);
+    assert!(result.is_none_or(|r| !r.confident), "unrelated timing locked");
+}

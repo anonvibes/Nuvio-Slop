@@ -1,5 +1,7 @@
 //! LibraryRepository.kt.
 
+use super::library_status::{library_status_changes, local_status_sections, status_allowed, LibraryStatusChange, STATUS_DEBOUNCE_MS};
+use crate::tracking::TrackingListStatus;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -64,6 +66,7 @@ impl LibraryRepository {
 
     /// The observers of the Kotlin `init` block. Call once, inside the tokio runtime.
     pub fn start_observers(app: &Arc<App>) {
+        spawn_status_automation(app.clone());
         let app = app.clone();
         tokio::spawn(async move {
             ensure_tracking_providers_registered(&app);
@@ -252,7 +255,7 @@ impl LibraryRepository {
 
     async fn pull_locked(&self, pull_snapshot: &LibraryLocalSnapshot, token: LibraryProfileToken, profile_id: i32) -> anyhow::Result<()> {
         let adapter = &self.sync_adapter;
-        if !pull_snapshot.delta_initialized {
+        if pull_snapshot.needs_server_snapshot() {
             let cursor_before_snapshot = adapter.get_delta_cursor(profile_id).await?;
             let server_items = adapter.pull_snapshot(profile_id, LIBRARY_SNAPSHOT_PAGE_SIZE).await?;
             let Some((snapshot, _)) = self.local_state.apply_server_items(pull_snapshot, server_items, cursor_before_snapshot) else {
@@ -333,11 +336,76 @@ impl LibraryRepository {
         }
         let mut saved = item;
         saved.saved_at_epoch_ms = crate::core::time::now_millis();
+        saved.status = Some(self.initial_status(&saved));
+        saved.status_updated_at = 0;
         let (snapshot, _) = self.local_state.toggle(saved);
         self.persist(&snapshot);
         self.publish();
         self.push_to_server(&snapshot, PUSH_DEBOUNCE_MS);
         Ok(TrackingMembershipApplyResult::default())
+    }
+
+    /// The status a title starts on when saved, from what has been watched of it.
+    fn initial_status(&self, item: &LibraryItem) -> TrackingListStatus {
+        let mut fresh = item.clone();
+        fresh.status = None;
+        fresh.status_updated_at = 0;
+        self.status_changes(&[fresh]).first().map_or(TrackingListStatus::PlanToWatch, |c| c.status)
+    }
+
+    fn status_changes(&self, items: &[LibraryItem]) -> Vec<LibraryStatusChange> {
+        let app = self.app();
+        let progress = app.watch.watch_progress_repository.ui_state.with(|s| s.entries.clone());
+        let watched = app.watch.watched_repository.ui_state.with(|s| s.items.clone());
+        app.watch
+            .watched_repository
+            .fully_watched_series_keys
+            .with(|full| library_status_changes(items, &progress, &watched, full))
+    }
+
+    /// Follows what has been watched: starts, and finishes, move a saved title between lists.
+    fn apply_automatic_statuses(&self) {
+        let local = self.local_state.snapshot();
+        if !local.has_loaded {
+            return;
+        }
+        let changes = self.status_changes(&local.items);
+        if !changes.is_empty() {
+            self.apply_status_changes(Some(local.token), &changes);
+        }
+    }
+
+    fn apply_status_changes(&self, token: Option<LibraryProfileToken>, changes: &[LibraryStatusChange]) {
+        let (snapshot, affected) = self.local_state.set_statuses(token, changes);
+        if affected == 0 {
+            return;
+        }
+        self.persist(&snapshot);
+        self.publish();
+        self.push_to_server(&snapshot, PUSH_DEBOUNCE_MS);
+    }
+
+    /// Puts a saved title on the status list the person picked.
+    pub fn set_status(&self, id: &str, r#type: &str, status: TrackingListStatus) -> anyhow::Result<()> {
+        self.ensure_loaded();
+        anyhow::ensure!(self.active_library_provider().is_none(), "Change this list in your tracking service.");
+        let key = library_item_key(id, r#type);
+        let existing = self
+            .local_state
+            .snapshot()
+            .items
+            .into_iter()
+            .find(|i| library_item_key(&i.id, &i.r#type) == key)
+            .ok_or_else(|| anyhow::anyhow!("Save this title first."))?;
+        anyhow::ensure!(status_allowed(status, r#type), "That list is for series only.");
+        let change = LibraryStatusChange {
+            content_id: existing.id,
+            content_type: existing.r#type,
+            status,
+            status_updated_at: crate::core::time::now_millis().max(existing.status_updated_at + 1),
+        };
+        self.apply_status_changes(None, &[change]);
+        Ok(())
     }
 
     pub fn remove(&self, id: &str) {
@@ -536,18 +604,7 @@ impl LibraryRepository {
 
         let mut items = local.items.clone();
         items.sort_by(|a, b| b.saved_at_epoch_ms.cmp(&a.saved_at_epoch_ms));
-        let mut groups: Vec<(String, Vec<LibraryItem>)> = Vec::new();
-        for item in &items {
-            match groups.iter_mut().find(|(t, _)| *t == item.r#type) {
-                Some((_, list)) => list.push(item.clone()),
-                None => groups.push((item.r#type.clone(), vec![item.clone()])),
-            }
-        }
-        let mut sections: Vec<LibrarySection> = groups
-            .into_iter()
-            .map(|(r#type, items)| LibrarySection { display_title: to_library_display_title(&r#type), r#type, items })
-            .collect();
-        sections.sort_by(|a, b| a.display_title.cmp(&b.display_title));
+        let sections = local_status_sections(&items);
         let state = LibraryUiState {
             source_mode: LibrarySourceMode::Local,
             items,
@@ -601,6 +658,34 @@ impl LibraryRepository {
     fn active_library_provider(&self) -> Option<Provider> {
         self.provider_for(self.effective_source_mode())
     }
+}
+
+/// Waits for a quiet moment after the library or watch history changes, then updates statuses.
+fn spawn_status_automation(app: Arc<App>) {
+    tokio::spawn(async move {
+        let mut library = app.library.library_repository.ui_state.subscribe();
+        let mut progress = app.watch.watch_progress_repository.ui_state.subscribe();
+        let mut watched = app.watch.watched_repository.ui_state.subscribe();
+        let mut fully = app.watch.watched_repository.fully_watched_series_keys.subscribe();
+        loop {
+            tokio::select! {
+                changed = library.changed() => if changed.is_err() { return },
+                changed = progress.changed() => if changed.is_err() { return },
+                changed = watched.changed() => if changed.is_err() { return },
+                changed = fully.changed() => if changed.is_err() { return },
+            }
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(STATUS_DEBOUNCE_MS)) => break,
+                    changed = library.changed() => if changed.is_err() { return },
+                    changed = progress.changed() => if changed.is_err() { return },
+                    changed = watched.changed() => if changed.is_err() { return },
+                    changed = fully.changed() => if changed.is_err() { return },
+                }
+            }
+            app.library.library_repository.apply_automatic_statuses();
+        }
+    });
 }
 
 pub fn to_library_display_title(value: &str) -> String {

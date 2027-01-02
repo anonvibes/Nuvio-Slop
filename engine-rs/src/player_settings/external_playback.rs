@@ -63,10 +63,7 @@ pub async fn send_external_playback_event(
     if !media.has_resolvable_identity() {
         return;
     }
-    let event = TrackingScrobbleEvent {
-        media,
-        progress_percent: (position_ms as f64 / duration_ms as f64 * 100.0).clamp(0.0, 100.0),
-    };
+    let event = TrackingScrobbleEvent::new(media, (position_ms as f64 / duration_ms as f64 * 100.0).clamp(0.0, 100.0));
     let coordinator = &app.tracking.tracking_scrobble_coordinator;
     if seek {
         coordinator.scrobble_seek(session.profile_id, action, &event).await;

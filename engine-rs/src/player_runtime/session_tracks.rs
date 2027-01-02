@@ -526,7 +526,6 @@ impl PlaybackSession {
                 &ps::DeviceLanguagePreferences::preferred_language_codes(),
             )
         };
-        let primary = preferred_targets.first().cloned();
         let addons = self.addon_subtitles_merged();
         let loading_addons = app.player_settings.subtitle_repository.is_loading.value();
         let use_forced = settings.subtitle_style.use_forced_subtitles;
@@ -558,14 +557,20 @@ impl PlaybackSession {
                 }
                 None => None,
             };
-            let satisfied = primary.as_deref().is_some_and(|target| {
-                current_language.as_deref().is_some_and(|l| Matching::matches_language_code(Some(l), target))
-            });
-            let better = !satisfied
-                && primary.as_deref().is_some_and(|target| {
-                    tracks.iter().any(|s| ps::subtitle_track_matches_language(s, target))
-                        || addons.iter().any(|a| Matching::matches_language_code(Some(&a.language), target))
-                });
+            // Add-on subtitles can arrive after the first pass settled on a lower-ranked language or on none:
+            // run the selection again when something ranks above the current choice.
+            let rank = |language: Option<&str>| {
+                preferred_targets
+                    .iter()
+                    .position(|target| language.is_some_and(|l| Matching::matches_language_code(Some(l), target)))
+                    .unwrap_or(usize::MAX)
+            };
+            let current = rank(current_language.as_deref());
+            let better = preferred_targets
+                .iter()
+                .take(current)
+                .any(|target| tracks.iter().any(|s| ps::subtitle_track_matches_language(s, target)))
+                || addons.iter().any(|a| rank(Some(&a.language)) < current);
             if !better {
                 return;
             }

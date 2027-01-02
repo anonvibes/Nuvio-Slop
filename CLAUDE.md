@@ -11,6 +11,7 @@ A personal, vibe-coded desktop media app: Nuvio-Slop with its engine rewritten i
 - `player/`: the C++ video player, its on-screen controls, fonts and icons. `contract/schema.json`: what the screens and the engine agree on. `locales/`: the screen text and its translations. `version/`: the app version.
 - The old Kotlin engine was removed on 2027-01-01 (the owner's call). To see how it behaved, read it from the git tag `kotlin-final`, e.g. `git show kotlin-final:composeApp/...`.
 - The shell starts the engine packaged beside it (`resources/backend/nuvio-backend.exe`); `NUVIO_BRIDGE_RUST_BACKEND` points it at another one.
+- Official app (`github.com/NuvioMedia/NuvioDesktop`, branch `Dev`): brought up to date through commit `39b819df2` (2027-01-02). Usenet was skipped on purpose. Start the next sync from there.
 
 ## Safety
 
