@@ -14,15 +14,18 @@ pub struct Service {
     pub cloud: CloudLibraryService,
     pub downloads: DownloadsService,
     pub filter: FilterConfigStore,
+    /// The streams behind the Download button's choices.
+    pub quality: std.sync.Mutex<Vec<nuvio.player_runtime.StreamRecord>>,
 }
 
 pub fn Service.new() -> Service {
     Service { library: LibraryService.new(), cloud: CloudLibraryService.new(), downloads: DownloadsService.new(),
-        filter: download_filter_settings_repository() }
+        filter: download_filter_settings_repository(), quality: std.sync.Mutex.new([]) }
 }
 
 pub fn Service.close(move s: Service) {
-    let Service { library, cloud, downloads, filter } = move s
+    let Service { library, cloud, downloads, filter, quality } = move s
+    let _ = std.sync.Mutex.into_inner(move quality)
     FilterConfigStore.close(move filter)
     DownloadsService.close(move downloads)
     CloudLibraryService.close(move cloud)

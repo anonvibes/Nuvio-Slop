@@ -31,6 +31,7 @@ are shown; a title it refused, did not answer about, or could not be asked about
 | Library add and remove | refused unless allowed | a call that opens or saves... |
 | Downloads list | filtered | downloads show and change only allowed titles |
 | Pause, resume, retry, remove a download | refused unless allowed | same |
+| Download choices, starting and playing a download, playing a cloud file | refused unless allowed (cloud files always) | `download_actions_routes_tests.blood` |
 | Watched, collections, folders, catalog, discover | filtered (most of these screens are not served yet) | every other list sent to the screens... |
 | Calendar | filtered | same |
 | Search history | emptied | cloud files and search history are emptied |
@@ -54,8 +55,6 @@ are shown; a title it refused, did not answer about, or could not be asked about
 Test: "nothing that is not served yet answers at all".
 
 - Random pick.
-- Download quality options and starting a download. When added they must call
-  `nuvio.account.kids_require_media`, as `downloads_bridge.rs` and the Rust runtime do.
 - Media servers (Plex, Silo, Jellyfin, Emby).
 - Setting up a Kids profile (`profiles.kids.configure`): it has to be set up in the current app.
 

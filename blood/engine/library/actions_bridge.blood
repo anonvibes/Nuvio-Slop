@@ -1,0 +1,311 @@
+namespace nuvio.library
+
+// The methods of desktop_bridge_runtime.rs that start something: `downloads.enqueue`,
+// `downloads.qualityOptions`, `downloads.startQuality`, `downloads.play` and `cloud.play`.
+// Not ported: subtitles saved beside a download (download_subtitles.rs).
+
+priv const SEARCH_TIMEOUT_MS: i64 = 30000
+priv const SEARCH_STEP_MS: i64 = 50
+
+pub fn actions_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "downloads.enqueue" | "downloads.startQuality" | "downloads.play" | "cloud.play" =>
+            .Some(nuvio.bridge.MethodOptions.serial()),
+        // It waits for the add-ons, so it runs beside other calls.
+        "downloads.qualityOptions" => .Some(nuvio.bridge.MethodOptions.beside()),
+        _ => .None,
+    }
+}
+
+fn copy_record(r: nuvio.player_runtime.StreamRecord) -> nuvio.player_runtime.StreamRecord {
+    nuvio.player_runtime.StreamRecord { id: r.id.clone(), stream: r.stream.clone(), meta: nuvio.player_runtime.copy_meta(r.meta),
+        video_id: r.video_id.clone(), kind: r.kind.clone(), content_id: r.content_id.clone() }
+}
+
+fn failed(message: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.failed(message) }
+
+fn enqueue_record(app: nuvio.App, record: nuvio.player_runtime.StreamRecord, replace_confirmed: bool) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
+    let .Some(meta) = record.meta else { fail failed("Load title details before downloading") }
+    let kind: str = if record.content_id.is_empty() { meta.type_.clone() } else { record.kind.clone() }
+    let title_id: str = if record.content_id.is_empty() { meta.id.clone() } else { record.content_id.clone() }
+    nuvio.account.kids_require_media(app, .Some(kind), .Some(title_id))?
+    let video_id: str = meta.default_video_id.clone() ?? meta.id.clone()
+    let season: Option<i32> = .None
+    let episode: Option<i32> = .None
+    let episode_title: Option<str> = .None
+    let thumbnail: Option<str> = .None
+    if record.video_id is .Some(wanted) {
+        for i in 0..meta.videos.len() {
+            if meta.videos[i].id != wanted { continue }
+            video_id = meta.videos[i].id.clone()
+            season = meta.videos[i].season
+            episode = meta.videos[i].episode
+            episode_title = .Some(meta.videos[i].title.clone())
+            thumbnail = meta.videos[i].thumbnail.clone()
+            break
+        }
+    }
+    let profile = load_downloads(app)
+    let settings = app.tracking.debrid.snapshot(app.core.storage, profile)
+    let stream = record.stream.clone()
+    if nuvio.debrid.should_resolve_to_playable_stream(settings, record.stream) {
+        match app.player.debrid.resolve_to_playable_stream(settings, record.stream, season, episode, false) {
+            .Success(resolved) => stream = resolved.clone(),
+            _ => { fail failed("The stream could not be resolved for download") },
+        }
+    }
+    if !replace_confirmed {
+        let key = logical_content_key(meta.id, season, episode)
+        for item in app.library.downloads.items() {
+            if item.logical_content_key() == key {
+                return "{\"requiresConfirmation\":true,\"existing\":${download_row(app, item)}}"
+            }
+        }
+    }
+    let target = DownloadTarget { content_type: meta.type_.clone(), video_id, parent_meta_id: meta.id.clone(),
+        parent_meta_type: meta.type_.clone(), title: meta.name.clone(), logo: meta.logo.clone(), poster: meta.poster.clone(),
+        background: meta.background.clone(), season_number: season, episode_number: episode, episode_title,
+        episode_thumbnail: thumbnail }
+    match app.library.downloads.enqueue(app.core, profile, target, stream) {
+        .MissingUrl => { fail failed("This stream has no downloadable URL") },
+        .UnsupportedFormat => { fail failed("This stream format does not support downloads") },
+        _ => {},
+    }
+    let snapshot = downloads_screen(app, profile)
+    app.bridge.emit(DOWNLOADS_TOPIC, snapshot.clone())
+    "{\"requiresConfirmation\":false,\"snapshot\":$snapshot}"
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct QualityCard {
+    id: str,
+    tier: str,
+    size_bytes: Option<i64>,
+    codec: str,
+    source: str,
+    hdr: bool,
+    over_budget: bool,
+}
+
+// Looks for streams as the sources page would and offers one per quality. The shared search is taken over.
+fn quality_options(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks, nuvio.streams.QuickJs }
+    fails { nuvio.bridge.BridgeError } {
+    let kind = call.str_param("type")?
+    let id = call.str_param("id")?
+    let video_id: str = call.opt_str("videoId") ?? id.clone()
+    nuvio.account.kids_require_media(app, .Some(kind.clone()), .Some(id.clone()))?
+    let epoch = app.bridge.epoch()
+    let meta = app.content.details.peek(kind, id)
+    if meta.is_none() { meta = app.content.details.fetch(app, kind, id, true) }
+    let .Some(found) = meta else { fail failed("Title details are unavailable") }
+    if app.bridge.epoch() != epoch { fail nuvio.bridge.BridgeError.stale() }
+    let season: Option<i32> = .None
+    let episode: Option<i32> = .None
+    for i in 0..found.videos.len() {
+        if found.videos[i].id == video_id {
+            season = found.videos[i].season
+            episode = found.videos[i].episode
+            break
+        }
+    }
+    let profile = nuvio.watch.active_profile_id(app)
+    app.content.addons.initialize(app.core)
+    // Manual mode: nothing is picked by itself.
+    nuvio.streams.start_search(app, nuvio.streams.LoadRequest { request_id: call.id.clone(), kind: kind.clone(),
+        video_id: video_id.clone(), parent_meta_id: .Some(id.clone()), season, episode, manual_selection: true,
+        meta: nuvio.player_runtime.copy_meta(meta) })
+    let deadline = nuvio.core.now_millis() + SEARCH_TIMEOUT_MS
+    while true {
+        let shown = app.streams.shown()
+        if shown.request_id != .Some(call.id.clone()) { fail failed("Another search started. Open the download menu again.") }
+        let waiting = shown.ui.is_any_loading
+        for i in 0..shown.ui.groups.len() { if shown.ui.groups[i].is_loading { waiting = true } }
+        if !waiting || nuvio.core.now_millis() >= deadline || app.bridge.shutdown_requested() { break }
+        // Helps the fetch threads instead of only waiting for them.
+        if !nuvio.streams.run_one_source(app) {
+            try { std.tasks.sleep(std.time.millis(SEARCH_STEP_MS))? } catch { std.tasks.Cancelled { .. } => break }
+        }
+    }
+    if app.bridge.epoch() != epoch { fail nuvio.bridge.BridgeError.stale() }
+    let shown = app.streams.shown()
+    let settings = app.tracking.debrid.snapshot(app.core.storage, profile)
+    let streams: Vec<nuvio.streams.StreamItem> = []
+    let readable: Vec<QualityStream> = []
+    let sources: u64 = 0
+    for g in 0..shown.ui.groups.len() {
+        for i in 0..shown.ui.groups[g].streams.len() {
+            let stream = shown.ui.groups[g].streams[i].clone()
+            if !stream.should_open_externally() { sources += 1 }
+            let quality = nuvio.streams.quality_stream_of(stream)
+            quality.downloadable = stream.playable_direct_url().is_some()
+                || nuvio.debrid.should_resolve_to_playable_stream(settings, stream)
+            readable.push(quality)
+            streams.push(stream)
+        }
+    }
+    let config = app.library.filter.snapshot(app.core.storage, profile)
+    let runtime = download_runtime_seconds(nuvio.player_runtime.copy_meta(meta), .Some(video_id.clone()))
+    let picks: Vec<QualityDownloadOption> = []
+    try { picks = QualityClassifier.new()?.pick_download_qualities(readable.view_of(), config, runtime) } catch {
+        regex.Refused { .. } => { fail failed("Download choices could not be worked out") },
+    }
+    let records: Vec<nuvio.player_runtime.StreamRecord> = []
+    let cards: Vec<QualityCard> = []
+    for pick in picks {
+        let tier = tier_name(pick.tier)
+        let option_id = "q-$epoch-$tier"
+        records.push(nuvio.player_runtime.StreamRecord { id: option_id.clone(), stream: streams[pick.stream_index].clone(),
+            meta: nuvio.player_runtime.copy_meta(meta), video_id: .Some(video_id.clone()) })
+        cards.push(QualityCard { id: option_id.clone(), tier, size_bytes: pick.size_bytes,
+            codec: codec_name(pick.codec), source: source_name(pick.source), hdr: pick.hdr,
+            over_budget: pick.over_budget })
+    }
+    app.library.quality.with { mut held => let _ = std.mem.replace(mut held, move records) }
+    "{\"loadedStreams\":$sources,\"options\":${std.json.encode(cards)}}"
+}
+
+fn start_quality(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
+    let option_id = call.str_param("optionId")?
+    let found: Option<nuvio.player_runtime.StreamRecord> = app.library.quality.with { mut held =>
+        let out: Option<nuvio.player_runtime.StreamRecord> = .None
+        for i in 0..held.len() { if held[i].id == option_id { out = .Some(copy_record(held[i])) } }
+        out
+    }
+    let .Some(record) = found else { fail failed("This download option is no longer available. Open the download menu again.") }
+    enqueue_record(app, record, call.opt_bool("replaceConfirmed") == .Some(true))?
+}
+
+fn play_download(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
+    let id = call.str_param("id")?
+    let _ = load_downloads(app)
+    let .Some(item) = app.library.downloads.item(id) else { fail failed("Downloaded file is unavailable") }
+    if !item.is_playable() { fail failed("Downloaded file is unavailable") }
+    nuvio.account.kids_require_media(app, .Some(item.parent_meta_type.clone()), .Some(item.parent_meta_id.clone()))?
+    let .Some(uri) = resolve_local_file_uri(downloads_dir(app.core), item.local_file_uri.clone(), item.file_name) else {
+        fail failed("Downloaded file is unavailable")
+    }
+    let meta = app.content.details.peek(item.parent_meta_type, item.parent_meta_id)
+    if meta.is_none() {
+        let video = nuvio.content.MetaVideo { id: item.video_id.clone(),
+            title: item.episode_title.clone() ?? item.title.clone(), released: .None,
+            thumbnail: item.episode_thumbnail.clone(), season_poster: .None, season: item.season_number,
+            episode: item.episode_number, overview: .None, runtime: .None, rating: .None, imdb_id: .None,
+            imdb_season: .None, imdb_episode: .None }
+        let made = nuvio.content.MetaDetails { id: item.parent_meta_id.clone(), type_: item.parent_meta_type.clone(),
+            name: item.title.clone() }
+        made.poster = item.poster.clone()
+        made.background = item.background.clone()
+        made.videos = [video]
+        meta = .Some(made)
+    }
+    let stream = nuvio.streams.StreamItem { url: .Some(uri), addon_name: item.provider_name.clone(), addon_id: "local-download" }
+    nuvio.player_runtime.start_record(app, call, nuvio.player_runtime.StreamRecord { id: "download:${item.id}",
+        stream: move stream, meta: move meta, video_id: .Some(item.video_id.clone()),
+        kind: item.parent_meta_type.clone(), content_id: item.parent_meta_id.clone() })?
+}
+
+fn target_in(items: [CloudLibraryItem], item_key: str, file_key: str) -> (Option<CloudLibraryItem>, Option<CloudLibraryFile>) {
+    for item in items {
+        if item.stable_key() != item_key { continue }
+        for file in item.files {
+            if file.stable_key() == file_key { return (.Some(item.clone()), .Some(file.clone())) }
+        }
+        return (.Some(item.clone()), .None)
+    }
+    (.None, .None)
+}
+
+// Continue Watching knows the saved video, not the file.
+fn resume_target(app: nuvio.App, profile_id: i32, item_key: str, video_id: str) -> CloudLibraryPlaybackTarget
+    needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let settings = debrid_settings_of(app.core, profile_id)
+    if !settings.cloud_library_enabled { fail failed("The cloud library is turned off. Turn it on in Settings.") }
+    let provider = cloud_library_provider_id(.Some(item_key.clone()))
+    if provider.trim().is_empty() { provider = cloud_library_provider_id(.Some(video_id.clone())) }
+    let connected = cloud_credentials(settings)
+    let has_id = !provider.trim().is_empty()
+    let known = false
+    for c in connected { if std.text.eq_ignore_ascii_case(c.provider.id, provider) { known = true } }
+    if connected.is_empty() || (has_id && !known) {
+        let name: str = if has_id { nuvio.debrid.provider_display_name(.Some(provider.clone())) } else { "your cloud service" }
+        fail failed("Connect $name in Settings to play this file.")
+    }
+    let held = app.library.cloud.ui_state().items()
+    if find_playback_target_for_progress(held.view_of(), item_key, video_id) is .Some(target) { return target.clone() }
+    app.library.cloud.refresh(app.core, profile_id, true)
+    let fresh = app.library.cloud.ui_state().items()
+    let .Some(target) = find_playback_target_for_progress(fresh.view_of(), item_key, video_id) else {
+        fail failed("This file is no longer in your cloud library.")
+    }
+    target.clone()
+}
+
+fn play_cloud(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
+    let item_key = call.str_param("itemKey")?
+    let profile = nuvio.watch.active_profile_id(app)
+    let item: Option<CloudLibraryItem> = .None
+    let file: Option<CloudLibraryFile> = .None
+    if call.opt_str("fileKey") is .Some(file_key) {
+        let held = app.library.cloud.ui_state().items()
+        let (found_item, found_file) = target_in(held.view_of(), item_key, file_key)
+        if found_item.is_none() { fail failed("Cloud item unavailable") }
+        if found_file.is_none() { fail failed("Cloud file unavailable") }
+        item = found_item.clone()
+        file = found_file.clone()
+    } else {
+        let target = resume_target(app, profile, item_key, call.str_param("videoId")?)?
+        item = .Some(target.item.clone())
+        file = .Some(target.file.clone())
+    }
+    let .Some(item) = item else { fail failed("Cloud item unavailable") }
+    let .Some(file) = file else { fail failed("Cloud file unavailable") }
+    // Cloud files have no verified movie/series identity: keep the fail-closed content rule.
+    let key = item.stable_key()
+    nuvio.account.kids_require_media(app, .Some("cloud"), .Some(key.clone()))?
+    let url: str = match app.library.cloud.resolve_playback(app.core, profile, item, file) {
+        .Success { url, .. } => url.clone(),
+        _ => { fail failed("Cloud file could not be resolved") },
+    }
+    let video_id = "$key:${file.stable_key()}"
+    let video = nuvio.content.MetaVideo { id: video_id.clone(), title: file.name.clone(), released: .None,
+        thumbnail: .None, season_poster: .None, season: .None, episode: .None, overview: .None, runtime: .None,
+        rating: .None, imdb_id: .None, imdb_season: .None, imdb_episode: .None }
+    let meta = nuvio.content.MetaDetails { id: key.clone(), type_: "cloud", name: item.name.clone() }
+    meta.videos = [video]
+    let stream = nuvio.streams.StreamItem { url: .Some(url), addon_name: item.provider_name.clone(),
+        addon_id: "cloud:${item.provider_id}" }
+    nuvio.player_runtime.start_record(app, call, nuvio.player_runtime.StreamRecord { id: "cloud:$key",
+        stream: move stream, meta: .Some(move meta), video_id: .Some(move video_id), kind: "cloud", content_id: key.clone() })?
+}
+
+pub fn actions_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks, nuvio.streams.QuickJs }
+    fails { nuvio.bridge.BridgeError } {
+    match call.method {
+        "downloads.enqueue" => {
+            let stream_id = call.str_param("streamId")?
+            let .Some(record) = app.player.stream(stream_id) else { fail failed("Stream is no longer available") }
+            enqueue_record(app, record, call.opt_bool("replaceConfirmed") == .Some(true))?
+        },
+        "downloads.qualityOptions" => quality_options(app, call)?,
+        "downloads.startQuality" => start_quality(app, call)?,
+        "downloads.play" => play_download(app, call)?,
+        "cloud.play" => play_cloud(app, call)?,
+        _ => { fail failed("Unknown method: ${call.method}") },
+    }
+}
+
+fn codec_name(codec: StreamCodec) -> str {
+    match codec {
+        .AVC => "avc",
+        .HEVC => "hevc",
+        .AV1 => "av1",
+        .UNKNOWN => "unknown",
+    }
+}

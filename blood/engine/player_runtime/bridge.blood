@@ -78,12 +78,34 @@ fn start(app: nuvio.App, call: nuvio.bridge.Call) -> str
     let generation = app.bridge.playback_generation()
     let launch = try { prepare_start(app, call)? } catch {
         nuvio.bridge.BridgeError { code, message } => {
-            let failure = nuvio.bridge.BridgeError.of(code, message)
-            app.player.failed(failure.code)
-            app.player.publish(app.bridge)
-            fail failure
+            fail start_failed(app, nuvio.bridge.BridgeError.of(code, message))
         },
     }
+    send_start(app, move launch, stream_id, generation)?
+}
+
+/// `downloads.play` and `cloud.play`: a stream the screen never listed.
+pub fn start_record(app: nuvio.App, call: nuvio.bridge.Call, move record: StreamRecord) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
+    let generation = app.bridge.playback_generation()
+    let stream_id: str = record.id.clone()
+    let launch = try { prepare_record(app, call, move record, stream_id)? } catch {
+        nuvio.bridge.BridgeError { code, message } => {
+            fail start_failed(app, nuvio.bridge.BridgeError.of(code, message))
+        },
+    }
+    send_start(app, move launch, stream_id, generation)?
+}
+
+fn start_failed(app: nuvio.App, move failure: nuvio.bridge.BridgeError) -> nuvio.bridge.BridgeError needs { std.sys.Clock } {
+    app.player.failed(failure.code)
+    app.player.publish(app.bridge)
+    failure
+}
+
+fn send_start(app: nuvio.App, move launch: Launch, stream_id: str, generation: u64) -> str
+    needs { std.sys.Clock, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
     if generation != app.bridge.playback_generation() {
         app.player.cancelled()
         app.player.publish(app.bridge)
@@ -112,6 +134,12 @@ pub fn prepare_start(app: nuvio.App, call: nuvio.bridge.Call) -> Launch
     let stream_id: str = call.str_param("streamId")?.clone()
     let .Some(record) = app.player.stream(stream_id)
         else { fail nuvio.bridge.BridgeError.failed(STREAM_GONE) }
+    prepare_record(app, call, move record, stream_id)?
+}
+
+fn prepare_record(app: nuvio.App, call: nuvio.bridge.Call, move record: StreamRecord, stream_id: str) -> Launch
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
     // The same check "library.add" makes (Kotlin `KidsBridge.requireMedia`), on the title the stream was
     // listed for.
     let kind: Option<str> = if !record.content_id.is_empty() {
@@ -232,7 +260,7 @@ pub fn prepare_start(app: nuvio.App, call: nuvio.bridge.Call) -> Launch
     .Player { plan: StartPlan {
         args: move args,
         videos: move videos,
-        stream_id: move stream_id,
+        stream_id: stream_id.clone(),
         embedded_window: call.opt_i64("tauriHostWindow"),
         embedded_fullscreen: call.opt_bool("tauriHostFullscreen") ?? false,
     } }

@@ -1,0 +1,65 @@
+namespace nuvio
+
+// `downloads.enqueue/qualityOptions/startQuality/play` and `cloud.play` through the routes, against a
+// stand-in add-on. Nothing is downloaded or played: no transfer thread or player runs here.
+
+const STREAM_MANIFEST: str = "{\"id\":\"a\",\"name\":\"Alpha\",\"description\":\"d\",\"version\":\"1.0.0\",\"resources\":[\"stream\"],\"types\":[\"movie\"],\"catalogs\":[]}"
+const STREAM_LIST: str = "{\"streams\":[{\"url\":\"https://cdn.example/one.mkv\",\"name\":\"1080p x265\",\"behaviorHints\":{\"videoSize\":3000000000}},{\"externalUrl\":\"https://example.com\",\"name\":\"Notice\"}]}"
+
+fn stream_server() -> http.ClientStubConfig {
+    http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://one.example/manifest.json"), 200, STREAM_MANIFEST.clone()))
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://one.example/stream/movie/tt1.json"), 200, STREAM_LIST.clone()))
+}
+
+fn seed_film(app: App) {
+    let meta = nuvio.content.MetaDetails { id: "tt1", type_: "movie", name: "Film" }
+    app.content.details.inner.with { mut s => s.cache.insert("movie:tt1", nuvio.content.CachedMetaEntry { base: meta.clone() }) }
+}
+
+const FILM: str = "{\"type\":\"movie\",\"id\":\"tt1\"}"
+
+test "download actions: a quality is offered, started once and replaced only when confirmed" {
+    provide { http.Client.Stub(stream_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks,
+        nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        seed_film(app)
+        app.content.addons.initialize(app.core)
+        let _ = app.content.addons.add_addon(app.core, app.bridge, "https://one.example/manifest.json")
+        let offered = call_method(app, "downloads.qualityOptions", FILM)
+        assert offered.starts_with("{\"loadedStreams\":1,\"options\":[{\"id\":\"q-")
+        assert offered.contains("\"tier\":\"fhd_1080\",\"sizeBytes\":3000000000,\"codec\":\"hevc\"")
+        let epoch = app.bridge.epoch()
+        let pick = "{\"optionId\":\"q-$epoch-fhd_1080\"}"
+        let started = call_method(app, "downloads.startQuality", pick)
+        assert started.starts_with("{\"requiresConfirmation\":false,\"snapshot\":{\"items\":[{")
+        assert !started.contains("cdn.example")
+        assert call_method(app, "downloads.startQuality", pick).starts_with("{\"requiresConfirmation\":true,\"existing\":{\"id\":")
+        let again = call_method(app, "downloads.startQuality", "{\"optionId\":\"q-$epoch-fhd_1080\",\"replaceConfirmed\":true}")
+        assert again.starts_with("{\"requiresConfirmation\":false")
+        assert call_method(app, "downloads.startQuality", "{\"optionId\":\"gone\"}")
+            == "error: This download option is no longer available. Open the download menu again."
+        assert call_method(app, "downloads.enqueue", "{\"streamId\":\"gone\"}") == "error: Stream is no longer available"
+        assert call_method(app, "downloads.play", "{\"id\":\"gone\"}") == "error: Downloaded file is unavailable"
+        assert call_method(app, "cloud.play", "{\"itemKey\":\"torbox:TORRENT:1\",\"fileKey\":\"0\"}") == "error: Cloud item unavailable"
+        assert call_method(app, "cloud.play", "{\"itemKey\":\"torbox:TORRENT:1\",\"videoId\":\"v\"}")
+            == "error: Connect Torbox in Settings to play this file."
+    }
+}
+
+test "download actions: a Kids profile cannot start an unjudged title" {
+    provide { http.Client.Stub(service(200u16)), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks,
+        nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, true)
+        let refused = call_method(app, "downloads.qualityOptions", "{\"type\":\"movie\",\"id\":\"tt2\"}")
+        assert refused.starts_with("error: ")
+        let meta = nuvio.content.MetaDetails { id: "tt2", type_: "movie", name: "Bad" }
+        app.player.replace_listed([nuvio.player_runtime.StreamRecord { id: "s1",
+            stream: nuvio.streams.StreamItem { url: .Some("https://cdn.example/b.mkv"), addon_name: "A", addon_id: "a" },
+            meta: .Some(meta) }])
+        assert call_method(app, "downloads.enqueue", "{\"streamId\":\"s1\"}") == refused
+    }
+}

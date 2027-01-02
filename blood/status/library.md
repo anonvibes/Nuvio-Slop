@@ -18,7 +18,7 @@ Evidence: `blood check .` clean; `blood test library` (native), 49 pass against 
 | downloads_repository.rs | downloads_repository.blood, downloads_service.blood | done (list, enqueue, pause, resume, remove); subtitle saving is not |
 | downloads_platform_downloader.rs | downloads_service.blood | transfers done (resume, ranges, redirects, retries); opening the folder is not |
 | download_subtitles.rs | - | not ported |
-| download_quality_options_loader.rs | - | not ported |
+| download_quality_options_loader.rs | actions_bridge.blood | done |
 | library_extras_bridge.rs | bridge.blood | `library.extras/setLayout/setSort/snapshot/remove` done; `cloud.snapshot/refresh` done; `library.add` done |
 | downloads_bridge.rs | downloads_bridge.blood | `downloads.*`, filter settings and the "downloads" topic done |
 
@@ -28,11 +28,11 @@ Notes
 
 Downloads, what differs or is missing:
 - At most 3 downloads run at once (threads added in `bridge/server.blood`); Rust runs them all.
-- The streams area still has to call `app.library.downloads.enqueue(...)`; no screen action starts a
-  download yet. Playing a finished download offline is not wired.
+- `downloads.enqueue/qualityOptions/startQuality/play` and `cloud.play` are in `actions_bridge.blood`
+  (tests `download_actions_routes_tests.blood`). Playing was only checked up to its refusals: a real start
+  needs the Windows player, which no test runs. A played download gets no saved subtitles.
 - Subtitles are not saved with a download (download_subtitles.rs). Custom posters are not applied.
-- `downloads.openFolder` answers PLATFORM_UNAVAILABLE. The screen's download actions are not yet
-  checked against the Kids rules.
+- `downloads.openFolder` answers PLATFORM_UNAVAILABLE. The start, play and list actions follow the Kids rules.
 - A failed transfer's retry count restarts when the engine restarts, as in Rust.
 - The account area should call `app.library.downloads.clear_local_state()` on sign-out, and
   `ensure_loaded` on a profile change to stop the other profile's transfers at once.
