@@ -138,7 +138,8 @@ pub enum Act {
     OfferDownload { video: str, title: str }
     /// Starts a download: `by` is "optionId" or "streamId".
     Download { by: str, id: str, replace: bool }
-    PlayRow { group: u64, ix: u64 }
+    /// By the stream's id: the list can move while the menu is open.
+    PlayRow { id: str }
     /// The stream list of the title on the page.
     Browse
     Shuffle
@@ -509,7 +510,7 @@ fn State.act(mut s: State, act: Act) {
         },
         .OfferDownload { video, title } => s.offer_download(video, title),
         .Download { by, id, replace } => s.start_download(by, id, replace),
-        .PlayRow { group, ix } => s.play_stream(group, ix),
+        .PlayRow { id } => s.play_listed(id),
         .Browse => s.play_title(false, true),
         .Shuffle => s.shuffle_menu(),
         .PlayRandom { video, manual, restart } => s.play_random(video, manual, restart),

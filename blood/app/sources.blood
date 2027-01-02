@@ -170,7 +170,7 @@ fn State.take_download(mut s: State, what: str, v: std.json.Value) {
 pub fn State.stream_menu(s: State, mut rows: Vec<Choice>, group: u64, ix: u64) -> str {
     if group >= s.mine.groups.len() || ix >= s.mine.groups[group].streams.len() { return "" }
     let row = s.mine.groups[group].streams[ix]
-    if row.playable { choice(mut rows, "Play", false, Act.PlayRow { group, ix }) }
+    if row.playable { choice(mut rows, "Play", false, Act.PlayRow { id: row.id.clone() }) }
     if row.downloadable { choice(mut rows, "Download file", false, Act.Download { by: "streamId", id: row.id.clone(), replace: false }) }
     row.name.clone()
 }

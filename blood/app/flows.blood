@@ -442,6 +442,16 @@ fn State.play_stream(mut s: State, group: u64, ix: u64) {
     s.start_stream(s.mine.groups[group].streams[ix].id.clone())
 }
 
+/// Plays the stream with this id, wherever it is in the list by now.
+fn State.play_listed(mut s: State, id: str) {
+    for g in 0..s.mine.groups.len() {
+        for i in 0..s.mine.groups[g].streams.len() {
+            if s.mine.groups[g].streams[i].id == id { s.play_stream(g, i); return }
+        }
+    }
+    s.mine.play_error = "That stream is no longer listed."
+}
+
 fn State.start_stream(mut s: State, id: str) {
     s.mine.playing = id.clone()
     s.mine.play_error = ""
@@ -635,6 +645,14 @@ pub fn State.flow_error(mut s: State, id: str, code: str, message: str) -> bool 
         s.mine.play_error = message.clone()
     } else if id == s.mine.person_request {
         s.mine.person_error = message.clone()
+    } else if id == s.details.request {
+        // A refused title (Kids, say) shows why on its own page.
+        s.details.loading = false
+        if code != "stale_epoch" { s.details.error = message.clone() }
+    } else if id == s.search_request {
+        s.search_loading = false
+        // Still said at the bottom of the window.
+        return false
     } else {
         return false
     }
@@ -648,6 +666,8 @@ pub fn State.flow_failed(mut s: State) {
     s.mine.edit_request = ""
     s.mine.play_request = ""
     s.mine.streams_loading = false
+    s.details.loading = false
+    s.search_loading = false
 }
 
 pub fn State.flow_reply(mut s: State, id: str, method: str, result: std.json.Value) {

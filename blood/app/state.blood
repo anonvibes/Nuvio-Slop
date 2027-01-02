@@ -223,6 +223,21 @@ fn State.forget_person(mut s: State) {
     for topic in personal { let _ = s.x.data.remove(topic.clone()) }
 }
 
+/// Home as the last person saw it: a Kids profile must not get a look at it while its own is on the way.
+fn State.forget_home(mut s: State) {
+    s.hero = []
+    s.hero_index = 0u64
+    s.shelves = []
+    s.continuing = []
+    s.home_first.clear()
+    s.home_loading = true
+    s.x.continuing = []
+    s.x.upcoming = []
+    s.x.watched = Set.new()
+    s.x.collections = []
+    s.x.trail = []
+}
+
 fn State.take_session(mut s: State, v: std.json.Value) {
     let person = s.active_profile
     let was_in = s.session == "signedIn"
@@ -231,6 +246,8 @@ fn State.take_session(mut s: State, v: std.json.Value) {
     s.profiles = parse_profiles(v)
     s.active_profile = json_u64(v, "activeProfile")
     if s.active_profile != person || (was_in && s.session == "signedOut") { s.forget_person() }
+    // Not on the first word of who is here: Home may already have arrived for them.
+    if (person != 0u64 && s.active_profile != person) || (was_in && s.session == "signedOut") { s.forget_home() }
     s.follow_session()
     s.follow_network(json_str(v, "networkCondition"))
 }

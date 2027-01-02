@@ -1,0 +1,72 @@
+namespace nuvioapp
+
+fn review_title() -> State {
+    let s = State.new()
+    s.screen = .Home
+    s.open_details("movie", "tt1")
+    s
+}
+
+test "a title the engine refuses says why instead of loading for ever" {
+    let s = review_title()
+    let id = s.details.request.clone()
+    s.apply_reply(id, "details.load", "{\"epoch\":0,\"error\":{\"code\":\"KIDS_TITLE_BLOCKED\",\"message\":\"Not for kids.\"}}")
+    assert !s.details.loading
+    assert s.details.error == "Not for kids."
+}
+
+test "a refused search stops saying it is searching" {
+    let s = State.new()
+    s.screen = .Search
+    s.search("matrix")
+    let id = s.search_request.clone()
+    s.apply_reply(id, "search.start", "{\"epoch\":0,\"error\":{\"code\":\"x\",\"message\":\"No luck\"}}")
+    assert !s.search_loading
+    assert s.notice == "No luck"
+}
+
+test "an engine that stops answering ends every Loading" {
+    let s = review_title()
+    s.search("matrix")
+    s.flow_failed()
+    assert !s.details.loading
+    assert !s.search_loading
+}
+
+fn switch_to(mut s: State, active: u64) {
+    s.apply_event("{\"topic\":\"session\",\"epoch\":0,\"data\":{\"status\":\"signedIn\",\"activeProfile\":$active,\"profiles\":[{\"id\":1,\"name\":\"A\"},{\"id\":2,\"name\":\"Kid\"}]}}")
+}
+
+test "nothing on Home stays behind for the next profile" {
+    let s = State.new()
+    switch_to(mut s, 1u64)
+    s.apply_event("{\"topic\":\"home\",\"epoch\":0,\"data\":{\"loading\":false,\"hero\":[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Grown-up film\"}],\"shelves\":[{\"key\":\"a\",\"title\":\"First\",\"items\":[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Grown-up film\"}]}]}}")
+    s.ask("home.extras.snapshot", "{}", "homeExtras")
+    s.apply_reply("b${s.sent}", "home.extras.snapshot", "{\"epoch\":0,\"result\":{\"continueWatching\":[{\"parentMetaId\":\"tt1\",\"parentMetaType\":\"movie\",\"videoId\":\"tt1\",\"title\":\"Grown-up film\"}]}}")
+    assert s.x.continuing.len() == 1u64
+    switch_to(mut s, 2u64)
+    assert s.shelves.is_empty() && s.hero.is_empty()
+    assert s.x.continuing.is_empty()
+}
+
+fn streams_listed(mut s: State, rows: str) {
+    s.apply_event("{\"topic\":\"streams\",\"epoch\":0,\"data\":{\"requestId\":\"${s.mine.streams_request}\",\"loading\":true,\"groups\":[{\"id\":\"g\",\"name\":\"G\",\"streams\":[$rows]}]}}")
+}
+
+test "Play in a stream's menu starts that stream even after the list has moved" {
+    let s = State.new()
+    s.screen = .Streams
+    s.mine.kind = "movie"
+    s.mine.video_id = "tt1"
+    s.load_streams(false)
+    let first = "{\"id\":\"s-1\",\"name\":\"One\",\"playable\":true}"
+    streams_listed(mut s, first)
+    update(mut s, Msg.Extra(ExtraMsg.Menu(MenuFor.Stream { group: 0u64, ix: 0u64 })))
+    let menu = std.mem.take(mut s.x.menu)
+    streams_listed(mut s, "{\"id\":\"s-2\",\"name\":\"Two\",\"playable\":true},$first")
+    for choice in move menu {
+        let Choice { label, note: _, on: _, act } = move choice
+        if label == "Play" { update(mut s, Msg.Extra(ExtraMsg.Do(act))) }
+    }
+    assert s.mine.playing == "s-1"
+}
