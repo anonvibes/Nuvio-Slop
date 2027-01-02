@@ -169,12 +169,17 @@ pub fn draw_details(mut v: ui.View<Msg>, s: State) {
                         paragraph(mut v, "about", m.description, 86u64, 6u64, 16.0, SUBTLE)
                         v.row("actions", ui.Box { gap: 14.0, align: .Center }) { mut v =>
                             let play = if s.mine.play_label.is_empty() { "Play" } else { s.mine.play_label.clone() }
-                            pill(mut v, "play", play, 200.0, true, Msg.Flow(FlowMsg.Play))
+                            v.col("playbox", ui.Box { w: .Hug }) { mut v =>
+                                v.on_right_click(Msg.Flow(FlowMsg.PlayManually))
+                                pill(mut v, "play", play, 200.0, true, Msg.Flow(FlowMsg.Play))
+                            }
                             if s.mine.resume_ms > 0u64 { pill(mut v, "again", "Start over", 150.0, false, Msg.Flow(FlowMsg.PlayFromStart)) }
                             let saved = s.in_library(m.id)
                             let words = if saved { "In Library" } else { "Add to Library" }
                             pill(mut v, "save", words, 180.0, false, Msg.ToggleLibrary)
                             pill(mut v, "watched", if s.x.title_watched.watched { "Watched" } else { "Mark as watched" }, 190.0, false, Msg.Flow(FlowMsg.ToggleWatched))
+                            if s.details.episodes.is_empty() { pill(mut v, "download", "Download", 150.0, false, Msg.Extra(ExtraMsg.Do(Act.OfferDownload { video: "", title: m.name.clone() }))) }
+                            else if s.can_shuffle() { pill(mut v, "shuffle", "Random episode", 180.0, false, Msg.Extra(ExtraMsg.Do(Act.Shuffle))) }
                             if s.x.rating.available {
                                 pill(mut v, "rate", if s.x.rating.value > 0i64 { "My rating: ${s.x.rating.value}" } else { "Rate" }, 150.0, false, Msg.Extra(ExtraMsg.Do(Act.Rate { video: "", title: m.name.clone() })))
                             }

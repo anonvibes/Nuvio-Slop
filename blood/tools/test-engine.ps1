@@ -1,4 +1,4 @@
-# Every engine test, in three groups at the same time. Needs BLOOD_CC (clang) and the path of blood.exe.
+# Every engine test, in four groups at the same time. Needs BLOOD_CC (clang) and the path of blood.exe.
 #   powershell -File tools/test-engine.ps1 <blood.exe> [log folder]
 # The sound and subtitle matching tests are heavy sums, so they run optimised.
 param([Parameter(Mandatory)][string]$Blood, [string]$Logs = "$env:TEMP\blood-engine-tests")
@@ -11,8 +11,10 @@ $first = 'account', 'bridge', 'content', 'core', 'debrid', 'home', 'library', 'm
 $holds = { param($d) @(Get-ChildItem $d -Recurse -Filter '*_tests.blood').Count -gt 0 }
 $rest = @(Get-ChildItem $engine -Directory | Where-Object { ($heavy + $first) -notcontains $_.Name -and (& $holds $_.FullName) } | ForEach-Object Name) +
     @(Get-ChildItem $engine -File -Filter '*_tests.blood' | ForEach-Object Name)
+# Every other name goes to the second half: together they take longest.
+$half = @(0, 1 | ForEach-Object { $side = $_; ,@(for ($i = $side; $i -lt $rest.Count; $i += 2) { $rest[$i] }) })
 $groups = [ordered]@{
-    sums = @($heavy, '--release'); first = @($first, '--dev'); rest = @($rest, '--dev')
+    sums = @($heavy, '--release'); first = @($first, '--dev'); rest1 = @($half[0], '--dev'); rest2 = @($half[1], '--dev')
 }
 $env:BLOOD_JOBS = [Math]::Max(2, [int]([Environment]::ProcessorCount / 3))
 $start = Get-Date

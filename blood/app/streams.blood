@@ -11,6 +11,7 @@ fn stream_card(mut v: ui.View<Msg>, s: State, group: u64, ix: u64) {
     let small = type_style(mut v, 13.0, FACE_TEXT, SUBTLE)
     v.col_at("stream", ix, ui.Box { gap: 6.0, pad: ui.Insets.xy(18.0, 14.0), style: card }) { mut v =>
         if s.mine.groups[group].streams[ix].playable { v.on_click(Msg.Flow(FlowMsg.PlayStream { group, ix })) }
+        v.on_right_click(Msg.Extra(ExtraMsg.Menu(MenuFor.Stream { group, ix })))
         v.text("name", shorten(s.mine.groups[group].streams[ix].name, 60u64), name)
         let lines = s.mine.groups[group].streams[ix].description.split("\n")
         for i in 0..std.num.min(lines.len(), 4u64) {
@@ -35,7 +36,8 @@ fn player_cover(mut v: ui.View<Msg>, s: State) {
     let black = fill_style(mut v, rgb(BG), 0.0)
     v.col("cover", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 18.0, style: black }) { mut v =>
         if !picture(mut v, s, "logo", s.mine.logo, LOGO_W, LOGO_H, .Fit) { v.text("t", shorten(s.mine.heading, 40u64), title) }
-        let words = if !s.mine.player_on { "Building player…" }
+        let words = if s.auto_waiting() { "Finding streams…" }
+            else if !s.mine.player_on { "Building player…" }
             else if s.mine.player_host == "native-window" { "Playing in the player window." }
             else { "Playing" }
         v.text("n", words, muted)
@@ -43,8 +45,33 @@ fn player_cover(mut v: ui.View<Msg>, s: State) {
     }
 }
 
+/// One chip per provider that found something or is still looking, over as many lines as they need.
+fn provider_chips(mut v: ui.View<Msg>, s: State, width: f32) {
+    let font = ui.Font.sized(14.0, FACE_STRONG)
+    // Group 0 is "All"; the others are one more than their place in the list.
+    let lines: Vec<Vec<u64>> = [[0u64]]
+    let used = v.measure_text("All", font) + 36.0
+    for i in 0..s.mine.groups.len() {
+        if s.mine.groups[i].streams.is_empty() && !s.mine.groups[i].loading { continue }
+        let w = v.measure_text(shorten(s.mine.groups[i].name, 24u64), font) + 44.0
+        let last = lines.len() - 1u64
+        if used + w > width { lines.push([i + 1u64]); used = w }
+        else { lines[last].push(i + 1u64); used += w }
+    }
+    for l in 0..lines.len() {
+        v.row_at("line", l, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            for n in lines[l] {
+                let (id, name) = if n == 0u64 { ("", "All") } else { (s.mine.groups[n - 1u64].id.clone(), shorten(s.mine.groups[n - 1u64].name, 24u64)) }
+                v.row_at("chip", n, ui.Box { w: .Hug }) { mut v =>
+                    filter_chip(mut v, "c", name, s.mine.filter == id, Msg.Flow(FlowMsg.Filter(id.clone())))
+                }
+            }
+        }
+    }
+}
+
 pub fn draw_streams(mut v: ui.View<Msg>, s: State) {
-    if s.mine.player_on || !s.mine.play_request.is_empty() {
+    if s.mine.player_on || !s.mine.play_request.is_empty() || s.auto_waiting() {
         player_cover(mut v, s)
         return
     }
@@ -64,16 +91,17 @@ pub fn draw_streams(mut v: ui.View<Msg>, s: State) {
                 if !s.mine.subheading.is_empty() { v.text("episode", shorten(s.mine.subheading, 36u64), sub) }
             }
             v.col("panel", ui.Box { w: .Fixed { pt: side }, h: .Fill, gap: 12.0 }) { mut v =>
-                v.row("filters", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let saver = json_str(s.topic("streamSelection"), "downloadFilterMode") == "data_saver"
+                v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     filter_chip(mut v, "refresh", "Refresh", false, Msg.Flow(FlowMsg.RefreshStreams))
-                    filter_chip(mut v, "all", "All", s.mine.filter.is_empty(), Msg.Flow(FlowMsg.Filter("")))
-                    for i in 0..std.num.min(s.mine.groups.len(), 4u64) {
-                        let on = s.mine.filter == s.mine.groups[i].id
-                        v.row_at("chip", i, ui.Box { w: .Hug }) { mut v =>
-                            filter_chip(mut v, "c", shorten(s.mine.groups[i].name, 18u64), on, Msg.Flow(FlowMsg.Filter(s.mine.groups[i].id.clone())))
-                        }
+                    filter_chip(mut v, "saver", if saver { "Data saver" } else { "Best quality" }, saver,
+                        Msg.Extra(ExtraMsg.Do(act_call("streams.downloadFilter.set", obj("mode", quoted(if saver { "best_quality" } else { "data_saver" }))))))
+                    if !s.mine.from_beginning && s.mine.resume_ms > 0u64 && s.x.streams_from == .Details && s.mine.video_id == s.mine.play_video {
+                        let note = type_style(mut v, 14.0, FACE_STRONG, SUBTLE)
+                        v.text("resume", "Resume from ${clock_text(s.mine.resume_ms)}", note)
                     }
                 }
+                provider_chips(mut v, s, side)
                 error_line_wide(mut v, "error", s.mine.play_error)
                 v.scroll("results", ui.Box { h: .Fill }) { mut v =>
                     v.col("list", ui.Box { gap: 10.0 }) { mut v =>

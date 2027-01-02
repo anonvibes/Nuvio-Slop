@@ -46,6 +46,8 @@ pub struct Extra {
     catalog_items: Vec<Media>
     /// The last search put in the history.
     remembered: str
+    /// What the download list on screen is for.
+    offered: str
 }
 
 pub enum ExtraMsg {
@@ -90,6 +92,17 @@ pub enum Act {
     SearchFor(str)
     /// The list of scores, for the title or one episode.
     Rate { video: str, title: str }
+    /// The list of download qualities, for the film (video "") or one episode.
+    OfferDownload { video: str, title: str }
+    /// Starts a download: `by` is "optionId" or "streamId".
+    Download { by: str, id: str, replace: bool }
+    PlayRow { group: u64, ix: u64 }
+    /// The stream list of the title on the page.
+    Browse
+    Shuffle
+    PlayRandom { video: str, manual: bool, restart: bool }
+    /// The stream list of one episode.
+    Choose(u64)
 }
 
 pub fn Extra.new() -> Extra {
@@ -99,7 +112,7 @@ pub fn Extra.new() -> Extra {
         menu: [], menu_title: "", watched: Set.new(), title_watched: TitleWatched.new(), season_chosen: false,
         continuing: [], upcoming: [], streams_from: .Details,
         continue_style: "wide", continue_click: "", continue_visible: true, collections: [], rules: Map.new(), rating: Rating.new(),
-        page_title: "", page_from: .Home, catalog_items: [], remembered: "",
+        page_title: "", page_from: .Home, catalog_items: [], remembered: "", offered: "",
     }
 }
 
@@ -262,7 +275,7 @@ pub fn State.extra_entered(mut s: State, screen: Screen) {
 }
 
 pub fn State.extra_topic(mut s: State, topic: str, data: std.json.Value) {
-    if !s.take_watching(topic, data) && !s.take_browse(topic, data) { s.x.data.insert(topic.clone(), data.clone()) }
+    if !s.take_watching(topic, data) && !s.take_browse(topic, data) && !s.take_sources(topic, data) { s.x.data.insert(topic.clone(), data.clone()) }
 }
 
 pub fn State.extra_reply(mut s: State, id: str, method: str, result: std.json.Value) {
@@ -279,7 +292,7 @@ pub fn State.extra_reply(mut s: State, id: str, method: str, result: std.json.Va
                     if s.x.shown.len() > 100u64 { let _ = s.x.shown.remove(0u64) ?? "" }
                 }
             }
-            if !s.take_watching(topic, result) && !s.take_browse(topic, result) { s.x.data.insert(move topic, result.clone()) }
+            if !s.take_watching(topic, result) && !s.take_browse(topic, result) && !s.take_sources(topic, result) { s.x.data.insert(move topic, result.clone()) }
         }
         return
     }
@@ -290,7 +303,10 @@ pub fn State.extra_reply(mut s: State, id: str, method: str, result: std.json.Va
 pub fn State.extra_failed(mut s: State, id: str) -> bool {
     let _ = s.x.changes.remove(id.clone())
     match s.x.asked.remove(id.clone()) {
-        .Some(topic) => quiet_topic(topic),
+        .Some(topic) => {
+            if topic.starts_with("quality:") { s.x.menu.clear() }
+            quiet_topic(topic)
+        },
         .None => false,
     }
 }
@@ -407,6 +423,13 @@ fn State.act(mut s: State, act: Act) {
             s.x.menu_title = title.clone()
             s.x.menu = s.rating_choices(video)
         },
+        .OfferDownload { video, title } => s.offer_download(video, title),
+        .Download { by, id, replace } => s.start_download(by, id, replace),
+        .PlayRow { group, ix } => s.play_stream(group, ix),
+        .Browse => s.play_title(false, true),
+        .Shuffle => s.shuffle_menu(),
+        .PlayRandom { video, manual, restart } => s.play_random(video, manual, restart),
+        .Choose(i) => s.play_episode(i, false, true),
         .Resume { video, beginning } => s.resume_continue(video, beginning),
     }
 }

@@ -24,6 +24,7 @@ pub struct StreamRow {
     name: str
     description: str
     playable: bool
+    downloadable: bool
 }
 
 pub struct StreamGroup {
@@ -111,6 +112,7 @@ pub struct Mine {
     player_host: str
     play_error: str
     from_beginning: bool
+    auto: Auto
 
     // People.
     person_request: str
@@ -135,7 +137,7 @@ pub fn Mine.new() -> Mine {
         play_video: "", play_label: "", resume_ms: 0u64, trailers: [], cast: [],
         kind: "", title_id: "", video_id: "", season: 0u64, episode: 0u64, heading: "", subheading: "",
         backdrop: "", logo: "", streams_request: "", streams_loading: false, groups: [], filter: "",
-        play_request: "", playing: "", player_on: false, player_host: "", play_error: "", from_beginning: false,
+        play_request: "", playing: "", player_on: false, player_host: "", play_error: "", from_beginning: false, auto: Auto.new(true),
         person_request: "", person_id: 0u64, person: .None, person_error: "", person_from_id: "", person_from_kind: "", step: 0i32, scroll: 0i32,
     }
 }
@@ -168,6 +170,8 @@ pub enum FlowMsg {
 
     Play
     PlayFromStart
+    /// Shows the stream list even when Settings picks a stream by itself.
+    PlayManually
     PlayEpisode(u64)
     RefreshStreams
     Filter(str)
@@ -344,7 +348,7 @@ fn State.submit_auth(mut s: State) {
 }
 
 /// Opens the stream list for the title on the details page, or for one of its episodes.
-fn State.open_streams(mut s: State, video_id: str, season: u64, episode: u64, episode_title: str, from_beginning: bool) {
+fn State.open_streams(mut s: State, video_id: str, season: u64, episode: u64, episode_title: str, from_beginning: bool, manual: bool) {
     let m = match s.details.media {
         .Some(m) => m,
         .None => return,
@@ -363,47 +367,54 @@ fn State.open_streams(mut s: State, video_id: str, season: u64, episode: u64, ep
     s.mine.from_beginning = from_beginning
     s.x.streams_from = .Details
     s.screen = .Streams
+    s.mine.auto.manual = manual
     s.load_streams()
 }
 
 fn State.load_streams(mut s: State) {
     s.mine.groups = []
     s.mine.streams_loading = true
+    s.mine.auto = Auto.new(s.mine.auto.manual)
+    s.ask("playbackSettings.snapshot", "{}", "playbackSettings")
     s.mine.play_error = ""
     let numbers = if s.mine.season > 0u64 || s.mine.episode > 0u64 { ",\"season\":${s.mine.season},\"episode\":${s.mine.episode}" } else { "" }
-    let params = "{\"type\":${quoted(s.mine.kind)},\"videoId\":${quoted(s.mine.video_id)},\"parentMetaId\":${quoted(s.mine.title_id)},\"manualSelection\":true$numbers}"
+    let params = "{\"type\":${quoted(s.mine.kind)},\"videoId\":${quoted(s.mine.video_id)},\"parentMetaId\":${quoted(s.mine.title_id)},\"manualSelection\":${s.mine.auto.manual}$numbers}"
     s.mine.streams_request = s.call("streams.load", params)
 }
 
-fn State.play_episode(mut s: State, ix: u64, from_beginning: bool) {
+fn State.play_episode(mut s: State, ix: u64, from_beginning: bool, manual: bool) {
     if ix >= s.details.episodes.len() { return }
     let id = s.details.episodes[ix].id.clone()
     let season = s.details.episodes[ix].season
     let episode = s.details.episodes[ix].episode
     let title = s.details.episodes[ix].title.clone()
-    s.open_streams(id, season, episode, title, from_beginning)
+    s.open_streams(id, season, episode, title, from_beginning, manual)
 }
 
 /// The Play button: what the engine says is next, else the first episode shown, else the film.
-fn State.play_title(mut s: State, from_beginning: bool) {
+fn State.play_title(mut s: State, from_beginning: bool, manual: bool) {
     let wanted = s.mine.play_video.clone()
     for i in 0..s.details.episodes.len() {
-        if s.details.episodes[i].id == wanted { s.play_episode(i, from_beginning); return }
+        if s.details.episodes[i].id == wanted { s.play_episode(i, from_beginning, manual); return }
     }
     if !s.details.episodes.is_empty() {
         for i in 0..s.details.episodes.len() {
-            if s.details.episodes[i].season == s.season { s.play_episode(i, from_beginning); return }
+            if s.details.episodes[i].season == s.season { s.play_episode(i, from_beginning, manual); return }
         }
         return
     }
     let id = if wanted.is_empty() { s.details_id.clone() } else { wanted }
-    s.open_streams(id, 0u64, 0u64, "", from_beginning)
+    s.open_streams(id, 0u64, 0u64, "", from_beginning, manual)
 }
 
 fn State.play_stream(mut s: State, group: u64, ix: u64) {
     if !s.mine.play_request.is_empty() || s.mine.player_on { return }
     if group >= s.mine.groups.len() || ix >= s.mine.groups[group].streams.len() { return }
-    let id = s.mine.groups[group].streams[ix].id.clone()
+    s.mine.auto.running = false
+    s.start_stream(s.mine.groups[group].streams[ix].id.clone())
+}
+
+fn State.start_stream(mut s: State, id: str) {
     s.mine.playing = id.clone()
     s.mine.play_error = ""
     let window = if s.host_window == 0u64 { "" } else { ",\"tauriHostWindow\":${s.host_window},\"tauriHostFullscreen\":false" }
@@ -414,6 +425,7 @@ fn State.play_stream(mut s: State, group: u64, ix: u64) {
 fn State.stop_playback(mut s: State) {
     if !s.mine.player_on && s.mine.play_request.is_empty() { return }
     let _ = s.call("playback.stop", "{}")
+    s.mine.auto.stopping = true
     s.mine.player_on = false
     s.mine.play_request = ""
     s.mine.playing = ""
@@ -435,19 +447,21 @@ fn State.open_person(mut s: State, ix: u64) {
     s.mine.person_request = s.call("details.person", "{\"personId\":$id}")
 }
 
+/// What was played counts at once.
+fn State.reread_progress(mut s: State) {
+    if s.screen == .Details { s.ask_title_watched() } else if s.screen == .Home { s.ask_home() }
+}
+
 /// Back, from wherever we are. Dialogs close first.
 pub fn State.go_back(mut s: State) {
     if s.mine.pin_mode != .Closed { s.pin_close() }
     else if s.mine.confirm_delete { s.mine.confirm_delete = false }
     else if s.screen == .Editor { s.leave_editor() }
     else if s.screen == .Streams {
-        if s.mine.player_on || !s.mine.play_request.is_empty() { s.stop_playback() }
-        else {
-            s.screen = s.x.streams_from
-            s.x.streams_from = .Details
-            // What was played counts at once.
-            if s.screen == .Details { s.ask_title_watched() } else { s.ask_home() }
-        }
+        s.stop_playback()
+        s.screen = s.x.streams_from
+        s.x.streams_from = .Details
+        s.reread_progress()
     } else if s.screen == .Person {
         let kind = s.mine.person_from_kind.clone()
         let id = s.mine.person_from_id.clone()
@@ -518,13 +532,14 @@ pub fn State.flow(mut s: State, move msg: FlowMsg) {
                 s.mine.pin_request = s.call("profiles.pin.clearWithPassword", params)
             }
         },
-        .Play => s.play_title(false),
-        .PlayFromStart => s.play_title(true),
-        .PlayEpisode(i) => s.play_episode(i, false),
+        .Play => s.play_title(false, false),
+        .PlayManually => s.play_title(false, true),
+        .PlayFromStart => s.play_title(true, false),
+        .PlayEpisode(i) => s.play_episode(i, false, false),
         .RefreshStreams => s.load_streams(),
         .Filter(id) => s.mine.filter = id,
         .PlayStream { group, ix } => s.play_stream(group, ix),
-        .StopPlayback => s.stop_playback(),
+        .StopPlayback => s.go_back(),
         .OpenTrailer(i) => {
             // Blood has no video element, so a trailer opens in the browser, as the React screen does
             // when it cannot play one itself.
@@ -577,6 +592,7 @@ pub fn State.flow_error(mut s: State, id: str, code: str, message: str) -> bool 
         s.mine.playing = ""
         s.mine.player_on = false
         if code != "CANCELLED" { s.mine.play_error = message.clone() }
+        s.auto_failed(code)
     } else if id == s.mine.streams_request {
         s.mine.streams_loading = false
         s.mine.play_error = message.clone()
@@ -638,6 +654,7 @@ pub fn State.flow_reply(mut s: State, id: str, method: str, result: std.json.Val
         if json_bool(result, "started") {
             s.mine.player_on = true
             s.mine.player_host = json_str(result, "host")
+            s.ask("streams.autoplay.consume", "{}", "autoplay")
         } else {
             s.mine.playing = ""
         }
@@ -650,12 +667,18 @@ pub fn State.flow_topic(mut s: State, topic: str, data: std.json.Value) {
     if topic == "streams" {
         if json_str(data, "requestId") != s.mine.streams_request { return }
         s.mine.streams_loading = json_bool(data, "loading")
+        s.mine.auto.listed = true
         s.mine.groups = parse_stream_groups(data)
     } else if topic == "playback" {
         let state = json_str(data, "state")
         if s.mine.player_on && (state == "stopped" || state == "failed" || state == "cancelled") {
             s.mine.player_on = false
             s.mine.playing = ""
+            // Watched to the end or closed in the player: back to where Play was pressed.
+            if state == "stopped" && s.screen == .Streams { s.go_back() }
+        } else if s.mine.auto.stopping && state == "stopped" {
+            s.mine.auto.stopping = false
+            s.reread_progress()
         }
     }
 }
@@ -695,6 +718,7 @@ pub fn parse_stream_groups(v: std.json.Value) -> Vec<StreamGroup> {
                             name: json_str(item, "name"),
                             description: json_str(item, "description"),
                             playable: json_bool(item, "playable"),
+                            downloadable: json_bool(item, "downloadable"),
                         })
                     }
                 }

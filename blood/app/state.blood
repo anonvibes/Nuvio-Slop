@@ -183,7 +183,7 @@ fn State.take_details(mut s: State, v: std.json.Value) {
     if json_str(v, "requestId") != s.details.request { return }
     s.details = parse_details(v)
     s.follow_play()
-    if !s.details.loading && s.extras_request.is_empty() { s.ask_title_watched(); s.ask_rating() }
+    if !s.details.loading && s.extras_request.is_empty() { s.ask_title_watched(); s.ask_rating(); s.ask_shuffle() }
     s.ask_extras()
 }
 

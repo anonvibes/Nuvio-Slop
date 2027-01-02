@@ -1,0 +1,133 @@
+namespace nuvioapp
+
+const AUTO_ON: str = "{\"topic\":\"playbackSettings\",\"epoch\":0,\"data\":{\"streamAutoPlayMode\":\"FIRST_STREAM\"}}"
+
+fn film_page() -> State {
+    let s = State.new()
+    s.open_details("movie", "tt1")
+    s.apply_event("{\"topic\":\"details\",\"epoch\":0,\"data\":{\"requestId\":\"${s.details.request}\",\"loading\":false,\"media\":{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Film\"}}}")
+    s
+}
+
+fn last_call(s: State, method: str) -> Request {
+    let at = 0u64
+    for i in 0..s.outbox.len() { if s.outbox[i].method == method { at = i } }
+    assert s.outbox[at].method == method
+    Request { id: s.outbox[at].id.clone(), method: s.outbox[at].method.clone(), params: s.outbox[at].params.clone(), epoch: 0u64 }
+}
+
+fn count_calls(s: State, method: str) -> u64 {
+    let n = 0u64
+    for call in s.outbox { if call.method == method { n += 1u64 } }
+    n
+}
+
+fn found_two(mut s: State) {
+    s.apply_event("{\"topic\":\"streams\",\"epoch\":0,\"data\":{\"requestId\":\"${s.mine.streams_request}\",\"loading\":false,\"groups\":[{\"id\":\"g\",\"name\":\"Addon\",\"streams\":[{\"id\":\"s1\",\"name\":\"One\",\"playable\":true,\"downloadable\":true},{\"id\":\"s2\",\"name\":\"Two\",\"playable\":true}]}]}}")
+}
+
+fn picked(mut s: State, id: str) {
+    s.apply_event("{\"topic\":\"streamSelection\",\"epoch\":0,\"data\":{\"autoPlayStreamId\":$id,\"autoPlay\":{\"overlayVisible\":false}}}")
+}
+
+test "automatic play starts the engine's pick, and moves on when it fails" {
+    let s = film_page()
+    s.apply_event(AUTO_ON)
+    s.flow(.Play)
+    assert last_call(s, "streams.load").params.contains("\"manualSelection\":false")
+    assert words_on(s).contains("Finding streams")
+    // A pick left over from the last search is not this film's.
+    picked(mut s, "\"old\"")
+    assert count_calls(s, "playback.start") == 0u64
+    found_two(mut s)
+    picked(mut s, "\"s1\"")
+    assert last_call(s, "playback.start").params.contains("\"streamId\":\"s1\"")
+    picked(mut s, "\"s1\"")
+    assert count_calls(s, "playback.start") == 1u64
+    let id = s.mine.play_request.clone()
+    s.apply_reply(id, "playback.start", "{\"epoch\":0,\"error\":{\"code\":\"STREAM_FAILED\",\"message\":\"Dead link\"}}")
+    assert last_call(s, "streams.autoplay.skip").params == "{\"streamId\":\"s1\"}"
+    picked(mut s, "\"s2\"")
+    assert last_call(s, "playback.start").params.contains("\"streamId\":\"s2\"")
+    let second = s.mine.play_request.clone()
+    s.apply_reply(second, "playback.start", "{\"epoch\":0,\"error\":{\"code\":\"AUTH_REQUIRED\",\"message\":\"Sign in\"}}")
+    assert count_calls(s, "streams.autoplay.skip") == 1u64
+    let words = words_on(s)
+    assert words.contains("Sign in")
+    assert words.contains("One")
+}
+
+test "choosing the stream by hand never starts one by itself" {
+    let s = film_page()
+    s.apply_event(AUTO_ON)
+    s.flow(.PlayManually)
+    assert last_call(s, "streams.load").params.contains("\"manualSelection\":true")
+    found_two(mut s)
+    picked(mut s, "\"s1\"")
+    assert count_calls(s, "playback.start") == 0u64
+    assert words_on(s).contains("Two")
+}
+
+test "the download list shows each quality, and asks before replacing a file" {
+    let s = film_page()
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.OfferDownload { video: "", title: "Film" })))
+    assert words_on(s).contains("Finding the best versions")
+    let ask = last_call(s, "downloads.qualityOptions")
+    assert ask.params == "{\"type\":\"movie\",\"id\":\"tt1\"}"
+    let id = ask.id.clone()
+    s.apply_reply(id, "downloads.qualityOptions", "{\"epoch\":0,\"result\":{\"loadedStreams\":3,\"options\":[{\"id\":\"q4\",\"tier\":\"uhd_4k\",\"hdr\":true,\"sizeBytes\":16106127360},{\"id\":\"q1\",\"tier\":\"fhd_1080\",\"sizeBytes\":null}]}}")
+    let words = words_on(s)
+    assert words.contains("4K HDR · Ultra HD · 15 GB")
+    assert words.contains("1080p · Full HD · Size unknown")
+    let act = s.x.menu[0].act.clone()
+    update(mut s, Msg.Extra(ExtraMsg.Do(act)))
+    let start = last_call(s, "downloads.startQuality")
+    assert start.params == "{\"optionId\":\"q4\",\"replaceConfirmed\":false}"
+    let sent = start.id.clone()
+    s.apply_reply(sent, "downloads.startQuality", "{\"epoch\":0,\"result\":{\"requiresConfirmation\":true,\"existing\":{\"title\":\"Film\"}}}")
+    assert words_on(s).contains("Replace Film?")
+    let again = s.x.menu[0].act.clone()
+    update(mut s, Msg.Extra(ExtraMsg.Do(again)))
+    let second = last_call(s, "downloads.startQuality")
+    assert second.params == "{\"optionId\":\"q4\",\"replaceConfirmed\":true}"
+    let done = second.id.clone()
+    s.apply_reply(done, "downloads.startQuality", "{\"epoch\":0,\"result\":{\"requiresConfirmation\":false}}")
+    assert words_on(s).contains("Download started.")
+}
+
+test "a closed download list stays closed, and a failed one says why" {
+    let s = film_page()
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.OfferDownload { video: "", title: "Film" })))
+    update(mut s, Msg.Extra(ExtraMsg.Close))
+    let id = last_call(s, "downloads.qualityOptions").id.clone()
+    s.apply_reply(id, "downloads.qualityOptions", "{\"epoch\":0,\"result\":{\"loadedStreams\":0,\"options\":[]}}")
+    assert s.x.menu.is_empty()
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.OfferDownload { video: "", title: "Film" })))
+    let second = last_call(s, "downloads.qualityOptions").id.clone()
+    s.apply_reply(second, "downloads.qualityOptions", "{\"epoch\":0,\"error\":{\"code\":\"x\",\"message\":\"No details\"}}")
+    assert s.x.menu.is_empty()
+    assert s.notice == "No details"
+}
+
+test "a random episode is offered, then played" {
+    let s = State.new()
+    s.open_details("series", "tt9")
+    s.apply_event("{\"topic\":\"details\",\"epoch\":0,\"data\":{\"requestId\":\"${s.details.request}\",\"loading\":false,\"media\":{\"id\":\"tt9\",\"type\":\"series\",\"name\":\"Show\"},\"episodes\":[{\"id\":\"e1\",\"title\":\"Pilot\",\"season\":1,\"episode\":1},{\"id\":\"e2\",\"title\":\"Second\",\"season\":1,\"episode\":2}]}}")
+    assert !words_on(s).contains("Random episode")
+    let id = last_call(s, "details.shuffle.snapshot").id.clone()
+    s.apply_reply(id, "details.shuffle.snapshot", "{\"epoch\":0,\"result\":{\"available\":true,\"allCount\":2,\"unwatchedCount\":1,\"episode\":null}}")
+    assert words_on(s).contains("Random episode")
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Shuffle)))
+    let pick = s.x.menu[0].act.clone()
+    update(mut s, Msg.Extra(ExtraMsg.Do(pick)))
+    let call = last_call(s, "details.shuffle.pick")
+    assert call.params.contains("\"includeWatched\":false")
+    let sent = call.id.clone()
+    s.apply_reply(sent, "details.shuffle.pick", "{\"epoch\":0,\"result\":{\"available\":true,\"allCount\":2,\"unwatchedCount\":1,\"episode\":{\"id\":\"e2\",\"title\":\"Second\",\"season\":1,\"episode\":2}}}")
+    assert s.x.menu_title == "S1 E2 · Second"
+    let play = s.x.menu[0].act.clone()
+    update(mut s, Msg.Extra(ExtraMsg.Do(play)))
+    assert last_call(s, "details.shuffle.save").params.contains("\"enabled\":true")
+    assert s.screen == .Streams
+    assert s.mine.video_id == "e2"
+}

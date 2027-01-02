@@ -82,8 +82,6 @@ test "the stream list belongs to the latest search, and Play sends the chosen ro
     assert s.mine.player_on
     s.apply_event("{\"topic\":\"playback\",\"epoch\":1,\"data\":{\"state\":\"stopped\"}}")
     assert !s.mine.player_on
-    assert s.screen == .Streams
-    s.go_back()
     assert s.screen == .Details
 }
 

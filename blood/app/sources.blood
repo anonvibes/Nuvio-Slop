@@ -1,0 +1,240 @@
+namespace nuvioapp
+
+// Around the stream list: playing the first good stream by itself, downloads with a choice of
+// quality, and a random episode.
+
+/// Where automatic play stands for the stream list on screen.
+pub struct Auto {
+    /// The person wants to choose the stream.
+    manual: bool
+    /// The engine has listed streams for this search, so its pick belongs to it.
+    listed: bool
+    pick: str
+    overlay: bool
+    /// The last pick that was started.
+    tried: str
+    /// The stream being opened was picked by the engine.
+    running: bool
+    /// A watch party link that would not start.
+    failed: str
+    /// The player was told to stop; the title's progress is read again once it has.
+    stopping: bool
+}
+
+pub fn Auto.new(manual: bool) -> Auto {
+    Auto { manual, listed: false, pick: "", overlay: false, tried: "", running: false, failed: "", stopping: false }
+}
+
+pub const DOWNLOAD_STARTED: str = "Download started."
+
+/// Failures that every stream of the title would share.
+fn title_level(code: str) -> bool {
+    let codes: Vec<str> = ["DETAILS_UNAVAILABLE", "CAPABILITY_UNAVAILABLE", "KIDS_TITLE_BLOCKED", "AUTH_REQUIRED",
+        "PROFILE_PIN_REQUIRED", "PROFILE_PIN_REJECTED", "FORBIDDEN", "UNAUTHORIZED"]
+    for known in codes { if known == code { return true } }
+    false
+}
+
+/// Whether Settings lets the engine choose the stream.
+pub fn State.auto_enabled(s: State) -> bool {
+    let p = s.topic("playbackSettings")
+    let mode = json_str(p, "streamAutoPlayMode")
+    mode == "FIRST_STREAM" || (mode == "REGEX_MATCH" && json_bool(p, "streamAutoPlayRegexUsable"))
+}
+
+/// The list stays hidden while the engine is still choosing.
+pub fn State.auto_waiting(s: State) -> bool {
+    if s.mine.auto.manual || s.mine.player_on || !s.mine.play_request.is_empty() { return false }
+    if s.topic("playbackSettings").is_null() { return s.mine.streams_loading }
+    let picked = !s.mine.auto.pick.is_empty() && s.mine.auto.pick != s.mine.auto.failed
+    s.auto_enabled() && (s.mine.streams_loading || picked || s.mine.auto.overlay)
+}
+
+fn State.take_selection(mut s: State, v: std.json.Value) {
+    if s.screen != .Streams || !s.mine.auto.listed { return }
+    s.mine.auto.pick = json_str(v, "autoPlayStreamId")
+    s.mine.auto.overlay = json_bool(jsub(v, "autoPlay"), "overlayVisible")
+    let id = s.mine.auto.pick.clone()
+    if s.mine.auto.manual || id.is_empty() || id == s.mine.auto.tried { return }
+    if s.mine.player_on || !s.mine.play_request.is_empty() { return }
+    s.mine.auto.tried = id.clone()
+    s.mine.auto.running = true
+    s.start_stream(id)
+}
+
+/// The picked stream would not start: the next one, unless every stream would fail the same way.
+pub fn State.auto_failed(mut s: State, code: str) {
+    if !s.mine.auto.running { return }
+    s.mine.auto.running = false
+    if code == "CANCELLED" { return }
+    let id = s.mine.auto.tried.clone()
+    let shared = false
+    for g in s.mine.groups {
+        if g.id != "party-shared" { continue }
+        for row in g.streams { if row.id == id { shared = true } }
+    }
+    if shared { s.mine.auto.failed = id.clone() }
+    if shared || title_level(code) {
+        s.mine.auto.pick = ""
+        s.mine.auto.overlay = false
+        s.ask("streams.autoplay.consume", "{}", "autoplay")
+    } else {
+        s.ask("streams.autoplay.skip", obj("streamId", quoted(id)), "autoplay")
+    }
+}
+
+fn two_digits(n: u64) -> str { if n < 10u64 { "0$n" } else { "$n" } }
+
+/// "1:02:03", or "2:03" under an hour.
+pub fn clock_text(ms: u64) -> str {
+    let all = ms / 1000u64
+    let (h, m, sec) = (all / 3600u64, all % 3600u64 / 60u64, all % 60u64)
+    if h > 0u64 { "$h:${two_digits(m)}:${two_digits(sec)}" } else { "$m:${two_digits(sec)}" }
+}
+
+// Downloads.
+
+pub fn size_text(bytes: f64) -> str {
+    if bytes <= 0.0 { return "Size unknown" }
+    let gb = bytes / 1073741824.0
+    if gb >= 10.0 { return "${(gb + 0.5).to_u64()} GB" }
+    if gb >= 1.0 {
+        let tenths = (gb * 10.0 + 0.5).to_u64()
+        return "${tenths / 10u64}.${tenths % 10u64} GB"
+    }
+    "${std.num.max((bytes / 1048576.0 + 0.5).to_u64(), 1u64)} MB"
+}
+
+fn quality_label(option: std.json.Value) -> str {
+    let tier = json_str(option, "tier")
+    let name = if tier == "uhd_4k" { if json_bool(option, "hdr") { "4K HDR · Ultra HD" } else { "4K · Ultra HD" } }
+        else if tier == "fhd_1080" { "1080p · Full HD" }
+        else if tier == "hd_720" { "720p · HD" }
+        else if tier == "sd" { "480p · SD" }
+        else { tier }
+    let large = if json_bool(option, "overBudget") { " · Large file" } else { "" }
+    "$name$large · ${size_text(jnum(option, "sizeBytes", 0.0))}"
+}
+
+/// Opens the quality list for the film on the page, or for one of its episodes.
+pub fn State.offer_download(mut s: State, video: str, title: str) {
+    let .Some(m) = s.details.media else { return }
+    let out = "{\"type\":${quoted(m.kind)},\"id\":${quoted(s.details_id)}"
+    if !video.is_empty() { out.push(",\"videoId\":${quoted(video)}") }
+    out.push("}")
+    s.x.offered = "$video@${s.details_id}"
+    s.x.menu_title = "Download ${title}"
+    let wait: Vec<Choice> = []
+    choice(mut wait, "Finding the best versions to download…", false, Act.Nothing)
+    s.x.menu = move wait
+    s.ask("downloads.qualityOptions", out, "quality:${s.x.offered}")
+}
+
+fn State.take_quality(mut s: State, v: std.json.Value) {
+    // Closed, or another menu is open by now.
+    if s.x.menu.is_empty() || !s.x.menu_title.starts_with("Download ") { return }
+    let rows: Vec<Choice> = []
+    for option in jlist(v, "options") {
+        choice(mut rows, quality_label(option), false, Act.Download { by: "optionId", id: json_str(option, "id"), replace: false })
+    }
+    if rows.is_empty() {
+        let none = jint(v, "loadedStreams", 0i64) == 0i64
+        choice(mut rows, if none { "No streams were found for this title." } else { "No stream fits your download limits." }, false, Act.Nothing)
+        if !none { choice(mut rows, "Browse all streams", false, Act.Browse) }
+    }
+    choice(mut rows, "Download filter…", false, Act.Filter)
+    s.x.menu = move rows
+}
+
+pub fn State.start_download(mut s: State, by: str, id: str, replace: bool) {
+    let method = if by == "optionId" { "downloads.startQuality" } else { "downloads.enqueue" }
+    s.ask(method, "{${quoted(by)}:${quoted(id)},\"replaceConfirmed\":$replace}", "download:$by:$id")
+}
+
+fn State.take_download(mut s: State, what: str, v: std.json.Value) {
+    if !json_bool(v, "requiresConfirmation") { s.notice = DOWNLOAD_STARTED; return }
+    let by = if what.starts_with("optionId:") { "optionId" } else { "streamId" }
+    let id = what[by.len() + 1u64..what.len()].clone()
+    s.x.menu_title = "Replace ${json_str(jsub(v, "existing"), "title")}?"
+    let rows: Vec<Choice> = []
+    choice(mut rows, "Replace download (deletes the old file)", false, Act.Download { by, id, replace: true })
+    choice(mut rows, "Keep existing", false, Act.Nothing)
+    s.x.menu = move rows
+}
+
+/// The right-click menu of a stream.
+pub fn State.stream_menu(s: State, mut rows: Vec<Choice>, group: u64, ix: u64) -> str {
+    if group >= s.mine.groups.len() || ix >= s.mine.groups[group].streams.len() { return "" }
+    let row = s.mine.groups[group].streams[ix]
+    if row.playable { choice(mut rows, "Play", false, Act.PlayRow { group, ix }) }
+    if row.downloadable { choice(mut rows, "Download file", false, Act.Download { by: "streamId", id: row.id.clone(), replace: false }) }
+    row.name.clone()
+}
+
+// Random episode.
+
+fn shuffle_base(s: State) -> str {
+    let kind = match s.details.media { .Some(m) => m.kind.clone(), .None => "" }
+    "{\"type\":${quoted(kind)},\"id\":${quoted(s.details_id)}"
+}
+
+pub fn State.ask_shuffle(mut s: State) {
+    if s.details.episodes.is_empty() { return }
+    s.ask("details.shuffle.snapshot", "${shuffle_base(s)}}", "shuffle:${s.details_id}")
+}
+
+pub fn State.can_shuffle(s: State) -> bool { json_bool(s.topic("shuffle:${s.details_id}"), "available") }
+
+fn State.shuffle_menu(mut s: State) {
+    let v = s.topic("shuffle:${s.details_id}")
+    let base = shuffle_base(s)
+    let into = "shufflePick:${s.details_id}"
+    let rows: Vec<Choice> = []
+    let e = jsub(v, "episode")
+    let all = jint(v, "allCount", 0i64)
+    let fresh = jint(v, "unwatchedCount", 0i64)
+    let with_seen = json_bool(v, "includeWatched")
+    if e.is_null() {
+        s.x.menu_title = "Random episode"
+        if fresh > 0i64 { choice(mut rows, "Unwatched episodes ($fresh)", false, fetch("details.shuffle.pick", "$base,\"includeWatched\":false,\"reroll\":false}", into)) }
+        if all > 0i64 { choice(mut rows, "Include watched ($all)", false, fetch("details.shuffle.pick", "$base,\"includeWatched\":true,\"reroll\":false}", into)) }
+        else { choice(mut rows, "No episode has come out yet.", false, Act.Nothing) }
+    } else {
+        s.x.menu_title = "S${jint(e, "season", 0i64)} E${jint(e, "episode", 0i64)} · ${json_str(e, "title")}"
+        let id = json_str(e, "id")
+        let resume = json_bool(v, "resume")
+        choice(mut rows, if resume { "Resume" } else { "Play" }, false, Act.PlayRandom { video: id.clone(), manual: false, restart: false })
+        choice(mut rows, "Choose stream", false, Act.PlayRandom { video: id.clone(), manual: true, restart: false })
+        if resume { choice(mut rows, "Start from beginning", false, Act.PlayRandom { video: id.clone(), manual: false, restart: true }) }
+        choice(mut rows, "Shuffle again", false, fetch("details.shuffle.pick", "$base,\"includeWatched\":$with_seen,\"reroll\":true}", into))
+        choice(mut rows, "Include watched episodes", with_seen, fetch("details.shuffle.pick", "$base,\"includeWatched\":${!with_seen},\"reroll\":true}", into))
+    }
+    s.x.menu = move rows
+}
+
+/// From now on the next episode of this show is a random one too.
+pub fn State.play_random(mut s: State, video: str, manual: bool, restart: bool) {
+    let with_seen = json_bool(s.topic("shuffle:${s.details_id}"), "includeWatched")
+    s.ask("details.shuffle.save", "${shuffle_base(s)},\"enabled\":true,\"includeWatched\":$with_seen}", "shuffle:${s.details_id}")
+    for i in 0..s.details.episodes.len() {
+        if s.details.episodes[i].id == video { s.play_episode(i, restart, manual); return }
+    }
+}
+
+/// Answers and events for this file. True when the topic has been dealt with.
+pub fn State.take_sources(mut s: State, topic: str, v: std.json.Value) -> bool {
+    if topic == "streamSelection" { s.take_selection(v); return false }
+    if topic == "autoplay" { return true }
+    if topic.starts_with("quality:") {
+        if topic[8u64..topic.len()] == s.x.offered { s.take_quality(v) }
+        return true
+    }
+    if topic.starts_with("download:") { s.take_download(topic[9u64..topic.len()].clone(), v); return true }
+    if topic.starts_with("shufflePick:") {
+        let id = topic[12u64..topic.len()].clone()
+        s.x.data.insert("shuffle:$id", v.clone())
+        if id == s.details_id && s.screen == .Details { s.shuffle_menu() }
+        return true
+    }
+    false
+}
