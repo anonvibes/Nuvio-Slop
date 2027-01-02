@@ -68,8 +68,19 @@ available yet".
 The saved sign-in is read before the first call, a renewal, lost sign-in or server switch is followed, and a
 sign-in the server refuses signs out (`account/session_check.blood`). Tested against a stand-in server and a
 throwaway registry key (`bridge/session_flow_tests.blood`); real mode itself has not been run.
-- Differs from Rust: a renewal refused while another app has its own account saved leaves the data folder
-  alone (Rust's automatic renewal empties it). A refused call is acted on by the server loop, a moment later.
+- Differs from Rust: while another app has its own account saved, ours is not renewed; this app signs out
+  and leaves the data folder and that sign-in alone (Rust's automatic renewal writes over it, or empties the
+  folder when refused). A refused call is acted on by the server loop, a moment later.
+- Differs from Rust: a renewal signs out only when the answer names the token or session as invalid; any
+  other refusal (a proxy's 403, a 408) keeps the sign-in and is tried again.
+- A refused registry write is tried again after 5 s. Closing waits up to 2 s for a renewal that is out.
+- A settings or key file that cannot be read stops that sync.
+- Only a key typed here and not yet uploaded is sent before the pull, as in Rust.
+- Coming back to the window loads the account's data again only when the last load failed. Rust's pull of
+  library and history on focus (at most every 2 minutes) and every 15 minutes is not ported.
+- The settings export was compared with Rust's by reading and with a written-out fixture; Rust was not run
+  on it.
+- The start check still signs out on any 401 from the user lookup, as Rust does.
 - Differs from Rust: a server switch drops the old server's sign-in held in memory, and a refused call is
   ignored once someone has signed in again since it was made.
 - Not ported: the sign-out check after a failed media server sync.

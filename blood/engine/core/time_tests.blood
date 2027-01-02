@@ -20,3 +20,14 @@ test "redacts urls tokens and secrets" {
     assert !out.contains("\n")
     assert redact("{\"access_token\":\"abc.def\"}") == "{\"access_token\":\"[redacted]\"}"
 }
+
+test "times saved by the older apps are read: nine fraction digits and an offset" {
+    let base = iso_to_millis("2026-12-30T10:00:00Z") ?? 0i64
+    assert base > 0i64
+    assert (iso_to_millis("2026-12-30T10:00:00.123456789Z") ?? 0i64) == base + 123i64
+    assert (iso_to_millis("2026-12-30T12:00:00.123456789+02:00") ?? 0i64) == base + 123i64
+    assert (iso_to_millis("2026-12-30T10:00:00.123456789") ?? 0i64) == base + 123i64
+    let saved = Session.from_json("{\"access_token\":\"a\",\"expiresAt\":\"2026-12-30T10:00:00.123456789Z\"}")
+    assert saved.is_some()
+    if saved is .Some(s) { assert (s.expires_at_millis() ?? 0i64) == base + 123i64 }
+}
