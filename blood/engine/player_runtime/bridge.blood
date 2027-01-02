@@ -13,7 +13,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     match method {
         "playback.start" => .Some(nuvio.bridge.MethodOptions.serial()),
         "playback.stop" => .Some(nuvio.bridge.MethodOptions.beside()),
-        "app.openExternal" | "playback.restoreFromPip" => .Some(nuvio.bridge.MethodOptions.serial()),
+        "playback.restoreFromPip" => .Some(nuvio.bridge.MethodOptions.serial()),
         "playback.hostFullscreenChanged" => .Some(nuvio.bridge.MethodOptions { epoch_optional: true }),
         _ => .None,
     }
@@ -31,7 +31,6 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
             stop(app)?
             "{}"
         },
-        "app.openExternal" => open_external(app, call)?,
         "playback.restoreFromPip" => {
             app.player.send(Command.RestoreFromPip)
             "{}"
@@ -46,7 +45,8 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     }
 }
 
-fn open_external(app: nuvio.App, call: nuvio.bridge.Call) -> str
+/// `app.openExternal`: only the player thread holds the host that starts the browser.
+pub fn open_external(app: nuvio.App, call: nuvio.bridge.Call) -> str
     needs { std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
     let url: str = call.str_param("url")?.clone()
     let parsed: Option<std.url.Url> = try std.url.parse(url)

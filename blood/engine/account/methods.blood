@@ -1,7 +1,6 @@
 namespace nuvio.account
 
 // The account methods the screens call (account/bridge.rs and the session half of the runtime).
-// The same half of the bridge answers app.openExternal (player_runtime/bridge.blood).
 
 const NOT_YET: str = "This is not available in this build yet"
 const SUPPORTERS_WALL_URL: str = "https://nuvio.tv/api/supporters/wall"
@@ -737,13 +736,7 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         publish(app, "authOptions")
         return session_json(app)
     }
-    if method == "app.openExternal" {
-        let url = call.str_param("url")?
-        if !nuvio.player_runtime.is_web_url(url) { fail nuvio.bridge.BridgeError.failed("Expected a web URL") }
-        // Only the player thread holds the host that starts the browser.
-        app.player.send(nuvio.player_runtime.Command.Browse { url })
-        return "{\"opened\":true}"
-    }
+    if method == "app.openExternal" { return nuvio.player_runtime.open_external(app, call)? }
     if method == "app.visibility" {
         let .Some(visible) = call.opt_bool("visible") else { fail nuvio.bridge.BridgeError.failed("visible must be a boolean") }
         if visible { check_network(app) }

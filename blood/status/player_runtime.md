@@ -38,7 +38,7 @@ player (2027-01-02); hosting and episode changes inside the player have no end-t
 ## Left out
 
 - media-server playback, in-app YouTube, plugin scrapers, downloads playback;
-- external player launch and opening web links (`open_url` answers false, so the start reports a failure);
+- external player launch (web links do open, on Windows only);
 - scrobbling and add-on player events;
 - copying the party invite (there is no clipboard here; the party code is shown instead);
 - stream badges and debrid presentation in the panels, Data Saver in auto-play;
