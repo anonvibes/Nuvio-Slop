@@ -416,7 +416,7 @@ pub fn rows_detail_page(s: State) -> Vec<Row> {
             for g in 1i64..4i64 {
                 choice(mut choices, "Group $g", group == g, act_call("metadataSettings.setTabGroup", obj2("section", quoted(key), "groupId", "$g")))
             }
-            pick(mut rows, "Tab group", "", move choices)
+            pick(mut rows, "Tab group for $name", "", move choices)
         }
     }
     rows

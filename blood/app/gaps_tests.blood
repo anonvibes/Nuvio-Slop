@@ -463,3 +463,17 @@ test "the community page fetches its lists as it opens and shows the names" {
     assert found
     assert !p.s.asking("contributors")
 }
+
+test "each section's tab group row is named after the section, not numbered" {
+    let s = State.new()
+    s.screen = .Settings
+    s.x.page = "details"
+    s.apply_event("{\"topic\":\"metadataSettings\",\"epoch\":0,\"data\":{\"tabLayout\":true,\"items\":[{\"key\":\"CAST\",\"title\":\"Cast\",\"enabled\":true,\"canBeTabbed\":true,\"order\":0},{\"key\":\"TRAILERS\",\"title\":\"Trailers\",\"enabled\":true,\"canBeTabbed\":true,\"order\":1}]}}")
+    let names: Vec<str> = []
+    for row in rows_detail_page(s) {
+        if row is .Pick { title, .. } { if title.starts_with("Tab group") { names.push(title.clone()) } }
+    }
+    assert names.len() == 2u64
+    assert names[0] == "Tab group for Cast"
+    assert names[1] == "Tab group for Trailers"
+}
