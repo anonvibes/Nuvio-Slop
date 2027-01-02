@@ -106,8 +106,10 @@ pub layer PlayerHost.Native(move initial: nuvio.native.PlayerService, player: u6
             nuvio.native.put_desktop(player, move d)
         }
     }
-    /// Opening the user's browser needs a Windows call the native area does not have yet.
-    fn open_url(url: str) -> bool { false }
+    fn open_url(url: str) -> bool {
+        if !(std.os.target() is .Windows) || !is_web_url(url) { return false }
+        nuvio.native.shell_open(url, nuvio.native.SHOW_NORMAL)
+    }
 }
 
 fn close_service(move cell: std.sync.Mutex<nuvio.native.PlayerService>) {

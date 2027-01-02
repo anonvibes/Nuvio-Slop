@@ -1,0 +1,376 @@
+namespace nuvioapp
+
+// Pages reached from Home and Search: a whole catalog, a collection's folder, the collection rows,
+// recent searches and the reader's own rating.
+
+/// A folder of a collection, as a tile on Home.
+pub struct FolderTile {
+    id: str
+    title: str
+    image: str
+    /// "poster", "square" or "landscape".
+    shape: str
+    hide_title: bool
+}
+
+pub struct CollectionRow {
+    id: str
+    title: str
+    pinned: bool
+    folders: Vec<FolderTile>
+}
+
+/// The user's rating of the title on the details page.
+pub struct Rating {
+    available: bool
+    provider: str
+    /// 0 when there is none.
+    value: i64
+}
+
+pub fn Rating.new() -> Rating { Rating { available: false, provider: "", value: 0i64 } }
+
+/// How "Home layout" in Settings treats one row.
+pub struct RowRule {
+    order: i64
+    enabled: bool
+    title: str
+}
+
+/// What goes where on Home: a collection or a row of titles, by its place in its own list.
+@derive(Copy, Eq)
+pub struct HomeRow {
+    order: i64
+    collection: bool
+    ix: u64
+}
+
+pub fn parse_collections(v: std.json.Value) -> Vec<CollectionRow> {
+    let out: Vec<CollectionRow> = []
+    for c in jlist(v, "items") {
+        let folders: Vec<FolderTile> = []
+        for f in jlist(c, "folders") {
+            let shape = json_str(f, "tileShape").lower()
+            if shape == "wide" { shape = "landscape" }
+            if shape != "landscape" && shape != "square" { shape = "poster" }
+            folders.push(FolderTile { id: json_str(f, "id"), title: json_str(f, "title"), image: json_str(f, "coverImageUrl"), shape, hide_title: json_bool(f, "hideTitle") })
+        }
+        out.push(CollectionRow { id: json_str(c, "id"), title: json_str(c, "title"), pinned: json_bool(c, "pinToTop"), folders })
+    }
+    out
+}
+
+fn parse_rules(appearance: std.json.Value) -> Map<str, RowRule> {
+    let out: Map<str, RowRule> = Map.new()
+    for item in jlist(jsub(appearance, "home"), "items") {
+        let rule = RowRule { order: jint(item, "order", 9999i64), enabled: jbool_or(item, "enabled", true), title: json_str(item, "title") }
+        let collection = json_str(item, "collectionId")
+        out.insert(if collection.is_empty() { json_str(item, "key") } else { "collection:$collection" }, rule)
+    }
+    out
+}
+
+/// Home's rows from top to bottom. Pinned collections come first, unknown ones last.
+pub fn State.home_rows(s: State) -> Vec<HomeRow> {
+    let out: Vec<HomeRow> = []
+    for i in 0..s.x.collections.len() {
+        if s.x.collections[i].folders.is_empty() { continue }
+        let order = 1000000i64
+        if s.x.rules.get_view("collection:${s.x.collections[i].id}") is .Some(rule) {
+            if !rule.enabled { continue }
+            order = rule.order
+        }
+        out.push(HomeRow { order: if s.x.collections[i].pinned { -1i64 } else { order }, collection: true, ix: i })
+    }
+    for i in 0..s.shelves.len() {
+        let order = i.to_i64()
+        if s.x.rules.get_view(s.shelves[i].key) is .Some(rule) { order = rule.order }
+        out.push(HomeRow { order, collection: false, ix: i })
+    }
+    // Rows with the same place keep the order they came in.
+    for i in 1u64..std.num.max(out.len(), 1u64) {
+        let row = out[i]
+        let at = i
+        while at > 0u64 && out[at - 1u64].order > row.order { out[at] = out[at - 1u64]; at -= 1u64 }
+        out[at] = row
+    }
+    out
+}
+
+// What the engine is asked, and where the answers go.
+
+/// True when the topic is kept here instead of in `x.data`.
+pub fn State.take_browse(mut s: State, topic: str, v: std.json.Value) -> bool {
+    if topic == "collections" { s.x.collections = parse_collections(v) }
+    else if topic == "appearance" { s.x.rules = parse_rules(v) }
+    else if topic == "catalog" { s.x.catalog_items = parse_media_list(v, "items") }
+    else if topic.starts_with("rating:") {
+        if topic[7u64..topic.len()] != s.details_id { return true }
+        let now = v.clone()
+        if v.get_view("saved") is .Some(saved) {
+            now = jsub(v, "rating")
+            if !(saved.as_bool() ?? false) { s.notice = "Your rating could not be saved on ${json_str(now, "provider")}." }
+        }
+        s.x.rating = Rating { available: json_bool(now, "available"), provider: json_str(now, "provider"), value: jnum(now, "rating", 0.0).to_i64() }
+        return true
+    } else if topic == "episodeRating" {
+        if !json_bool(v, "saved") { s.notice = "Your rating could not be saved on ${s.x.rating.provider}." }
+        return true
+    }
+    false
+}
+
+pub fn State.ask_rating(mut s: State) {
+    if s.details.media is .Some(m) {
+        s.ask("details.rating.snapshot", obj2("type", quoted(m.kind), "id", quoted(s.details_id)), "rating:${s.details_id}")
+    }
+}
+
+/// The scores to choose from, for the title or (with `video`) one of its episodes.
+pub fn State.rating_choices(s: State, video: str) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    let kind = match s.details.media { .Some(m) => m.kind.clone(), .None => return out }
+    let base = "{\"type\":${quoted(kind)},\"id\":${quoted(s.details_id)}"
+    if !video.is_empty() { base = "$base,\"videoId\":${quoted(video)}" }
+    let into = if video.is_empty() { "rating:${s.details_id}" } else { "episodeRating" }
+    let current = if video.is_empty() { s.x.rating.value } else { 0i64 }
+    for i in 0i64..10i64 {
+        let score = 10i64 - i
+        choice(mut out, "$score out of 10", score == current, fetch("details.rating.set", "$base,\"rating\":$score}", into))
+    }
+    if current > 0i64 || !video.is_empty() { choice(mut out, "Remove my rating", false, fetch("details.rating.set", "$base,\"rating\":null}", into)) }
+    out
+}
+
+pub fn State.open_catalog(mut s: State, key: str, source: str, title: str) {
+    let _ = s.x.data.remove("catalog")
+    s.x.catalog_items = []
+    s.x.page_title = title.clone()
+    s.x.page_from = s.screen
+    s.screen = .Catalog
+    s.ask("catalog.open", "{\"key\":${quoted(key)},\"source\":${quoted(source)},\"title\":${quoted(title)}}", "catalog")
+}
+
+pub fn State.open_folder(mut s: State, collection: str, folder: str, title: str) {
+    let _ = s.x.data.remove("folderDetail")
+    s.x.page_title = title.clone()
+    s.x.page_from = s.screen
+    s.screen = .Folder
+    s.ask("collections.folder.open", obj2("collectionId", quoted(collection), "folderId", quoted(folder)), "folderDetail")
+}
+
+/// A search that found something is remembered, once.
+pub fn State.remember_search(mut s: State) {
+    if s.search_loading || s.results.is_empty() || s.query == s.x.remembered { return }
+    s.x.remembered = s.query.clone()
+    let _ = s.call("search.historyRecord", obj("query", quoted(s.query)))
+}
+
+// Drawing.
+
+fn page_act(act: Act) -> Msg { Msg.Extra(ExtraMsg.Do(act.clone())) }
+
+fn page_head(mut v: ui.View<Msg>, title: str, about: str) {
+    v.col("head", ui.Box { gap: 6.0, pad: ui.Insets { left: PAGE_PAD, top: 96.0, right: PAGE_PAD, bottom: 14.0 } }) { mut v =>
+        let big = type_style(mut v, 34.0, FACE_HEAVY, TEXT)
+        let small = type_style(mut v, 15.0, FACE_TEXT, MUTED)
+        v.text("title", title, big)
+        if !about.is_empty() { v.text("about", about, small) }
+    }
+}
+
+fn page_back(mut v: ui.View<Msg>) {
+    v.row("backrow", ui.Box { pad: ui.Insets.all(24.0) }) { mut v => round_button(mut v, "back", ICON_BACK, 44.0, Msg.Flow(FlowMsg.Escape)) }
+}
+
+fn page_words(mut v: ui.View<Msg>, text: str) {
+    let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
+    v.row("words", ui.Box { justify: .Center, pad: ui.Insets.all(40.0) }) { mut v => v.text("t", text, muted) }
+}
+
+fn more_button(mut v: ui.View<Msg>, live: bool, act: Act) {
+    v.row("more", ui.Box { justify: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+        small_button(mut v, "b", if live { "Show more" } else { "Loading…" }, 140.0, live, page_act(act))
+    }
+}
+
+pub fn draw_catalog(mut v: ui.View<Msg>, s: State) {
+    let width = v.vp().w
+    let c = s.topic("catalog")
+    v.stack("catalog", ui.Box { h: .Fill }) { mut v =>
+        v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            page_head(mut v, if json_str(c, "title").is_empty() { s.x.page_title.clone() } else { json_str(c, "title") }, json_str(c, "subtitle"))
+            let problem = json_str(c, "error")
+            if !s.x.catalog_items.is_empty() { grid(mut v, s, s.x.catalog_items, width) }
+            else if c.is_null() && !s.extra_busy() { page_words(mut v, "This catalog is no longer available.") }
+            else if c.is_null() || json_bool(c, "loading") { page_words(mut v, "Loading…") }
+            else { page_words(mut v, if problem.is_empty() { "Nothing here yet." } else { problem }) }
+            if json_bool(c, "hasMore") { more_button(mut v, !json_bool(c, "loading"), fetch("catalog.loadMore", "{}", "catalog")) }
+            gap(mut v, "end", 40.0)
+        }
+        page_back(mut v)
+    }
+}
+
+pub fn draw_folder(mut v: ui.View<Msg>, s: State) {
+    let width = v.vp().w
+    let f = s.topic("folderDetail")
+    let tabs = jlist(f, "tabs")
+    v.stack("folder", ui.Box { h: .Fill }) { mut v =>
+        v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            page_head(mut v, s.x.page_title, json_str(f, "collectionTitle"))
+            if f.is_null() || (tabs.is_empty() && json_bool(f, "isLoading")) { page_words(mut v, if s.extra_busy() || json_bool(f, "isLoading") { "Loading…" } else { "This folder could not be opened." }) }
+            else if json_str(f, "viewMode") == "TABBED_GRID" { folder_tabs(mut v, s, tabs, jint(f, "selectedTabIndex", 0i64), width) }
+            else {
+                let shown = 0u64
+                for i in 0..tabs.len() {
+                    let items = parse_media_list(tabs[i], "items")
+                    if json_bool(tabs[i], "isAllTab") || items.is_empty() { continue }
+                    shown += 1u64
+                    paged_rail(mut v, s, i, "folder:$i", json_str(tabs[i], "label"), items, "")
+                }
+                if shown == 0u64 { page_words(mut v, folder_words(tabs)) }
+            }
+            gap(mut v, "end", 40.0)
+        }
+        page_back(mut v)
+    }
+}
+
+/// Why a folder shows nothing.
+fn folder_words(tabs: Vec<std.json.Value>) -> str {
+    for t in tabs { if json_bool(t, "isLoading") { return "Loading…" } }
+    for t in tabs { if !json_str(t, "error").is_empty() { return json_str(t, "error") } }
+    "Nothing in this folder yet."
+}
+
+fn folder_tabs(mut v: ui.View<Msg>, s: State, tabs: Vec<std.json.Value>, selected: i64, width: f32) {
+    if tabs.len() > 1u64 {
+        v.row("tabs", ui.Box { gap: 8.0, pad: ui.Insets.xy(PAGE_PAD, 6.0) }) { mut v =>
+            for i in 0..std.num.min(tabs.len(), (width / 150.0).to_u64()) {
+                let on = i.to_i64() == selected
+                let surface = v.style(ui.Style { bg: .Some(rgb(if on { ACCENT } else { RAISED })), hover_bg: .Some(rgb(if on { ACCENT } else { 0x3A3A3Au32 })), corners: .Capsule })
+                let ink = type_style(mut v, 14.0, FACE_STRONG, if on { ON_ACCENT } else { TEXT })
+                let label = if json_bool(tabs[i], "isAllTab") { "All" } else { fit_line(mut v, json_str(tabs[i], "label"), ui.Font.sized(14.0, FACE_STRONG), 116.0) }
+                v.col_at("tab", i, ui.Box { w: .Fixed { pt: 140.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center, style: surface }) { mut v =>
+                    v.on_click(page_act(fetch("collections.folder.selectTab", obj("index", "$i"), "folderDetail")))
+                    v.text("l", label, ink)
+                }
+            }
+        }
+    }
+    if selected < 0i64 || selected.to_u64() >= tabs.len() { page_words(mut v, "Nothing in this folder yet."); return }
+    let tab = tabs[selected.to_u64()].clone()
+    let items = parse_media_list(tab, "items")
+    if items.is_empty() {
+        page_words(mut v, if json_bool(tab, "isLoading") { "Loading…" } else { folder_words([tab.clone()]) })
+        return
+    }
+    grid(mut v, s, items, width)
+    let more = json_bool(tab, "canLoadMore")
+    let busy = json_bool(tab, "isLoadingMore")
+    if json_bool(tab, "isAllTab") {
+        for t in tabs { if json_bool(t, "canLoadMore") { more = true }; if json_bool(t, "isLoadingMore") { busy = true } }
+    }
+    if more { more_button(mut v, !busy, fetch("collections.folder.loadMore", "{}", "folderDetail")) }
+}
+
+fn tile_size(shape: str) -> (f32, f32) {
+    if shape == "landscape" { (311.0, 175.0) } else if shape == "square" { (POSTER_W, POSTER_W) } else { (POSTER_W, POSTER_H) }
+}
+
+fn tiles_across(row: CollectionRow, width: f32) -> u64 {
+    let wide = false
+    for f in row.folders { if f.shape == "landscape" { wide = true } }
+    std.num.max(((width - PAGE_PAD) / (if wide { 311.0f32 } else { POSTER_W } + POSTER_GAP)).to_u64(), 1u64)
+}
+
+pub fn collection_rail(mut v: ui.View<Msg>, s: State, ix: u64) {
+    let row = s.x.collections[ix]
+    let key = "collection:${row.id}"
+    let head = type_style(mut v, 22.0, FACE_STRONG, TEXT)
+    let across = tiles_across(row, v.vp().w)
+    let first = s.x.offsets.lookup(key.clone()) ?? 0u64
+    if first >= row.folders.len() { first = 0u64 }
+    let title = row.title.clone()
+    if s.x.rules.get_view(key) is .Some(rule) { if !rule.title.is_empty() { title = rule.title.clone() } }
+    v.col_at("collection", ix, ui.Box { gap: 14.0, pad: ui.Insets.xy(PAGE_PAD, 12.0) }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.text("title", title, head)
+            v.space()
+            if first > 0u64 { round_button(mut v, "prev", ICON_PREVIOUS, 34.0, Msg.Extra(ExtraMsg.Page { key: key.clone(), forward: false, step: across })) }
+            if first + across < row.folders.len() { round_button(mut v, "next", ICON_NEXT, 34.0, Msg.Extra(ExtraMsg.Page { key: key.clone(), forward: true, step: across })) }
+        }
+        v.row("tiles", ui.Box { gap: POSTER_GAP }) { mut v =>
+            for i in first..std.num.min(row.folders.len(), first + across + 1u64) {
+                let f = row.folders[i]
+                let (w, h) = tile_size(f.shape)
+                let card = v.style(ui.Style { hover_opacity: .Some(0.8), radius: POSTER_RADIUS, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
+                let name = type_style(mut v, 14.0, FACE_STRONG, TEXT)
+                v.col_at("tile", i, ui.Box { w: .Fixed { pt: w }, gap: 8.0, style: card }) { mut v =>
+                    v.on_click(page_act(Act.Folder { collection: row.id.clone(), folder: f.id.clone(), title: f.title.clone() }))
+                    let line = fit_line(mut v, f.title, ui.Font.sized(14.0, FACE_STRONG), w - 16.0)
+                    if !picture(mut v, s, "art", f.image, w, h, .Cover) {
+                        let blank = fill_style(mut v, rgb(SURFACE), POSTER_RADIUS)
+                        v.col("blank", ui.Box { h: .Fixed { pt: h }, align: .Center, justify: .Center, style: blank }) { mut v => v.text("t", line, name) }
+                    }
+                    if !f.hide_title { v.text("name", line, name) }
+                }
+            }
+        }
+    }
+}
+
+pub fn recent_searches(mut v: ui.View<Msg>, s: State) {
+    let h = s.topic("searchHistory")
+    let items = jstrs(h, "items")
+    if !jbool_or(h, "enabled", true) || items.is_empty() { return }
+    v.col("recent", ui.Box { gap: 10.0, pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
+        let head = type_style(mut v, 17.0, FACE_STRONG, TEXT)
+        v.text("h", "Recent searches", head)
+        v.row("chips", ui.Box { gap: 8.0 }) { mut v =>
+            let left = v.vp().w - 40.0
+            for i in 0..std.num.min(items.len(), 10u64) {
+                let font = ui.Font.sized(14.0, FACE_TEXT)
+                let word = fit_line(mut v, items[i], font, 220.0)
+                let w = v.measure_text(word, font) + 64.0
+                if w > left { break }
+                left -= w + 8.0
+                let ink = type_style(mut v, 14.0, FACE_TEXT, TEXT)
+                let surface = v.style(ui.Style { bg: .Some(rgb(RAISED)), hover_bg: .Some(rgb(0x3A3A3Au32)), corners: .Capsule })
+                v.row_at("chip", i, ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: surface }) { mut v =>
+                    v.on_click(page_act(Act.SearchFor(items[i].clone())))
+                    v.text("w", word, ink)
+                    let cross = v.style(ui.Style { hover_bg: .Some(rgb(0x505050u32)), corners: .Capsule })
+                    v.col("x", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: cross }) { mut v =>
+                        v.on_click(page_act(act_call("search.historyRemove", obj("query", quoted(items[i])))))
+                        icon(mut v, "i", ICON_CLOSE, 9.0, MUTED)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The pictures of the pages above.
+pub fn browse_pictures(s: State, mut jobs: Vec<PictureJob>, width: f32) {
+    if s.screen == .Home {
+        for c in s.x.collections {
+            let first = s.x.offsets.lookup("collection:${c.id}") ?? 0u64
+            for i in first..std.num.min(c.folders.len(), first + tiles_across(c, width) + 1u64) {
+                let (w, h) = tile_size(c.folders[i].shape)
+                want(mut jobs, c.folders[i].image, w, h, POSTER_RADIUS, .Cover)
+            }
+        }
+    } else if s.screen == .Catalog { want_row(mut jobs, s.x.catalog_items, 0u64, s.x.catalog_items.len()) }
+    else if s.screen == .Folder {
+        let f = s.topic("folderDetail")
+        let tabs = jlist(f, "tabs")
+        let whole = json_str(f, "viewMode") == "TABBED_GRID"
+        for i in 0..tabs.len() {
+            if whole && i.to_i64() != jint(f, "selectedTabIndex", 0i64) { continue }
+            let items = parse_media_list(tabs[i], "items")
+            want_row(mut jobs, items, if whole { 0u64 } else { s.x.offsets.lookup("folder:$i") ?? 0u64 }, if whole { items.len() } else { s.per_row + 1u64 })
+        }
+    }
+}

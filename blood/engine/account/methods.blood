@@ -20,7 +20,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
             | "authOptions.snapshot" | "authOptions.discoverServer" | "authOptions.resetDiscovery"
             | "about.snapshot" | "about.refreshCommunity" | "about.refreshMembership" | "about.setLanguage"
             | "advanced.snapshot" | "advanced.setDiscordPresence" | "advanced.setControllerSounds"
-            | "advanced.setDns" | "advanced.clearContinueWatchingCache" => .Some(nuvio.bridge.MethodOptions.serial()),
+            | "app.openExternal" | "advanced.setDns" | "advanced.clearContinueWatchingCache" => .Some(nuvio.bridge.MethodOptions.serial()),
         _ => .None,
     }
 }
@@ -709,6 +709,13 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         advance_epoch(app)
         publish(app, "authOptions")
         return session_json(app)
+    }
+    if method == "app.openExternal" {
+        let url = call.str_param("url")?
+        if !nuvio.player_runtime.is_web_url(url) { fail nuvio.bridge.BridgeError.failed("Expected a web URL") }
+        // Only the player thread holds the host that starts the browser.
+        app.player.send(nuvio.player_runtime.Command.Browse { url })
+        return "{\"opened\":true}"
     }
     if method == "app.visibility" {
         let .Some(visible) = call.opt_bool("visible") else { fail nuvio.bridge.BridgeError.failed("visible must be a boolean") }

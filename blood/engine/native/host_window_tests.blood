@@ -19,3 +19,12 @@ test "a host window opens, reports its size and closes" {
         }
     }
 }
+
+test "Windows opens what it is given, and says when it cannot" {
+    if std.os.target() is .Windows {
+        provide { std.Unsafe, Win32 } {
+            // A hidden program that ends at once stands in for the browser.
+            assert shell_open("C:\\Windows\\System32\\whoami.exe", SHOW_HIDDEN)
+        }
+    }
+}

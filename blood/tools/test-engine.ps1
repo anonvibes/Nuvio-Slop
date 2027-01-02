@@ -6,7 +6,7 @@ $root = Split-Path $PSScriptRoot
 $engine = Join-Path $root 'engine'
 New-Item -ItemType Directory -Force $Logs | Out-Null
 $heavy = 'audiosync', 'subsync_auto', 'subsync_load'
-$first = 'account', 'bridge', 'content', 'core', 'debrid', 'home', 'library', 'metadata', 'native'
+$first = 'account', 'bridge', 'content', 'core', 'debrid', 'home', 'library', 'metadata', 'native', 'player_runtime'
 # Whatever is not named above, so a new area is never left out.
 $holds = { param($d) @(Get-ChildItem $d -Recurse -Filter '*_tests.blood').Count -gt 0 }
 $rest = @(Get-ChildItem $engine -Directory | Where-Object { ($heavy + $first) -notcontains $_.Name -and (& $holds $_.FullName) } | ForEach-Object Name) +

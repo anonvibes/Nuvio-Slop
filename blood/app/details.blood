@@ -175,6 +175,9 @@ pub fn draw_details(mut v: ui.View<Msg>, s: State) {
                             let words = if saved { "In Library" } else { "Add to Library" }
                             pill(mut v, "save", words, 180.0, false, Msg.ToggleLibrary)
                             pill(mut v, "watched", if s.x.title_watched.watched { "Watched" } else { "Mark as watched" }, 190.0, false, Msg.Flow(FlowMsg.ToggleWatched))
+                            if s.x.rating.available {
+                                pill(mut v, "rate", if s.x.rating.value > 0i64 { "My rating: ${s.x.rating.value}" } else { "Rate" }, 150.0, false, Msg.Extra(ExtraMsg.Do(Act.Rate { video: "", title: m.name.clone() })))
+                            }
                         }
                         episode_list(mut v, s)
                         cast_row(mut v, s)

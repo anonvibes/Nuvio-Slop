@@ -52,8 +52,9 @@ pub fn draw_home(mut v: ui.View<Msg>, s: State) {
             }
         }
         draw_continue(mut v, s)
-        for i in 0..s.shelves.len() {
-            rail(mut v, s, i, s.shelves[i], shelf_first(s.home_first, i), false)
+        for row in s.home_rows() {
+            if row.collection { collection_rail(mut v, s, row.ix) }
+            else { rail(mut v, s, row.ix, s.shelves[row.ix], shelf_first(s.home_first, row.ix), false) }
         }
         gap(mut v, "end", 40.0)
     }

@@ -18,6 +18,8 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
             .Person => draw_person(mut v, s),
             .Calendar => draw_calendar(mut v, s),
             .Downloads => draw_downloads(mut v, s),
+            .Catalog => draw_catalog(mut v, s),
+            .Folder => draw_folder(mut v, s),
         }
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
         v.key(ui.KeyIn.Backspace, ui.Mods {}, Msg.Flow(FlowMsg.Escape))

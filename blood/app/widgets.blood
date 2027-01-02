@@ -151,7 +151,13 @@ pub fn rail(mut v: ui.View<Msg>, s: State, shelf: u64, row: Shelf, first: u64, s
     let title = type_style(mut v, 22.0, FACE_STRONG, TEXT)
     v.col_at("rail", shelf, ui.Box { gap: 14.0, pad: ui.Insets.xy(PAGE_PAD, 12.0) }) { mut v =>
         v.row("head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-            v.text("title", row.title, title)
+            let all = Msg.Extra(ExtraMsg.Do(Act.Catalog { key: row.key.clone(), source: if searching { "search" } else { "home" }, title: row.title.clone() }))
+            let name = v.style(ui.Style { hover_opacity: .Some(0.7) })
+            v.row("name", ui.Box { w: .Hug, align: .Center, gap: 8.0, style: name }) { mut v =>
+                v.on_click(move all)
+                v.text("title", row.title, title)
+                icon(mut v, "all", ICON_NEXT, 12.0, MUTED)
+            }
             v.space()
             if first > 0u64 {
                 let msg = if searching { Msg.SearchPage { shelf, forward: false } } else { Msg.ShelfPage { shelf, forward: false } }

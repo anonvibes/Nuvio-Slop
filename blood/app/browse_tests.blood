@@ -1,0 +1,82 @@
+namespace nuvioapp
+
+const COLLECTIONS: str = "{\"items\":[{\"id\":\"c1\",\"title\":\"Mine\",\"pinToTop\":false,\"folders\":[{\"id\":\"f1\",\"title\":\"Nineties\",\"coverImageUrl\":\"https://a.example/f.jpg\",\"tileShape\":\"wide\"}]},{\"id\":\"c2\",\"title\":\"Hidden\",\"folders\":[{\"id\":\"f2\",\"title\":\"X\"}]},{\"id\":\"c3\",\"title\":\"Pinned\",\"pinToTop\":true,\"folders\":[{\"id\":\"f3\",\"title\":\"Y\"}]}]}"
+
+fn home_with_collections() -> State {
+    let s = State.new()
+    s.screen = .Home
+    s.apply_event("{\"topic\":\"home\",\"epoch\":0,\"data\":{\"loading\":false,\"shelves\":[{\"key\":\"a\",\"title\":\"First\",\"items\":[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"A\"}]},{\"key\":\"b\",\"title\":\"Second\",\"items\":[{\"id\":\"tt2\",\"type\":\"movie\",\"name\":\"B\"}]}]}}")
+    s.apply_event("{\"topic\":\"collections\",\"epoch\":0,\"data\":$COLLECTIONS}")
+    s.apply_event("{\"topic\":\"appearance\",\"epoch\":0,\"data\":{\"home\":{\"items\":[{\"key\":\"a\",\"order\":0},{\"key\":\"collection_c1\",\"collectionId\":\"c1\",\"order\":1},{\"key\":\"b\",\"order\":2},{\"key\":\"collection_c2\",\"collectionId\":\"c2\",\"order\":3,\"enabled\":false}]}}}")
+    s
+}
+
+test "collections sit where Settings puts them, pinned first and hidden ones out" {
+    let s = home_with_collections()
+    let rows = s.home_rows()
+    assert rows.len() == 4u64
+    assert rows[0].collection && rows[0].ix == 2u64
+    assert !rows[1].collection && rows[1].ix == 0u64
+    assert rows[2].collection && rows[2].ix == 0u64
+    assert !rows[3].collection && rows[3].ix == 1u64
+    let words = words_on(s)
+    assert words.contains("Nineties")
+    assert !words.contains("Hidden")
+}
+
+test "a row's title opens its whole catalog, and Back returns" {
+    let s = home_with_collections()
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Catalog { key: "b", source: "home", title: "Second" })))
+    assert s.screen == .Catalog
+    let last = s.outbox.len() - 1u64
+    assert s.outbox[last].params == "{\"key\":\"b\",\"source\":\"home\",\"title\":\"Second\"}"
+    let id = s.outbox[last].id.clone()
+    s.apply_reply(id, "catalog.open", "{\"epoch\":0,\"result\":{\"title\":\"Second\",\"loading\":false,\"hasMore\":true,\"items\":[{\"id\":\"tt5\",\"type\":\"movie\",\"name\":\"Deep cut\"}]}}")
+    let words = words_on(s)
+    assert words.contains("Deep cut")
+    assert words.contains("Show more")
+    s.flow(.Escape)
+    assert s.screen == .Home
+}
+
+test "a folder shows the chosen tab" {
+    let s = home_with_collections()
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Folder { collection: "c1", folder: "f1", title: "Nineties" })))
+    s.apply_event("{\"topic\":\"folderDetail\",\"epoch\":0,\"data\":{\"collectionTitle\":\"Mine\",\"viewMode\":\"TABBED_GRID\",\"selectedTabIndex\":1,\"isLoading\":false,\"tabs\":[{\"label\":\"All\",\"isAllTab\":true,\"items\":[]},{\"label\":\"Crime\",\"items\":[{\"id\":\"tt7\",\"type\":\"movie\",\"name\":\"Heat\"}]}]}}")
+    let words = words_on(s)
+    assert words.contains("Crime")
+    assert words.contains("Heat")
+}
+
+test "a search that found something is remembered once" {
+    let s = State.new()
+    s.screen = .Search
+    s.search("heat")
+    let found = "{\"topic\":\"search\",\"epoch\":0,\"data\":{\"requestId\":\"${s.search_request}\",\"loading\":false,\"shelves\":${six_shelves()}}}"
+    s.apply_event(found)
+    s.apply_event(found)
+    assert s.outbox.len() == 2u64
+    assert s.outbox[1].method == "search.historyRecord"
+}
+
+test "the rating button offers ten scores and says when saving failed" {
+    let s = State.new()
+    s.open_details("movie", "tt1")
+    s.apply_event("{\"topic\":\"details\",\"epoch\":0,\"data\":{\"requestId\":\"${s.details.request}\",\"loading\":false,\"media\":{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Film\"}}}")
+    assert !words_on(s).contains("Rate")
+    assert s.outbox[2].method == "details.rating.snapshot"
+    let id = s.outbox[2].id.clone()
+    s.apply_reply(id, "details.rating.snapshot", "{\"epoch\":0,\"result\":{\"available\":true,\"provider\":\"MDBList\",\"rating\":8}}")
+    assert words_on(s).contains("My rating: 8")
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Rate { video: "", title: "Film" })))
+    assert s.x.menu.len() == 11u64
+    assert s.x.menu[2].on
+    let act = s.x.menu[0].act.clone()
+    update(mut s, Msg.Extra(ExtraMsg.Do(act)))
+    let last = s.outbox.len() - 1u64
+    assert s.outbox[last].params == "{\"type\":\"movie\",\"id\":\"tt1\",\"rating\":10}"
+    let sent = s.outbox[last].id.clone()
+    s.apply_reply(sent, "details.rating.set", "{\"epoch\":0,\"result\":{\"saved\":false,\"rating\":{\"available\":true,\"provider\":\"MDBList\",\"rating\":8}}}")
+    assert s.notice.contains("MDBList")
+    assert s.x.rating.value == 8i64
+}

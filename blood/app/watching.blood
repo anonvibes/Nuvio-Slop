@@ -170,14 +170,18 @@ pub fn State.take_watching(mut s: State, topic: str, v: std.json.Value) -> bool 
         let (now, later) = order_continue(v)
         s.x.continuing = move now
         s.x.upcoming = move later
-        s.x.data.insert("homeExtras", v.clone())
+        let wishes = jsub(v, "preferences")
+        let style = json_str(wishes, "style").lower()
+        s.x.continue_style = if style.is_empty() { "wide" } else { style }
+        s.x.continue_click = json_str(wishes, "clickAction").lower()
+        s.x.continue_visible = jbool_or(wishes, "isVisible", true)
         return true
     }
     false
 }
 
 /// Calls whose failure is not worth a message: the row or the ticks simply stay as they were.
-pub fn quiet_topic(topic: str) -> bool { topic == "homeWatched" || topic == "homeExtras" || topic.starts_with("titleWatched:") }
+pub fn quiet_topic(topic: str) -> bool { topic == "homeWatched" || topic == "homeExtras" || topic == "collections" || topic == "appearance" || topic.starts_with("titleWatched:") || (topic.starts_with("rating:")) }
 
 pub fn State.ask(mut s: State, method: str, params: str, into: str) {
     let id = s.call(method, params)
@@ -195,6 +199,8 @@ pub fn State.ask_home(mut s: State) {
     s.ask("details.watched.snapshot", "{}", "homeWatched")
     s.ask("home.extras.snapshot", "{}", "homeExtras")
     s.ask("home.extras.refresh", "{}", "homeExtras")
+    s.ask("collections.snapshot", "{}", "collections")
+    s.ask("appearance.snapshot", "{}", "appearance")
 }
 
 /// What the Play button does next. The episode list follows it until a season is picked by hand.
@@ -291,6 +297,7 @@ pub fn State.open_menu(mut s: State, target: MenuFor) {
             }
             choice(mut choices, "Mark Season ${e.season} as ${if season_seen { "unwatched" } else { "watched" }}", false,
                 fetch("details.watched.toggleSeason", "$base,\"season\":${e.season}}", into))
+            if s.x.rating.available { choice(mut choices, "Rate episode", false, Act.Rate { video: e.id.clone(), title: e.title.clone() }) }
         },
         .Continue(video) => {
             let .Some(c) = s.continue_card(video) else { return }
@@ -313,7 +320,7 @@ pub fn State.open_menu(mut s: State, target: MenuFor) {
 /// A card was clicked: its sources, or the title page when the "On select" setting says so.
 pub fn State.select_continue(mut s: State, video: str) {
     let .Some(c) = s.continue_card(video) else { return }
-    let wish = json_str(jsub(s.topic("homeExtras"), "preferences"), "clickAction").lower()
+    let wish = s.x.continue_click.clone()
     if c.kind != "cloud" && (wish == "details" || (wish == "details_for_upcoming" && c.in_future())) { s.open_details(c.kind, c.id) }
     else { s.resume_continue(video, false) }
 }
@@ -349,11 +356,6 @@ pub fn tick(mut v: ui.View<Msg>, key: str) {
     v.col(key, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: disc }) { mut v =>
         icon(mut v, "i", ICON_CHECK, 11.0, TEXT)
     }
-}
-
-fn card_style(s: State) -> str {
-    let style = json_str(jsub(s.topic("homeExtras"), "preferences"), "style").lower()
-    if style.is_empty() { "wide" } else { style }
 }
 
 fn strip_url(c: Continue) -> str {
@@ -443,14 +445,14 @@ fn continue_rail(mut v: ui.View<Msg>, s: State, key: str, title: str, items: Vec
 }
 
 pub fn draw_continue(mut v: ui.View<Msg>, s: State) {
-    if !jbool_or(jsub(s.topic("homeExtras"), "preferences"), "isVisible", true) { return }
-    let style = card_style(s)
+    if !s.x.continue_visible { return }
+    let style = s.x.continue_style.clone()
     continue_rail(mut v, s, "continue", "Continue Watching", s.x.continuing, style)
     continue_rail(mut v, s, "upcoming", "Upcoming", s.x.upcoming, style)
 }
 
 pub fn continue_pictures(s: State, mut jobs: Vec<PictureJob>, width: f32) {
-    let style = card_style(s)
+    let style = s.x.continue_style.clone()
     let across = cards_across(style, width)
     let lists = [("continue", s.x.continuing.clone()), ("upcoming", s.x.upcoming.clone())]
     for pair in lists {

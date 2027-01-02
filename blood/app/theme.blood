@@ -40,6 +40,7 @@ pub const ICON_NEXT: str = "\u{E76C}"
 pub const ICON_PREVIOUS: str = "\u{E76B}"
 pub const ICON_PLAY: str = "\u{E768}"
 pub const ICON_ADD: str = "\u{E710}"
+pub const ICON_CLOSE: str = "\u{E711}"
 pub const ICON_CHECK: str = "\u{E73E}"
 
 pub fn rgb(value: u32) -> ui.Color { ui.Color.from_rgb(value, 1.0) }

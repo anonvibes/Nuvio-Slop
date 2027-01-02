@@ -32,6 +32,7 @@ pub fn draw_search(mut v: ui.View<Msg>, s: State) {
         } else if !s.query.is_empty() && !s.search_request.is_empty() {
             v.row("none", ui.Box { justify: .Center, pad: ui.Insets.all(40.0) }) { mut v => v.text("t", "No results.", muted) }
         } else if s.query.is_empty() {
+            recent_searches(mut v, s)
             draw_discover(mut v, s)
         }
         gap(mut v, "end", 40.0)

@@ -23,6 +23,7 @@ Package {
             "RegisterClassExW", "CreateWindowExW", "DefWindowProcW", "DestroyWindow", "ShowWindow", "GetMessageW",
             "TranslateMessage", "DispatchMessageW", "PostMessageW", "PostQuitMessage", "SetWindowLongPtrW",
             "GetWindowLongPtrW", "IsWindow", "GetClientRect", "FillRect", "LoadCursorW", "GetStockObject",
+            "ShellExecuteW",
             "CreateThread", "WaitForSingleObject", "CloseHandle", "GetProcessHeap", "HeapAlloc", "HeapFree",
             "nuvio_host_window_proc", "nuvio_host_window_thread", "nuvio_probe_thread",
             // The Discord test's stand-in pipe.
@@ -33,6 +34,6 @@ Package {
         common: Link { c_sources: ["quickjs/quickjs-amalgam.c", "quickjs/nuvio_js.c"], include_dirs: ["quickjs"],
             c_flags: ["-D_GNU_SOURCE"] },
         linux: Link { libs: ["m"] },
-        windows: Link { libs: ["advapi32", "user32", "gdi32"] },
+        windows: Link { libs: ["advapi32", "user32", "gdi32", "shell32"] },
     }
 }

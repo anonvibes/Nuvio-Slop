@@ -454,6 +454,9 @@ pub fn State.go_back(mut s: State) {
         let back = s.back
         s.open_details(kind, id)
         s.back = back
+    } else if s.screen == .Catalog || s.screen == .Folder {
+        s.screen = s.x.page_from
+        if s.screen == .Home { s.ask_home() }
     } else if s.screen == .Details { update(mut s, Msg.Back) }
     else if s.screen == .Profiles {
         if s.mine.managing { s.mine.managing = false }

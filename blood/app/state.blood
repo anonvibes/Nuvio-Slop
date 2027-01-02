@@ -18,6 +18,8 @@ pub enum Screen {
     Person
     Calendar
     Downloads
+    Catalog
+    Folder
 }
 
 pub enum Msg {
@@ -137,6 +139,7 @@ fn State.open_details(mut s: State, kind: str, id: str) {
     s.season = 1u64
     s.x.season_chosen = false
     s.x.title_watched = TitleWatched.new()
+    s.x.rating = Rating.new()
     s.extras_request = ""
     s.runtime = ""
     s.cast.clear()
@@ -173,13 +176,14 @@ fn State.take_search(mut s: State, v: std.json.Value) {
     if json_str(v, "requestId") != s.search_request { return }
     s.search_loading = json_bool(v, "loading")
     s.results = parse_shelves(v)
+    s.remember_search()
 }
 
 fn State.take_details(mut s: State, v: std.json.Value) {
     if json_str(v, "requestId") != s.details.request { return }
     s.details = parse_details(v)
     s.follow_play()
-    if !s.details.loading && s.extras_request.is_empty() { s.ask_title_watched() }
+    if !s.details.loading && s.extras_request.is_empty() { s.ask_title_watched(); s.ask_rating() }
     s.ask_extras()
 }
 

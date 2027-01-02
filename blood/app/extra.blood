@@ -33,6 +33,19 @@ pub struct Extra {
     upcoming: Vec<Continue>
     /// Where Back goes from the stream list.
     streams_from: Screen
+    /// "Continue Watching" settings that came with its cards.
+    continue_style: str
+    continue_click: str
+    continue_visible: bool
+    collections: Vec<CollectionRow>
+    rules: Map<str, RowRule>
+    rating: Rating
+    /// The catalog or folder page: its heading, where Back goes, and the catalog's titles.
+    page_title: str
+    page_from: Screen
+    catalog_items: Vec<Media>
+    /// The last search put in the history.
+    remembered: str
 }
 
 pub enum ExtraMsg {
@@ -71,6 +84,12 @@ pub enum Act {
     /// A Continue Watching card, by its video: clicked, or played from a menu.
     Select(str)
     Resume { video: str, beginning: bool }
+    /// A row's whole catalog; `source` is "home", "search" or "watched".
+    Catalog { key: str, source: str, title: str }
+    Folder { collection: str, folder: str, title: str }
+    SearchFor(str)
+    /// The list of scores, for the title or one episode.
+    Rate { video: str, title: str }
 }
 
 pub fn Extra.new() -> Extra {
@@ -79,6 +98,8 @@ pub fn Extra.new() -> Extra {
         changes: Set.new(), library_tab: 0u64, offsets: Map.new(), shown: [],
         menu: [], menu_title: "", watched: Set.new(), title_watched: TitleWatched.new(), season_chosen: false,
         continuing: [], upcoming: [], streams_from: .Details,
+        continue_style: "wide", continue_click: "", continue_visible: true, collections: [], rules: Map.new(), rating: Rating.new(),
+        page_title: "", page_from: .Home, catalog_items: [], remembered: "",
     }
 }
 
@@ -241,7 +262,7 @@ pub fn State.extra_entered(mut s: State, screen: Screen) {
 }
 
 pub fn State.extra_topic(mut s: State, topic: str, data: std.json.Value) {
-    if !s.take_watching(topic, data) { s.x.data.insert(topic.clone(), data.clone()) }
+    if !s.take_watching(topic, data) && !s.take_browse(topic, data) { s.x.data.insert(topic.clone(), data.clone()) }
 }
 
 pub fn State.extra_reply(mut s: State, id: str, method: str, result: std.json.Value) {
@@ -258,7 +279,7 @@ pub fn State.extra_reply(mut s: State, id: str, method: str, result: std.json.Va
                     if s.x.shown.len() > 100u64 { let _ = s.x.shown.remove(0u64) ?? "" }
                 }
             }
-            if !s.take_watching(topic, result) { s.x.data.insert(move topic, result.clone()) }
+            if !s.take_watching(topic, result) && !s.take_browse(topic, result) { s.x.data.insert(move topic, result.clone()) }
         }
         return
     }
@@ -376,6 +397,16 @@ fn State.act(mut s: State, act: Act) {
             s.open_details(kind, id)
         },
         .Select(video) => s.select_continue(video),
+        .Catalog { key, source, title } => s.open_catalog(key, source, title),
+        .Folder { collection, folder, title } => s.open_folder(collection, folder, title),
+        .SearchFor(text) => {
+            s.search(text)
+            let _ = s.call("search.historyUse", obj("query", quoted(text)))
+        },
+        .Rate { video, title } => {
+            s.x.menu_title = title.clone()
+            s.x.menu = s.rating_choices(video)
+        },
         .Resume { video, beginning } => s.resume_continue(video, beginning),
     }
 }
@@ -439,6 +470,12 @@ pub fn State.extra_steer(mut s: State, screen: str, page: str) {
             else { 1u64 }
         if list { s.refresh_screen() }
         else { s.act(Act.Page(page.clone())) }
+    } else if screen == "catalog" && !s.shelves.is_empty() {
+        s.act(Act.Catalog { key: s.shelves[0].key.clone(), source: "home", title: s.shelves[0].title.clone() })
+    } else if screen == "folder" && !s.x.collections.is_empty() {
+        let c = s.x.collections[0]
+        let (collection, folder, title) = (c.id.clone(), c.folders[0].id.clone(), c.folders[0].title.clone())
+        s.open_folder(collection, folder, title)
     } else if screen == "calendar" {
         update(mut s, Msg.Go(.Calendar))
     } else if screen == "downloads" {

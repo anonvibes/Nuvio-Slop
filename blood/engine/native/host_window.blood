@@ -23,6 +23,17 @@ pub shareable extern service Win32 {
     fn fill_rect(dc: u64, @ptr rect: [i32], brush: u64) -> i32 = "FillRect";
     fn load_cursor(instance: u64, name: u64) -> u64 = "LoadCursorW";
     fn stock_object(index: i32) -> u64 = "GetStockObject";
+    fn shell_execute(hwnd: u64, verb: u64, @ptr file: [u16], parameters: u64, folder: u64, show: i32) -> u64 = "ShellExecuteW";
+}
+
+pub const SHOW_HIDDEN: i32 = 0
+pub const SHOW_NORMAL: i32 = 1
+
+/// Opens a web address in the user's own browser, the way a double-click would. Windows answers with
+/// a number above 32 when it worked. Callers check the address first (`is_web_url`).
+pub fn shell_open(target: str, show: i32) -> bool needs { std.Unsafe, Win32 } {
+    let text = nuvio.core.wide(target)
+    Win32.shell_execute(0u64, 0u64, text.view_of(), 0u64, 0u64, show) > 32u64
 }
 
 pub shareable extern service HostEntry {
