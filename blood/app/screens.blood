@@ -37,6 +37,7 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
         v.key(ui.KeyIn.F { n: 11u8 }, ui.Mods {}, Msg.Flow(FlowMsg.Fullscreen))
         v.key(ui.KeyIn.Backspace, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
+        zoom_keys(mut v)
         // Left and Right walk the buttons and cards in the order Tab does; Up and Down scroll.
         v.key(ui.KeyIn.Right, ui.Mods {}, Msg.Flow(FlowMsg.Step(true)))
         v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Flow(FlowMsg.Scroll(true)))

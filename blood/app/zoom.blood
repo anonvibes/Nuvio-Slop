@@ -1,0 +1,76 @@
+namespace nuvioapp
+
+// Interface size: the window draws everything bigger or smaller. Kept in a file of this device, as the
+// React app keeps it in the browser's storage.
+
+/// The React steps the drawing library can do; it goes no lower than 75.
+const ZOOM_STEPS: [u64; 8] = [75u64, 90u64, 100u64, 110u64, 125u64, 150u64, 175u64, 200u64]
+
+/// The step nearest to `percent`.
+pub fn zoom_snap(percent: u64) -> u64 {
+    let best = 100u64
+    let away = 10_000u64
+    for step in ZOOM_STEPS {
+        let d = if step > percent { step - percent } else { percent - step }
+        if d < away { away = d; best = step }
+    }
+    best
+}
+
+pub fn State.set_zoom(mut s: State, percent: u64) {
+    let next = zoom_snap(percent)
+    if next == s.x.zoom { return }
+    s.x.zoom = next
+    s.x.zoom_changed = true
+}
+
+/// One step bigger or smaller, or back to 100 for 0.
+pub fn State.step_zoom(mut s: State, by: i64) {
+    if by == 0i64 { s.set_zoom(100u64); return }
+    let now = s.x.zoom
+    let next = now
+    for step in ZOOM_STEPS {
+        if by > 0i64 && step > now { next = step; break }
+        if by < 0i64 && step < now { next = step }
+    }
+    s.set_zoom(next)
+}
+
+pub fn zoom_row(mut rows: Vec<Row>, current: u64) {
+    let choices: Vec<Choice> = []
+    for step in ZOOM_STEPS { choice(mut choices, "$step%", step == current, Act.Zoom(step)) }
+    pick(mut rows, "Interface size", "Also Ctrl +, Ctrl - and Ctrl 0 (back to 100%).", move choices)
+}
+
+/// Ctrl with plus (or equals), minus and zero, as a browser has them.
+pub fn zoom_keys(mut v: ui.View<Msg>) {
+    let held = ui.Mods { ctrl: true }
+    v.key(ui.KeyIn.Char { ch: 61u32 }, held, Msg.Extra(ExtraMsg.Do(Act.ZoomStep(1i64))))
+    v.key(ui.KeyIn.Char { ch: 43u32 }, held, Msg.Extra(ExtraMsg.Do(Act.ZoomStep(1i64))))
+    v.key(ui.KeyIn.Char { ch: 45u32 }, held, Msg.Extra(ExtraMsg.Do(Act.ZoomStep(-1i64))))
+    v.key(ui.KeyIn.Char { ch: 48u32 }, held, Msg.Extra(ExtraMsg.Do(Act.ZoomStep(0i64))))
+}
+
+/// Where the size is kept: beside the data folder when one is named. "" when there is nowhere.
+fn zoom_file(data: str) -> str needs { std.sys.Env } {
+    if !data.is_empty() { return "$data-interface-size" }
+    if std.sys.Env.var("LOCALAPPDATA") is .Some(folder) { return "$folder/nuvio-blood-interface-size" }
+    if std.sys.Env.var("HOME") is .Some(folder) { return "$folder/.nuvio-blood-interface-size" }
+    ""
+}
+
+/// The saved size, 100 when there is none.
+pub fn load_zoom(data: str) -> u64 needs { std.sys.Env, std.sys.Fs } {
+    let path = zoom_file(data)
+    if path.is_empty() { return 100u64 }
+    let text = ""
+    try { text = std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => {}, std.Malformed { .. } => {} }
+    let percent = std.text.parse_u64(text.trim()) ?? 100u64
+    zoom_snap(percent)
+}
+
+pub fn save_zoom(data: str, percent: u64) needs { std.sys.Env, std.sys.Fs } {
+    let path = zoom_file(data)
+    if path.is_empty() { return }
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str("$percent"))? } catch { std.sys.IoError { .. } => {} }
+}

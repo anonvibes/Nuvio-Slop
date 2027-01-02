@@ -42,6 +42,7 @@ pub fn rows_appearance(s: State) -> Vec<Row> {
     button_row(mut rows, "Custom solid theme", "Choose a solid accent colour for your own theme.", "Edit", Act.Theme { step: "open", hex: used })
 
     head(mut rows, "DISPLAY")
+    zoom_row(mut rows, s.x.zoom)
     enabled_toggle(mut rows, "AMOLED Black", "Use pure black backgrounds for OLED screens.", "appearance.setAmoled", jbool_or(a, "amoledEnabled", true))
     let layout = json_str(a, "navigationLayout")
     let navs: Vec<Choice> = []

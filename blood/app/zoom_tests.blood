@@ -1,0 +1,20 @@
+namespace nuvioapp
+
+test "the interface size moves by steps and stops at the ends" {
+    let s = State.new()
+    assert(s.x.zoom == 100u64)
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Zoom(125u64))))
+    assert(s.x.zoom == 125u64 && s.x.zoom_changed)
+    s.step_zoom(1i64)
+    assert(s.x.zoom == 150u64)
+    s.step_zoom(-1i64)
+    s.step_zoom(-1i64)
+    assert(s.x.zoom == 110u64)
+    s.step_zoom(0i64)
+    assert(s.x.zoom == 100u64)
+    for _ in 0..10 { s.step_zoom(-1i64) }
+    assert(s.x.zoom == 75u64)
+    for _ in 0..10 { s.step_zoom(1i64) }
+    assert(s.x.zoom == 200u64)
+    assert(zoom_snap(60u64) == 75u64 && zoom_snap(116u64) == 110u64)
+}
