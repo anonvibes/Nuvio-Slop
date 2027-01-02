@@ -44,13 +44,14 @@ fn run(token: str, move app: App) -> u8
         nuvio.native.HostEntry, nuvio.player_runtime.PlayerHost, nuvio.player_runtime.Player,
         nuvio.player_runtime.ExternalLink, std.sys.Process, nuvio.audiosync.SoundMpv, nuvio.audiosync.SpeechLib } {
     let status: u8 = 0u8
-    App.initialize(app)
+    let registry: Option<str> = if app.core.real { .Some(nuvio.core.JAVA_PREFS_ROOT) } else { .None }
+    let sync = nuvio.bridge.open_saved_session(app, registry)
     scope {
         let guard = fork { nuvio.bridge.close_guard(app.bridge) }
         try {
             let (listener, port) = nuvio.bridge.listen()?
             if announce(port, token) {
-                nuvio.bridge.serve(app, token, move listener)?
+                nuvio.bridge.serve(app, token, move listener, mut sync)?
             } else {
                 std.sys.Net.close_quiet(move listener)
                 status = start_failed("could not write the ready line")

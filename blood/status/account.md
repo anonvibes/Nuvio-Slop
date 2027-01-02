@@ -63,3 +63,11 @@ downloads at once delay it. Kids setup has a test for a rating change only; turn
 and the TMDB preference upload have none. `app.openExternal` needs the Windows player thread.
 `playbackSettings.speechModel` and `playbackSettings.chooseExternalPlayer` answer "This setting is not
 available yet".
+
+## Saved sign-in (2027-01-02)
+The saved sign-in is read before the first call, a renewal, lost sign-in or server switch is followed, and a
+sign-in the server refuses signs out (`account/session_check.blood`). Tested against a stand-in server and a
+throwaway registry key (`bridge/session_flow_tests.blood`); real mode itself has not been run.
+- Differs from Rust: a renewal refused while another app has its own account saved leaves the data folder
+  alone (Rust's automatic renewal empties it). A refused call is acted on by the server loop, a moment later.
+- Not ported: the sign-out check after a failed media server sync.

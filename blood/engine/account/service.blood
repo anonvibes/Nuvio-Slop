@@ -21,6 +21,12 @@ pub struct AccountState {
     pub saw_session: bool
     /// Another account owns the shared folder now: nothing more is done until a restart.
     pub detached: bool
+    /// Another app had its own account in the shared sign-in when last looked.
+    pub shared_by_other: bool
+    /// The account the server has confirmed in this run.
+    pub validated_user: Option<str>
+    /// The sign-in that `on_auth_state` last acted on.
+    pub observed_auth: Option<AuthState>
     // The session fields of the runtime.
     pub status: str
     pub profiles_ready: bool
@@ -45,6 +51,8 @@ pub struct Service {
     pub kids: std.sync.Mutex<KidsCache>,
     /// Set when the profile's cloud data should be read again; the server loop takes it.
     priv data_wanted: std.sync.Mutex<bool>,
+    /// A failed call that may mean the sign-in is no longer valid; the server loop takes it.
+    priv problem: std.sync.Mutex<Option<SessionProblem>>,
     pub state: std.sync.Mutex<AccountState>,
     /// The sign-in by code that is waiting.
     pub link: std.sync.Mutex<DeviceLink>
@@ -56,12 +64,16 @@ pub fn Service.new() -> Service {
     Service {
         kids: std.sync.Mutex.new(KidsCache.new()),
         data_wanted: std.sync.Mutex.new(false),
+        problem: std.sync.Mutex.new(Option.None),
         link: std.sync.Mutex.new(DeviceLink {}),
         state: std.sync.Mutex.new(AccountState {
             auth: .Loading,
             auth_error: .None,
             saw_session: false,
             detached: false,
+            shared_by_other: false,
+            validated_user: .None,
+            observed_auth: .None,
             status: "loading",
             profiles_ready: false,
             session_error: .None,
@@ -81,7 +93,8 @@ pub fn Service.new() -> Service {
 }
 
 pub fn Service.close(move s: Service) {
-    let Service { kids, data_wanted, state, link } = move s
+    let Service { kids, data_wanted, problem, state, link } = move s
+    let _ = std.sync.Mutex.into_inner(move problem)
     let _ = std.sync.Mutex.into_inner(move link)
     let _ = std.sync.Mutex.into_inner(move data_wanted)
     let _ = std.sync.Mutex.into_inner(move kids)
@@ -132,6 +145,14 @@ pub fn Service.want_profile_data(s: Service) { s.data_wanted.with { mut wanted =
 
 pub fn Service.take_profile_data_request(s: Service) -> bool {
     s.data_wanted.with { mut wanted => std.mem.replace(mut wanted, false) }
+}
+
+pub fn Service.note_session_problem(s: Service, move problem: SessionProblem) {
+    s.problem.with { mut held => held = .Some(move problem) }
+}
+
+pub fn Service.take_session_problem(s: Service) -> Option<SessionProblem> {
+    s.problem.with { mut held => std.mem.replace(mut held, Option.None) }
 }
 
 pub fn Service.auth_state(s: Service) -> AuthState { s.state.with { mut st => copy_auth(st.auth) } }

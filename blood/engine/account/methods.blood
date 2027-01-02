@@ -173,6 +173,7 @@ fn push_profiles(app: nuvio.App, payloads: Vec<ProfilePushPayload>) -> bool
             true
         },
         .Err(error) => {
+            report_session_error(app, error, "Profile push")
             app.bridge.log("ProfileRepository", "Failed to push profiles: ${error.message()}")
             false
         },
@@ -471,7 +472,10 @@ fn delete_profile(app: nuvio.App, call: nuvio.bridge.Call) -> str
                 app.servers.remove_profile(app.core, index)
                 let _ = pull_account_profiles(app)
             },
-            .Err(error) => app.bridge.log("ProfileRepository", "Failed to delete profile $index: ${error.message()}"),
+            .Err(error) => {
+                report_session_error(app, error, "Profile delete")
+                app.bridge.log("ProfileRepository", "Failed to delete profile $index: ${error.message()}")
+            },
         }
     }
     if app.account.profile(index).is_some() {
@@ -773,6 +777,7 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
             // The observer of the sign-in does not count this change again.
             st.observed_user = .None
             st.has_observed_user = true
+            st.observed_auth = .Some(.Unauthenticated)
         }
         advance_epoch(app)
         publish(app, "authOptions")

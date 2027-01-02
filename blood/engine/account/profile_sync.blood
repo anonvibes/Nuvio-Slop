@@ -320,7 +320,7 @@ fn key_places() -> Vec<KeyPlace> {
     out
 }
 
-fn push_keys(core: nuvio.core.Core, profile_id: i32, values: Vec<ProviderCredentialValue>) -> bool
+fn push_keys(core: nuvio.core.Core, profile_id: i32, values: Vec<ProviderCredentialValue>) -> Option<nuvio.core.SupabaseError>
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let parts: Vec<str> = []
     for v in values {
@@ -329,8 +329,8 @@ fn push_keys(core: nuvio.core.Core, profile_id: i32, values: Vec<ProviderCredent
     let client = current_client_id(core) ?? ""
     let params = "{\"p_profile_id\":$profile_id,\"p_credentials\":[${std.text.join(parts, ",")}],\"p_origin_client_id\":${std.json.encode(client)}}"
     match try core.supabase.rpc("sync_push_provider_credentials", params) {
-        .Ok(_) => true,
-        .Err(_) => false,
+        .Ok(_) => .None,
+        .Err(error) => .Some(error),
     }
 }
 
@@ -339,8 +339,8 @@ fn copy_key(v: ProviderCredentialValue) -> ProviderCredentialValue {
 }
 
 /// The account's provider keys over this device's. A key changed here since the last sync is uploaded
-/// first, so its older value is not pulled over it.
-pub fn sync_provider_keys(core: nuvio.core.Core, profile_id: i32, user_id: str, current: () -> bool)
+/// first, so its older value is not pulled over it. Gives back the server's refusal, if there was one.
+pub fn sync_provider_keys(core: nuvio.core.Core, profile_id: i32, user_id: str, current: () -> bool) -> Option<nuvio.core.SupabaseError>
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let places = key_places()
     let local: Vec<ProviderCredentialValue> = []
@@ -365,30 +365,30 @@ pub fn sync_provider_keys(core: nuvio.core.Core, profile_id: i32, user_id: str, 
         if pending.is_some() || changed { unsent.push(copy_key(item)) }
         local.push(item)
     }
-    if !unsent.is_empty() && !push_keys(core, profile_id, unsent) { return }
-    if !current() { return }
+    if !unsent.is_empty() && push_keys(core, profile_id, unsent) is .Some(error) { return .Some(error) }
+    if !current() { return .None }
     for item in unsent {
         core.storage.remove(PENDING_PROVIDER_CREDENTIALS_STORE, pending_credential_key(profile_id, item.provider))
     }
     let asked = try core.supabase.rpc("sync_pull_provider_credentials", "{\"p_profile_id\":$profile_id}")
     let answer = match move asked {
         .Ok(v) => v,
-        .Err(_) => return,
+        .Err(error) => return .Some(error),
     }
-    if !current() || !answer.is_array() { return }
+    if !current() || !answer.is_array() { return .None }
     let rows: Vec<SupabaseProviderCredential> = []
     for i in 0..answer.len() {
-        let row = answer.at(i) catch { _ => return }
-        let .Some(provider) = field_of(row, "provider") else { return }
-        let .Some(name) = provider.as_str() else { return }
-        let .Some(credential) = field_of(row, "credential_json") else { return }
+        let row = answer.at(i) catch { _ => return .None }
+        let .Some(provider) = field_of(row, "provider") else { return .None }
+        let .Some(name) = provider.as_str() else { return .None }
+        let .Some(credential) = field_of(row, "credential_json") else { return .None }
         rows.push(SupabaseProviderCredential { provider: name.clone(), credential_json: credential })
     }
     let has_row: Set<str> = []
     for row in rows { has_row.insert(std.text.ascii_lower_str(row.provider)) }
     let snapshot = ProviderCredentialSnapshot { profile_id: profile_id, values: local }
     let merged: Option<ProviderCredentialSnapshot> = try merge_remote_credentials(snapshot, rows)
-    let .Some(remote) = move merged else { return }
+    let .Some(remote) = move merged else { return .None }
     let missing: Vec<ProviderCredentialValue> = []
     for i in 0..remote.values.len() {
         let value = copy_key(remote.values[i])
@@ -400,11 +400,12 @@ pub fn sync_provider_keys(core: nuvio.core.Core, profile_id: i32, user_id: str, 
         }
         if !sent && !value.value.is_empty() && !has_row.contains(value.provider) { missing.push(copy_key(value)) }
     }
-    if !missing.is_empty() && !push_keys(core, profile_id, missing) { return }
-    if !current() { return }
+    if !missing.is_empty() && push_keys(core, profile_id, missing) is .Some(error) { return .Some(error) }
+    if !current() { return .None }
     for place in places {
         let value = stored_text(core, place.store, place.key, profile_id).trim().clone()
         core.storage.put_string(PENDING_PROVIDER_CREDENTIALS_STORE,
             nuvio.core.profile_key("synced_${place.provider}", profile_id), .Some("$user_id\n$value"))
     }
+    .None
 }

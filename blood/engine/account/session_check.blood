@@ -1,0 +1,87 @@
+namespace nuvio.account
+
+// Port of the "is this sign-in still good?" half of auth_repository.rs: the check at start and
+// `sign_out_if_session_invalid`. Only a clear refusal by the server signs out; a network failure or a
+// server fault keeps the sign-in.
+//
+// The other Nuvio app shares the saved sign-in, and only the server loop can read it afresh. So a failed
+// call only notes the problem here; the loop looks at the saved sign-in and then has it acted on.
+
+/// A failed call that may mean the sign-in is no longer valid.
+pub struct SessionProblem {
+    /// The server said the login has run out: it is signed out only if renewing it is refused too.
+    pub expired: bool
+    pub source: str
+    pub detail: str
+}
+
+/// Everything the server said about an error, as the checks in auth_repository.blood read it.
+priv fn said_by(error: nuvio.core.SupabaseError) -> str {
+    let code: Option<str> = .None
+    let body: std.json.Value = std.json.Value.Null
+    if error is .Http { code: sent, body: text, .. } {
+        code = copy_text_option(sent)
+        if nuvio.core.parse_json_object(text) is .Some(value) { body = value.clone() }
+    }
+    auth_messages([error.message()], code, body)
+}
+
+/// Rust `sign_out_if_session_invalid`, first half: safe from any thread.
+pub fn report_session_error(app: nuvio.App, error: nuvio.core.SupabaseError, source: str) {
+    let expired = is_jwt_expired_error(said_by(error))
+    if !expired && !is_deleted_account_error(said_by(error)) { return }
+    app.account.note_session_problem(SessionProblem { expired, source: source.clone(), detail: error.message() })
+}
+
+/// The second half. Runs in turn with the screens' calls, so it cannot overtake a sign-in or sign-out.
+pub fn act_on_session_problem(app: nuvio.App, problem: SessionProblem)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    if !app.account.has_account() { return }
+    if problem.expired && !refresh_rejected(app) { return }
+    app.bridge.log("Auth", "${problem.source} failed because the account/session is no longer valid; clearing local auth: ${problem.detail}")
+    drop_invalid_session(app)
+}
+
+priv fn refresh_rejected(app: nuvio.App) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    let renewed: Result<nuvio.core.Session, nuvio.core.SupabaseError> = try app.core.supabase.refresh_session()
+    match move renewed {
+        .Ok(_) => false,
+        .Err(error) => {
+            app.bridge.log("Auth", "Session refresh failed: ${error.message()}")
+            is_invalid_refresh_error(error.status(), said_by(error))
+        },
+    }
+}
+
+/// Asks the server once per run whether the saved sign-in still belongs to an account (a deleted account, a
+/// changed password). It renews an expired login first; without a network the old one stays.
+pub fn validate_remote_session(app: nuvio.App)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    let auth = app.account.auth_state()
+    let .Authenticated { user_id, is_anonymous, .. } = auth else { return }
+    let id: str = user_id.clone()
+    if is_anonymous || id.trim().is_empty() { return }
+    if (app.account.state.with { mut st => st.validated_user == .Some(id.clone()) }) { return }
+    note_shared_sign_in(app)
+    let token: Result<Option<str>, nuvio.core.SupabaseError> = try app.core.supabase.access_token()
+    let failed: Option<nuvio.core.SupabaseError> = match move token {
+        .Ok(_) => {
+            let asked: Result<std.json.Value, nuvio.core.SupabaseError> = try app.core.supabase.retrieve_user()
+            match move asked {
+                .Ok(_) => .None,
+                .Err(error) => .Some(error),
+            }
+        },
+        .Err(error) => .Some(error),
+    }
+    let .Some(error) = move failed else {
+        app.account.state.with { mut st => st.validated_user = .Some(id.clone()) }
+        return
+    }
+    let expired = is_jwt_expired_error(said_by(error))
+    if expired || is_invalid_session_error(error.status(), said_by(error)) {
+        app.account.note_session_problem(SessionProblem { expired, source: "The check of the saved sign-in", detail: error.message() })
+    } else {
+        app.bridge.log("Auth", "Unable to validate stored session; keeping cached auth state: ${error.message()}")
+    }
+}

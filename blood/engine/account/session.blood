@@ -130,6 +130,59 @@ fn reset_after_lost_session(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } 
     set_auth(app, .Unauthenticated)
 }
 
+/// Remembers whether another app has saved its own account in the shared sign-in. Asked while ours is
+/// still held: once a refused renewal has dropped it, that can no longer be told.
+pub fn note_shared_sign_in(app: nuvio.App) needs { std.sys.Fs } {
+    if app.core.supabase.current_session().is_none() { return }
+    let other = app.core.supabase.other_saved_account().is_some()
+    app.account.state.with { mut st => st.shared_by_other = other }
+}
+
+/// Leaves the shared folder alone until a restart. This run still holds the old account's data in memory,
+/// so it must not write it back or hand it to the account that signs in next.
+fn detach(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    // Without the record, the next start keeps the folder for whoever is signed in then. Saved before the
+    // freeze, so that it is.
+    app.core.storage.remove(AUTH_STORE, KEY_LAST_ACCOUNT_USER_ID)
+    app.account.state.with { mut st =>
+        st.detached = true
+        st.validated_user = .None
+    }
+    app.library.downloads.clear_local_state()
+    nuvio.tracking.reset(app, app.account.active_profile_id())
+    let _ = app.core.supabase.clear_session()
+    set_auth_error(app, .Some(OTHER_ACCOUNT_NOTICE.clone()))
+    set_auth(app, .Unauthenticated)
+}
+
+/// The sign-in held by the server client changed on its own (Rust's session observer): take it over, and
+/// do what follows only when that changes who is signed in or whether the login is still pending.
+pub fn follow_session(app: nuvio.App)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    take_session(app)
+    let auth = app.account.auth_state()
+    let handled = app.account.state.with { mut st =>
+        match st.observed_auth {
+            .Some(seen) => seen == auth,
+            .None => false,
+        }
+    }
+    if !handled { on_auth_state(app) }
+}
+
+/// The server no longer accepts this sign-in: forget it here.
+pub fn drop_invalid_session(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    // Cleared first, so taking over the empty sign-in does not reset a second time.
+    save_auth_flag(app, KEY_HAD_ACCOUNT_SESSION, false)
+    if app.core.supabase.other_saved_account().is_some() {
+        // Another app has signed someone else in: the shared folder is theirs now, so keep it.
+        detach(app)
+        return
+    }
+    let _ = app.core.supabase.clear_session()
+    reset_after_lost_session(app)
+}
+
 /// One value of Kotlin's `sessionStatus` collector: takes over what the server client now holds.
 pub fn take_session(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
     let detached = app.account.state.with { mut st => st.detached }
@@ -140,7 +193,9 @@ pub fn take_session(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
         // a test store) must not delete the data folder.
         let saw = app.account.state.with { mut st => st.saw_session }
         if auth_flag(app, KEY_HAD_ACCOUNT_SESSION) && saw {
-            reset_after_lost_session(app)
+            // A renewal refused while another app has its own account saved: the folder is theirs now, so
+            // it is left as it is (Rust's automatic renewal would empty it here).
+            if (app.account.state.with { mut st => st.shared_by_other }) { detach(app) } else { reset_after_lost_session(app) }
         } else {
             set_auth(app, .Unauthenticated)
         }
@@ -161,6 +216,7 @@ pub fn take_session(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
         wipe_account_data(app)
         app.core.supabase.import_session(nuvio.core.Session { json: session.json.clone() })
     }
+    note_shared_sign_in(app)
     if !user_id.is_empty() {
         app.core.storage.put_string(AUTH_STORE, KEY_LAST_ACCOUNT_USER_ID, .Some(user_id.clone()))
         app.core.storage.put_string(AUTH_STORE, KEY_LAST_ACCOUNT_SERVER, .Some(server_url(app)))
@@ -259,19 +315,14 @@ pub fn sign_out(app: nuvio.App)
     // The shared folder is someone else's by now: signing out here must not wipe it.
     let detached = app.account.state.with { mut st => st.detached }
     if !was_anonymous && (detached || app.core.supabase.other_saved_account().is_some()) {
-        app.core.storage.remove(AUTH_STORE, KEY_LAST_ACCOUNT_USER_ID)
-        app.account.state.with { mut st => st.detached = true }
-        app.library.downloads.clear_local_state()
-        nuvio.tracking.reset(app, app.account.active_profile_id())
-        let _ = app.core.supabase.clear_session()
-        set_auth_error(app, .Some(OTHER_ACCOUNT_NOTICE.clone()))
-        set_auth(app, .Unauthenticated)
+        detach(app)
         return
     }
     app.core.storage.remove(AUTH_STORE, KEY_ANONYMOUS_USER_ID)
     let anonymous_cleared = app.core.storage.get_string(AUTH_STORE, KEY_ANONYMOUS_USER_ID).is_none()
     save_auth_flag(app, KEY_HAD_ACCOUNT_SESSION, false)
     save_auth_flag(app, KEY_SIGNED_OUT_NOTICE, false)
+    app.account.state.with { mut st => st.validated_user = .None }
     let session_cleared = was_anonymous || app.core.supabase.sign_out()
     wipe_account_data(app)
     set_auth(app, .Unauthenticated)
@@ -285,7 +336,11 @@ pub fn prepare_for_server_switch(app: nuvio.App) -> bool needs { std.sys.Fs, std
     save_auth_flag(app, KEY_HAD_ACCOUNT_SESSION, false)
     app.core.storage.remove(AUTH_STORE, KEY_LAST_ACCOUNT_USER_ID)
     let cleared = app.core.supabase.clear_session()
-    app.account.state.with { mut st => st.saw_session = false }
+    app.account.state.with { mut st =>
+        st.saw_session = false
+        st.shared_by_other = false
+        st.validated_user = .None
+    }
     set_auth(app, .Unauthenticated)
     cleared
 }
@@ -305,12 +360,16 @@ pub fn pull_account_profiles(app: nuvio.App) -> bool
         app.account.state.with { mut st => st.repo.state.is_loaded = true }
         return true
     }
-    let fetched = fetch_server_profiles(app.core.supabase)
+    let fetched: Result<Vec<NuvioProfile>, nuvio.core.SupabaseError> = try fetch_server_profiles(app.core.supabase)
     if app.account.auth_state() != auth { return false }
-    let .Some(profiles) = move fetched else {
-        app.bridge.log("ProfileRepository", "Failed to pull profiles")
-        app.account.state.with { mut st => st.repo.state.is_loaded = true }
-        return false
+    let profiles = match move fetched {
+        .Ok(list) => list,
+        .Err(error) => {
+            report_session_error(app, error, "Profile pull")
+            app.bridge.log("ProfileRepository", "Failed to pull profiles: ${error.message()}")
+            app.account.state.with { mut st => st.repo.state.is_loaded = true }
+            return false
+        },
     }
     sync_pin_cache(app.core, profiles)
     let previous = app.account.active_profile_id()
@@ -393,7 +452,9 @@ pub fn load_profile_data(app: nuvio.App)
     if account_id is .Some(user_id) {
         sync_settings(app.core, profile, user_id, { => app.bridge.epoch() == epoch })
         if overtaken(app, epoch) { return }
-        sync_provider_keys(app.core, profile, user_id, { => app.bridge.epoch() == epoch })
+        if sync_provider_keys(app.core, profile, user_id, { => app.bridge.epoch() == epoch }) is .Some(error) {
+            report_session_error(app, error, "Provider credential sync")
+        }
         if overtaken(app, epoch) { return }
         app.player_settings.repository.clear_local_state()
         app.tracking.debrid.on_profile_changed(app.core.storage, profile)
@@ -452,6 +513,7 @@ pub fn on_auth_state(app: nuvio.App)
         let differs = st.has_observed_user && current != st.observed_user
         st.observed_user = copy_text_option(current)
         st.has_observed_user = true
+        st.observed_auth = .Some(copy_auth(auth))
         differs
     }
     if changed { advance_epoch(app) }

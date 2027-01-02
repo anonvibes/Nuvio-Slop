@@ -15,6 +15,7 @@ const PLAYER_JOB_WORKERS: u64 = 3
 const DOWNLOAD_WORKERS: u64 = 3
 /// How often the sign-in is checked for renewal.
 const REFRESH_CHECK_MS: i64 = 30000i64
+const PULL_SESSION_MS: i64 = 1000i64
 const LOOPBACK: u32 = 2130706433
 const LISTENER: u64 = 9223372036854775808
 
@@ -23,6 +24,9 @@ enum Job {
     Snapshots { conn: u64 }
     Get { conn: u64, path: str, query: str }
     /// Renew the saved sign-in when it is due.
+    SessionChanged
+    ValidateSession
+    SessionProblem { problem: nuvio.account.SessionProblem }
     Refresh
     /// What follows the start: the sign-in's cloud work, beside the first calls.
     Startup
@@ -85,7 +89,14 @@ fn run_job(app: nuvio.App, q: Queues, move job: Job)
             let _ = q.done.try_send(Done.Reply { conn, reply: move reply })
         },
         .Snapshots { conn } => send_snapshots(app, q, conn),
+        .SessionChanged => {
+            nuvio.account.follow_session(app)
+            let _ = q.beside.try_send(Job.ValidateSession)
+        },
+        .ValidateSession => nuvio.account.validate_remote_session(app),
+        .SessionProblem { problem } => nuvio.account.act_on_session_problem(app, problem),
         .Refresh => {
+            nuvio.account.note_shared_sign_in(app)
             app.core.supabase.refresh_if_due()
             nuvio.tracking.tick(app)
         },
@@ -455,7 +466,21 @@ fn pending(s: Server) -> bool {
     false
 }
 
-fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut poll: std.sys.Poller)
+/// The sign-in saved on this computer, then what the screens' first calls rely on. `registry` is where the
+/// real app keeps its sign-in, None in every other mode. The sign-in must be in place first, or the start
+/// finds nobody signed in.
+pub fn open_saved_session(app: nuvio.App, registry: Option<str>) -> nuvio.core.SessionSync
+    needs { nuvio.core.Windows, std.sys.Fs, std.sys.Clock } {
+    let sync = match registry {
+        .Some(path) => nuvio.core.SessionSync.start(app.core.supabase, path),
+        .None => nuvio.core.SessionSync.off(),
+    }
+    nuvio.App.initialize(app)
+    sync
+}
+
+fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut poll: std.sys.Poller,
+    mut sync: nuvio.core.SessionSync)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, nuvio.core.Windows }
     fails { std.sys.IoError } {
     std.sys.Poll.register(mut poll, listener.borrow().raw_fd(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
@@ -463,13 +488,10 @@ fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut po
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     let stopping_turns: u64 = 0
     let refresh_at: i64 = nuvio.core.now_millis() + REFRESH_CHECK_MS
-    // The real app's saved sign-in, in the Windows registry.
-    let sync = if app.core.real {
-        nuvio.core.SessionSync.start(app.core.supabase, nuvio.core.JAVA_PREFS_ROOT)
-    } else {
-        nuvio.core.SessionSync.off()
-    }
     let sync_failed = false
+    // Another app shares the saved sign-in, so it is looked at often, and before anything acts on it.
+    let pull_at: i64 = 0i64
+    let seen_session: u64 = app.core.supabase.session_generation()
     let failure: Option<std.sys.IoError> = loop (turn: u64 = 0) {
         let wait: u64 = if pending(s) { 2000000u64 } else { 15000000u64 }
         let broke: Option<std.sys.IoError> = try {
@@ -489,6 +511,8 @@ fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut po
                     let c = move c
                     let dead = false
                     if ev.readable || ev.hangup || ev.error {
+                        // A call from the screens (signing out, say) sees what is saved now.
+                        if !c.socket { sync.pull(app.core.supabase) }
                         dead = !read_some(mut c)
                         if !dead { handle_input(app, q, token, mut c) }
                     }
@@ -497,6 +521,10 @@ fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut po
             }
         }
         ready.clear()
+        if nuvio.core.now_millis() >= pull_at {
+            pull_at = nuvio.core.now_millis() + PULL_SESSION_MS
+            sync.pull(app.core.supabase)
+        }
         if nuvio.core.now_millis() >= refresh_at {
             refresh_at = nuvio.core.now_millis() + REFRESH_CHECK_MS
             // What another app saved comes first: a refresh token works once.
@@ -506,6 +534,17 @@ fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut po
         let saved = sync.push(app.core.supabase)
         if !saved && !sync_failed { app.bridge.log("Auth", "The sign-in could not be saved on this computer") }
         sync_failed = !saved
+        // A renewal, a lost sign-in or another server's saved one: the account follows, in turn with the
+        // screens' calls. A call that signed in or out has done that itself by then.
+        let session = app.core.supabase.session_generation()
+        if session != seen_session {
+            seen_session = session
+            let _ = q.serial.try_send(Job.SessionChanged)
+        }
+        if app.account.take_session_problem() is .Some(problem) {
+            sync.pull(app.core.supabase)
+            let _ = q.serial.try_send(Job.SessionProblem { problem })
+        }
         deliver(app, q, token, mut s, mut poll)
         if app.account.take_profile_data_request() { let _ = q.beside.try_send(Job.ProfileData) }
         print_logs(app)
@@ -621,7 +660,7 @@ fn publishing_threads(app: nuvio.App)
 }
 
 /// Serves until "app.shutdown". `ready` runs once the server accepts calls.
-pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
+pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd, mut sync: nuvio.core.SessionSync)
     needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.tasks.Tasks, nuvio.streams.QuickJs,
         nuvio.core.Windows, std.Unsafe, std.sys.TlsRoots, http.HostLookup, tls.Tls,
         nuvio.native.Kernel, nuvio.native.Calls, nuvio.native.Callbacks, nuvio.native.Win32, nuvio.native.Threads,
@@ -639,7 +678,7 @@ pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
         let playback = fork { playback_threads(app) }
         let publishing = fork { publishing_threads(app) }
         outcome = try {
-            event_loop(app, q, token, listener, mut poll)?
+            event_loop(app, q, token, listener, mut poll, mut sync)?
             .None
         } catch {
             err => .Some(err)

@@ -116,6 +116,8 @@ pub fn startup(app: nuvio.App)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
     check_network(app)
     on_auth_state(app)
+    // After the saved profiles are on screen: a dead network must not hold them back.
+    validate_remote_session(app)
     // A signed-in account loads these as part of the step above.
     if !app.account.has_account() { load_catalogs(app) }
     publish(app, "profiles")

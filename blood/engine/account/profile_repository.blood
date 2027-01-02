@@ -501,32 +501,27 @@ pub fn push_profiles_params(payloads: Vec<ProfilePushPayload>, client_id: str) -
     finish_object(move out)
 }
 
-// The account's profiles, by position. None when they could not be read (logged).
-pub fn fetch_server_profiles(server: nuvio.core.Supabase) -> Option<Vec<NuvioProfile>>
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    let answer = try server.rpc("sync_pull_profiles", "{}")
-    let value = match move answer {
-        .Ok(v) => v,
-        .Err(e) => {
-            return .None
-        },
-    }
+// The account's profiles, by position. Fails when they could not be read.
+pub fn fetch_server_profiles(server: nuvio.core.Supabase) -> Vec<NuvioProfile>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.core.SupabaseError } {
+    let unreadable = "the profile list could not be read"
+    let value = server.rpc("sync_pull_profiles", "{}")?
     if !value.is_array() {
-        return .None
+        fail nuvio.core.SupabaseError.Decode { detail: unreadable.clone() }
     }
     let profiles: Vec<NuvioProfile> = []
     for i in 0..value.len() {
-        let row = value.at(i) catch { _ => return .None }
+        let row = value.at(i) catch { _ => fail nuvio.core.SupabaseError.Decode { detail: unreadable.clone() } }
         let parsed = try profile_from_value(row)
         match move parsed {
             .Ok(p) => profiles.push(p),
             .Err(_) => {
-                return .None
+                fail nuvio.core.SupabaseError.Decode { detail: unreadable.clone() }
             },
         }
     }
     profiles.sort_by { a, b => a.profile_index.cmp(b.profile_index) }
-    .Some(profiles)
+    profiles
 }
 
 // Reads the account's profiles and saves them. A guest, or a login not yet renewed, keeps what is
@@ -541,13 +536,14 @@ pub fn pull_profiles(mut repo: ProfileRepository, core: nuvio.core.Core, server:
         repo.state.is_loaded = true
         return true
     }
-    match fetch_server_profiles(server) {
-        .Some(profiles) => {
+    let fetched: Result<Vec<NuvioProfile>, nuvio.core.SupabaseError> = try fetch_server_profiles(server)
+    match move fetched {
+        .Ok(profiles) => {
             apply_profile_list(mut repo, move profiles)
             persist_profiles(repo, core, auth)
             true
         },
-        .None => {
+        .Err(_) => {
             repo.state.is_loaded = true
             false
         },
