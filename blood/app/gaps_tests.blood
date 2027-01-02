@@ -542,3 +542,11 @@ test "with no player found, the external player switch says so and does nothing"
     }
     assert seen
 }
+
+test "one click on a profile picture chooses it once" {
+    let p = chooser()
+    assert click_on(mut p, "S")
+    let chosen = 0u64
+    for r in p.s.outbox { if r.method == "profiles.select" { chosen += 1u64 } }
+    assert chosen == 1u64
+}
