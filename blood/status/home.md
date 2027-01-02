@@ -16,7 +16,8 @@ because std.Json has no way to skip a field. The "Invalid JSON: ..." detail diff
 
 `browse` (2027-01-02, stand-in server only): `search.start`/`search.clear`, `discover.*` and `catalog.*`.
 Each catalog is shown as it answers, and only the newest search runs on: a newer one cancels the older
-one's requests (some take up to half a second to let go). The app numbers its calls, so one arriving late is ignored.
+one's requests (a stand-in saw the hang-up within 0.1 s; with the real service some calls took up to 0.4 s to end;
+the Windows fallback for TLS 1.2 servers is untried). The app numbers its calls, so one arriving late is ignored.
 The call that asked runs beside the others and replies when loading is done (Rust answers at once and
 works in the background). Left out: the `watched` catalog source, and reloading
 search or Discover by itself after an add-on or setting changes.

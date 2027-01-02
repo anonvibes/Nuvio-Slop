@@ -53,6 +53,15 @@ fn search_app() -> App needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.C
     move app
 }
 
+/// Waits (five seconds at most) for the quick catalog to show.
+fn wait_for_first(app: App) needs { std.tasks.Tasks } {
+    for _ in 0..500 {
+        let (_, _, shown, _) = showing(app)
+        if shown > 0u64 { break }
+        try { std.tasks.sleep(std.time.millis(10i64))? } catch { std.tasks.Cancelled { .. } => break }
+    }
+}
+
 test "a search call that arrives late changes nothing" {
     provide { http.Client.Stub(order_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
         let app = search_app()?
@@ -91,7 +100,7 @@ test "the newest search wins over one still waiting on a slow catalog" {
             let began = std.time.wall_ns()
             scope {
                 let slow = fork { asked(app, "b1", "search.start", "good") }
-                try { std.tasks.sleep(std.time.millis(500i64))? } catch { std.tasks.Cancelled { .. } => {} }
+                wait_for_first(app)
                 // The catalog that has answered is already shown.
                 let (_, _, early, waiting) = showing(app)
                 assert early == 1u64 && waiting
