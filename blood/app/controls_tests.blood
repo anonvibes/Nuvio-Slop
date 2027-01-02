@@ -2,10 +2,10 @@ namespace nuvioapp
 
 // Buttons that did nothing, half-typed recent searches and the pictures of long grids.
 
-test "Load shows the supporters the engine answered with" {
+test "Reload asks for the supporters again and shows them" {
     let p = settings_page("community", 0u64)
-    p.s.apply_event("{\"topic\":\"about\",\"epoch\":0,\"data\":{\"membership\":{},\"community\":{}}}")
-    assert click_on(mut p, "Load")
+    p.s.apply_event("{\"topic\":\"about\",\"epoch\":0,\"data\":{\"membership\":{},\"community\":{\"contributorsConfigured\":false}}}")
+    assert click_on(mut p, "Reload")
     let asked = last_call(p.s, "about.refreshCommunity")
     assert asked.params == "{\"kind\":\"supporters\"}"
     p.s.apply_reply(asked.id, "about.refreshCommunity", "{\"epoch\":0,\"result\":{\"items\":[{\"name\":\"Ada Lovelace\"}]}}")
