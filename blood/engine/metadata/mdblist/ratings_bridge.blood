@@ -98,7 +98,7 @@ pub fn rating_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> 
 }
 
 pub fn rating_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
-    needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
     let type_ = call.str_param("type")?
     let id = call.str_param("id")?
     let meta: Option<nuvio.content.MetaDetails> = app.content.details.peek(type_, id)

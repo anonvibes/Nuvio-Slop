@@ -70,7 +70,7 @@ test "MDBList settings, sign-in code and first sync" {
     }
 }
 
-fn rated(app: App, method: str, params: str) -> str needs { std.sys.Fs, std.sys.Clock, http.Client } {
+fn rated(app: App, method: str, params: str) -> str needs { std.sys.Fs, std.sys.Clock, http.Client, std.sys.Random } {
     let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
     let call = nuvio.bridge.Call { id: "2", method: method.clone(), epoch: 1u64, params: move value }
     let reply = try nuvio.metadata.mdblist.rating_handle(app, call)
