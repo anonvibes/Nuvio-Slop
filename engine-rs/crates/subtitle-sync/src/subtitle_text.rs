@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-use super::subtitle_audio_models::SubtitleSyncCue;
+use crate::SubtitleSyncCue;
 
 /// A constant pattern compiled once.
 macro_rules! pattern {

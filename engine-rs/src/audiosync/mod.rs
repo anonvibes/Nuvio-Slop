@@ -5,37 +5,31 @@ use std::sync::Arc;
 
 use crate::core::Core;
 
-pub mod asr;
-pub mod audio_sync_platform;
+pub use nuvio_subtitle_sync::asr;
+pub use nuvio_subtitle_sync::audio_sync_platform;
 pub mod audio_sync_settings;
-pub mod audio_sync_status;
-pub mod audio_sync_tracker;
+pub use nuvio_subtitle_sync::audio_sync_status;
+pub use nuvio_subtitle_sync::audio_sync_tracker;
 pub mod desktop_asr_model;
 pub mod desktop_audio_sync_fallback;
-pub mod dialogue_spot_planner;
-pub mod fft;
+pub use nuvio_subtitle_sync::dialogue_spot_planner;
+pub use nuvio_subtitle_sync::fft;
 pub mod libmpv_spot_reader;
 pub mod mpv_spot_audio_sync_fallback;
 pub mod playlist_cost;
 pub mod desktop_speech_recognizer;
 pub mod sherpa_ffi;
-pub mod silero_vad;
-pub mod speech_analyzer;
-pub mod speech_timeline;
-pub mod spot_audio_sync_engine;
-pub mod subtitle_audio_aligner;
-pub mod subtitle_candidate_pool;
-pub mod subtitle_speech_track;
+pub use nuvio_subtitle_sync::silero_vad;
+pub use nuvio_subtitle_sync::speech_analyzer;
+pub use nuvio_subtitle_sync::speech_timeline;
+pub use nuvio_subtitle_sync::spot_audio_sync_engine;
+pub use nuvio_subtitle_sync::subtitle_audio_aligner;
+pub use nuvio_subtitle_sync::subtitle_candidate_pool;
+pub use nuvio_subtitle_sync::subtitle_speech_track;
 pub mod subtitle_sync_status;
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod tests_asr;
-#[cfg(test)]
-mod tests_engine;
-#[cfg(test)]
-mod tests_lock;
 
 pub use audio_sync_platform::AUDIO_SYNC_SETTINGS_STORE;
 pub use audio_sync_settings::{AudioSamplingMode, AudioSyncSettings};

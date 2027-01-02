@@ -1,9 +1,9 @@
 //! Port of SubtitleBridge.kt: aligns a subtitle in any language to a reference subtitle of the same
 //! film by their timing patterns alone.
 
-use crate::audiosync::speech_timeline::FRAME_DURATION_MS;
-use crate::audiosync::subtitle_audio_aligner::{self as aligner, CANDIDATE_SCALES};
-use crate::audiosync::subtitle_speech_track::SubtitleSpeechTrack;
+use crate::speech_timeline::FRAME_DURATION_MS;
+use crate::subtitle_audio_aligner::{self as aligner, CANDIDATE_SCALES};
+use crate::subtitle_speech_track::SubtitleSpeechTrack;
 
 use super::word_anchor_matcher::MAX_SHIFT_SEC;
 

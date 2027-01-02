@@ -6,7 +6,7 @@ use once_cell::sync::{Lazy, OnceCell};
 use regex::Regex;
 
 use super::speech_timeline::FRAME_DURATION_MS;
-use crate::player_settings::subtitle_text::SubtitleSdhFilter;
+use crate::subtitle_text::SubtitleSdhFilter;
 
 /// (startMs, endMs, text).
 pub type Cue = (i64, i64, String);

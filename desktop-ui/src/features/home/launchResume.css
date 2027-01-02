@@ -1,4 +1,17 @@
-.launch-resume-dialog .dialog-surface { max-width: 420px; text-align: center; }
-.launch-resume-poster { width: 110px; height: 165px; object-fit: cover; border-radius: 12px; }
-.launch-resume-dialog progress { width: 100%; accent-color: var(--app-accent); margin: 12px 0; }
-.launch-resume-actions { display: flex; justify-content: center; gap: 12px; }
+/* The Android app's floating prompt: a card above the bottom edge that leaves the page usable. */
+.launch-resume { position: fixed; left: 0; right: 0; bottom: 72px; display: flex; justify-content: center; padding: 0 16px; pointer-events: none; z-index: 60; }
+.launch-resume-card { pointer-events: auto; width: min(460px, 100%); padding: 12px; display: flex; flex-direction: column; gap: 12px; border-radius: 16px; background: var(--app-surface-popover, #1c1c1c); box-shadow: 0 12px 32px rgb(0 0 0 / 55%); animation: launch-resume-in 300ms ease-out; user-select: none; touch-action: none; }
+.launch-resume-row { display: flex; align-items: center; gap: 12px; padding-left: 2px; }
+.launch-resume-poster { width: 54px; height: 78px; flex: none; border-radius: 8px; overflow: hidden; background: rgb(255 255 255 / 6%); }
+.launch-resume-poster img { width: 100%; height: 100%; object-fit: cover; }
+.launch-resume-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; text-align: left; }
+.launch-resume-text small, .launch-resume-text p { margin: 0; opacity: .65; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.launch-resume-text small { font-size: 11px; }
+.launch-resume-text h2 { margin: 0; font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.launch-resume-text p { font-size: 13px; }
+.launch-resume-play { flex: none; width: 42px; height: 42px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--app-accent); color: var(--app-on-accent, #fff); cursor: pointer; }
+.launch-resume-close { flex: none; align-self: flex-start; padding: 2px; border: 0; background: none; color: inherit; opacity: .5; cursor: pointer; }
+.launch-resume-card progress { appearance: none; width: 100%; height: 8px; padding: 1px; border: 0; border-radius: 99px; overflow: hidden; background: rgb(255 255 255 / 18%); }
+.launch-resume-card progress::-webkit-progress-bar { background: transparent; }
+.launch-resume-card progress::-webkit-progress-value { background: var(--app-accent); border-radius: 99px; }
+@keyframes launch-resume-in { from { opacity: 0; transform: translateY(100%); } }

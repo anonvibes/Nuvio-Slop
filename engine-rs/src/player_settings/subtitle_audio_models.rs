@@ -159,13 +159,7 @@ impl Default for SubtitleStyleState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SubtitleSyncCue {
-    pub start_time_ms: i64,
-    pub end_time_ms: i64,
-    pub text: String,
-}
+pub use nuvio_subtitle_sync::SubtitleSyncCue;
 
 /// Kotlin `SubtitleColorSwatches`.
 pub fn subtitle_color_swatches() -> Vec<Color> {

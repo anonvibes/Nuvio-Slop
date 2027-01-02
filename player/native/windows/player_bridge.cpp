@@ -385,23 +385,41 @@ public:
             if (DisplayConfigGetDeviceInfo(&info.header) != ERROR_SUCCESS) continue;
             if (!info.advancedColorSupported || info.advancedColorEnabled) continue;
             if (!set(path.targetInfo.adapterId, path.targetInfo.id, true)) continue;
-            adapter = path.targetInfo.adapterId;
-            target = path.targetInfo.id;
-            owned = true;
+            remember(path.targetInfo.adapterId, path.targetInfo.id);
             return true;
         }
         return false;
     }
 
-    // True when this call switched HDR off.
+    // True when this call switched HDR off somewhere. A screen that refuses stays on the list and
+    // is tried again the next time.
     bool restore() {
         std::lock_guard<std::mutex> lock(mutex);
-        if (!owned) return false;
-        owned = false;
-        return set(adapter, target, false);
+        bool restored = false;
+        for (auto it = owned.begin(); it != owned.end();) {
+            if (set(it->adapter, it->target, false)) {
+                it = owned.erase(it);
+                restored = true;
+            } else {
+                ++it;
+            }
+        }
+        return restored;
     }
 
 private:
+    struct Screen {
+        LUID adapter;
+        UINT32 target;
+    };
+
+    void remember(LUID adapterId, UINT32 targetId) {
+        for (const Screen &screen : owned) {
+            if (screen.target == targetId && screen.adapter.LowPart == adapterId.LowPart && screen.adapter.HighPart == adapterId.HighPart) return;
+        }
+        owned.push_back({adapterId, targetId});
+    }
+
     static bool set(LUID adapterId, UINT32 targetId, bool enabled) {
         DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE state = {};
         state.header = {DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE, sizeof(state), adapterId, targetId};
@@ -410,9 +428,7 @@ private:
     }
 
     std::mutex mutex;
-    bool owned = false;
-    LUID adapter = {};
-    UINT32 target = 0;
+    std::vector<Screen> owned;
 };
 
 struct MpvApi {

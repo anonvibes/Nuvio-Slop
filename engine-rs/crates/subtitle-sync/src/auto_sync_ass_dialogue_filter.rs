@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-use crate::player_settings::SubtitleSyncCue;
+use crate::SubtitleSyncCue;
 
 pub struct AutoSyncAssDialogueFilter;
 

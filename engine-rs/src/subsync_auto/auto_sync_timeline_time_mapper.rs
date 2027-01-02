@@ -18,13 +18,7 @@ pub struct AutoSyncTimelineTimeMapper {
     end_retimed: Vec<i64>,
 }
 
-/// Kotlin `Double.roundToLong()` (half up, saturating).
-pub(crate) fn round_to_long(v: f64) -> i64 {
-    if v.is_nan() {
-        return 0; // Kotlin throws; never panic on data here
-    }
-    (v + 0.5).floor() as i64
-}
+pub(crate) use nuvio_subtitle_sync::audio_sync_platform::round_to_long;
 
 impl AutoSyncTimelineTimeMapper {
     pub const EXACT_BOUNDARY_TOLERANCE_MS: i64 = 20;

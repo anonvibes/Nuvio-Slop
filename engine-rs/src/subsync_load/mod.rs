@@ -8,7 +8,7 @@ use crate::core::Core;
 
 pub mod auto_sync_platform;
 pub mod auto_sync_preferences_repository;
-pub mod auto_sync_subtitle_cue_parser;
+pub use nuvio_subtitle_sync::auto_sync_subtitle_cue_parser;
 pub mod auto_sync_subtitle_http;
 pub mod auto_sync_subtitle_text_retimer;
 pub mod auto_sync_synced_label;

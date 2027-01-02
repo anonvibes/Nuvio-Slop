@@ -22,7 +22,7 @@ use super::speech_timeline::{self, SpeechTimeline, DEFAULT_JOIN_GAP_FRAMES, FRAM
 use super::subtitle_candidate_pool::{self, SubtitleCandidatePool};
 use super::subtitle_speech_track::{Cue, SubtitleSpeechTrack};
 use super::AudioSamplingMode;
-use crate::subsync_load::AutoSyncSubtitleCueParser;
+use crate::AutoSyncSubtitleCueParser;
 
 #[derive(Clone, Debug)]
 pub struct AudioSyncReference {

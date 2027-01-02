@@ -4,9 +4,9 @@
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-use crate::player_settings::{parse_ttml_offset_time, SubtitleSyncCue};
-use crate::subsync_auto::auto_sync_ass_dialogue_filter::{Event, Style};
-use crate::subsync_auto::AutoSyncAssDialogueFilter;
+use crate::{parse_ttml_offset_time, SubtitleSyncCue};
+use crate::auto_sync_ass_dialogue_filter::{Event, Style};
+use crate::AutoSyncAssDialogueFilter;
 
 const CANCELLATION_CHECK_INTERVAL: usize = 64;
 
@@ -32,7 +32,7 @@ static TTML_MULTIPLIER: Lazy<Regex> = Lazy::new(|| attr_regex("frameRateMultipli
 type CancellationCheck<'a> = Option<&'a (dyn Fn() -> anyhow::Result<()> + Send + Sync)>;
 
 /// Kotlin `Char.isWhitespace()`.
-pub(crate) fn is_kotlin_whitespace(c: char) -> bool {
+pub fn is_kotlin_whitespace(c: char) -> bool {
     match c {
         '\u{A0}' | '\u{2007}' | '\u{202F}' | '\u{85}' => false,
         '\u{1C}'..='\u{1F}' => true,
@@ -284,7 +284,7 @@ impl AutoSyncSubtitleCueParser {
 
     /// Kotlin `splitAssCommaRanges`: splits `text[start..end]` at commas into at most
     /// `max_parts` (at most 32) (start, end) ranges.
-    pub(crate) fn split_ass_comma_ranges(
+    pub fn split_ass_comma_ranges(
         text: &str,
         start: usize,
         end: usize,
@@ -335,7 +335,7 @@ fn detect_subtitle_format(source_url: Option<&str>, text: &str) -> SubtitleForma
     }
 }
 
-pub(super) fn line_end_at(text: &str, pos: usize) -> usize {
+pub fn line_end_at(text: &str, pos: usize) -> usize {
     text.get(pos..).and_then(|rest| rest.find('\n')).map_or(text.len(), |i| pos + i)
 }
 
@@ -799,7 +799,7 @@ fn is_all_digits(text: &str, start: usize, end: usize) -> bool {
     start < end && text[start..end].chars().all(|c| c.is_ascii_digit() || (!c.is_ascii() && c.is_numeric()))
 }
 
-pub(super) fn starts_with_ignore_case(line: &str, prefix: &str) -> bool {
+pub fn starts_with_ignore_case(line: &str, prefix: &str) -> bool {
     line.len() >= prefix.len() && line.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
 }
 

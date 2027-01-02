@@ -6,7 +6,7 @@ use crate::app::App;
 use crate::bridge::Bridge;
 use crate::core::Core;
 
-pub mod auto_sync_ass_dialogue_filter;
+pub use nuvio_subtitle_sync::auto_sync_ass_dialogue_filter;
 pub mod auto_sync_delay_preflight;
 pub mod auto_sync_mpv_coordinator;
 pub mod auto_sync_no_fit_tracker;

@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 
 use parking_lot::Mutex;
 
-use crate::audiosync::silero_vad::CHUNK_SAMPLES;
-use crate::audiosync::speech_analyzer::ChunkListener;
+use crate::silero_vad::CHUNK_SAMPLES;
+use crate::speech_analyzer::ChunkListener;
 
 const SPEECH_THRESHOLD: f32 = 0.5;
 const PREROLL_FRAMES: usize = 3;

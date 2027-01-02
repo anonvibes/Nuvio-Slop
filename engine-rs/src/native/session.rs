@@ -11,6 +11,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 
 use super::errors::{self, MpvErrorLog};
+use super::replay_cache::{self, ReplayCache};
 use super::player::{self, CreateOptions, MpvSubtitleStyle, NativePlayer, RawPlayerEvent, ResizeMode};
 use super::seekr::{SeekrFirstSource, SeekrLookup, SeekrSession};
 use super::thumbnails::{self, SeekPreviewThumbnailer};
@@ -207,6 +208,8 @@ struct Inner {
     subtitle_style: Mutex<Option<MpvSubtitleStyle>>,
     subtitle_request: AtomicI64,
     thumbnailer: Mutex<Option<HandleThumbnailer>>,
+    /// Holds the recent download of the running player's video.
+    replay: Mutex<Option<ReplayCache>>,
     seek_preview: Mutex<SeekPreview>,
     /// The last play or pause asked for since the source was set, so a recreated player keeps it.
     play_intent: Mutex<Option<bool>>,
@@ -262,6 +265,7 @@ impl PlayerSession {
             subtitle_style: Mutex::new(None),
             subtitle_request: AtomicI64::new(0),
             thumbnailer: Mutex::new(None),
+            replay: Mutex::new(None),
             seek_preview: Mutex::new(SeekPreview::default()),
             play_intent: Mutex::new(None),
             remember_fallback_host: Mutex::new(None),
@@ -334,9 +338,15 @@ impl PlayerSession {
                 let _ = sender.send(Work::Raw { generation, event });
             }
         });
+        // A warmed final address when the start prepared one.
+        let address = super::stream_startup_warmup::source_for_player(&resolve_file_url(&source.request.source_url));
+        // Only the player reads through the cache: the preview reader's jumps would empty it.
+        replay_cache::set_logger(|message| crate::core::log::line("ReplayCache", message));
+        let replay = replay_cache::suits(&address, Some(&source.request.lavf_options))
+            .then(|| ReplayCache::start(&address))
+            .flatten();
         let options = CreateOptions {
-            // A warmed final address when the start prepared one.
-            source_url: super::stream_startup_warmup::source_for_player(&resolve_file_url(&source.request.source_url)),
+            source_url: replay.as_ref().map_or(address, |cache| cache.url().to_string()),
             header_lines: source.header_lines.clone(),
             lavf_options: source.request.lavf_options.clone(),
             preferred_audio_languages: source.request.preferred_audio_languages.clone(),
@@ -348,6 +358,7 @@ impl PlayerSession {
             decoder_priority: source.request.decoder_priority,
         };
         *self.inner.source.lock() = Some(source);
+        *self.inner.replay.lock() = replay;
         let created = NativePlayer::create(self.inner.library.clone(), self.inner.host_hwnd, &options, sink)?;
         if self.inner.released.load(Ordering::Acquire) {
             created.dispose();
@@ -958,6 +969,7 @@ impl PlayerSession {
         if let Some(p) = player {
             p.dispose();
         }
+        self.inner.replay.lock().take();
         if let Some(sender) = self.inner.work.lock().take() {
             let _ = sender.send(Work::Stop);
         }

@@ -216,7 +216,7 @@ Redirects are NOT followed, 30 s request / 15 s connect timeout, as in `ApiHttpC
   what the Kotlin bridge produces. Test storage by writing with the store and reading the `.properties` back.
 - Unit tests go in `#[cfg(test)] mod tests` in the file; cross-file tests in `tests/all/<area>_*.rs` (add a `mod` line to `tests/all/main.rs`).
 - Prefer in-file unit tests; a new file directly in `tests/` is another slow link.
-- Check with `cargo check` (warnings in your area fixed) and `cargo test <area>::`; builds are slow, compile once per batch of edits.
+- Check with `cargo check` (warnings in your area fixed) and `cargo test <area>::` (or `cargo test -p <package>` for the packages in `crates/`); builds are slow, compile once per batch of edits.
 
 ## 8. Real-account gate
 

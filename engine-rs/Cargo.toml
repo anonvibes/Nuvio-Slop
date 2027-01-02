@@ -1,3 +1,25 @@
+# The engine, split into packages so that one area can be built and tested on its own.
+# A bare `cargo test` or `cargo build` still covers all of them, into the one target folder.
+[workspace]
+members = ["crates/*"]
+default-members = [".", "crates/*"]
+
+# Versions and features of what more than one package uses.
+[workspace.dependencies]
+anyhow = "1"
+axum = { version = "0.7", features = ["ws"] }
+bytes = "1"
+futures = "0.3"
+once_cell = "1"
+parking_lot = "0.12"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "charset", "json", "gzip", "brotli", "deflate", "stream", "socks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["full"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
 [package]
 name = "nuvio-engine"
 version = "0.1.0"
@@ -15,19 +37,21 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
-tokio = { version = "1", features = ["full"] }
+nuvio-replay-cache = { path = "crates/replay-cache" }
+nuvio-subtitle-sync = { path = "crates/subtitle-sync" }
+tokio = { workspace = true }
 tokio-util = "0.7"
-futures = "0.3"
+futures = { workspace = true }
 async-trait = "0.1"
-axum = { version = "0.7", features = ["ws"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "charset", "json", "gzip", "brotli", "deflate", "stream", "socks"] }
+axum = { workspace = true }
+reqwest = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
 chrono = "0.4"
-regex = "1"
-url = "2"
+regex = { workspace = true }
+url = { workspace = true }
 percent-encoding = "2"
 base64 = "0.22"
 hex = "0.4"
@@ -37,11 +61,11 @@ md-5 = "0.10"
 hmac = "0.12"
 aes = "0.8"
 rand = "0.8"
-uuid = { version = "1", features = ["v4"] }
-bytes = "1"
-once_cell = "1"
-parking_lot = "0.12"
-anyhow = "1"
+uuid = { workspace = true }
+bytes = { workspace = true }
+once_cell = { workspace = true }
+parking_lot = { workspace = true }
+anyhow = { workspace = true }
 thiserror = "1"
 tracing = "0.1"
 scraper = "0.20"

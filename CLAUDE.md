@@ -7,7 +7,7 @@ A personal, vibe-coded desktop media app: Nuvio-Slop with its engine rewritten i
 ## How the app is put together
 
 - `desktop-ui/`: the React screens and the Rust/Tauri shell.
-- `engine-rs/`: the new Rust engine (sign-in, sync, storage, stream lookup, playback control). Read `engine-rs/PORTING.md`. The native video player is C++ (`player_bridge.dll`).
+- `engine-rs/`: the new Rust engine (sign-in, sync, storage, stream lookup, playback control). Read `engine-rs/PORTING.md`. The native video player is C++ (`player_bridge.dll`). Two areas are separate packages in `engine-rs/crates/`: `nuvio-replay-cache` (the player's download memory) and `nuvio-subtitle-sync` (the sums behind subtitle timing). The engine offers them under their old paths, and neither may depend on the engine (the timing package's tests do borrow `src/core/random.rs` by path).
 - `player/`: the C++ video player, its on-screen controls, fonts and icons. `contract/schema.json`: what the screens and the engine agree on. `locales/`: the screen text and its translations. `version/`: the app version.
 - The old Kotlin engine was removed on 2027-01-01 (the owner's call). To see how it behaved, read it from the git tag `kotlin-final`, e.g. `git show kotlin-final:composeApp/...`.
 - The shell starts the engine packaged beside it (`resources/backend/nuvio-backend.exe`); `NUVIO_BRIDGE_RUST_BACKEND` points it at another one.
@@ -29,6 +29,6 @@ A personal, vibe-coded desktop media app: Nuvio-Slop with its engine rewritten i
 - Search files with the Grep tool, not `grep -r`.
 - Build and test only what changed: screens, engine or player, not all three. Never clean or start a fresh build folder without a reason.
 - Engine for a test copy: `cargo build --profile quick` (goes to `target/quick`; a small change takes about 1.5 minutes). Engine for the copy the owner uses every day, or for a release: `cargo build --release` (about 10 minutes). Never give the owner a quick build for daily use.
-- While working, test one area: `cargo test --lib <name>`. Before committing, run all tests of the part you changed. One builder at a time.
+- While working, test one area: `cargo test --lib <name>` for the engine, `cargo test -p <package>` for a separate package (their tests are no longer found by `--lib`). A bare `cargo test` runs everything. Before committing, run all tests of the part you changed. One builder at a time.
 - Publish or release only when the owner asks.
 - Plain language for anything a user reads.

@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-use crate::audiosync::subtitle_audio_aligner::CANDIDATE_SCALES;
-use crate::audiosync::subtitle_speech_track::Cue;
+use crate::subtitle_audio_aligner::CANDIDATE_SCALES;
+use crate::subtitle_speech_track::Cue;
 
 pub const MAX_SHIFT_SEC: f64 = 60.0;
 const WINDOW_SEC: f64 = 0.7;

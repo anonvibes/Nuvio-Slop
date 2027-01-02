@@ -1,5 +1,7 @@
 //! Kotlin `Random(seed)` (XorWow): the Home banner picks, and the same films and noise in ported tests.
 
+#![cfg_attr(test, allow(dead_code))] // also used by the timing package's tests
+
 pub(crate) struct KotlinRandom {
     x: i32,
     y: i32,

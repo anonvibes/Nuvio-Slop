@@ -22,6 +22,7 @@ pub mod errors;
 pub mod ffi;
 pub mod host_window;
 pub mod player;
+pub use nuvio_replay_cache as replay_cache;
 pub mod seekr;
 pub mod session;
 pub mod stream_startup_warmup;

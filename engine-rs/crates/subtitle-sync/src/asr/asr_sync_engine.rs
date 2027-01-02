@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use parking_lot::{Condvar, Mutex};
 
-use crate::audiosync::audio_sync_platform::{audio_sync_nano_time, kround, start_audio_sync_thread};
-use crate::audiosync::audio_sync_tracker::{self as tracker, SubtitleSyncSegment};
-use crate::audiosync::silero_vad::CHUNK_SAMPLES;
-use crate::audiosync::speech_timeline::{SpeechTimeline, DEFAULT_JOIN_GAP_FRAMES, FRAME_DURATION_MS};
-use crate::audiosync::subtitle_audio_aligner::{self as aligner, Estimate, CANDIDATE_SCALES, DETECTOR_BIAS_MS};
-use crate::audiosync::subtitle_speech_track::{Cue, SubtitleSpeechTrack};
+use crate::audio_sync_platform::{audio_sync_nano_time, kround, start_audio_sync_thread};
+use crate::audio_sync_tracker::{self as tracker, SubtitleSyncSegment};
+use crate::silero_vad::CHUNK_SAMPLES;
+use crate::speech_timeline::{SpeechTimeline, DEFAULT_JOIN_GAP_FRAMES, FRAME_DURATION_MS};
+use crate::subtitle_audio_aligner::{self as aligner, Estimate, CANDIDATE_SCALES, DETECTOR_BIAS_MS};
+use crate::subtitle_speech_track::{Cue, SubtitleSpeechTrack};
 
 use super::subtitle_bridge::{self, BridgeFit};
 use super::word_anchor_matcher::{AnchorFit, HeardWord, Votes, WordAnchorMatcher};

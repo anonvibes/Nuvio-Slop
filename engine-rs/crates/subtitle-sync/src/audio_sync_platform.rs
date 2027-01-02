@@ -62,7 +62,7 @@ pub fn audio_sync_iso3_language(value: &str, code: &str) -> Option<String> {
 
 pub fn start_audio_sync_thread(name: &str, body: impl FnOnce() + Send + 'static) {
     if std::thread::Builder::new().name(name.to_string()).spawn(body).is_err() {
-        crate::core::log::line("NuvioAudioSync", "could not start an audio sync thread");
+        eprintln!("[NuvioAudioSync] could not start an audio sync thread");
     }
 }
 
@@ -72,4 +72,12 @@ pub fn audio_sync_nano_time() -> i64 {
     ORIGIN.elapsed().as_nanos() as i64
 }
 
-pub(crate) use crate::subsync_auto::auto_sync_timeline_time_mapper::round_to_long as kround;
+/// Kotlin `Double.roundToLong()` (half up, saturating).
+pub fn round_to_long(v: f64) -> i64 {
+    if v.is_nan() {
+        return 0; // Kotlin throws; never panic on data here
+    }
+    (v + 0.5).floor() as i64
+}
+
+pub use round_to_long as kround;

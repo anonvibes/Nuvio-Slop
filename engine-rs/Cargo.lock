@@ -1205,6 +1205,8 @@ dependencies = [
  "indexmap",
  "libloading",
  "md-5",
+ "nuvio-replay-cache",
+ "nuvio-subtitle-sync",
  "once_cell",
  "parking_lot",
  "percent-encoding",
@@ -1227,6 +1229,34 @@ dependencies = [
  "url",
  "uuid",
  "winreg",
+]
+
+[[package]]
+name = "nuvio-replay-cache"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "futures",
+ "parking_lot",
+ "reqwest",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "nuvio-subtitle-sync"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "once_cell",
+ "parking_lot",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

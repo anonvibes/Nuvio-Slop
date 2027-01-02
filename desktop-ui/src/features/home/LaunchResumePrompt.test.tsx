@@ -1,8 +1,8 @@
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { LaunchResumePrompt } from './LaunchResumePrompt';
+import { AUTO_DISMISS_MS, LaunchResumePrompt } from './LaunchResumePrompt';
 
 const bridge = vi.hoisted(() => ({ profile: 1 as number | null, call: vi.fn() }));
 vi.mock('../../bridge', () => ({
@@ -40,6 +40,18 @@ it('dismisses without starting playback or requesting the prompt again', async (
   view.rerender(<StrictMode><MemoryRouter><LaunchResumePrompt /><Location /></MemoryRouter></StrictMode>);
   expect(bridge.call).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('status').textContent).toBe('/');
+});
+
+it('puts the card away by itself after a while', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    bridge.call.mockResolvedValue(item);
+    mount();
+    await screen.findByRole('dialog');
+    await act(async () => {});
+    await act(async () => { await vi.advanceTimersByTimeAsync(AUTO_DISMISS_MS + 100); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  } finally { vi.useRealTimers(); }
 });
 
 it('shows nothing when the backend reports no prompt or the preference is disabled', async () => {

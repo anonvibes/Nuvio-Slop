@@ -12,7 +12,7 @@ use super::silero_vad::CHUNK_SAMPLES;
 use super::speech_timeline::{SpeechTimeline, FRAME_DURATION_MS};
 use super::subtitle_audio_aligner::DETECTOR_BIAS_MS;
 use super::subtitle_speech_track::{Cue, SubtitleSpeechTrack};
-use crate::core::random::KotlinRandom;
+use crate::random::KotlinRandom;
 
 struct Fake<F>(F);
 

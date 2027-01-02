@@ -20,7 +20,7 @@ pub mod subtitle_appearance;
 pub mod subtitle_audio_models;
 pub mod subtitle_fonts;
 pub mod subtitle_repository;
-pub mod subtitle_text;
+pub use nuvio_subtitle_sync::subtitle_text;
 
 pub use external_player_platform::*;
 pub(crate) use external_player_platform::choose_file;
