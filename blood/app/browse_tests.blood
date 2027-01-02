@@ -48,15 +48,28 @@ test "a folder shows the chosen tab" {
     assert words.contains("Heat")
 }
 
-test "a search that found something is remembered once" {
+fn answer_search(mut s: State) {
+    s.apply_event("{\"topic\":\"search\",\"epoch\":0,\"data\":{\"requestId\":\"${s.search_request}\",\"loading\":false,\"shelves\":${six_shelves()}}}")
+}
+
+test "only a search left alone for a moment is remembered, once" {
     let s = State.new()
     s.screen = .Search
-    s.search("heat")
-    let found = "{\"topic\":\"search\",\"epoch\":0,\"data\":{\"requestId\":\"${s.search_request}\",\"loading\":false,\"shelves\":${six_shelves()}}}"
-    s.apply_event(found)
-    s.apply_event(found)
-    assert s.outbox.len() == 2u64
-    assert s.outbox[1].method == "search.historyRecord"
+    let now = 1_000_000_000u64
+    for word in ["ma", "mat", "matrix"] {
+        s.search(word)
+        answer_search(mut s)
+        s.search_tick(now)
+        now += 100_000_000u64
+        s.search_tick(now)
+    }
+    // Every letter searched at once, and nothing is kept yet.
+    assert calls_to(s, "search.start") == 3u64
+    assert calls_to(s, "search.historyRecord") == 0u64
+    s.search_tick(now + 400_000_000u64)
+    s.search_tick(now + 900_000_000u64)
+    assert calls_to(s, "search.historyRecord") == 1u64
+    assert last_call(s, "search.historyRecord").params == "{\"query\":\"matrix\"}"
 }
 
 test "the rating button offers ten scores and says when saving failed" {

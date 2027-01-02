@@ -272,7 +272,6 @@ fn State.take_search(mut s: State, v: std.json.Value) {
     if json_str(v, "requestId") != s.search_request { return }
     s.search_loading = json_bool(v, "loading")
     s.results = parse_shelves(v)
-    s.remember_search()
 }
 
 fn State.take_details(mut s: State, v: std.json.Value) {
@@ -481,6 +480,8 @@ pub fn State.search(mut s: State, text: str) {
     if text == s.query { return }
     s.x.art_due = true
     s.query = text.clone()
+    s.x.typed_at = 0u64
+    s.x.remembered = ""
     s.results = []
     s.search_first.clear()
     if text.trim().len() < 2u64 {

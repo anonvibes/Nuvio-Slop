@@ -163,6 +163,16 @@ pub fn State.open_folder(mut s: State, collection: str, folder: str, title: str)
     s.ask("collections.folder.open", obj2("collectionId", quoted(collection), "folderId", quoted(folder)), "folderDetail")
 }
 
+/// How long the search box must be left alone before its words are kept, as React waits.
+const TYPING_PAUSE_NS: u64 = 350_000_000u64
+
+/// Keeps the search once typing has paused, so half-typed words stay out of the history. Run by the
+/// window loop; searching itself does not wait.
+pub fn State.search_tick(mut s: State, now: u64) {
+    if s.x.typed_at == 0u64 { s.x.typed_at = now }
+    else if now - s.x.typed_at >= TYPING_PAUSE_NS { s.remember_search() }
+}
+
 /// A search that found something is remembered, once.
 pub fn State.remember_search(mut s: State) {
     if s.search_loading || s.results.is_empty() || s.query == s.x.remembered { return }
