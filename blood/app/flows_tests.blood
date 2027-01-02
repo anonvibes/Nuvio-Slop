@@ -225,3 +225,16 @@ test "a film shows inside the window only while it plays there" {
     s.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"state\":\"stopped\",\"active\":false}}")
     assert !s.mine.inside
 }
+
+test "with another program playing, the window keeps its stream list instead of going blank" {
+    let s = State.new()
+    s.screen = .Streams
+    s.host_window = 77u64
+    s.mine.play_request = "p1"
+    s.apply_reply("p1", "playback.start", "{\"epoch\":0,\"result\":{\"started\":true,\"host\":\"external\"}}")
+    assert !s.mine.player_on
+    // The engine's event after such a start, as it really sends it.
+    s.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"playing\":true,\"active\":true,\"state\":\"playing\",\"streamId\":\"a\",\"host\":\"external\"}}")
+    assert !s.mine.inside
+    assert s.screen == .Streams
+}

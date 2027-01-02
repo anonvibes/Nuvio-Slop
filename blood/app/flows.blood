@@ -762,7 +762,14 @@ pub fn State.flow_reply(mut s: State, id: str, method: str, result: std.json.Val
         }
     } else if id == s.mine.play_request {
         s.mine.play_request = ""
-        if json_bool(result, "started") && s.mine.heard == 2u64 {
+        if json_bool(result, "started") && json_str(result, "host") == "external" {
+            // Another program has the film. The stream list stays, as in React.
+            s.mine.playing = ""
+            s.mine.player_on = false
+            s.mine.inside = false
+            s.mine.player_host = "external"
+            s.ask("streams.autoplay.consume", "{}", "autoplay")
+        } else if json_bool(result, "started") && s.mine.heard == 2u64 {
             s.mine.playing = ""
             s.reread_progress()
         } else if json_bool(result, "started") {
@@ -792,7 +799,8 @@ pub fn State.flow_topic(mut s: State, topic: str, data: std.json.Value) {
         let state = json_str(data, "state")
         // Until the first picture is ready the state is "starting" and the waiting page stays up.
         let showing = json_bool(data, "active") && (state == "playing" || state == "paused")
-        s.mine.inside = s.host_window != 0u64 && showing && !json_bool(data, "isInPip")
+        // With another program playing, the engine still says "playing" once: nothing is in this window.
+        s.mine.inside = s.host_window != 0u64 && showing && !json_bool(data, "isInPip") && json_str(data, "host") != "external"
         s.mine.pip = json_bool(data, "active") && json_bool(data, "isInPip")
         if !s.mine.pip { s.mine.restore_failed = false }
         if json_bool(data, "toggleHostFullscreen") && s.host_window != 0u64 { s.mine.full_asked = true }
