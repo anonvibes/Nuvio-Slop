@@ -1,0 +1,148 @@
+namespace nuvio.player_runtime
+
+// The auto sync wiring of session_engine.rs and the manual line matching of session_style.rs. The track
+// code notes what it did to the subtitle (`SyncIntent`); the session acts on it here, once per round.
+
+/// What the last subtitle call means for auto sync.
+pub enum SyncIntent {
+    Cancel,
+    Start { url: str, scope: nuvio.subsync_auto.AutoSyncCandidateScope },
+}
+
+pub fn TrackState.sync_off(mut t: TrackState) { t.sync_intent = .Some(.Cancel) }
+
+pub fn TrackState.sync_on(mut t: TrackState, url: str, scope: nuvio.subsync_auto.AutoSyncCandidateScope) {
+    t.sync_intent = .Some(.Start { url: url.clone(), scope: scope })
+}
+
+fn header_list(headers: std.BTreeMap<str, str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (name, value) in headers.entries_cloned() { out.push((name.clone(), value.clone())) }
+    out
+}
+
+fn Session.offer_candidates(s: Session, app: nuvio.App, context: TrackContext) {
+    let found = auto_sync_candidates(context.addons, s.active)
+    let out: Vec<nuvio.subsync_auto.AutoSyncSubtitleCandidate> = []
+    for i in 0..found.len() {
+        let headers: Map<str, str> = Map.new()
+        for (name, value) in found[i].headers.entries_cloned() { headers.insert(name.clone(), value.clone()) }
+        out.push(nuvio.subsync_auto.AutoSyncSubtitleCandidate { url: found[i].url.clone(),
+            language: found[i].language.clone(), name: .Some(found[i].name.clone()), headers: move headers })
+    }
+    app.subsync.set_candidates(out.view_of())
+}
+
+fn Session.begin_sync(s: Session, app: nuvio.App, url: str, scope: nuvio.subsync_auto.AutoSyncCandidateScope,
+    context: TrackContext) needs { std.sys.Fs } {
+    app.subsync.cancel()
+    let prefs = app.player_settings.auto_sync.values(app.core.storage, s.args.profile_id)
+    let source: str = s.active.url.clone()
+    let lower = std.text.ascii_lower_str(source)
+    if !prefs.preferred_subtitle_auto_sync_on_start
+        || !(lower.starts_with("https://") || lower.starts_with("http://")) { return }
+    let language: Option<str> = .None
+    for i in 0..context.addons.len() {
+        if context.addons[i].url == url && !nuvio.content.is_blank(context.addons[i].language) {
+            language = .Some(context.addons[i].language.clone())
+        }
+    }
+    if language.is_none() { language = .Some(context.settings.preferred_subtitle_language.clone()) }
+    s.offer_candidates(app, context)
+    app.subsync.start(nuvio.subsync_auto.SyncRequest { token: 0u64, source_url: move source,
+        source_headers: s.active.headers.clone(), url: url.clone(),
+        headers: header_list(s.active.external_subtitle_headers(url)), language: move language, scope: scope,
+        aggressive_mode: prefs.aggressive_mode, tolerance_ms: prefs.sync_tolerance_ms })
+}
+
+/// Starts or cancels what the track code asked for, puts a finished fit on the player and refreshes the
+/// panel when the status or the manual lines moved.
+pub fn Session.run_subsync(mut s: Session, app: nuvio.App) needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    let intent = std.mem.replace(mut s.tracks.sync_intent, .None)
+    if intent is .Some(wanted) {
+        match wanted {
+            .Cancel => app.subsync.cancel(),
+            .Start { url, scope } => s.begin_sync(app, url, scope, s.track_context(app)),
+        }
+    }
+    if app.subsync.take_applied() is .Some(done) {
+        // The retimed copy takes the original's place.
+        if done.path is .Some(path) { Player.set_subtitle_uri(path) }
+        Player.set_subtitle_delay_ms(0i32)
+        let context = s.track_context(app)
+        let outcome = s.tracks.on_auto_sync_applied(done.chosen_url, 0i32, context, mut s.controls)
+        let storage = nuvio.player_settings.PlayerTrackPreferenceStorage { profile_id: s.args.profile_id }
+        if outcome.preference is .Some(preference) { storage.save(app.core.storage, s.args.parent_meta_id, preference) }
+        if outcome.delay_ms is .Some(delay) { storage.save_subtitle_delay_ms(app.core.storage, s.active.video_id, delay) }
+        s.tracks.apply_style(mut s.controls, s.track_context(app), false)
+        app.subsync.synced.mark(done.chosen_url, if done.path.is_none() { .NotNeeded } else { .Synced })
+    }
+    let changed = false
+    if app.subsync.take_cues() is .Some(loaded) {
+        // Another subtitle picked meanwhile has its own lines.
+        if s.selected_addon_url(app) == .Some(loaded.url.clone()) {
+            s.tracks.cues.loaded(loaded.cues)
+            publish_subtitle_cues(mut s.controls, s.tracks.cues)
+            changed = true
+        }
+    }
+    let seen: u64 = 0u64
+    if app.subsync.synced.status() is .Some(status) { seen = status.run_id }
+    if seen != s.sync_seen {
+        s.sync_seen = seen
+        s.publish_tracks(app)
+        changed = true
+    }
+    if changed { s.push_controls() }
+}
+
+fn Session.selected_addon_url(s: Session, app: nuvio.App) -> Option<str> needs { std.sys.Fs } {
+    let context = s.track_context(app)
+    let found = nuvio.player_settings.find_selected_addon(context.addons, s.tracks.selected_addon_id.clone())
+    let .Some(addon) = found else { return .None }
+    .Some(addon.url.clone())
+}
+
+fn Session.load_subtitle_cues(mut s: Session, app: nuvio.App, force: bool) needs { std.sys.Fs } {
+    let .Some(url) = s.selected_addon_url(app) else { return }
+    if !force && !s.tracks.cues.cues.is_empty() { return }
+    let language: str = ""
+    let context = s.track_context(app)
+    for i in 0..context.addons.len() {
+        if context.addons[i].url == url { language = context.addons[i].language.clone() }
+    }
+    s.tracks.cues.is_loading = true
+    s.tracks.cues.error = .None
+    app.subsync.request_cues(nuvio.subsync_auto.CueRequest { url: url.clone(),
+        headers: header_list(sanitize_playback_headers(.Some(s.active.external_subtitle_headers(url)))),
+        language: move language })
+}
+
+/// The "match a line by hand" controls. False when `kind` is none of them.
+pub fn Session.handle_cue_control(mut s: Session, app: nuvio.App, kind: str, value: f64) -> bool
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    match kind {
+        "subtitleAutoSyncCapture" => {
+            let position: i64 = s.state.snapshot.position_ms
+            s.tracks.cues.captured_position_ms = .Some(if position > 0i64 { position } else { 0i64 })
+            s.tracks.cues.error = .None
+            s.load_subtitle_cues(app, false)
+            publish_subtitle_cues(mut s.controls, s.tracks.cues)
+        },
+        "subtitleAutoSyncReload" => {
+            s.load_subtitle_cues(app, true)
+            publish_subtitle_cues(mut s.controls, s.tracks.cues)
+        },
+        "subtitleAutoSyncCue" => {
+            if s.tracks.cues.delay_for_cue(control_amount(value).to_i64()) is .Some(delay) {
+                let set = set_subtitle_delay(mut s.controls, delay)
+                s.tracks.sync_off()
+                let storage = nuvio.player_settings.PlayerTrackPreferenceStorage { profile_id: s.args.profile_id }
+                storage.save_subtitle_delay_ms(app.core.storage, s.active.video_id, set)
+            }
+        },
+        _ => { return false },
+    }
+    s.push_controls()
+    true
+}

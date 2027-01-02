@@ -340,6 +340,14 @@ test "an add-on subtitle picked in the controls survives the next refresh" {
         t.refresh(ctx)
         assert t.selected_addon_id == .Some(nuvio.player_settings.addon_selection_key(addon_of("fr")))
         assert t.user_explicit_subtitle && seen_urls(h) == "https://example.com/fr.srt"
+        // Auto sync is asked for the picked subtitle, and a delay of the user's own calls it off.
+        let asked = false
+        if t.sync_intent is .Some(.Start { url, scope }) { asked = url == "https://example.com/fr.srt" }
+        assert asked
+        assert t.handle_control("subtitleDelayReset", 0.0, ctx, ctx.addons, mut c).is_some()
+        let called_off = false
+        if t.sync_intent is .Some(.Cancel) { called_off = true }
+        assert called_off
     }
 }
 

@@ -42,8 +42,7 @@ player (2027-01-02); hosting and episode changes inside the player have no end-t
   comes from them; subtitles are not forwarded to them; the binge group is not saved;
 - copying the party invite (there is no clipboard here; the party code is shown instead);
 - debrid presentation in the panels, Data Saver in auto-play;
-- subtitle auto sync (the sync engine is ported in `subsync_*`, but its service and mpv coordinator are not,
-  so there is nothing to switch on yet), theme colours, seek previews;
+- auto sync's audio fallback (see `subsync_auto.md`), theme colours, seek previews;
 - blur of the episode streams header, the stream info panel and sending a submitted intro;
 - the app language comes from the saved setting only.
 

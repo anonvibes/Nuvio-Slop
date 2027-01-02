@@ -11,6 +11,8 @@ const STARTING_STEP_MS: i64 = 500
 
 /// One playback (PlaybackSession).
 pub struct Session {
+    /// The auto sync status last shown.
+    pub sync_seen: u64 = 0u64
     pub args: PlaybackArgs
     /// The series' videos the start knew.
     pub videos: Vec<nuvio.content.MetaVideo> = []
@@ -219,6 +221,7 @@ pub fn Driver.stop(mut d: Driver, app: nuvio.App) needs { PlayerHost, std.sys.Fs
 pub fn Driver.request_back(mut d: Driver, app: nuvio.App) needs { PlayerHost, std.sys.Fs, std.sys.Clock } {
     let .Some(session) = std.mem.replace(mut d.session, .None) else { return }
     let current = session
+    app.subsync.cancel()
     current.flush_progress(app, .Stop)
     app.servers.stop_playback(current.active.url)
     current.party_leave_playback(app)

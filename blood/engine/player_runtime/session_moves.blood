@@ -139,7 +139,13 @@ pub fn Session.publish_tracks(mut s: Session, app: nuvio.App) needs { std.sys.Fs
     provide { std.sys.Env.Empty } {
         visible = visible_addon_subtitles(context.addons, s.settings, s.tracks.selected_addon_id.clone())
     }
-    publish_subtitle_panel(mut s.controls, s.tracks, context, visible, .None, .None)
+    let sync_url: Option<str> = .None
+    let sync_state: Option<nuvio.subsync_load.AutoSyncState> = .None
+    if app.subsync.synced.status() is .Some(status) {
+        sync_url = .Some(status.url.clone())
+        sync_state = .Some(status.state)
+    }
+    publish_subtitle_panel(mut s.controls, s.tracks, context, visible, sync_url, sync_state)
 }
 
 fn Session.load_sources(mut s: Session, app: nuvio.App, force: bool) {

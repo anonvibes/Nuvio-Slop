@@ -61,6 +61,7 @@ fn Session.show_controls(mut s: Session, visible: bool) needs { Player, PlayerHo
 fn Session.on_control(mut s: Session, app: nuvio.App, kind: str, value: f64, now_ms: i64) -> SessionExit
     needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if s.handle_party_control(app, kind, value, now_ms) is .Some(exit) { return exit }
+    if s.handle_cue_control(app, kind, value) { return .Stay }
     if s.handle_track_control(app, kind, value) { return .Stay }
     if s.still.handle_control(kind, false) is .Some(effects) { return s.run_still(app, effects, now_ms) }
     if s.handle_next_control(app, kind, now_ms) { return .Stay }

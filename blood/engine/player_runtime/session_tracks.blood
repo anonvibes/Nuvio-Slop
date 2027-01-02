@@ -32,6 +32,7 @@ pub struct TrackState {
     pub server_audio_preference_key: Option<str> = .None
     /// The one startup auto sync run of this source was taken.
     pub startup_sync_claimed: bool = false
+    pub sync_intent: Option<SyncIntent> = .None
 }
 
 /// `resetTrackSelectionState`
@@ -231,6 +232,7 @@ pub fn TrackState.restore_persisted_preference(mut t: TrackState, ctx: TrackCont
     let kind: str = preference.subtitle_type.clone() ?? ""
     if kind == nuvio.player_settings.SUBTITLE_SELECTION_DISABLED {
         Player.select_subtitle_track(-1i32)
+        t.sync_off()
         t.clear_selection()
         t.preferred_subtitle_applied = true
         t.user_explicit_subtitle = true
@@ -243,6 +245,7 @@ pub fn TrackState.restore_persisted_preference(mut t: TrackState, ctx: TrackCont
                 } else {
                     Player.select_subtitle_track(index)
                 }
+                t.sync_off()
                 t.select_internal(index)
                 t.preferred_subtitle_applied = true
                 t.user_explicit_subtitle = true
@@ -274,7 +277,10 @@ fn TrackState.restore_addon_subtitle(mut t: TrackState, ctx: TrackContext,
         t.select_addon(preference.addon_subtitle_id.clone() ?? found.clone())
         t.preferred_subtitle_applied = true
         t.user_explicit_subtitle = true
-        if !t.auto_sync_restored(ctx, found) { Player.set_subtitle_uri(found) }
+        if !t.auto_sync_restored(ctx, found) {
+            Player.set_subtitle_uri(found)
+            t.sync_off()
+        }
         return true
     }
     if !ctx.local_download && ctx.addon_fetch_key.is_some() && t.fetched_subtitle_key != ctx.addon_fetch_key {
@@ -298,6 +304,7 @@ fn TrackState.restore_addon_subtitle(mut t: TrackState, ctx: TrackContext,
             t.preferred_subtitle_applied = true
             t.user_explicit_subtitle = true
             Player.set_subtitle_uri(s.url)
+            t.sync_off()
         },
         .None => t.clear_selection(),
     }
@@ -309,6 +316,7 @@ fn TrackState.auto_sync_restored(mut t: TrackState, ctx: TrackContext, url: str)
     if !ctx.auto_sync_available || t.startup_sync_claimed { return false }
     t.startup_sync_claimed = true
     Player.set_subtitle_uri_with_restored_auto_sync(url)
+    t.sync_on(url, .SelectedThenSearch)
     true
 }
 
@@ -320,6 +328,7 @@ fn TrackState.auto_sync_preferred(mut t: TrackState, ctx: TrackContext, url: str
     if !ctx.auto_sync_available || t.startup_sync_claimed { return false }
     t.startup_sync_claimed = true
     Player.set_subtitle_uri_with_auto_sync(url)
+    t.sync_on(url, .StartupSearch)
     true
 }
 
@@ -329,6 +338,7 @@ fn TrackState.disable_automatic_subtitle(mut t: TrackState) needs { Player } {
         if t.subtitle_tracks[i].is_selected { selected = true }
     }
     if selected { Player.select_subtitle_track(-1i32) }
+    t.sync_off()
     t.clear_selection()
 }
 
@@ -337,7 +347,10 @@ fn TrackState.use_preferred_addon(mut t: TrackState, ctx: TrackContext, subtitle
     needs { Player } {
     t.preferred_subtitle_applied = true
     t.select_addon(nuvio.player_settings.addon_selection_key(subtitle))
-    if !t.auto_sync_preferred(ctx, subtitle.url) { Player.set_subtitle_uri(subtitle.url) }
+    if !t.auto_sync_preferred(ctx, subtitle.url) {
+        Player.set_subtitle_uri(subtitle.url)
+        t.sync_off()
+    }
 }
 
 fn addon_in_language(addons: [nuvio.player_settings.AddonSubtitle], target: str, skip_forced: bool)
@@ -435,6 +448,7 @@ pub fn TrackState.auto_select_subtitle(mut t: TrackState, ctx: TrackContext) nee
             } else {
                 Player.select_subtitle_track(internal)
             }
+            t.sync_off()
             t.select_internal(internal)
         }
         return
@@ -459,6 +473,7 @@ pub fn TrackState.auto_select_subtitle(mut t: TrackState, ctx: TrackContext) nee
                     && nuvio.player_settings.addon_subtitle_matches_selected_audio_language(ctx.addons[i], spoken) {
                     t.select_addon(nuvio.player_settings.addon_selection_key(ctx.addons[i]))
                     Player.set_subtitle_uri(ctx.addons[i].url)
+                    t.sync_off()
                     return
                 }
             }
@@ -640,6 +655,7 @@ pub fn TrackState.handle_control(mut t: TrackState, kind: str, value: f64, ctx: 
             t.select_internal(index)
             let saved = internal_subtitle_preference(saved_or_new(ctx), subtitle_track_at(tracks, index))
             if was_custom { Player.clear_external_subtitle_and_select(index) } else { Player.select_subtitle_track(index) }
+            t.sync_off()
             t.cues = CueState {}
             .Some(TrackOutcome { preference: .Some(move saved), selection_changed: true })
         },
@@ -653,6 +669,7 @@ pub fn TrackState.handle_control(mut t: TrackState, kind: str, value: f64, ctx: 
             t.select_addon(nuvio.player_settings.addon_selection_key(visible[at]))
             let saved = addon_subtitle_preference(saved_or_new(ctx), visible[at], ctx.item_id)
             Player.set_subtitle_uri_with_selected_auto_sync(visible[at].url)
+            t.sync_on(visible[at].url, .SelectedOnly)
             t.cues = CueState {}
             .Some(TrackOutcome { preference: .Some(move saved), selection_changed: true })
         },
@@ -663,10 +680,12 @@ pub fn TrackState.handle_control(mut t: TrackState, kind: str, value: f64, ctx: 
         "subtitleDelayDelta" => {
             let sum: i64 = c.int("subtitleDelayMs") + control_amount(value).to_i64()
             let delay = set_subtitle_delay(mut c, clamp_subtitle_delay(sum))
+            t.sync_off()
             .Some(TrackOutcome { delay_ms: .Some(delay) })
         },
         "subtitleDelayReset" => {
             let delay = set_subtitle_delay(mut c, 0i32)
+            t.sync_off()
             .Some(TrackOutcome { delay_ms: .Some(delay) })
         },
         _ => .None,

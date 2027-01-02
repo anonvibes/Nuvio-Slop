@@ -1,0 +1,59 @@
+namespace nuvio.subsync_auto
+
+// The sync thread's work over the made-up video of automatic_subtitle_sync_tests.blood.
+
+fn late_files() -> Vec<ServedFile> {
+    let quiet = film(110, 60000, 30000, 45000, 707i32)
+    let tracks: Vec<TrackSpec> = []
+    tracks.push(track(3, "S_TEXT/UTF8", "eng", "English", events(quiet)))
+    let files = one_file("/video.mkv", mkv(tracks, MkvLayout {}))
+    files.push(served("/external.srt", srt(shifted(quiet.view_of(), -5640))))
+    files
+}
+
+fn wanted(tolerance_ms: i32) -> SyncRequest {
+    SyncRequest { token: 0u64, source_url: "http://test/video.mkv", url: "http://test/external.srt",
+        language: .Some("en"), scope: .SelectedOnly, tolerance_ms: tolerance_ms }
+}
+
+test "a sync run writes the retimed copy and hands it to the player" {
+    provide { nuvio.subsync_load.AutoSyncHttp.Server(late_files()), std.sys.MemFs, std.sys.Clock.Fixed,
+        std.sys.Random.Fixed } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        assert !run_one(app)
+        app.subsync.start(wanted(0i32))
+        assert app.subsync.synced.status().get()?.state == .InProgress
+        assert run_one(app)
+        let done = app.subsync.take_applied().get()?
+        assert done.chosen_url == "http://test/external.srt"
+        let path: str = done.path.clone().get()?
+        assert path.contains("autosync_")
+        assert std.sys.Fs.read_text(path)?.contains("-->")
+    }
+}
+
+test "a cancelled sync run hands nothing to the player" {
+    provide { nuvio.subsync_load.AutoSyncHttp.Server(late_files()), std.sys.MemFs, std.sys.Clock.Fixed,
+        std.sys.Random.Fixed } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        app.subsync.start(wanted(0i32))
+        app.subsync.cancel()
+        assert !run_one(app)
+        assert app.subsync.take_applied().is_none()
+        assert app.subsync.synced.status().is_none()
+    }
+}
+
+test "the lines for matching by hand are loaded from the selected subtitle" {
+    provide { nuvio.subsync_load.AutoSyncHttp.Server(late_files()), std.sys.MemFs, std.sys.Clock.Fixed,
+        std.sys.Random.Fixed } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        app.subsync.request_cues(CueRequest { url: "http://test/external.srt", language: "en" })
+        assert run_one_cues(app)
+        let loaded = app.subsync.take_cues().get()?
+        assert loaded.cues.get()?.len() == 110
+    }
+}

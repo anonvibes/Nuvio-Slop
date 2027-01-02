@@ -540,12 +540,13 @@ fn failed_search(outcome: AutoSyncAnalysisOutcome) -> AutoSyncSearchResult {
 }
 
 // Waits for a live list to offer a same-language alternative.
-fn await_alternatives<P: AlternativeSubtitles>(source: P, mut pool: CandidatePool, has_selected: bool)
+fn await_alternatives(current: () -> Vec<AutoSyncSubtitleCandidate>, live: bool, cancelled: () -> bool,
+    mut pool: CandidatePool, has_selected: bool)
     needs { std.sys.Clock } {
-    if !P.live(source) || !pool.alternatives.is_empty() || has_selected { return }
+    if !live || !pool.alternatives.is_empty() || has_selected { return }
     let waited: i64 = 0
-    while pool.alternatives.is_empty() {
-        refresh_pool(mut pool, P.current(source))
+    while pool.alternatives.is_empty() && !cancelled() {
+        refresh_pool(mut pool, current())
         if !pool.alternatives.is_empty() || waited >= FALLBACK_CANDIDATE_WAIT_MS { break }
         std.time.sleep(std.time.millis(FALLBACK_CANDIDATE_POLL_MS))
         waited += FALLBACK_CANDIDATE_POLL_MS
@@ -560,16 +561,29 @@ pub fn AutomaticSubtitleSync.find_timeline_retime<P: AlternativeSubtitles>(
     request: AutoSyncSearchRequest,
     source: P,
 ) -> AutoSyncSearchResult needs { nuvio.subsync_load.AutoSyncHttp, std.sys.Clock } {
+    sync.find_timeline_retime_while(loader, request, { => P.current(source) }, P.live(source), { => false })
+}
+
+/// The same search over a list that is asked again as it goes; it stops at its next step once
+/// `cancelled` answers true.
+pub fn AutomaticSubtitleSync.find_timeline_retime_while(
+    sync: AutomaticSubtitleSync,
+    loader: nuvio.subsync_load.EmbeddedSubtitleTimelineLoader,
+    request: AutoSyncSearchRequest,
+    current: () -> Vec<AutoSyncSubtitleCandidate>,
+    live: bool,
+    cancelled: () -> bool,
+) -> AutoSyncSearchResult needs { nuvio.subsync_load.AutoSyncHttp, std.sys.Clock } {
     let indexed = loader.load(request.source_url, request.source_headers.clone())
     let selected = load_subtitle(sync, request.selected_url, request.selected_headers, request.preferred_language)
     let pool = CandidatePool { selected_url: request.selected_url.clone(), preferred_language: request.preferred_language.clone() }
-    refresh_pool(mut pool, P.current(source))
-    await_alternatives(source, mut pool, selected.is_some())
+    refresh_pool(mut pool, current())
+    await_alternatives(current, live, cancelled, mut pool, selected.is_some())
 
     // The first usable timing: the selected subtitle or any same-language alternative.
     let usable = selected.is_some()
     let next: u64 = 0
-    while !usable && next < pool.alternatives.len() {
+    while !usable && next < pool.alternatives.len() && !cancelled() {
         let candidate = pool.alternatives[next].clone()
         usable = load_subtitle(sync, candidate.url, candidate.header_pairs(), .Some(candidate.language.clone())).is_some()
         next += 1
@@ -588,7 +602,7 @@ pub fn AutomaticSubtitleSync.find_timeline_retime<P: AlternativeSubtitles>(
     }
 
     // The selected subtitle is usually automatic, so it is one timing candidate, not a privileged one.
-    await_alternatives(source, mut pool, selected.is_some())
+    await_alternatives(current, live, cancelled, mut pool, selected.is_some())
     let selected_language = pool.language.clone()
     if selected_language.is_none() { selected_language = pool.preferred_language.clone() }
     let selected_metadata = AutoSyncSubtitleCandidate { url: request.selected_url.clone(), language: selected_language ?? "", name: .Some("Selected") }
@@ -617,8 +631,9 @@ pub fn AutomaticSubtitleSync.find_timeline_retime<P: AlternativeSubtitles>(
     }
 
     loop {
-        if P.live(source) {
-            refresh_pool(mut pool, P.current(source))
+        if cancelled() { return failed_search(.Inconclusive) }
+        if live {
+            refresh_pool(mut pool, current())
             for i in 0..pool.alternatives.len() {
                 let candidate = pool.alternatives[i].clone()
                 register_candidate(mut pool, candidate)

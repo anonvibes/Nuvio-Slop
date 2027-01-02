@@ -60,6 +60,7 @@ pub fn Session.start_source(mut s: Session, app: nuvio.App, now_ms: i64)
     s.info.reset_for_source(mut s.controls)
     s.sleep.note_episode(mut s.controls, s.active.video_id)
     app.player.subtitles.clear()
+    app.subsync.cancel()
     if s.active.binge_group is .Some(group) {
         nuvio.streams.save_binge_group(app.core, s.args.profile_id, s.args.parent_meta_id, group,
             s.active.filename.clone(), s.active.info_hash.clone())
@@ -278,6 +279,7 @@ pub fn Session.advance(mut s: Session, app: nuvio.App, now_ms: i64) -> SessionEx
         s.track_tick_ms = now_ms + TRACK_TICK_MS
         s.tick_tracks(app, now_ms)
     }
+    s.run_subsync(app)
     if due(s.chapters_due_ms, now_ms) && s.state.initial_load_completed { s.read_chapters(now_ms) }
     if due(s.seek_sync_ms, now_ms) {
         s.seek_sync_ms = .None
@@ -480,7 +482,10 @@ pub fn Session.schedule_progress_sync(mut s: Session, now_ms: i64) {
 fn Session.tick_tracks(mut s: Session, app: nuvio.App, now_ms: i64) needs { Player, std.sys.Fs } {
     let context = s.track_context(app)
     let duration = s.state.snapshot.duration_ms
-    let done = s.scan.tick(mut s.tracks, mut s.controls, context, now_ms, duration, false, false)
+    let prefs = app.player_settings.auto_sync.values(app.core.storage, s.args.profile_id)
+    let done = s.scan.tick(mut s.tracks, mut s.controls, context, now_ms, duration, false,
+        prefs.preferred_subtitle_auto_sync_on_start)
+    if done.publish_candidates { s.offer_candidates(app, context) }
     if done.refresh_panel { s.publish_tracks(app) }
     s.choose_server_tracks(app, context)
     if s.state.startup_hold is .Some(hold) {

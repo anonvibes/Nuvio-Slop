@@ -1,0 +1,246 @@
+namespace nuvio.subsync_auto
+
+// The running half of auto sync: the Rust areas' `Service`s (subsync_auto/mod.rs, subsync_load/mod.rs) and
+// the run of auto_sync_mpv_coordinator.rs. The player thread posts what should be synced and takes the
+// outcome; `work` searches on its own thread, `work_cues` loads the lines for manual matching on another.
+
+const IDLE_STEP_MS: i64 = 40
+
+/// One subtitle to sync against one source.
+pub struct SyncRequest {
+    pub token: u64
+    pub source_url: str
+    pub source_headers: Vec<(str, str)> = []
+    pub url: str
+    pub headers: Vec<(str, str)> = []
+    pub language: Option<str> = .None
+    pub preferred_language: Option<str> = .None
+    pub scope: AutoSyncCandidateScope
+    pub aggressive_mode: bool = true
+    pub tolerance_ms: i32 = 0i32
+}
+
+/// A fit that is ready for the player. `path` None: the subtitle already fits within the tolerance.
+pub struct SyncApplied {
+    pub url: str
+    pub chosen_url: str
+    pub path: Option<str> = .None
+}
+
+pub struct CueRequest {
+    pub url: str
+    pub headers: Vec<(str, str)> = []
+    pub language: str = ""
+}
+
+pub struct CueResult {
+    pub url: str
+    pub cues: Option<Vec<nuvio.subsync_load.SubtitleSyncCue>> = .None
+}
+
+struct Board {
+    /// Grows with every cancel; work carrying an older number is dropped.
+    token: u64 = 0u64
+    request: Vec<SyncRequest> = []
+    running_token: u64 = 0u64
+    running_scope: Option<AutoSyncCandidateScope> = .None
+    candidates: Vec<AutoSyncSubtitleCandidate> = []
+    applied: Vec<SyncApplied> = []
+    cue_request: Vec<CueRequest> = []
+    cue_result: Vec<CueResult> = []
+}
+
+pub struct Service {
+    priv board: std.sync.Mutex<Board>
+    pub search: AutomaticSubtitleSync
+    pub loader: nuvio.subsync_load.EmbeddedSubtitleTimelineLoader
+    pub synced: nuvio.subsync_load.AutoSyncSyncedSubtitle
+}
+
+pub fn Service.new() -> Service {
+    Service { board: std.sync.Mutex.new(Board {}), search: AutomaticSubtitleSync.new(),
+        loader: nuvio.subsync_load.EmbeddedSubtitleTimelineLoader.new(),
+        synced: nuvio.subsync_load.AutoSyncSyncedSubtitle.new() }
+}
+
+pub fn Service.close(move s: Service) {
+    let Service { board, search, loader, synced } = move s
+    let _ = (move board).into_inner()
+    AutomaticSubtitleSync.close(move search)
+    nuvio.subsync_load.EmbeddedSubtitleTimelineLoader.close(move loader)
+    nuvio.subsync_load.AutoSyncSyncedSubtitle.close(move synced)
+}
+
+/// Drops the run in progress and anything it has not handed over: another source, episode or subtitle,
+/// or the user's own delay.
+pub fn Service.cancel(s: Service) {
+    s.board.with { mut b =>
+        b.token += 1u64
+        b.request = []
+        b.applied = []
+    }
+    s.synced.clear()
+}
+
+pub fn Service.token(s: Service) -> u64 { s.board.with { mut b => b.token } }
+
+/// Starts a run, replacing the one in progress. `request.token` is filled in here.
+pub fn Service.start(s: Service, move request: SyncRequest) {
+    s.cancel()
+    let _ = s.synced.start(request.url)
+    let carried: Vec<SyncRequest> = [move request]
+    s.board.with { mut b =>
+        let next: Option<SyncRequest> = try carried.pop()
+        if next is .Some(found) {
+            let ready = found
+            ready.token = b.token
+            b.request.push(move ready)
+        }
+    }
+}
+
+pub fn Service.set_candidates(s: Service, candidates: [AutoSyncSubtitleCandidate]) {
+    let copy = candidates.to_vec()
+    s.board.with { mut b => b.candidates = copy.clone() }
+}
+
+pub fn Service.take_applied(s: Service) -> Option<SyncApplied> {
+    s.board.with { mut b =>
+        let found: Option<SyncApplied> = try b.applied.pop()
+        move found
+    }
+}
+
+pub fn Service.request_cues(s: Service, move request: CueRequest) {
+    let carried: Vec<CueRequest> = [move request]
+    s.board.with { mut b =>
+        let next: Option<CueRequest> = try carried.pop()
+        if next is .Some(found) { b.cue_request = [move found] }
+    }
+}
+
+pub fn Service.take_cues(s: Service) -> Option<CueResult> {
+    s.board.with { mut b =>
+        let found: Option<CueResult> = try b.cue_result.pop()
+        move found
+    }
+}
+
+/// The other subtitles the running search may try.
+fn offered(s: Service) -> Vec<AutoSyncSubtitleCandidate> {
+    s.board.with { mut b =>
+        let all = b.candidates.clone()
+        let out: Vec<AutoSyncSubtitleCandidate> = []
+        if b.running_scope is .Some(scope) {
+            out = if scope.uses_alternative_provider() { move all } else { scope.alternative_candidates(all) }
+        }
+        move out
+    }
+}
+
+fn search_once(app: nuvio.App, request: SyncRequest, scope: AutoSyncCandidateScope) -> AutoSyncSearchResult
+    needs { nuvio.subsync_load.AutoSyncHttp, std.sys.Clock } {
+    app.subsync.board.with { mut b =>
+        b.running_token = request.token
+        b.running_scope = .Some(scope)
+    }
+    app.subsync.search.find_timeline_retime_while(app.subsync.loader, AutoSyncSearchRequest {
+        source_url: request.source_url.clone(), selected_url: request.url.clone(),
+        selected_headers: request.headers.clone(),
+        preferred_language: request.language.clone(), source_headers: request.source_headers.clone(),
+        aggressive_mode: request.aggressive_mode,
+    }, { => offered(app.subsync) }, scope.uses_alternative_provider(),
+        { => app.subsync.token() != request.token })
+}
+
+/// Runs the waiting request, if any. False when there is none.
+pub fn run_one(app: nuvio.App) -> bool needs { nuvio.subsync_load.AutoSyncHttp, std.sys.Fs, std.sys.Clock } {
+    let waiting: Option<SyncRequest> = app.subsync.board.with { mut b =>
+        let found: Option<SyncRequest> = try b.request.pop()
+        move found
+    }
+    let .Some(request) = waiting else { return false }
+    let result = search_once(app, request, request.scope)
+    // The restored subtitle does not fit: look for another one that does.
+    if result.resolved.is_none() && request.token == app.subsync.token()
+        && request.scope.search_after_selected_failed(result.outcome) {
+        result = search_once(app, request, .StartupSearch)
+    }
+    if request.token != app.subsync.token() { return true }
+    let .Some(resolved) = result.resolved else {
+        app.subsync.synced.mark(request.url, nuvio.subsync_load.to_failure_state(result.outcome))
+        return true
+    }
+    let chosen: str = resolved.subtitle_url.clone()
+    let within = request.tolerance_ms > 0i32 && chosen == request.url
+        && resolved.timeline.max_alignment_shift_ms() <= request.tolerance_ms.to_f64()
+    let path: Option<str> = .None
+    if !within {
+        let written = try write_retimed_subtitle(app.core.storage.cache, resolved)
+        if written is .Ok(found) { path = found.clone() }
+        if path.is_none() {
+            if request.token == app.subsync.token() { app.subsync.synced.mark(request.url, .Failed) }
+            return true
+        }
+    }
+    let carried: Vec<SyncApplied> = [SyncApplied { url: request.url.clone(), chosen_url: move chosen, path: move path }]
+    app.subsync.board.with { mut b =>
+        let next: Option<SyncApplied> = try carried.pop()
+        if b.token == request.token && next is .Some(done) { b.applied = [move done] }
+    }
+    true
+}
+
+/// `loadSubtitleAutoSyncCues`: the selected subtitle's lines. False when nothing is waiting.
+pub fn run_one_cues(app: nuvio.App) -> bool needs { nuvio.subsync_load.AutoSyncHttp, std.sys.Fs, std.sys.Clock } {
+    let waiting: Option<CueRequest> = app.subsync.board.with { mut b =>
+        let found: Option<CueRequest> = try b.cue_request.pop()
+        move found
+    }
+    let .Some(request) = waiting else { return false }
+    let body: Option<str> = .None
+    if nuvio.player_settings.is_local_subtitle_uri(request.url) {
+        try { body = .Some(std.sys.Fs.read_text(nuvio.native.resolve_file_url(request.url))?) } catch {
+            std.sys.IoError { .. } => {}
+            std.Malformed { .. } => {}
+        }
+    } else {
+        let fetched = try nuvio.subsync_load.auto_sync_subtitle_get(request.url, request.headers.clone(),
+            nuvio.player_runtime.SUBTITLE_SYNC_MAX_BYTES, .Some(request.language.clone()), .None)
+        if fetched is .Ok(response) {
+            if response.status >= 200u16 && response.status < 300u16 { body = .Some(response.body.clone()) }
+        }
+    }
+    let cues: Option<Vec<nuvio.subsync_load.SubtitleSyncCue>> = .None
+    if body is .Some(text) { cues = .Some(nuvio.player_settings.parse_player_subtitle_cues(text, .Some(request.url.clone()))) }
+    let carried: Vec<CueResult> = [CueResult { url: request.url.clone(), cues: move cues }]
+    app.subsync.board.with { mut b =>
+        let next: Option<CueResult> = try carried.pop()
+        if next is .Some(done) { b.cue_result = [move done] }
+    }
+    true
+}
+
+/// The search thread: runs until the app shuts down.
+pub fn work(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    provide { nuvio.subsync_load.AutoSyncHttp.Live } {
+        loop {
+            if app.bridge.shutdown_requested() { break }
+            if !run_one(app) {
+                try { std.tasks.sleep(std.time.millis(IDLE_STEP_MS))? } catch { std.tasks.Cancelled { .. } => break }
+            }
+        }
+    }
+}
+
+/// The cue thread: runs until the app shuts down.
+pub fn work_cues(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    provide { nuvio.subsync_load.AutoSyncHttp.Live } {
+        loop {
+            if app.bridge.shutdown_requested() { break }
+            if !run_one_cues(app) {
+                try { std.tasks.sleep(std.time.millis(IDLE_STEP_MS))? } catch { std.tasks.Cancelled { .. } => break }
+            }
+        }
+    }
+}
