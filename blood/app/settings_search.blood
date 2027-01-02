@@ -1,0 +1,356 @@
+namespace nuvioapp
+
+// The search over all settings pages, after desktop-ui SettingsSearchEntries.ts: only what this app has.
+
+/// One line each: title|description|page|section|route|other words.
+fn settings_index() -> Vec<str> {
+    [
+        "Account|Account and sync status|Account||account|",
+        "Sign Out||Account|Account|account|logout",
+        "Tracking|Connect tracking providers and choose which one powers your Library and Continue Watching.|Tracking||tracking|",
+        "Simkl|Connect or disconnect your Simkl account.|Tracking|Tracking providers|tracking|",
+        "Layout|Home, streams, collections, and detail pages|Layout||appearance|",
+        "Theme|Choose the application color theme.|Layout|Theme|appearance|",
+        "Custom solid theme|Choose a solid accent colour for your own theme.|Layout|Display|appearance|",
+        "Interface size|Make everything bigger or smaller. Ctrl +, Ctrl - and Ctrl 0.|Layout|Display|appearance|",
+        "AMOLED Black|Use a true black background.|Layout|Display|appearance|",
+        "Desktop navigation|Choose sidebar or top bar layout.|Layout|Display|appearance|",
+        "Sidebar or top bar style|Choose navigation appearance.|Layout|Display|appearance|",
+        "Accent glow|Glow around the navigation selection.|Layout|Display|appearance|",
+        "App Icon|Choose application icon branding.|Layout|Display|appearance|",
+        "App language|Choose the language used by Nuvio.|Layout|Display|appearance|",
+        "Content & Discovery|Manage addons and discovery sources.|Content & Discovery||content|",
+        "Addons|Install and manage catalog, metadata, and stream addons.|Addons||content/addons|",
+        "Plugins|Manage scraper plugins and their availability.|Plugins||content/plugins|",
+        "Recent Searches|Clear or manage recent searches.|Content & Discovery|Search|content|",
+        "Playback|Player, subtitles, and auto-play|Playback||playback|",
+        "Hold to speed||Playback|Player|playback|",
+        "Hold playback speed||Playback|Player|playback|",
+        "Loading Overlay||Playback|Player|playback|",
+        "Show loading status||Playback|Player|playback|",
+        "Pause Overlay||Playback|Player|playback|",
+        "Seek bar previews||Playback|Player|playback|",
+        "Seekr API key||Playback|Player|playback|",
+        "Content Warnings||Playback|Player|playback|",
+        "Use an external player||Playback|External Player|playback|",
+        "Send subtitles to the player||Playback|External Player|playback|",
+        "Preferred Audio Language||Playback|Subtitle and Audio|playback|",
+        "Secondary Audio Language||Playback|Subtitle and Audio|playback|",
+        "Preferred Language||Playback|Subtitle and Audio|playback|",
+        "Secondary Preferred Language||Playback|Subtitle and Audio|playback|",
+        "Strip SDH Subtitles||Playback|Subtitle and Audio|playback|",
+        "Use Forced Subtitles||Playback|Subtitle and Audio|playback|",
+        "Show Only Preferred Languages||Playback|Subtitle and Audio|playback|",
+        "Subtitle auto sync||Playback|Subtitle Auto Sync|playback|",
+        "Thorough subtitle search||Playback|Subtitle Auto Sync|playback|",
+        "Auto Sync Tolerance||Playback|Subtitle Auto Sync|playback|",
+        "Sync subtitles to the audio||Playback|Subtitle Auto Sync|playback|",
+        "Subtitle font||Playback|Subtitle Rendering|playback|",
+        "Subtitle size||Playback|Subtitle Rendering|playback|",
+        "Text color||Playback|Subtitle Rendering|playback|",
+        "Background color||Playback|Subtitle Rendering|playback|",
+        "Vertical offset||Playback|Subtitle Rendering|playback|",
+        "Bold subtitles||Playback|Subtitle Rendering|playback|",
+        "Subtitle outline||Playback|Subtitle Rendering|playback|",
+        "Subtitle shadow||Playback|Subtitle Rendering|playback|",
+        "Use libass for ASS/SSA subtitles||Playback|Subtitle Rendering|playback|",
+        "Reuse the last stream link||Playback|Stream Selection|playback|",
+        "Remember link for||Playback|Stream Selection|playback|",
+        "Auto-play mode||Playback|Stream Auto-play|playback|",
+        "Stream sources||Playback|Stream Auto-play|playback|",
+        "Stream wait timeout||Playback|Stream Auto-play|playback|",
+        "Match pattern||Playback|Stream Auto-play|playback|",
+        "Fallback to next matching source on failure||Playback|Stream Auto-play|playback|",
+        "Sources to try on failure||Playback|Stream Auto-play|playback|",
+        "Time for a source to start||Playback|Stream Auto-play|playback|",
+        "Decoder Priority||Playback|Decoder|playback|",
+        "Show chapters||Playback|Decoder|playback|",
+        "Show Chapter Title||Playback|Decoder|playback|",
+        "Auto-play Next Episode||Playback|Next Episode|playback|",
+        "Fallback when binge group fails||Playback|Next Episode|playback|",
+        "Are You Still Watching?||Playback|Next Episode|playback|",
+        "Episode Threshold||Playback|Next Episode|playback|",
+        "Prefer Binge Group (Next Episode)||Playback|Next Episode|playback|",
+        "Reuse Binge Group||Playback|Next Episode|playback|",
+        "Preload Next Episode Sources||Playback|Next Episode|playback|",
+        "Next Episode Threshold Mode||Playback|Next Episode|playback|",
+        "Skip Intro||Playback|Skip Segments|playback|",
+        "Anime Skip||Playback|Skip Segments|playback|",
+        "AnimeSkip Client ID||Playback|Skip Segments|playback|",
+        "Enable Intro Submission||Playback|Skip Segments|playback|",
+        "IntroDB API Key||Playback|Skip Segments|playback|",
+        "Streams|Choose stream details and badges shown in stream results.|Streams||appearance/streams|",
+        "Prefer matching release titles||Streams|Badges|appearance/streams|",
+        "File size badges||Streams|Badges|appearance/streams|",
+        "Badge position||Streams|Badges|appearance/streams|",
+        "Add-on logo||Streams|Badges|appearance/streams|",
+        "Show badges in player||Streams|Badges|appearance/streams|",
+        "Stream background||Streams|Badges|appearance/streams|",
+        "Fusion badge JSON URL||Streams|Badges|appearance/streams|",
+        "Integrations|Manage available integrations|Integrations||integrations|",
+        "Connected Services|Debrid providers, playable links, cloud library and result management.|Connected Services||integrations/debrid|",
+        "Cloud library||Connected Services|Result management|integrations/debrid|",
+        "Resolve playable links||Connected Services|Result management|integrations/debrid|",
+        "Prepare links||Connected Services|Result management|integrations/debrid|",
+        "Links to prepare||Connected Services|Result management|integrations/debrid|",
+        "Name template||Connected Services|Result management|integrations/debrid|",
+        "Description template||Connected Services|Result management|integrations/debrid|",
+        "Max results||Connected Services|Result management|integrations/debrid|",
+        "Per resolution limit||Connected Services|Result management|integrations/debrid|",
+        "Per quality limit||Connected Services|Result management|integrations/debrid|",
+        "Smallest file|Size range of stream results.|Connected Services|Result management|integrations/debrid|filesize minimum",
+        "Largest file|Size range of stream results.|Connected Services|Result management|integrations/debrid|filesize maximum",
+        "Preferred resolutions||Connected Services|Result management|integrations/debrid|4K 2160p 1080p 720p",
+        "Preferred qualities||Connected Services|Result management|integrations/debrid|BluRay WEB-DL REMUX",
+        "Preferred visual tags||Connected Services|Result management|integrations/debrid|HDR Dolby Vision IMAX 10bit",
+        "Preferred audio tags||Connected Services|Result management|integrations/debrid|Atmos TrueHD DTS AAC",
+        "Preferred channels||Connected Services|Result management|integrations/debrid|",
+        "Preferred encodes||Connected Services|Result management|integrations/debrid|",
+        "Required resolutions||Connected Services|Result management|integrations/debrid|4K 2160p 1080p 720p",
+        "Required qualities||Connected Services|Result management|integrations/debrid|BluRay WEB-DL REMUX",
+        "Required visual tags||Connected Services|Result management|integrations/debrid|HDR Dolby Vision IMAX 10bit",
+        "Required audio tags||Connected Services|Result management|integrations/debrid|Atmos TrueHD DTS AAC",
+        "Required channels||Connected Services|Result management|integrations/debrid|",
+        "Required encodes||Connected Services|Result management|integrations/debrid|",
+        "Excluded resolutions||Connected Services|Result management|integrations/debrid|4K 2160p 1080p 720p",
+        "Excluded qualities||Connected Services|Result management|integrations/debrid|BluRay WEB-DL REMUX",
+        "Excluded visual tags||Connected Services|Result management|integrations/debrid|HDR Dolby Vision IMAX 10bit",
+        "Excluded audio tags||Connected Services|Result management|integrations/debrid|Atmos TrueHD DTS AAC",
+        "Excluded channels||Connected Services|Result management|integrations/debrid|",
+        "Excluded encodes||Connected Services|Result management|integrations/debrid|",
+        "Media servers|Connect Jellyfin and Emby server libraries.|Media servers||integrations/servers|",
+        "Download filter|Bitrate and size limits for the Download button: data use level, per-resolution limits and maximum file size.|Download filter||downloads|",
+        "Data Saver|Smaller streams, auto-pick targets, maximum resolution, data use, allowed file types and no autoplaying trailers.|Data Saver||data-saver|",
+        "Enable Hover Preview|Show a larger preview after hovering over a poster.|Layout|Appearance|appearance/hover-preview|",
+        "Open Delay|How long a poster must be hovered before its preview opens.|Layout|Appearance|appearance/hover-preview|",
+        "Preview Trailers|Play a trailer in the hover preview when one is available.|Layout|Appearance|appearance/hover-preview|",
+        "Play with Sound|Play hover preview trailers with audio.|Layout|Appearance|appearance/hover-preview|",
+        "Trailer Start Time|Choose how far into the trailer the hover preview begins.|Layout|Appearance|appearance/hover-preview|",
+        "Animated artwork|Play animated artwork always, on hover, or never.|Layout|Appearance|appearance/posters|",
+        "Controller Input|Use a game controller to move around the app.|Advanced|Navigation|advanced|gamepad",
+        "Controller & Keyboard Sounds|Audio feedback during keyboard and controller navigation.|Advanced|Navigation|advanced|",
+        "Discord Rich Presence|Show what you are watching in Discord activity.|Advanced|Discord|advanced|",
+        "DNS provider|Used for add-ons, artwork, and supported services.|Advanced|DNS|advanced|",
+        "Remember Last Profile|Remember last selected profile at startup.|Advanced|Startup|advanced|",
+        "Clear Continue Watching Cache|Remove cached Continue Watching data.|Advanced|Cache|advanced|",
+        "TMDB Enrichment|Configure metadata enrichment and your personal API key.|TMDB Enrichment||integrations/tmdb|",
+        "Enable TMDB enrichment|Use TMDB to add artwork and information to supported pages.|TMDB Enrichment|TMDB Enrichment|integrations/tmdb|",
+        "Personal API key|Use your own TMDB API key, or leave blank to use the default.|TMDB Enrichment|TMDB Enrichment|integrations/tmdb|",
+        "Preferred language|Set the language used for TMDB metadata.|TMDB Enrichment|Localization|integrations/tmdb|",
+        "Trailers|Choose whether TMDB trailers are included.|TMDB Enrichment|Metadata modules|integrations/tmdb|",
+        "Artwork|Choose whether TMDB artwork are included.|TMDB Enrichment|Metadata modules|integrations/tmdb|",
+        "Basic Info|Choose whether TMDB basic info are included.|TMDB Enrichment|Metadata modules|integrations/tmdb|",
+        "Details|Choose whether TMDB details are included.|TMDB Enrichment|Metadata modules|integrations/tmdb|",
+        "Credits|Choose whether TMDB credits are included.|TMDB Enrichment|Metadata modules|integrations/tmdb|",
+        "Productions|Choose whether TMDB productions are included.|TMDB Enrichment|Metadata modules|integrations/tmdb|",
+        "Networks|Choose whether TMDB networks are included.|TMDB Enrichment|Metadata modules|integrations/tmdb|",
+        "Episodes|Choose whether TMDB episodes are included.|TMDB Enrichment|Metadata modules|integrations/tmdb|",
+        "Season posters|Choose whether TMDB season posters are included.|TMDB Enrichment|Metadata modules|integrations/tmdb|",
+        "More Like This|Choose whether TMDB more like this are included.|TMDB Enrichment|Metadata modules|integrations/tmdb|",
+        "Collections|Choose whether TMDB collections are included.|TMDB Enrichment|Metadata modules|integrations/tmdb|",
+        "MDBList Ratings|Manage external rating providers.|MDBList Ratings||integrations/mdblist|",
+        "Enable MDBList Ratings|Fetch ratings from external providers on the details page.|MDBList Ratings|MDBList Ratings|integrations/mdblist|",
+        "MDBList API key|Configure your MDBList API key.|MDBList Ratings|MDBList Ratings|integrations/mdblist|",
+        "IMDb|Show IMDb ratings from MDBList.|MDBList Ratings|Rating providers|integrations/mdblist|",
+        "TMDB|Show TMDB ratings from MDBList.|MDBList Ratings|Rating providers|integrations/mdblist|",
+        "Rotten Tomatoes|Show Rotten Tomatoes ratings from MDBList.|MDBList Ratings|Rating providers|integrations/mdblist|",
+        "Metacritic|Show Metacritic ratings from MDBList.|MDBList Ratings|Rating providers|integrations/mdblist|",
+        "Letterboxd|Show Letterboxd ratings from MDBList.|MDBList Ratings|Rating providers|integrations/mdblist|",
+        "Audience score|Show Audience score ratings from MDBList.|MDBList Ratings|Rating providers|integrations/mdblist|",
+        "Continue Watching|Configure Continue Watching behavior.|Continue Watching||appearance/continue-watching|",
+        "Show Continue Watching|Show or hide the Continue Watching shelf.|Continue Watching|Visibility|appearance/continue-watching|",
+        "Card style|Card, wide or poster.|Continue Watching|Poster Card Style|appearance/continue-watching|",
+        "Prefer Episode Thumbnails in Continue Watching|Use episode artwork for Continue Watching items.|Continue Watching|Up Next Behavior|appearance/continue-watching|",
+        "Next Up From Furthest Episode|Which episode comes next.|Continue Watching|Up Next Behavior|appearance/continue-watching|",
+        "Show Unaired Next Up Episodes|Include unaired episodes in Up Next.|Continue Watching|Up Next Behavior|appearance/continue-watching|",
+        "Blur Unwatched in Continue Watching|Blur artwork for next-up episodes.|Continue Watching|Up Next Behavior|appearance/continue-watching|",
+        "On Select|What opens when you select a Continue Watching item.|Continue Watching|Up Next Behavior|appearance/continue-watching|",
+        "Resume prompt on launch||Continue Watching|On Launch|appearance/continue-watching|",
+        "Sort Order||Continue Watching|Sort Order|appearance/continue-watching|",
+        "Poster Card Style|Customize poster cards and labels.|Poster Card Style||appearance/posters|",
+        "Card width|Adjust poster card width.|Poster Card Style|Poster Card Style|appearance/posters|",
+        "Corner radius|Adjust poster corner radius.|Poster Card Style|Poster Card Style|appearance/posters|",
+        "Landscape Posters|Choose the poster card orientation.|Poster Card Style|Poster Card Style|appearance/posters|",
+        "Mark titles in your library|Show a bookmark on posters of titles that are already in your library.|Poster Card Style|Poster Card Style|appearance/posters|",
+        "Hide poster labels|Hide labels displayed over posters.|Poster Card Style|Poster Card Style|appearance/posters|",
+        "Poster URL pattern|Custom poster source.|Poster Card Style|Poster Card Style|appearance/posters|",
+        "Card depth|Adjust the poster card depth effect.|Poster Card Style|Poster Card Style|appearance/posters|",
+        "Hover Preview|Configure poster hover cards and their opening delay.|Hover Preview||appearance/hover-preview|",
+        "Home Layout|Configure home screen shelves and ordering.|Home Layout||appearance/home|",
+        "Show Hero Section||Home Layout|Hero|appearance/home|",
+        "Show Catalog Type||Home Layout|Hero|appearance/home|",
+        "Hide Unreleased Content||Home Layout|Hero|appearance/home|",
+        "Hero sources||Home Layout|Hero|appearance/home|",
+        "Follow addons order||Home Layout|Catalogs|appearance/home|",
+        "Catalogs & Collections||Home Layout|Catalogs|appearance/home|",
+        "Detail Page|Configure the metadata details page.|Detail Page||details|",
+        "Background mode||Detail Page|Appearance|details|",
+        "Hero trailer playback||Detail Page|Appearance|details|",
+        "Tab layout||Detail Page|Appearance|details|",
+        "Show overall ratings||Detail Page|Appearance|details|",
+        "Episode Ratings||Detail Page|Appearance|details|",
+        "Episode Cards||Detail Page|Appearance|details|",
+        "Blur unwatched episodes||Detail Page|Appearance|details|",
+        "Random episode||Detail Page|Appearance|details|",
+        "overview section|Show or hide the overview section.|Detail Page|Sections|details|",
+        "actions section|Show or hide the actions section.|Detail Page|Sections|details|",
+        "details section|Show or hide the details section.|Detail Page|Sections|details|",
+        "trailers section|Show or hide the trailers section.|Detail Page|Sections|details|",
+        "cast section|Show or hide the cast section.|Detail Page|Sections|details|",
+        "episodes section|Show or hide the episodes section.|Detail Page|Sections|details|",
+        "production section|Show or hide the production section.|Detail Page|Sections|details|",
+        "more like this section|Show or hide the more like this section.|Detail Page|Sections|details|",
+        "collection section|Show or hide the collection section.|Detail Page|Sections|details|",
+        "Collections|Organize items into custom collections.|Collections||appearance/collections|",
+        "Supporters & Contributors|Open recognition and project credits|Supporters & Contributors||community|",
+        "Licenses & Attribution|Data sources, acknowledgements, and platform licenses|Licenses & Attribution||licenses|",
+        "Privacy Policy|Learn how Nuvio handles your data.|About||privacy|",
+        "Nuvio license|Attribution and license.|Licenses & Attribution|About|licenses|",
+        "TMDB|Attribution and license.|Licenses & Attribution|About|licenses|",
+        "Simkl|Attribution and license.|Licenses & Attribution|About|licenses|",
+        "Premiumize|Attribution and license.|Licenses & Attribution|About|licenses|",
+        "TorBox|Attribution and license.|Licenses & Attribution|About|licenses|",
+        "MDBList|Attribution and license.|Licenses & Attribution|About|licenses|",
+        "IntroDB|Attribution and license.|Licenses & Attribution|About|licenses|",
+    ]
+}
+/// Lower case words with single spaces; bytes outside ASCII are kept as they are.
+fn search_text(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let gap = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let c = if c >= 'A' && c <= 'Z' { c + 32u8 } else { c }
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 128u8 {
+            if gap && out.len() > 0u64 { out.push_str(" ") }
+            gap = false
+            out.push_byte(c)
+        } else { gap = true }
+    }
+    let plain = out.to_str() ?? ""
+    plain.replace("add ons", "addons").replace("add on", "addon").replace("auto play", "autoplay").replace("sign out", "signout")
+}
+
+const SYNONYMS: [str; 8] = ["subtitle subtitles captions caption subs", "colour color", "autoplay automatic",
+    "size filesize", "maximum max", "minimum min", "logout signout", "trailer trailers preview previews"]
+
+const FILLER: str = " how do i can the a an to my change setting settings "
+
+fn one_edit_apart(a: str, b: str) -> bool {
+    if a.len() < 4u64 || b.len() < 4u64 || a.len() > b.len() + 1u64 || b.len() > a.len() + 1u64 { return false }
+    let i = 0u64
+    let j = 0u64
+    let edits = 0u64
+    while i < a.len() && j < b.len() {
+        if a.byte(i) == b.byte(j) { i += 1u64; j += 1u64; continue }
+        edits += 1u64
+        if edits > 1u64 { return false }
+        if a.len() >= b.len() { i += 1u64 }
+        if b.len() > a.len() || (b.len() == a.len()) { j += 1u64 }
+    }
+    if i < a.len() || j < b.len() { edits += 1u64 }
+    edits <= 1u64
+}
+
+/// The words a search word also stands for.
+fn alternatives(term: str) -> Vec<str> {
+    for group in SYNONYMS {
+        let words = group.split(" ")
+        if words.contains(term) { return words }
+    }
+    [term.clone()]
+}
+
+/// What `term` is worth against one field: the whole word most, then a start, a synonym, a near miss.
+fn term_score(term: str, others: Vec<str>, words: Vec<str>, weight: u64) -> u64 {
+    let best = 0u64
+    for i in 0..words.len() {
+        let got = if words[i] == term { weight * 10u64 }
+            else if words[i].starts_with(term) { weight * 8u64 }
+            else if others.contains(words[i]) { weight * 7u64 }
+            else if one_edit_apart(words[i], term) { weight * 4u64 }
+            else { 0u64 }
+        best = std.num.max(best, got)
+    }
+    best
+}
+
+/// One found setting.
+pub struct Found {
+    title: str
+    about: str
+    route: str
+    score: u64
+}
+
+/// Settings matching every meaningful word of `query`, best first.
+pub fn search_settings(query: str) -> Vec<Found> {
+    let found: Vec<Found> = []
+    let wanted = search_text(query)
+    let every = wanted.split(" ")
+    let terms: Vec<str> = []
+    for i in 0..every.len() {
+        if !every[i].is_empty() && !FILLER.contains(" ${every[i]} ") { terms.push(every[i].clone()) }
+    }
+    if terms.is_empty() {
+        for i in 0..every.len() { if !every[i].is_empty() { terms.push(every[i].clone()) } }
+    }
+    if terms.is_empty() { return found }
+    let index = settings_index()
+    let weights = [50u64, 20u64, 10u64, 10u64, 3u64, 35u64]
+    for n in 0..index.len() {
+        let parts = index[n].split("|")
+        if parts.len() != 6u64 { continue }
+        let words: Vec<Vec<str>> = []
+        for f in 0..6u64 { words.push(search_text(parts[f]).split(" ")) }
+        let score = 0u64
+        let all = true
+        for t in 0..terms.len() {
+            let others = alternatives(terms[t])
+            let best = 0u64
+            for f in 0..6u64 { best = std.num.max(best, term_score(terms[t], others, words[f], weights[f])) }
+            if best == 0u64 { all = false; break }
+            score += best
+        }
+        if !all { continue }
+        let title = search_text(parts[0])
+        if title == wanted { score += 2000u64 } else if title.contains(wanted) { score += 1000u64 }
+        let path = if parts[3].is_empty() || parts[3] == parts[2] { parts[2].clone() } else { "${parts[2]} › ${parts[3]}" }
+        let about = if parts[1].is_empty() { path } else { "$path — ${parts[1]}" }
+        // Kept in order as they come in; equal scores stay in the list's order.
+        let at = found.len()
+        while at > 0u64 && found[at - 1u64].score < score { at -= 1u64 }
+        try { found.insert(at, Found { title: parts[0].clone(), about, route: parts[4].clone(), score })? } catch { std.NotFound { .. } => {} }
+    }
+    found
+}
+
+/// What the settings list shows while something is typed in the search field.
+pub fn rows_search(query: str) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    head(mut rows, "SEARCH RESULTS")
+    let found = search_settings(query)
+    if found.is_empty() { note(mut rows, "No settings found.") }
+    for i in 0..found.len() {
+        let act = if found[i].route == "privacy" { open_url(PRIVACY_URL) } else { Act.Page(found[i].route.clone()) }
+        link(mut rows, found[i].title, found[i].about, "", act)
+    }
+    rows
+}
+
+pub const SEARCH_KEY: str = "settings:search"
+
+pub fn settings_search_field(mut v: ui.View<Msg>, s: State, width: f32) {
+    let typed = s.draft(SEARCH_KEY)
+    let field = v.style(ui.Style {
+        font: ui.Font.sized(15.0, FACE_TEXT), color: .Some(field_ink(typed)), caret_ink: .Some(rgb(TEXT)), bg: .Some(rgb(0x101012u32)),
+        border: .Some(rgb(0x3A3F44u32)), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(14.0, 11.0),
+    })
+    v.row("settings-search", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.col("box", ui.Box { w: .Hug }) { mut v =>
+            v.field("field", "Search Settings", typed, ui.FieldSpec { w: .Fixed { pt: if typed.is_empty() { width } else { width - 102.0 } }, h: .Fixed { pt: 44.0 }, style: field },
+                { move text => Msg.Extra(ExtraMsg.Draft { key: SEARCH_KEY, text }) })
+        }
+        if !typed.is_empty() { small_button(mut v, "clear", "Clear", 90.0, true, Msg.Extra(ExtraMsg.Draft { key: SEARCH_KEY, text: "" })) }
+    }
+}
