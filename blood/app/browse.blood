@@ -209,7 +209,13 @@ pub fn draw_catalog(mut v: ui.View<Msg>, s: State) {
             else if c.is_null() && !s.extra_busy() { page_words(mut v, "This catalog is no longer available.") }
             else if c.is_null() || json_bool(c, "loading") { page_words(mut v, "Loading…") }
             else { page_words(mut v, if problem.is_empty() { "Nothing here yet." } else { problem }) }
-            if json_bool(c, "hasMore") { more_button(mut v, !json_bool(c, "loading"), fetch("catalog.loadMore", "{}", "catalog")) }
+            // A failed load says why and can be asked for again.
+            if !problem.is_empty() && !json_bool(c, "loading") {
+                if !s.x.catalog_items.is_empty() { page_words(mut v, problem) }
+                v.row("retry", ui.Box { justify: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+                    small_button(mut v, "b", "Try again", 140.0, true, page_act(fetch("catalog.refresh", "{}", "catalog")))
+                }
+            } else if json_bool(c, "hasMore") { more_button(mut v, !json_bool(c, "loading"), fetch("catalog.loadMore", "{}", "catalog")) }
             gap(mut v, "end", 40.0)
         }
         page_back(mut v)

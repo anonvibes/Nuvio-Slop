@@ -13,9 +13,13 @@ pub fn draw_search(mut v: ui.View<Msg>, s: State) {
                 font: ui.Font.sized(18.0, FACE_TEXT), color: .Some(field_ink(s.query)), caret_ink: .Some(rgb(TEXT)), bg: .Some(rgb(0x1C1C1Fu32)),
                 border: .Some(rgb(LINE)), border_w: 1.0, radius: 12.0, pad: ui.Insets.xy(16.0, 14.0),
             })
-            v.field("query", "Search movies, shows", s.query, ui.FieldSpec {
-                w: .Fixed { pt: width - 2.0 * PAGE_PAD }, h: .Fixed { pt: 56.0 }, style: field,
-            }, { move text => Msg.SearchText(move text) })
+            let whole = width - 2.0 * PAGE_PAD
+            v.row("find", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.field("query", "Search movies, shows", s.query, ui.FieldSpec {
+                    w: .Fixed { pt: if s.query.is_empty() { whole } else { whole - 54.0 } }, h: .Fixed { pt: 56.0 }, style: field,
+                }, { move text => Msg.SearchText(move text) })
+                if !s.query.is_empty() { round_button(mut v, "clear", ICON_CLOSE, 44.0, Msg.SearchText("")) }
+            }
             if s.query.is_empty() {
                 v.row("random", ui.Box {}) { mut v =>
                     small_button(mut v, "b", "Random title", 140.0, true, Msg.Extra(ExtraMsg.Random(s.draft("random:type"))))

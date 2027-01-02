@@ -20,6 +20,36 @@ pub fn seasons(episodes: Vec<Episode>) -> Vec<u64> {
     out
 }
 
+/// "132 min" as "2h 12m"; anything that holds no length is left as it is.
+pub fn format_runtime(raw: str) -> str {
+    let text = std.text.lower(raw.trim())
+    let hours = 0u64
+    let mins = 0u64
+    let had_hours = false
+    let had_mins = false
+    let digits = 0u64
+    let number = 0u64
+    let reading = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= '0' && c <= '9' {
+            if !reading { number = 0u64; reading = true }
+            if number < 1000000u64 { number = number * 10u64 + (c - '0').to_u64() }
+            if digits < 1000000u64 { digits = digits * 10u64 + (c - '0').to_u64() }
+        } else if c != ' ' {
+            // The unit right after a number, spaces aside.
+            if reading && c == 'h' && !had_hours { hours = number; had_hours = true }
+            if reading && c == 'm' && !had_mins { mins = number; had_mins = true }
+            reading = false
+        }
+    }
+    let total = if had_hours || had_mins { hours * 60u64 + mins } else { digits }
+    if total == 0u64 { return raw.clone() }
+    if total < 60u64 { "${total}m" }
+    else if total % 60u64 == 0u64 { "${total / 60u64}h" }
+    else { "${total / 60u64}h ${total % 60u64}m" }
+}
+
 /// As many cards of `each` points as fit across the window.
 fn fitting(width: f32, each: f32) -> u64 {
     std.num.max(((width - 66.0) / (each + 18.0)).to_u64(), 1u64)
@@ -124,7 +154,7 @@ pub fn draw_details(mut v: ui.View<Msg>, s: State) {
                         }
                         let facts = if m.release.len() > 4u64 && s.details.episodes.is_empty() { m.release[0..4].clone() } else { m.release.clone() }
                         let runtime = if s.runtime.is_empty() { m.runtime.clone() } else { s.runtime.clone() }
-                        if !runtime.is_empty() { facts.push("   "); facts.push(runtime) }
+                        if !runtime.is_empty() { facts.push("   "); facts.push(format_runtime(runtime)) }
                         v.row("factline", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                             v.text("facts", facts, facts_style)
                             let back = rgb(0x1B1B1Du32)

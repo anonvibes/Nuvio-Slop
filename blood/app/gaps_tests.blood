@@ -130,3 +130,29 @@ test "removing an add-on asks first" {
     assert click_on(mut p, "Yes")
     assert params_of(p.s, "addons.remove") == "{\"id\":\"a1\"}"
 }
+
+test "a catalog that failed to load offers Try again" {
+    let p = Shown { s: State.new() }
+    p.s.open_catalog("k", "home", "Row")
+    p.s.apply_event("{\"topic\":\"catalog\",\"epoch\":0,\"data\":{\"title\":\"Row\",\"loading\":false,\"hasMore\":false,\"error\":\"No answer\",\"items\":[]}}")
+    assert click_on(mut p, "Try again")
+    assert calls_to(p.s, "catalog.refresh") == 1u64
+}
+
+test "the search box's X empties it" {
+    let p = Shown { s: State.new() }
+    p.s.screen = .Search
+    p.s.search("heat")
+    assert click_on(mut p, ICON_CLOSE)
+    assert p.s.query.is_empty() && p.s.search_request.is_empty()
+    assert !click_on(mut p, ICON_CLOSE)
+}
+
+test "a length is shown in hours and minutes" {
+    assert format_runtime("132 min") == "2h 12m"
+    assert format_runtime("2h 12min") == "2h 12m"
+    assert format_runtime("45 min") == "45m"
+    assert format_runtime("120") == "2h"
+    assert format_runtime("1 hour 5 minutes") == "1h 5m"
+    assert format_runtime("unknown") == "unknown"
+}
