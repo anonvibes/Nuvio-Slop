@@ -296,9 +296,10 @@ pub fn State.trailer_showing(s: State, place: TrailerPlace) -> bool {
     match s.trailer.run { .Some(run) => run.place == place && run.shown && !run.paused, .None => false }
 }
 
-/// The featured title stays put while its trailer runs.
+/// The featured title stays put from when its trailer is due until it ends, the address lookup included.
 pub fn State.banner_busy(s: State) -> bool {
-    match s.trailer.run { .Some(run) => run.place == .Banner, .None => false }
+    s.trailer.key.starts_with("banner:") && !s.trailer.over.contains(s.trailer.key)
+        && s.trailer.now - s.trailer.since >= TRAILER_BANNER_WAIT_NS
 }
 
 pub fn trailer_report(s: State) -> str {

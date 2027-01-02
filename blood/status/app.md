@@ -31,8 +31,9 @@ Left out on purpose: Trakt, torrents/P2P, translations, Mac, Usenet.
 ## Trailers inside the app (title page, Home banner, poster preview)
 libmpv draws each picture in memory on its own thread (`app/trailer_mpv.blood`); the rules are in `app/trailer.blood`.
 Seen in the real window: all three moving and the artwork back after leaving, the title page fading its text and
-getting it back, holding when scrolled down or minimised. Measured on an 8-core PC: about one core while playing
-(a tenth of the machine), 1-2% once stopped.
+getting it back, holding when scrolled down or minimised. Measured on an 8-core PC over 20 seconds: about one core
+while playing (title page 92%, banner 130%, preview 79%) at 19 to 24 pictures a second, with the graphics card doing
+the decoding; 1-2% once stopped. Not light: converting full-HD pictures in memory and redrawing the page are the cost.
 - Not checked: the sound (test runs play into nothing), the saved start point, a trailer reaching its end, the mute
   button's effect on the sound, Data Saver and the settings in the real window (tests only).
 - The home banner and the preview follow "Preview Trailers", which is off until switched on, as in React.
@@ -60,7 +61,7 @@ getting it back, holding when scrolled down or minimised. Measured on an 8-core 
   attempts" wait is not shown.
 - Settings, Calendar, Downloads and Watched were looked at as pictures; their buttons were not used in a real
   window. Cloud was seen only with no service connected.
-- Added on 2027-01-02 and never tried in a real window: status lists, hover preview, custom posters, next page on
+- Added on 2027-01-02 and never tried in a real window: status lists, custom posters, next page on
   scroll, calendar to stream list, game controller, settings search, theme editor, interface size, profile backgrounds.
 
 ## Differs from the React screens

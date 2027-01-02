@@ -188,6 +188,8 @@ test "the banner waits for the pointer to rest, follows the setting, and stops w
     let _ = s.trailer_tick(TRAILER_SECOND, seen_window())
     assert address_asked(s).is_empty() && !s.banner_busy()
     let _ = s.trailer_tick(TRAILER_SECOND + 800_000_000u64, seen_window())
+    // The banner already holds still while the address is looked up.
+    assert s.banner_busy()
     give_address(mut s, "http://v/2")
     assert s.trailer_tick(2u64 * TRAILER_SECOND, seen_window())
     assert ordered(mut s) == "start false 0 true;" && s.banner_busy()

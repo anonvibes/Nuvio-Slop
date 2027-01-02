@@ -1,7 +1,7 @@
 namespace nuvioapp
 
-// The larger card shown after the pointer rests on a poster (React `PosterHoverPreview`), without
-// the trailer. `hover_tick` is run by the window loop; all times come from its clock.
+// The larger card shown after the pointer rests on a poster (React `PosterHoverPreview`). Its
+// trailer is trailer.blood's. `hover_tick` is run by the window loop; all times come from its clock.
 
 const HOVER_CLOSE_NS: u64 = 150_000_000u64
 pub const PREVIEW_W: f32 = 380.0
