@@ -1,7 +1,7 @@
 namespace nuvioapp
 
-// A game controller, read through Windows' XInput. It does what the keyboard does: left and right
-// walk the buttons, up, down and the right stick scroll, A presses, B goes back, the shoulder
+// A game controller, read through Windows' XInput. It does what the keyboard does: the
+// directions walk the buttons and cards, the right stick scrolls, A presses, B goes back, the shoulder
 // buttons change the main page. Numbers as in the React app's `gamepadInput.ts`.
 
 pub shareable extern service XInput {
@@ -27,7 +27,7 @@ const PAD_B: u32 = 8192u32
 
 @derive(Copy, Eq)
 pub enum PadAction {
-    Step(bool)
+    Move(Way)
     Scroll(bool)
     Press
     Back
@@ -64,7 +64,7 @@ fn direction_of(frame: PadFrame, held: u32) -> u32 {
 }
 
 fn direction_action(bit: u32) -> PadAction {
-    if bit == PAD_UP { .Scroll(false) } else if bit == PAD_DOWN { .Scroll(true) } else { .Step(bit == PAD_RIGHT) }
+    if bit == PAD_UP { .Move(.Up) } else if bit == PAD_DOWN { .Move(.Down) } else if bit == PAD_LEFT { .Move(.Left) } else { .Move(.Right) }
 }
 
 /// What a reading means, given what was held before.

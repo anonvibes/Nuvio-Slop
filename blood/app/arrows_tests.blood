@@ -1,0 +1,112 @@
+namespace nuvioapp
+
+struct Keyed { s: State }
+
+impl ui.App<Msg> for Keyed {
+    fn draw(p: Self, mut v: ui.View<Msg>) { draw_app(p.s, mut v) }
+    fn on(mut p: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { update(mut p.s, msg.clone()) }
+}
+
+fn lay_out(p: Keyed, mut scene: ui.Scene<Msg>, mut shell: ui.Window) {
+    let _ = scene.step_with(p.s, mut shell, ui.OutlineText {}, { (state: State, mut v: ui.View<Msg>) -> () => draw_app(state, mut v) })
+}
+
+/// One arrow key, done as the window loop does it.
+fn tap_key(mut p: Keyed, mut scene: ui.Scene<Msg>, mut shell: ui.Window, key: ui.KeyIn) -> bool {
+    scene.input(mut p, ui.Input.Key { key })
+    let .Some(way) = p.s.mine.way else { return false }
+    p.s.mine.way = .None
+    let went = true
+    match arrow(scene, way) {
+        .Nowhere => went = false,
+        .To(id) => { scene.input(mut p, ui.Input.Focus { id }); bring_into_view(mut scene, id) },
+        .Turn { button, then } => {
+            scene.input(mut p, ui.Input.Activate { id: button })
+            scene.invalidate()
+            lay_out(p, mut scene, mut shell)
+            if after_turn(scene, then) is .Some(id) { scene.input(mut p, ui.Input.Focus { id }) } else { went = false }
+        },
+    }
+    lay_out(p, mut scene, mut shell)
+    went
+}
+
+fn where_now(scene: ui.Scene<Msg>) -> ui.Rect {
+    match spot_of(scene, scene.focused()) { .Some(s) => s.at, .None => ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 } }
+}
+
+fn long_home() -> State {
+    let s = State.new()
+    s.screen = .Home
+    let shelves = ""
+    for r in 0..5u64 {
+        let items = ""
+        for i in 0..20u64 {
+            if i > 0u64 { items.push(",") }
+            items.push("{\"id\":\"tt$r-$i\",\"type\":\"movie\",\"name\":\"Film $r-$i\"}")
+        }
+        if r > 0u64 { shelves.push(",") }
+        shelves.push("{\"key\":\"k$r\",\"title\":\"Row $r\",\"items\":[$items]}")
+    }
+    s.apply_event("{\"topic\":\"home\",\"epoch\":0,\"data\":{\"loading\":false,\"shelves\":[$shelves]}}")
+    s.per_row = 5u64
+    s
+}
+
+test "arrows move card by card, turn the row at its end and come back" {
+    let p = Keyed { s: long_home() }
+    assert p.s.shelves.len() == 5u64
+    let scene = ui.Scene.open<Msg>(8192u64, 1280.0, 800.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    lay_out(p, mut scene, mut shell)
+    // Down until a card of the first row has it.
+    for _ in 0..4 { if where_now(scene).h < 200.0 { let _ = tap_key(mut p, mut scene, mut shell, .Down) } }
+    let start = where_now(scene)
+    assert start.h > 200.0
+    assert tap_key(mut p, mut scene, mut shell, .Right)
+    let second = where_now(scene)
+    assert second.y == start.y && second.x > start.x
+    for _ in 0..12 { assert tap_key(mut p, mut scene, mut shell, .Right) }
+    assert shelf_first(p.s.home_first, 0u64) > 0u64
+    let far = where_now(scene)
+    assert far.y == start.y && far.x + far.w <= 1280.0
+    for _ in 0..13 { let _ = tap_key(mut p, mut scene, mut shell, .Left) }
+    assert shelf_first(p.s.home_first, 0u64) == 0u64
+}
+
+test "going down the page scrolls it, and coming back up shows the top again" {
+    let p = Keyed { s: long_home() }
+    let scene = ui.Scene.open<Msg>(8192u64, 1280.0, 800.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    lay_out(p, mut scene, mut shell)
+    for _ in 0..16 {
+        let _ = tap_key(mut p, mut scene, mut shell, .Down)
+        let at = where_now(scene)
+        assert at.y >= 0.0 && at.y + at.h <= 800.0
+    }
+    let first = spots(scene)
+    let above = 0u64
+    for i in 0..first.len() { if first[i].at.y < 0.0 { above += 1u64 } }
+    assert above > 0u64
+    for _ in 0..20 { let _ = tap_key(mut p, mut scene, mut shell, .Up) }
+    let again = spots(scene)
+    for i in 0..again.len() { assert again[i].at.y >= 0.0 }
+}
+
+test "in a dialog the arrows stay in the dialog" {
+    let p = Keyed { s: long_home() }
+    let scene = ui.Scene.open<Msg>(8192u64, 1280.0, 800.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    update(mut p.s, Msg.Extra(ExtraMsg.Menu(MenuFor.Poster(media_copy(p.s.shelves[0].items[0])))))
+    lay_out(p, mut scene, mut shell)
+    let count = spots(scene).len()
+    assert count > 0u64 && count < 15u64
+    assert tap_key(mut p, mut scene, mut shell, .Down)
+    let one = where_now(scene)
+    assert tap_key(mut p, mut scene, mut shell, .Down)
+    let two = where_now(scene)
+    assert two.y > one.y && one.x > 300.0 && two.h < 100.0
+}

@@ -21,7 +21,6 @@ Sign-in, profiles, library, Home, search:
 - No trailers playing in the Home banner, title banner or hover card. Everyday: noticeable to the eye.
 
 Everything else:
-- Arrow keys are not spatial and the page does not scroll to follow keyboard focus. Everyday: keyboard and controller users, a lot.
 - No first-run welcome screen or launch animation. Everyday: no.
 
 Looks: no animations; settings are plain lists where React has cards and previews.
@@ -47,7 +46,7 @@ Left out on purpose: Trakt, torrents/P2P, translations, Mac, Usenet.
   catalog "Try again", the search box's X, the profile loading screen, random episode "Start from beginning",
   the debrid code asking by itself (never with a real service).
 - People pages need a TMDB key: only the layout was checked. Opening a trailer was not tried.
-- Closing the player with its own X was not tried. Arrow keys do nothing inside dialogs. The "too many PIN
+- Closing the player with its own X was not tried. The "too many PIN
   attempts" wait is not shown.
 - Settings, Calendar, Downloads and Watched were looked at as pictures; their buttons were not used in a real
   window. Cloud was seen only with no service connected.

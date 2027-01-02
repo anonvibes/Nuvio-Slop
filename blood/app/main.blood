@@ -176,6 +176,7 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
     let in_front = true
     let was_inside = false
     let pad = Pad.new()
+    let arrows = Arrows.new()
     let hero_shown = 0u64
     let notice_shown = ""
     let notice_since = 0u64
@@ -230,16 +231,17 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
         // The keys go to the film while it plays; they come back here when it ends.
         if was_inside && !s.mine.inside { let _ = AppWindow.focus(s.host_window) }
         was_inside = s.mine.inside
-        if s.mine.step != 0i32 {
-            let shift = if s.mine.step < 0i32 { 2u32 } else { 0u32 }
-            s.mine.step = 0i32
-            // A Tab key press (code 9), so the toolkit's own focus order is used.
-            let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => { let _ = sh.post_event(ui.engine.EV_KEY, shift, 9i32, 0i32) } }
+        if arrows.settle(mut r) { r.invalidate_all() }
+        if s.mine.way is .Some(way) {
+            s.mine.way = .None
+            // With nothing further up or down, the page itself moves.
+            if !arrows.go(mut r, way) && (way == .Up || way == .Down) { s.mine.scroll = if way == .Down { 1i32 } else { -1i32 } }
+            r.invalidate_all()
         }
         if s.x.controller && in_front && !shooting && !s.mine.inside {
             for action in pad.read(std.sys.Clock.now()) {
                 match action {
-                    .Step(forward) => update(mut s, Msg.Flow(FlowMsg.Step(forward))),
+                    .Move(way) => update(mut s, Msg.Flow(FlowMsg.Move(way))),
                     .Scroll(down) => update(mut s, Msg.Flow(FlowMsg.Scroll(down))),
                     .Back => update(mut s, Msg.Flow(FlowMsg.Escape)),
                     .Page(forward) => { if s.has_menu() { update(mut s, Msg.Go(next_page(s.screen, forward))) } },

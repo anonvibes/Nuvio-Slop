@@ -39,11 +39,7 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.F { n: 11u8 }, ui.Mods {}, Msg.Flow(FlowMsg.Fullscreen))
         v.key(ui.KeyIn.Backspace, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
         zoom_keys(mut v)
-        // Left and Right walk the buttons and cards in the order Tab does; Up and Down scroll.
-        v.key(ui.KeyIn.Right, ui.Mods {}, Msg.Flow(FlowMsg.Step(true)))
-        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Flow(FlowMsg.Scroll(true)))
-        v.key(ui.KeyIn.Left, ui.Mods {}, Msg.Flow(FlowMsg.Step(false)))
-        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Flow(FlowMsg.Scroll(false)))
+        arrow_keys(mut v)
         v.key(ui.KeyIn.PageDown, ui.Mods {}, Msg.Flow(FlowMsg.Scroll(true)))
         v.key(ui.KeyIn.PageUp, ui.Mods {}, Msg.Flow(FlowMsg.Scroll(false)))
         if s.has_menu() && !s.mine.pip { if s.look.side { side_menu(mut v, s) } else { nav_bar(mut v, s) } }

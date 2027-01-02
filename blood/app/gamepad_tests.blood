@@ -6,7 +6,7 @@ test "a held direction moves at once, then repeats after a pause" {
     let p = Pad.new()
     assert p.actions(frame(8u32, 0, 0), 1_000_000_000u64).len() == 1u64
     assert p.actions(frame(8u32, 0, 0), 1_100_000_000u64).is_empty()
-    assert p.actions(frame(8u32, 0, 0), 1_330_000_000u64)[0] == PadAction.Step(true)
+    assert p.actions(frame(8u32, 0, 0), 1_330_000_000u64)[0] == PadAction.Move(.Right)
     assert p.actions(frame(0u32, 0, 0), 1_340_000_000u64).is_empty()
 }
 
@@ -15,7 +15,7 @@ test "a button acts once, and the stick has to be pushed well before it counts" 
     assert p.actions(frame(4096u32, 0, 0), 1u64)[0] == PadAction.Press
     assert p.actions(frame(4096u32, 0, 0), 2u64).is_empty()
     assert p.actions(frame(0u32, 0, -12000), 3u64).is_empty()
-    assert p.actions(frame(0u32, 0, -20000), 4u64)[0] == PadAction.Scroll(true)
+    assert p.actions(frame(0u32, 0, -20000), 4u64)[0] == PadAction.Move(.Down)
     // Once moving, it keeps going until it is well back.
     assert p.actions(frame(0u32, 0, -12000), 5u64).is_empty()
     assert next_page(.Settings, true) == .Home && next_page(.Home, false) == .Settings

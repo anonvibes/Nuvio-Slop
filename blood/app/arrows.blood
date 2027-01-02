@@ -1,0 +1,285 @@
+namespace nuvioapp
+
+// Arrow keys and the controller's stick: they move to the nearest button or card in that direction, turn a
+// row to its next page at its end, and scroll the page so the chosen thing stays in view.
+
+@derive(Copy, std.Eq)
+pub enum Way { Left, Right, Up, Down }
+
+/// Something that can be chosen: where it will be once scrolling has come to rest.
+@derive(Copy)
+pub struct Spot {
+    pub id: ui.Id
+    pub node: u32
+    pub at: ui.Rect
+    /// The scrolling part it is in, NO_NODE for a menu that stays put.
+    pub inside: u32
+}
+
+/// A row that was turned: which cards to look at next and whether its last one is wanted.
+pub struct Turned { pub cards: ui.Id, pub last: bool, pub first_was: ui.Id }
+
+/// What an arrow asks of the window.
+pub enum Arrow {
+    /// Nothing lies that way.
+    Nowhere,
+    To(ui.Id),
+    /// Press this row button, then choose among its cards.
+    Turn { button: ui.Id, then: Turned },
+}
+
+const EDGE: f32 = 90.0
+
+fn parent_of(w: ui.Scene<Msg>, node: u32) -> u32 { w.slab.v.decl.parent[node.to_u64()] }
+
+fn spot_of(w: ui.Scene<Msg>, id: ui.Id) -> Option<Spot> {
+    let .Some(node) = w.slab.v.decl.find(id) else { return .None }
+    if node.to_u64() >= w.slab.laid.target.len() { return .None }
+    let at = w.slab.laid.target[node.to_u64()]
+    let inside: u32 = ui.NO_NODE
+    let up = parent_of(w, node)
+    while up != ui.NO_NODE {
+        if w.slab.v.decl.kind[up.to_u64()] is .Scroll {
+            if inside == ui.NO_NODE { inside = up }
+            at.y -= w.scroll_of(w.slab.v.decl.id[up.to_u64()])
+        }
+        up = parent_of(w, up)
+    }
+    .Some(Spot { id, node, at, inside })
+}
+
+/// The dark sheet behind a dialog and the dialog's own card take clicks, but are nothing to choose.
+fn is_backdrop(w: ui.Scene<Msg>, node: u32) -> bool {
+    if w.slab.v.decl.style_of(node.to_u64()).overlay { return true }
+    let up = parent_of(w, node)
+    up != ui.NO_NODE && w.slab.v.decl.style_of(up.to_u64()).overlay
+        && w.slab.v.decl.id[node.to_u64()] == w.slab.v.decl.id[up.to_u64()].child("card")
+}
+
+/// Everything Tab can reach now: a dialog hides what is behind it.
+fn spots(w: ui.Scene<Msg>) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    for i in 0..w.routing.displayed.tabs.len() {
+        let target = w.routing.displayed.tabs[i]
+        let id = ui.Id { bits: target.owner.key }
+        if w.control(id) is .None { continue }
+        if spot_of(w, id) is .Some(s) {
+            if s.at.w > 0.0 && s.at.h > 0.0 && !is_backdrop(w, s.node) { out.push(s) }
+        }
+    }
+    out
+}
+
+fn span_gap(a_from: f32, a_to: f32, b_from: f32, b_to: f32) -> f32 {
+    std.num.max(0.0, std.num.max(b_from - a_to, a_from - b_to))
+}
+
+/// How far `to` is from `from` going `way`; None when it is not that way.
+pub fn distance(from: ui.Rect, to: ui.Rect, way: Way) -> Option<f32> {
+    let dx = (to.x + to.w / 2.0) - (from.x + from.w / 2.0)
+    let dy = (to.y + to.h / 2.0) - (from.y + from.h / 2.0)
+    match way {
+        .Left | .Right => {
+            let ahead = if way == .Right { dx } else { -dx }
+            if ahead <= 1.0 || span_gap(from.y, from.y + from.h, to.y, to.y + to.h) > 0.0 { return .None }
+            let along = span_gap(from.x, from.x + from.w, to.x, to.x + to.w)
+            .Some(along + ahead * 0.01 + (if dy < 0.0 { -dy } else { dy }) * 0.3)
+        },
+        .Up | .Down => {
+            let ahead = if way == .Down { to.y - (from.y + from.h) } else { from.y - (to.y + to.h) }
+            // Things side by side in one row are not above or below each other.
+            if ahead < -2.0 { return .None }
+            let across = span_gap(from.x, from.x + from.w, to.x, to.x + to.w)
+            .Some(ahead + across * 0.5 + (if dx < 0.0 { -dx } else { dx }) * 0.02)
+        },
+    }
+}
+
+fn nearest(all: [Spot], from: Spot, way: Way, same_part: bool) -> Option<Spot> {
+    let best: Option<Spot> = .None
+    let least: f32 = 0.0
+    for i in 0..all.len() {
+        if all[i].id == from.id || (same_part && all[i].inside != from.inside) { continue }
+        let .Some(far) = distance(from.at, all[i].at, way) else { continue }
+        if best.is_none() || far < least { best = .Some(all[i]); least = far }
+    }
+    best
+}
+
+/// Where the arrows start: the top left thing of the page that can be seen, before any menu.
+fn first_seen(all: [Spot], height: f32) -> Option<Spot> {
+    let best: Option<Spot> = .None
+    for i in 0..all.len() {
+        let one = all[i]
+        if one.at.y < 0.0 || one.at.y + one.at.h > height { continue }
+        let better = match best {
+            .None => true,
+            .Some(b) => if (one.inside == ui.NO_NODE) != (b.inside == ui.NO_NODE) { one.inside != ui.NO_NODE }
+                else { one.at.y * 4.0 + one.at.x < b.at.y * 4.0 + b.at.x },
+        }
+        if better { best = .Some(one) }
+    }
+    best
+}
+
+/// The "next" or "prev" button of the row `from` is a card of, and the box that holds the cards.
+fn row_button(w: ui.Scene<Msg>, all: [Spot], from: Spot, name: str) -> Option<(ui.Id, ui.Id)> {
+    let cards = parent_of(w, from.node)
+    for _ in 0..2 {
+        if cards == ui.NO_NODE { return .None }
+        let row = parent_of(w, cards)
+        if row == ui.NO_NODE { return .None }
+        for i in 0..all.len() {
+            let head = parent_of(w, all[i].node)
+            if head == ui.NO_NODE || head == cards || parent_of(w, head) != row { continue }
+            if w.slab.v.decl.id[head.to_u64()].child(name) == all[i].id {
+                return .Some((all[i].id, w.slab.v.decl.id[cards.to_u64()]))
+            }
+        }
+        cards = row
+    }
+    .None
+}
+
+pub fn arrow(w: ui.Scene<Msg>, way: Way) -> Arrow {
+    let all = spots(w)
+    let (width, height) = (w.slab.v.vw, w.slab.v.vh)
+    let from = spot_of(w, w.focused())
+    let lost = match from {
+        .None => true,
+        .Some(f) => f.at.y + f.at.h < 0.0 || f.at.y > height,
+    }
+    if lost {
+        let .Some(start) = first_seen(all.view_of(), height) else { return .Nowhere }
+        return .To(start.id)
+    }
+    let .Some(here) = from else { return .Nowhere }
+    let found = nearest(all.view_of(), here, way, true)
+    if way == .Left || way == .Right {
+        // Past the last whole card the row turns its page instead.
+        let cut = match found { .Some(t) => t.at.x + t.at.w > width || t.at.x < 0.0, .None => true }
+        if cut {
+            if row_button(w, all.view_of(), here, if way == .Right { "next" } else { "prev" }) is .Some(hit) {
+                if hit.0 != here.id {
+                    return .Turn { button: hit.0, then: Turned { cards: hit.1, last: way == .Left, first_was: first_card(w, all.view_of(), hit.1) } }
+                }
+            }
+        }
+    }
+    if found.is_none() { found = nearest(all.view_of(), here, way, false) }
+    match found { .Some(t) => .To(t.id), .None => .Nowhere }
+}
+
+fn first_card(w: ui.Scene<Msg>, all: [Spot], cards: ui.Id) -> ui.Id {
+    let best: Option<Spot> = .None
+    for i in 0..all.len() {
+        let up = parent_of(w, all[i].node)
+        if up == ui.NO_NODE || w.slab.v.decl.id[up.to_u64()] != cards { continue }
+        let better = match best { .None => true, .Some(b) => all[i].at.x < b.at.x }
+        if better { best = .Some(all[i]) }
+    }
+    match best { .Some(b) => b.id, .None => ui.Id.none() }
+}
+
+/// After a row turned: its first card, or the last one that can be seen whole. None while it still shows the
+/// old cards.
+pub fn after_turn(w: ui.Scene<Msg>, turned: Turned) -> Option<ui.Id> {
+    let all = spots(w)
+    if first_card(w, all.view_of(), turned.cards) == turned.first_was { return .None }
+    let best: Option<Spot> = .None
+    for i in 0..all.len() {
+        let up = parent_of(w, all[i].node)
+        if up == ui.NO_NODE || w.slab.v.decl.id[up.to_u64()] != turned.cards { continue }
+        if all[i].at.x + all[i].at.w > w.slab.v.vw { continue }
+        let better = match best {
+            .None => true,
+            .Some(b) => if turned.last { all[i].at.x > b.at.x } else { all[i].at.x < b.at.x },
+        }
+        if better { best = .Some(all[i]) }
+    }
+    match best { .Some(b) => .Some(b.id), .None => .None }
+}
+
+/// Scrolls so that `id` is in view with some room around it. The first thing on a page shows its very top.
+pub fn bring_into_view(mut w: ui.Scene<Msg>, id: ui.Id) {
+    let .Some(spot) = spot_of(w, id) else { return }
+    if spot.inside == ui.NO_NODE { return }
+    let part = spot.inside.to_u64()
+    let view = w.slab.laid.target[part]
+    let scroll = w.slab.v.decl.id[part]
+    let now = w.scroll_of(scroll)
+    let tall = ui.engine.content_h_laid(w.slab.v.decl, part, w.slab.laid.target) - view.h
+    let most = std.num.max(0.0, tall)
+    let room = std.num.min(EDGE, std.num.max(0.0, (view.h - spot.at.h) / 2.0))
+    let to = now
+    if spot.at.y - room < view.y { to = now - (view.y - (spot.at.y - room)) }
+    else if spot.at.y + spot.at.h + room > view.y + view.h { to = now + spot.at.y + spot.at.h + room - view.y - view.h }
+    if nearest(spots(w).view_of(), spot, .Up, true).is_none() && spot.at.y + now + spot.at.h + room < view.y + view.h { to = 0.0 }
+    to = std.num.clamp(to, 0.0, most)
+    if to != now { let _ = w.eph.scroll_by(scroll, to - now, most, w.now_ns) }
+}
+
+/// How many turns of the window loop a row may take to show its next cards.
+const TURN_WAIT: u64 = 40u64
+
+/// The arrows' own memory between turns of the window loop.
+pub struct Arrows { turned: Option<Turned>, waited: u64 }
+
+pub fn Arrows.new() -> Arrows { Arrows { turned: .None, waited: 0u64 } }
+
+/// 32 bits as the signed number the window's events carry.
+fn half(bits: u64) -> i32 {
+    let n = bits.to_i64()
+    if n > 0x7FFFFFFFi64 { (n - 0x100000000i64).to_i32() } else { n.to_i32() }
+}
+
+fn tell(mut sh: ui.Window, what: u32, id: ui.Id) needs { ui.WindowHost } {
+    let low = half(id.bits & 0xFFFFFFFFu64)
+    let high = half(id.bits >> 32u64)
+    let _ = sh.post_event(ui.engine.EV_A11Y_ACTION, what, low, high)
+}
+
+/// Does what an arrow asks. False when nothing lies that way, so the page may scroll instead.
+pub fn Arrows.go(mut a: Arrows, mut r: ui.app.Runner<ui.app.Main, Msg>, way: Way) -> bool needs { ui.WindowHost } {
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return true }
+    let leased = r.take_slot(ix)
+    let .Some(lw) = move leased else { return true }
+    a.turned = .None
+    let went = true
+    match arrow(lw.session.scene, way) {
+        .Nowhere => went = false,
+        .To(id) => {
+            tell(mut lw.sh, ui.engine.A11Y_ACT_FOCUS, id)
+            bring_into_view(mut lw.session.scene, id)
+        },
+        .Turn { button, then } => {
+            tell(mut lw.sh, ui.engine.A11Y_ACT_PRESS, button)
+            a.turned = .Some(then)
+            a.waited = 0u64
+        },
+    }
+    r.restore_slot(ix, move lw)
+    went
+}
+
+/// Chooses a card once a turned row shows its new ones. True when it did.
+pub fn Arrows.settle(mut a: Arrows, mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool needs { ui.WindowHost } {
+    let .Some(turned) = a.turned else { return false }
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return false }
+    let leased = r.take_slot(ix)
+    let .Some(lw) = move leased else { return false }
+    let chosen = after_turn(lw.session.scene, turned)
+    if chosen is .Some(id) { tell(mut lw.sh, ui.engine.A11Y_ACT_FOCUS, id) }
+    r.restore_slot(ix, move lw)
+    a.waited += 1u64
+    if chosen.is_some() || a.waited > TURN_WAIT { a.turned = .None }
+    chosen.is_some()
+}
+
+/// The arrow keys, for the page and for every dialog over it.
+pub fn arrow_keys(mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Left, ui.Mods {}, Msg.Flow(FlowMsg.Move(.Left)))
+    v.key(ui.KeyIn.Right, ui.Mods {}, Msg.Flow(FlowMsg.Move(.Right)))
+    v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Flow(FlowMsg.Move(.Up)))
+    v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Flow(FlowMsg.Move(.Down)))
+}

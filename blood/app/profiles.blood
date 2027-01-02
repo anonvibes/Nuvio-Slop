@@ -216,6 +216,7 @@ pub fn dialog(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
     v.col(key, ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
         // Keys bound outside an open dialog do not reach it.
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
+        arrow_keys(mut v)
         let card = v.style(ui.Style { bg: .Some(rgb(SURFACE)), border: .Some(rgb(LINE)), border_w: 1.0, radius: 24.0 })
         v.col("card", ui.Box { w: .Fixed { pt: 360.0 }, gap: 16.0, align: .Center, pad: ui.Insets.all(28.0), style: card }) { mut v =>
             body(mut v)

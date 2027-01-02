@@ -161,7 +161,7 @@ pub struct Mine {
     person_error: str
     /// Where Back goes from the person page and from a title opened there.
     /// An arrow key waiting to be turned into Tab (1) or Shift+Tab (-1).
-    step: i32
+    way: Option<Way>
     /// An Up or Down key waiting to be turned into a scroll (1 is down).
     scroll: i32
 }
@@ -176,7 +176,7 @@ pub fn Mine.new() -> Mine {
         kind: "", title_id: "", video_id: "", season: 0u64, episode: 0u64, heading: "", subheading: "",
         backdrop: "", logo: "", streams_request: "", streams_loading: false, groups: [], filter: "",
         play_request: "", rewatch_request: "", playing: "", player_on: false, heard: 0u64, player_host: "", inside: false, full: false, full_asked: false, play_error: "", from_beginning: false, auto: Auto.new(true), entering: 0u64, entering_request: "", entering_since: 0u64, reset_request: "", reset_video: "", reset_title: "", reset_manual: false, debrid_next: 0i64, debrid_last: 0i64, pip: false, restore_request: "", restore_failed: false,
-        person_request: "", person_id: 0u64, person: .None, person_error: "", step: 0i32, scroll: 0i32,
+        person_request: "", person_id: 0u64, person: .None, person_error: "", way: .None, scroll: 0i32,
     }
 }
 
@@ -226,8 +226,8 @@ pub enum FlowMsg {
 
     /// Escape, or Backspace outside a text field.
     Escape
-    /// Left or Right: focus the previous or next item.
-    Step(bool)
+    /// An arrow: the nearest button or card that way.
+    Move(Way)
     /// Up or Down.
     Scroll(bool)
 }
@@ -644,7 +644,7 @@ pub fn State.flow(mut s: State, move msg: FlowMsg) {
         },
         .Escape => { if s.mine.pip { s.flow(.RestoreFromPip) } else if s.mine.full && !s.mine.player_on { s.mine.full_asked = true } else { s.go_back() } },
         .Fullscreen => s.mine.full_asked = true,
-        .Step(forward) => s.mine.step = if forward { 1i32 } else { -1i32 },
+        .Move(way) => s.mine.way = .Some(way),
         .Scroll(down) => s.mine.scroll = if down { 1i32 } else { -1i32 },
     }
 }
