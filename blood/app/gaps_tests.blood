@@ -526,3 +526,19 @@ test "Home is asked for again after its rows are renamed, moved or hidden" {
     assert params_of(s, "home.refresh").contains("false")
 }
 
+
+test "with no player found, the external player switch says so and does nothing" {
+    let s = State.new()
+    s.apply_event("{\"topic\":\"playbackSettings\",\"epoch\":0,\"data\":{\"externalPlayers\":[]}}")
+    let seen = false
+    for row in rows_playback(s) {
+        if row is .Toggle { title, note, act, .. } {
+            if title == "Use an external player" {
+                assert note == "No player was found. Choose a program first."
+                assert act is .Nothing
+                seen = true
+            }
+        }
+    }
+    assert seen
+}
