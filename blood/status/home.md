@@ -20,9 +20,8 @@ works in the background). Left out: the `watched` catalog source, and reloading
 search or Discover by itself after an add-on or setting changes.
 `collections_bridge` (2027-01-02, stand-in server only): `collections.snapshot/export/import/validateImport/
 move/remove`, `collections.folder.*` and the collection editor (`collection_editor.blood`: all
-`collections.editor.*`, the folder phone-GIF switch, TMDB presets, search and ID lookup). Left out: TMDB
-sources inside a folder (they can be added, but their tab says they cannot be shown yet). The editor's TMDB
-questions go through KidsScreen's proxy for a Kids profile (Rust asks TMDB directly).
+`collections.editor.*`, the folder phone-GIF switch, TMDB presets, search and ID lookup). The editor's and folders' TMDB
+questions go through KidsScreen's proxy for a Kids profile (Rust asks TMDB directly there).
 
 Also done (2027-01-02, against a stand-in server): `home_repository` (rows, order, hidden and renamed
 rows, banner and banner details) with `home.snapshot` and `home.refresh`.
@@ -30,7 +29,10 @@ rows, banner and banner details) with `home.snapshot` and `home.refresh`.
 Left out of those:
 - Rows load in parallel (std.tasks; a guest's 25 rows take about 5 s, measured on Linux), with no quick retries; Home is only reloaded by `home.refresh` (not after add-on,
   profile or settings changes).
-- No collection rows or collection banner fallback, and no MDBList banner ratings.
+- TMDB folder sources show their titles (`tmdb_collection_source`), and with no catalog banner it is
+  filled from collections (stand-in server only). Home's collection rows are drawn by the screens from
+  the `collections` and `appearance` topics, now sent after an account download and a profile switch.
+- No MDBList banner ratings.
 
 `extras.blood` (2027-01-02, guest and stand-in only): `home.extras.snapshot/refresh`, the "homeExtras" topic,
 `home.continueWatching.*`, `home.resumePrompt.consume`, and `advanced.clearContinueWatchingCache`. Differences:

@@ -5,6 +5,8 @@ namespace nuvio.home
 // runs after each batch. See status/home.md for what is left out.
 
 const HOME_HERO_ITEM_LIMIT: u64 = 8
+const HOME_COLLECTION_HERO_SOURCE_LIMIT: u64 = 6
+const HOME_COLLECTION_HERO_SOURCE_ITEM_LIMIT: i32 = 8
 const HOME_CATALOG_CACHE_TTL_MS: i64 = 1200000
 const DESKTOP_PREVIEW_ITEM_LIMIT: u64 = 64
 const SERVER_PREVIEW_FETCH_LIMIT: i32 = 18
@@ -22,6 +24,10 @@ pub struct HomeInner {
     pub fetched_at: Map<str, i64> = Map.new(),
     pub hero_metas: Map<str, HomeHeroMeta> = Map.new(),
     pub last_error: Option<str> = .None,
+    // The banner shown when no catalog gives one: titles out of the user's collections.
+    pub catalog_hero_empty: bool = false,
+    pub collection_key: str = "",
+    pub collection_hero: Vec<MetaPreview> = [],
 }
 
 pub struct HomeRepository {
@@ -54,6 +60,9 @@ pub fn HomeRepository.clear(r: HomeRepository) {
         s.fetched_at = Map.new()
         s.hero_metas = Map.new()
         s.last_error = .None
+        s.catalog_hero_empty = false
+        s.collection_key = ""
+        s.collection_hero = []
     }
 }
 
@@ -208,6 +217,88 @@ fn is_hero_source(plan: HomePlan, key: str) -> bool {
     source
 }
 
+// Java's hash of `key`, made positive and moved on by `add`, wrapping as Rust does.
+fn hero_seed(key: str, add: i32) -> i32 {
+    let hash = nuvio.debrid.java_string_hash(key)
+    let positive: i64 = hash.to_i64()
+    if positive < 0 && positive != -2147483648 { positive = -positive }
+    let sum = positive + add.to_i64()
+    if sum > 2147483647 { (sum - 4294967296).to_i32() } else { sum.to_i32() }
+}
+
+// ---- the banner from collections -----------------------------------------------------------------
+
+fn enabled_hero_collections(plan: HomePlan, collections: Vec<Collection>) -> Vec<Collection> {
+    let out: Vec<Collection> = []
+    for c in collections {
+        let key = "collection_${c.id}"
+        let enabled = true
+        if plan.settings.preferences.lookup(key) is .Some(p) { enabled = p.enabled }
+        if !enabled || c.folders.is_empty() { continue }
+        let order = preference_order(plan, key)
+        let at = out.len()
+        while at > 0 && order < preference_order(plan, "collection_${out[at - 1].id}") { at -= 1 }
+        let next: Vec<Collection> = []
+        for i in 0..at { next.push(out[i].clone()) }
+        next.push(c.clone())
+        for i in at..out.len() { next.push(out[i].clone()) }
+        out = move next
+    }
+    out
+}
+
+fn collection_hero_key(plan: HomePlan, collections: [Collection], addons: [nuvio.content.ManagedAddon]) -> str {
+    let hide = plan.settings.hide_unreleased_content
+    let out = "${plan.request_key}|hideUnreleased=$hide|collections="
+    for collection in collections {
+        let order = preference_order(plan, "collection_${collection.id}")
+        out.push("${collection.id}:$order:")
+        for folder in collection.folders {
+            out.push("${folder.id}[")
+            for source in folder.resolved_sources() {
+                out.push(source.catalog_route_key())
+                out.push(",")
+            }
+            out.push("]")
+        }
+        out.push(";")
+    }
+    out.push("|addons=")
+    for addon in addons {
+        let id: str = ""
+        let count: u64 = 0
+        if addon.manifest is .Some(m) {
+            id = m.id.clone()
+            count = m.catalogs.len()
+        }
+        out.push("$id:${addon.manifest_url}:$count;")
+    }
+    out
+}
+
+fn collection_source_items(app: nuvio.App, source: CollectionSource, addons: [nuvio.content.ManagedAddon], force: bool)
+    -> Vec<MetaPreview> needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    if source.is_tmdb() {
+        return match resolve_tmdb_source(app.core, source, 1) {
+            .Ok(page) => page.items.clone(),
+            .Err(_) => [],
+        }
+    }
+    let .Some(wanted) = source.addon_catalog_source() else { return [] }
+    let .Some(resolved) = find_collection_catalog(addons, wanted) else { return [] }
+    let genre: Option<str> = .None
+    if wanted.genre is .Some(g) && !nuvio.content.is_blank(g) { genre = .Some(g.clone()) }
+    if genre.is_none() { genre = resolved.catalog.required_genre_default() }
+    let asked: Option<str> = .None
+    if genre is .Some(g) { asked = .Some(g.clone()) }
+    if !resolved.catalog.can_be_requested_with(asked) { return [] }
+    match fetch_catalog_page(resolved.addon.manifest_url, wanted.type_, wanted.catalog_id, genre, .None, .None,
+        .Some(HOME_COLLECTION_HERO_SOURCE_ITEM_LIMIT), force) {
+        .Ok(page) => page.items.clone(),
+        .Err(_) => [],
+    }
+}
+
 // Rows in the user's order; the banner is built from the hero sources when `with_hero`.
 fn HomeRepository.publish(r: HomeRepository, plan: HomePlan, is_loading: bool, with_hero: bool) needs { std.sys.Clock } {
     let held: Map<str, HomeCatalogSection> = r.inner.with { mut s => s.sections.clone() }
@@ -239,13 +330,7 @@ fn HomeRepository.publish(r: HomeRepository, plan: HomePlan, is_loading: bool, w
                 if seen.insert(item.stable_key()) { hero.push(item.clone()) }
             }
         }
-        let hash = nuvio.debrid.java_string_hash(plan.request_key)
-        // wrapping_abs, then wrapping_add(1), as Rust does.
-        let seed = if hash == -2147483648 { -2147483647 } else {
-            let positive = if hash < 0 { -hash } else { hash }
-            if positive == 2147483647 { -2147483648 } else { positive + 1 }
-        }
-        let random = nuvio.core.KotlinRandom.new(seed)
+        let random = nuvio.core.KotlinRandom.new(hero_seed(plan.request_key, 1))
         random.shuffle(mut hero)
         let first: Vec<MetaPreview> = []
         for item in hero { if first.len() < HOME_HERO_ITEM_LIMIT { first.push(item.clone()) } }
@@ -255,8 +340,10 @@ fn HomeRepository.publish(r: HomeRepository, plan: HomePlan, is_loading: bool, w
         let error: Option<str> = .None
         if sections.is_empty() { error = s.last_error.clone() }
         let shown_hero: Vec<MetaPreview> = []
+        if with_hero { s.catalog_hero_empty = hero.is_empty() }
         if plan.settings.hero_enabled {
             shown_hero = if with_hero { hero.clone() } else { s.ui.hero_items.clone() }
+            if with_hero && hero.is_empty() { shown_hero = s.collection_hero.clone() }
         }
         s.ui = HomeUiState { is_loading: is_loading, hero_items: move shown_hero, sections: sections.clone(), error_message: move error }
     }
@@ -383,6 +470,70 @@ pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on
         r.run_ended(run)
         on_update()
     }
+    r.fill_collection_hero(app, profile_id, plan, active, force || cache_keys.is_empty(), on_update)
+}
+
+/// With no banner from the catalogs, fills it from the sources of the user's collections.
+fn HomeRepository.fill_collection_hero(r: HomeRepository, app: nuvio.App, profile_id: i32, plan: HomePlan,
+    addons: Vec<nuvio.content.ManagedAddon>, refetch: bool, on_update: () -> ())
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    if !plan.settings.hero_enabled { return }
+    let bare = r.inner.with { mut s => s.catalog_hero_empty && s.request_key == plan.request_key }
+    if !bare { return }
+    let collections = enabled_hero_collections(plan, load_collections(app.core, profile_id).collections)
+    let key = if collections.is_empty() { "" } else { collection_hero_key(plan, collections.view_of(), addons.view_of()) }
+    let (wanted, emptied) = r.inner.with { mut s =>
+        let same = s.collection_key == key
+        s.collection_key = key.clone()
+        if !same || collections.is_empty() {
+            s.collection_hero = []
+        }
+        let emptied = !same && !s.ui.hero_items.is_empty()
+        if emptied { s.ui.hero_items = [] }
+        (!collections.is_empty() && (refetch || !same), emptied)
+    }
+    if emptied { on_update() }
+    if !wanted { return }
+    let sources: Vec<CollectionSource> = []
+    for collection in collections {
+        for folder in collection.folders {
+            for source in folder.resolved_sources() {
+                if !source.is_unsupported() && sources.len() < HOME_COLLECTION_HERO_SOURCE_LIMIT { sources.push(source.clone()) }
+            }
+        }
+    }
+    let results = std.tasks.for_n_bounded(sources.len(), HOME_COLLECTION_HERO_SOURCE_LIMIT) { i =>
+        let found = collection_source_items(app, sources[i], addons.view_of(), refetch)
+        if plan.settings.hide_unreleased_content {
+            filter_released_items(found.view_of(), plan.today, plan.now)
+        } else {
+            found
+        }
+    }
+    // One from each source in turn.
+    let items: Vec<MetaPreview> = []
+    let seen: Set<str> = Set.new()
+    let longest: u64 = 0
+    for found in results { if found.len() > longest { longest = found.len() } }
+    for row in 0..longest {
+        for found in results {
+            if row < found.len() && seen.insert(found[row].stable_key()) { items.push(found[row].clone()) }
+        }
+    }
+    let random = nuvio.core.KotlinRandom.new(hero_seed(key, 7))
+    random.shuffle(mut items)
+    let first: Vec<MetaPreview> = []
+    for item in items { if first.len() < HOME_HERO_ITEM_LIMIT { first.push(item.clone()) } }
+    let shown = r.inner.with { mut s =>
+        if s.collection_key != key || !s.catalog_hero_empty {
+            false
+        } else {
+            s.collection_hero = first.clone()
+            s.ui.hero_items = first.clone()
+            true
+        }
+    }
+    if shown { on_update() }
 }
 
 /// Fills in the banner titles' details, all at once. MDBList ratings are left out.

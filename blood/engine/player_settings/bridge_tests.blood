@@ -12,7 +12,7 @@ priv fn set_call(key: str, value: str) -> nuvio.bridge.Call {
 }
 
 test "playback_settings_round_trip_and_reject_unsupported_values" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
         defer nuvio.App.close(move app)
         let _ = handle(app, set_call("audioSyncEnabled", "true"))?
@@ -39,7 +39,7 @@ test "playback_settings_round_trip_and_reject_unsupported_values" {
 }
 
 test "skip_types_and_keys" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
         defer nuvio.App.close(move app)
         let _ = handle(app, bridge_call("playbackSettings.setAutoSkipType", "{\"type\":\"RECAP\",\"enabled\":true}"))?

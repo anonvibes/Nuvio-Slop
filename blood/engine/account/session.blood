@@ -361,7 +361,7 @@ pub fn switch_to_profile(app: nuvio.App, index: i32)
     app.library.downloads.ensure_loaded(app.core, index)
     app.library.filter.on_profile_changed(app.core.storage, index)
     for topic in ["session", "profiles", "playbackSettings", "appearance", "settings", "dataSaver", "plugins", "searchHistory",
-        "addons", "home", "downloads", "library", "libraryExtras", "watched"] {
+        "addons", "home", "collections", "downloads", "library", "libraryExtras", "watched"] {
         publish(app, topic)
     }
     app.account.want_profile_data()
@@ -413,6 +413,7 @@ pub fn load_profile_data(app: nuvio.App)
         if overtaken(app, epoch) { return }
         nuvio.home.pull_home_settings(app.core, profile, nuvio.content.enabled_addons(app.content.addons.ui_state().addons.view_of()))
         if overtaken(app, epoch) { return }
+        nuvio.home.publish_collections(app)
     }
     nuvio.watch.pull_all(app, profile)
     if overtaken(app, epoch) { return }

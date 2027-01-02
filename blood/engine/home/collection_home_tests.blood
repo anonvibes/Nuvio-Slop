@@ -1,0 +1,49 @@
+namespace nuvio.home
+
+// TMDB folders and the banner that comes from collections, against stand-in servers.
+
+const FOLDERS: str = "[{\"id\":\"c1\",\"title\":\"Studios\",\"folders\":[{\"id\":\"f1\",\"title\":\"Pixar\",\"sources\":[{\"provider\":\"tmdb\",\"tmdbSourceType\":\"COMPANY\",\"tmdbId\":3,\"mediaType\":\"MOVIE\"}]}]}]"
+const FIRST_PAGE: str = "{\"page\":1,\"total_pages\":2,\"results\":[{\"id\":11,\"title\":\"Up\",\"release_date\":\"2009-05-29\",\"vote_average\":8,\"poster_path\":\"/up.jpg\"}]}"
+
+fn tmdb_server() -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("") })
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/3/discover/movie" }, 200u16, FIRST_PAGE))
+    move config
+}
+
+fn save_studios(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    let raw: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(FOLDERS)
+    let list: Result<Vec<Collection>, std.json.Bad> = try std.json.decode<Vec<Collection>>(FOLDERS)
+    if raw is .Ok(value) && list is .Ok(collections) {
+        save_collections(app.core, 1, SavedCollections { collections: collections.clone(), raw: value.clone(), incomplete: false }, false)
+    }
+    app.core.storage.put_string("nuvio_tmdb_settings", nuvio.core.profile_key("tmdb_api_key", 1i32), .Some("test-key"))
+}
+
+test "a TMDB folder shows its titles" {
+    provide { http.Client.Stub(tmdb_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        app.content.addons.initialize(app.core)
+        save_studios(app)
+        open_folder(app, "c1", "f1", false)
+        let json = folder_json(app)
+        assert json.contains("\"id\":\"tmdb:11\"")
+        assert json.contains("\"canLoadMore\":true")
+    }
+}
+
+test "Home's banner comes from collections when no catalog has one" {
+    provide { http.Client.Stub(tmdb_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        app.content.addons.initialize(app.core)
+        save_studios(app)
+        app.home.home.refresh(app, true, { => })
+        let ui = app.home.home.ui_state()
+        assert ui.hero_items.len() == 1
+        assert ui.hero_items[0].id == "tmdb:11"
+        app.home.home.refresh(app, false, { => })
+        assert app.home.home.ui_state().hero_items.len() == 1
+    }
+}

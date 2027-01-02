@@ -1,0 +1,288 @@
+namespace nuvio.home
+
+// `TmdbCollectionSourceResolver` (collection.rs): the titles of a folder's TMDB source. A Kids profile
+// with KidsScreen asks through its proxy (`current_tmdb_access`).
+
+@derive(std.Json)
+struct TmdbSourceItem {
+    id: i32
+    media_type: Option<str> = .None
+    title: Option<str> = .None
+    name: Option<str> = .None
+    original_title: Option<str> = .None
+    original_name: Option<str> = .None
+    overview: Option<str> = .None
+    poster_path: Option<str> = .None
+    backdrop_path: Option<str> = .None
+    release_date: Option<str> = .None
+    first_air_date: Option<str> = .None
+    vote_average: Option<f64> = .None
+    vote_count: Option<i32> = .None
+    popularity: Option<f64> = .None
+    job: Option<str> = .None
+}
+
+@derive(std.Json)
+struct TmdbSourceBody {
+    page: Option<i32> = .None
+    total_pages: Option<i32> = .None
+    items: Option<Vec<TmdbSourceItem>> = .None
+    parts: Option<Vec<TmdbSourceItem>> = .None
+    results: Option<Vec<TmdbSourceItem>> = .None
+    cast: Option<Vec<TmdbSourceItem>> = .None
+    crew: Option<Vec<TmdbSourceItem>> = .None
+}
+
+fn filled(value: Option<str>) -> Option<str> {
+    if value is .Some(v) && !nuvio.content.is_blank(v) { return .Some(v.clone()) }
+    .None
+}
+
+fn source_preview(item: TmdbSourceItem, media: TmdbCollectionMediaType) -> Option<MetaPreview> {
+    let title = filled(item.title)
+    if title.is_none() { title = filled(item.name) }
+    if title.is_none() { title = filled(item.original_title) }
+    if title.is_none() { title = filled(item.original_name) }
+    let .Some(name) = title else { return .None }
+    let tv = media == .Tv
+    let date: Option<str> = .None
+    if tv {
+        if item.first_air_date is .Some(d) { date = .Some(d.clone()) }
+    } else if item.release_date is .Some(d) {
+        date = .Some(d.clone())
+    }
+    let poster: Option<str> = nuvio.metadata.build_image_url(filled(item.poster_path), "w500")
+    if poster.is_none() { poster = nuvio.metadata.build_image_url(filled(item.backdrop_path), "w780") }
+    let year: Option<str> = .None
+    if date is .Some(d) { year = .Some(nuvio.metadata.take_chars(d, 4)) }
+    let rating: Option<str> = .None
+    if item.vote_average is .Some(v) { rating = .Some(nuvio.metadata.format_rating(v)) }
+    let id = item.id
+    let kind: str = if tv { "series" } else { "movie" }
+    .Some(MetaPreview {
+        id: "tmdb:$id",
+        type_: move kind,
+        name: move name,
+        poster: move poster,
+        banner: nuvio.metadata.build_image_url(filled(item.backdrop_path), "w1280"),
+        description: filled(item.overview),
+        release_info: move year,
+        raw_release_date: move date,
+        popularity: item.popularity,
+        vote_count: item.vote_count,
+        imdb_rating: move rating,
+    })
+}
+
+fn release_key(item: MetaPreview) -> str {
+    if item.raw_release_date is .Some(d) { return d.clone() }
+    item.release_info.clone() ?? ""
+}
+
+fn rating_key(item: MetaPreview) -> f64 {
+    let .Some(text) = item.imdb_rating else { return -1.0 }
+    let value: Option<f64> = try std.num.parse_f64(text)
+    value ?? -1.0
+}
+
+/// True when `a` belongs in front of `b`; equal titles keep TMDB's order.
+fn goes_before(a: MetaPreview, b: MetaPreview, sort_by: str) -> bool {
+    match sort_by {
+        "vote_average.desc" => {
+            let (x, y) = (rating_key(a), rating_key(b))
+            x > y || (x == y && release_key(a) > release_key(b))
+        },
+        "vote_count.desc" => (a.vote_count ?? 0) > (b.vote_count ?? 0),
+        "primary_release_date.desc" | "first_air_date.desc" => release_key(a) > release_key(b),
+        "popularity.desc" => (a.popularity ?? 0.0) > (b.popularity ?? 0.0),
+        _ => false,
+    }
+}
+
+fn sorted_for(items: Vec<MetaPreview>, sort_by: Option<str>) -> Vec<MetaPreview> {
+    let wanted: str = ""
+    if sort_by is .Some(s) { wanted = s.clone() }
+    let order: Vec<u64> = []
+    for i in 0..items.len() {
+        order.push(i)
+        let at = i
+        while at > 0 && goes_before(items[i], items[order[at - 1]], wanted) {
+            order[at] = order[at - 1]
+            at -= 1
+        }
+        order[at] = i
+    }
+    let out: Vec<MetaPreview> = []
+    for i in order { out.push(items[i].clone()) }
+    out
+}
+
+fn distinct_titles(items: Vec<MetaPreview>) -> Vec<MetaPreview> {
+    let seen: Set<str> = []
+    let out: Vec<MetaPreview> = []
+    for item in items { if seen.insert(item.stable_key()) { out.push(item.clone()) } }
+    out
+}
+
+fn query_add(mut query: Vec<nuvio.metadata.QueryParam>, name: str, value: Option<str>) {
+    if filled(value) is .Some(v) { query.push(nuvio.metadata.QueryParam { name: name.clone(), value: v.clone() }) }
+}
+
+fn number_text(value: Option<i32>) -> Option<str> {
+    if value is .Some(v) { return .Some("$v") }
+    .None
+}
+
+fn score_text(value: Option<f64>) -> Option<str> {
+    if value is .Some(v) { return .Some(nuvio.metadata.format_rating(v)) }
+    .None
+}
+
+pub fn build_discover_query(source: CollectionSource, kind: TmdbCollectionSourceType, media: TmdbCollectionMediaType,
+    language: str, page: i32) -> Vec<nuvio.metadata.QueryParam> {
+    let movie = media == .Movie
+    let chosen: str = ""
+    if source.sort_by is .Some(s) { chosen = s.clone() }
+    let sort_by: str = if movie && chosen == "first_air_date.desc" {
+        "primary_release_date.desc"
+    } else if !movie && chosen == "primary_release_date.desc" {
+        "first_air_date.desc"
+    } else if chosen == "original" || chosen == "" {
+        "popularity.desc"
+    } else {
+        chosen.clone()
+    }
+    let query = nuvio.metadata.language_query(language)
+    query.push(nuvio.metadata.QueryParam { name: "page", value: "$page" })
+    query.push(nuvio.metadata.QueryParam { name: "sort_by", value: move sort_by })
+    let f: TmdbCollectionFilters = TmdbCollectionFilters {}
+    if source.filters is .Some(saved) { f = saved.clone() }
+    let company: Option<str> = if kind == .Company { number_text(source.tmdb_id) } else { Option.None }
+    query_add(mut query, "with_companies", if company.is_some() { company } else { copied(f.with_companies) })
+    query_add(mut query, "without_companies", copied(f.without_companies))
+    let network: Option<str> = if kind == .Network { number_text(source.tmdb_id) } else { Option.None }
+    query_add(mut query, "with_networks", if network.is_some() { network } else { copied(f.with_networks) })
+    query_add(mut query, "with_genres", copied(f.with_genres))
+    query_add(mut query, "without_genres", copied(f.without_genres))
+    query_add(mut query, "vote_count.gte", number_text(f.vote_count_gte))
+    query_add(mut query, "vote_average.gte", score_text(f.vote_average_gte))
+    query_add(mut query, "vote_average.lte", score_text(f.vote_average_lte))
+    query_add(mut query, "with_original_language", copied(f.with_original_language))
+    query_add(mut query, "with_origin_country", copied(f.with_origin_country))
+    query_add(mut query, "with_keywords", copied(f.with_keywords))
+    query_add(mut query, "without_keywords", copied(f.without_keywords))
+    let with = filled(f.with_watch_providers)
+    let without = filled(f.without_watch_providers)
+    if with.is_some() || without.is_some() {
+        let has_with = with.is_some()
+        query_add(mut query, "with_watch_providers", with)
+        query_add(mut query, "without_watch_providers", without)
+        let area = filled(f.watch_region)
+        query_add(mut query, "watch_region", if area.is_some() { area } else { .Some("US") })
+        if has_with { query_add(mut query, "with_watch_monetization_types", .Some("flatrate|free|ads|rent|buy")) }
+    }
+    query_add(mut query, if movie { "year" } else { "first_air_date_year" }, number_text(f.year))
+    query_add(mut query, if movie { "primary_release_date.gte" } else { "first_air_date.gte" }, copied(f.release_date_gte))
+    query_add(mut query, if movie { "primary_release_date.lte" } else { "first_air_date.lte" }, copied(f.release_date_lte))
+    query
+}
+
+fn source_request(access: nuvio.metadata.TmdbAccess, endpoint: str, query: Vec<nuvio.metadata.QueryParam>)
+    -> Option<TmdbSourceBody> needs { http.Client } {
+    let failures = nuvio.metadata.TmdbFailures {}
+    access.fetch(endpoint, query.view_of(), mut failures, "")
+}
+
+fn previews_of(rows: Option<Vec<TmdbSourceItem>>, media: TmdbCollectionMediaType) -> Vec<MetaPreview> {
+    let out: Vec<MetaPreview> = []
+    if rows is .Some(list) {
+        for item in list { if source_preview(item, media) is .Some(p) { out.push(p.clone()) } }
+    }
+    out
+}
+
+/// One page of a TMDB source. `next_skip` is the next page number.
+pub fn resolve_tmdb_source(core: nuvio.core.Core, source: CollectionSource, page: i32) -> Result<CatalogPage, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let settings = nuvio.metadata.current_tmdb_settings(core)
+    let language = nuvio.metadata.normalize_tmdb_language(.Some(settings.language.clone()))
+    let access = nuvio.metadata.current_tmdb_access(core, settings)
+    let kind = tmdb_source_kind(source)
+    let media = TmdbCollectionMediaType.from_string(copied(source.media_type))
+    let id: i32 = source.tmdb_id ?? 0
+    let needs_id = match kind {
+        .List => "list",
+        .Collection => "collection",
+        .Person | .Director => "person",
+        _ => "",
+    }
+    if !needs_id.is_empty() && source.tmdb_id.is_none() { return .Err("Missing TMDB $needs_id ID") }
+    let items: Vec<MetaPreview> = []
+    let total_pages: i32 = page
+    let current: i32 = page
+    match kind {
+        .List => {
+            let query = nuvio.metadata.language_query(language)
+            query.push(nuvio.metadata.QueryParam { name: "page", value: "$page" })
+            let .Some(body) = source_request(access, "list/$id", query) else { return .Err("TMDB list not found") }
+            total_pages = body.total_pages ?? page
+            current = body.page ?? page
+            let found: Vec<MetaPreview> = []
+            if body.items is .Some(list) {
+                for item in list {
+                    let tv = item.media_type is .Some(m) && std.text.eq_ignore_ascii_case(m, "tv")
+                    if source_preview(item, if tv { TmdbCollectionMediaType.Tv } else { TmdbCollectionMediaType.Movie }) is .Some(p) { found.push(p.clone()) }
+                }
+            }
+            items = distinct_titles(sorted_for(found, copied(source.sort_by)))
+        },
+        .Collection => {
+            let .Some(body) = source_request(access, "collection/$id", nuvio.metadata.language_query(language)) else {
+                return .Err("TMDB collection not found")
+            }
+            let found: Vec<MetaPreview> = []
+            if body.parts is .Some(list) {
+                for item in list {
+                    if filled(item.title).is_some() && source_preview(item, .Movie) is .Some(p) { found.push(p.clone()) }
+                }
+            }
+            items = distinct_titles(sorted_for(found, copied(source.sort_by)))
+        },
+        .Person | .Director => {
+            let .Some(body) = source_request(access, "person/$id/combined_credits", nuvio.metadata.language_query(language)) else {
+                return .Err("TMDB person credits not found")
+            }
+            let director = kind == .Director
+            let credits: Option<Vec<TmdbSourceItem>> = .None
+            if director {
+                if body.crew is .Some(list) { credits = .Some(list.clone()) }
+            } else if body.cast is .Some(list) {
+                credits = .Some(list.clone())
+            }
+            let found: Vec<MetaPreview> = []
+            if credits is .Some(list) {
+                for item in list {
+                    let directed = item.job is .Some(j) && std.text.eq_ignore_ascii_case(j, "Director")
+                    if director && !directed { continue }
+                    let same = item.media_type is .Some(m) && m == media.value()
+                    if same && source_preview(item, media) is .Some(p) { found.push(p.clone()) }
+                }
+            }
+            items = sorted_for(distinct_titles(found), copied(source.sort_by))
+        },
+        .Company | .Network | .Discover => {
+            let chosen = if kind == .Network { TmdbCollectionMediaType.Tv } else { media }
+            let query = build_discover_query(source, kind, chosen, language, page)
+            let .Some(body) = source_request(access, "discover/${chosen.value()}", query) else {
+                return .Err("TMDB discover returned no data")
+            }
+            total_pages = body.total_pages ?? page
+            current = body.page ?? page
+            items = distinct_titles(previews_of(body.results.clone(), chosen))
+        },
+    }
+    let next_skip: Option<i32> = .None
+    if current < total_pages && !items.is_empty() { next_skip = .Some(page + 1) }
+    let raw_item_count = items.len().to_i32()
+    .Ok(CatalogPage { items: move items, raw_item_count: raw_item_count, next_skip: next_skip })
+}

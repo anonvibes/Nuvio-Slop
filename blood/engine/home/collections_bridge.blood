@@ -49,12 +49,18 @@ pub fn collections_topic(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Cloc
     "{\"items\":${std.json.encode(saved.collections.clone())}}"
 }
 
+/// The list itself and the Home row settings that name its collections.
+pub fn publish_collections(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    app.bridge.emit("collections", collections_topic(app))
+    app.bridge.emit("appearance", nuvio.social.appearance_topic(app))
+}
+
 /// Saves an edit, tells the screens and uploads it for an account.
 fn keep_edit(app: nuvio.App, saved: SavedCollections)
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let profile_id = browse_profile_id(app)
     save_collections(app.core, profile_id, saved, owes_upload(app))
-    app.bridge.emit("collections", collections_topic(app))
+    publish_collections(app)
     if owes_upload(app) { push_collections(app.core, profile_id) }
 }
 
@@ -164,9 +170,16 @@ struct TabRequest {
     catalog_id: str
     genre: Option<str>
     skip: i32
+    /// Set for a TMDB source; `skip` is then the page number before this one.
+    tmdb: Option<CollectionSource> = .None
 }
 
-fn fetch_tab(request: TabRequest) -> Result<CatalogPage, str> needs { http.Client } {
+fn fetch_tab(core: nuvio.core.Core, request: TabRequest) -> Result<CatalogPage, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    if request.tmdb is .Some(source) {
+        let page: i32 = if request.skip > 0 { request.skip } else { 1 }
+        return resolve_tmdb_source(core, source.clone(), page)
+    }
     let wanted: Option<i32> = .None
     if request.skip > 0 { wanted = .Some(request.skip) }
     let genre: Option<str> = .None
@@ -174,15 +187,16 @@ fn fetch_tab(request: TabRequest) -> Result<CatalogPage, str> needs { http.Clien
     fetch_catalog_page(request.manifest_url, request.type_, request.catalog_id, genre, .None, wanted, .None, false)
 }
 
-fn fetch_tabs(requests: Vec<TabRequest>) -> Vec<Result<CatalogPage, str>> needs { http.Client, std.tasks.Tasks } {
-    std.tasks.for_n_bounded(requests.len(), SEARCHES_AT_ONCE) { i => fetch_tab(requests[i]) }
+fn fetch_tabs(app: nuvio.App, requests: Vec<TabRequest>) -> Vec<Result<CatalogPage, str>>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    std.tasks.for_n_bounded(requests.len(), SEARCHES_AT_ONCE) { i => fetch_tab(app.core, requests[i]) }
 }
 
 /// Loads the first or next page of the given tabs and writes them unless another folder was opened.
 fn load_tabs(app: nuvio.App, ticket: u64, requests: Vec<TabRequest>, reset: bool)
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     if requests.is_empty() { return }
-    let results = fetch_tabs(requests)
+    let results = fetch_tabs(app, requests)
     let hide = hides_unreleased(app)
     let pattern = poster_pattern(app, .Collections)
     let current = app.home.browse.inner.with { mut s =>
@@ -263,9 +277,14 @@ pub fn open_folder(app: nuvio.App, collection_id: str, folder_id: str, force: bo
             let label: str = "TMDB"
             if source.title is .Some(t) && !nuvio.content.is_blank(t) { label = t.clone() }
             let kind: str = if tv { "series" } else { "movie" }
+            let fixed = match source.tmdb_source_type.clone() ?? "" {
+                "COLLECTION" | "PERSON" | "DIRECTOR" => true,
+                _ => false,
+            }
+            requests.push(TabRequest { index: tabs.len(), manifest_url: "", type_: kind.clone(), catalog_id: "",
+                genre: .None, skip: 0, tmdb: .Some(source.clone()) })
             tabs.push(FolderTab { label: move label, type_label: "TMDB", source: .Some(source.clone()), type_: kind.clone(),
-                catalog_id: tmdb_catalog_id(source), is_loading: false,
-                error: .Some("TMDB lists cannot be shown here yet.") })
+                catalog_id: tmdb_catalog_id(source), supports_pagination: !fixed })
         } else if source.addon_catalog_source() is .Some(wanted) {
             let type_label = media_type_label(wanted.type_)
             let resolved = find_collection_catalog(all_addons.view_of(), wanted)
@@ -324,10 +343,12 @@ pub fn load_more_folder(app: nuvio.App)
             for i in 0..s.folder.tabs.len() {
                 let tab = s.folder.tabs[i].clone()
                 let chosen = if all { !tab.is_all_tab } else { i == selected.to_u64() }
+                let tmdb: Option<CollectionSource> = .None
+                if tab.source is .Some(source) && source.is_tmdb() { tmdb = .Some(source.clone()) }
                 if chosen && tab.supports_pagination && !tab.is_loading && !tab.is_loading_more
-                    && tab.next_skip is .Some(skip) && tab.manifest_url is .Some(url) {
-                    requests.push(TabRequest { index: i, manifest_url: url.clone(), type_: tab.type_.clone(),
-                        catalog_id: tab.catalog_id.clone(), genre: copied(tab.genre), skip: skip })
+                    && tab.next_skip is .Some(skip) && (tmdb.is_some() || tab.manifest_url.is_some()) {
+                    requests.push(TabRequest { index: i, manifest_url: tab.manifest_url.clone() ?? "", type_: tab.type_.clone(),
+                        catalog_id: tab.catalog_id.clone(), genre: copied(tab.genre), skip: skip, tmdb: move tmdb })
                     s.folder.tabs[i].is_loading_more = true
                     s.folder.tabs[i].error = .None
                 }
