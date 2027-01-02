@@ -76,6 +76,8 @@ the decoding; 1-2% once stopped. Not light: converting full-HD pictures in memor
   the name under its picture.
 - A posted mouse move does not bring the faded title page back (same before this pass), so the test driver
   clicks the button's place instead. Whether a real mouse wakes it was not checked in this pass.
+  At the final code the full run failed once on this (at "resume", the click on the faded page did nothing) and passed
+  on the next run.
 - Closing the player with its own X was not tried.
 - Settings that were changed and read back after a restart: Home Layout, Details page, Streams, Hover Preview,
   Playback, Layout, Poster Card Style, Advanced, Continue Watching, Integrations, Content & Discovery. Account has
