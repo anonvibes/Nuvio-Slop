@@ -155,7 +155,8 @@ pub fn tracker_rows(mut rows: Vec<Row>, v: std.json.Value, name: str, method: st
         button_row(mut rows, "Sync $name now", "", if syncing { "Syncing…" } else { "Sync" }, if syncing { Act.Nothing } else { act_call("$method.sync", "{}") })
         let sure: Vec<Choice> = []
         choice(mut sure, "Disconnect", false, act_call("$method.disconnect", "{}"))
-        choice(mut sure, "Cancel", false, Act.Nothing)
+        // A choice that does something closes the pop-up; this one does nothing else.
+        choice(mut sure, "Cancel", false, Act.Local { key: "disconnect:cancel", value: "" })
         rows.push(Row.Pick { title: "Disconnect $name", note: "", value: "", choices: sure, keep: false })
     } else if json_str(v, "mode") == "awaiting_approval" {
         let code = json_str(v, code_key)

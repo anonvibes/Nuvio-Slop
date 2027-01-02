@@ -11,3 +11,13 @@ test "Load shows the supporters the engine answered with" {
     p.s.apply_reply(asked.id, "about.refreshCommunity", "{\"epoch\":0,\"result\":{\"items\":[{\"name\":\"Ada Lovelace\"}]}}")
     assert words_on(p.s).contains("Ada Lovelace")
 }
+
+test "Cancel closes the Disconnect question without disconnecting" {
+    let p = settings_page("tracking", 0u64)
+    p.s.apply_event("{\"topic\":\"simkl\",\"epoch\":0,\"data\":{\"connected\":true,\"username\":\"ada\"}}")
+    assert click_on(mut p, "Disconnect Simkl")
+    assert p.s.x.picker == "Disconnect Simkl"
+    assert click_on(mut p, "Cancel")
+    assert p.s.x.picker.is_empty()
+    assert calls_to(p.s, "simkl.disconnect") == 0u64
+}
