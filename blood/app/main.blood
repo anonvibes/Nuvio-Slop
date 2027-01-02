@@ -230,6 +230,7 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
         if !shooting && s.hover_tick(std.sys.Clock.now()) { r.invalidate_all() }
         if s.enter_tick(std.sys.Clock.now()) { r.invalidate_all() }
         s.search_tick(std.sys.Clock.now())
+        if s.pin_tick(std.sys.Clock.now()) { r.invalidate_all() }
         if !shooting && s.debrid_tick(std.time.wall_ns() / 1000000i64) { r.invalidate_all() }
         // A message stays long enough to read.
         if s.notice != notice_shown { notice_shown = s.notice.clone(); notice_since = std.sys.Clock.now() }

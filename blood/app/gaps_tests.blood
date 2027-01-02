@@ -494,8 +494,27 @@ test "a tab group that already holds three sections is not offered to a fourth" 
     }
 }
 
+test "after too many wrong PINs the keypad waits out the seconds the server gives" {
+    let p = Shown { s: State.new() }
+    p.s.apply_event("{\"topic\":\"session\",\"epoch\":0,\"data\":{\"status\":\"signedIn\",\"profiles\":[{\"id\":2,\"name\":\"Kid\",\"locked\":true}]}}")
+    assert click_on(mut p, "K")
+    for d in 0..4u64 { p.s.flow(.PinDigit(d)) }
+    let id = p.s.mine.pin_request.clone()
+    p.s.apply_reply(id, "profiles.pin.verify", "{\"epoch\":0,\"result\":{\"unlocked\":false,\"retryAfterSeconds\":30}}")
+    assert words_on(p.s).contains("Too many attempts. Try again in 30s.")
+    p.s.flow(.PinDigit(1u64))
+    assert p.s.mine.pin.is_empty()
+    assert !p.s.pin_tick(1_000_000_000u64)
+    assert p.s.pin_tick(3_000_000_000u64)
+    assert words_on(p.s).contains("Try again in 28s.")
+    assert p.s.pin_tick(40_000_000_000u64)
+    p.s.flow(.PinDigit(1u64))
+    assert p.s.mine.pin.len() == 1u64
+}
+
 test "a click on the name under a profile picture chooses it too" {
     let p = chooser()
     assert click_on(mut p, "Sam")
     assert !p.s.mine.entering_request.is_empty()
 }
+

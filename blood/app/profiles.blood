@@ -276,7 +276,8 @@ fn draw_pin(mut v: ui.View<Msg>, s: State) {
                     v.col_at("dot", i, ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: dot }) { mut v => }
                 }
             }
-            error_line(mut v, "error", s.mine.pin_error)
+            let waiting = if s.mine.pin_wait > 0u64 { "Too many attempts. Try again in ${s.mine.pin_wait}s." } else { s.mine.pin_error.clone() }
+            error_line(mut v, "error", waiting)
             if !s.mine.pin_request.is_empty() { v.text("busy", "Checking…", note) }
             for line in 0..3u64 {
                 v.row_at("keys", line, ui.Box { w: .Hug, gap: 10.0 }) { mut v =>

@@ -88,6 +88,9 @@ pub struct Mine {
     pin_current: str
     pin_request: str
     pin_error: str
+    /// Seconds until another PIN may be tried after too many wrong ones, and when the count began.
+    pin_wait: u64
+    pin_wait_since: u64
     account_password: str
     edit_id: u64
     edit_name: str
@@ -170,7 +173,7 @@ pub fn Mine.new() -> Mine {
     Mine {
         signup: false, email: "", password: "", show_password: false, auth_request: "", auth_error: "",
         managing: false, pin_mode: .Closed, pin_profile: 0u64, pin: "", pin_current: "", pin_request: "",
-        pin_error: "", account_password: "", edit_id: 0u64, edit_name: "", edit_color: "#1E88E5",
+        pin_error: "", pin_wait: 0u64, pin_wait_since: 0u64, account_password: "", edit_id: 0u64, edit_name: "", edit_color: "#1E88E5",
         edit_request: "", edit_error: "", profiles_request: "", confirm_delete: false,
         play_video: "", play_label: "", resume_ms: 0u64, resume_total: 0u64, trailers: [], cast: [],
         kind: "", title_id: "", video_id: "", season: 0u64, episode: 0u64, heading: "", subheading: "",
@@ -296,6 +299,7 @@ fn State.pin_open(mut s: State, mode: PinMode, profile: u64) {
     s.mine.pin = ""
     s.mine.pin_error = ""
     s.mine.pin_request = ""
+    s.mine.pin_wait = 0u64
     s.mine.account_password = ""
 }
 
@@ -324,6 +328,18 @@ pub fn State.enter_tick(mut s: State, now: u64) -> bool {
     if s.mine.entering_since == 0u64 { s.mine.entering_since = now; return false }
     if now - s.mine.entering_since < ENTERING_NS { return false }
     s.mine.entering = 0u64
+    true
+}
+
+/// Counts down the wait after too many wrong PINs. True when the screen changed.
+pub fn State.pin_tick(mut s: State, now: u64) -> bool {
+    if s.mine.pin_wait == 0u64 { return false }
+    if s.mine.pin_wait_since == 0u64 { s.mine.pin_wait_since = now; return false }
+    let passed = (now - s.mine.pin_wait_since) / 1_000_000_000u64
+    if passed == 0u64 { return false }
+    s.mine.pin_wait_since += passed * 1_000_000_000u64
+    s.mine.pin_wait = if passed >= s.mine.pin_wait { 0u64 } else { s.mine.pin_wait - passed }
+    if s.mine.pin_wait == 0u64 { s.mine.pin_error = "" }
     true
 }
 
@@ -383,7 +399,7 @@ fn State.leave_editor(mut s: State) {
 
 fn State.pin_digit(mut s: State, digit: u64) {
     if s.mine.pin_mode == .Closed || s.mine.pin_mode == .Password { return }
-    if !s.mine.pin_request.is_empty() || s.mine.pin.len() >= 4u64 { return }
+    if !s.mine.pin_request.is_empty() || s.mine.pin_wait > 0u64 || s.mine.pin.len() >= 4u64 { return }
     s.mine.pin.push("$digit")
     s.mine.pin_error = ""
     if s.mine.pin.len() < 4u64 { return }
@@ -738,6 +754,8 @@ pub fn State.flow_reply(mut s: State, id: str, method: str, result: std.json.Val
                 s.mine.pin = ""
                 let why = json_str(result, "message")
                 s.mine.pin_error = if why.is_empty() { "Incorrect PIN." } else { why }
+                s.mine.pin_wait = json_u64(result, "retryAfterSeconds")
+                s.mine.pin_wait_since = 0u64
             }
         } else {
             let unlocking = s.screen == .Profiles
