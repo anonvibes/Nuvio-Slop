@@ -46,7 +46,7 @@ pub fn report_line(s: State, pictures_coming: bool) -> str {
     let name = if s.details.media is .Some(m) { m.name.clone() } else { "" }
     let out = "{\"page\":\"${page_name(s.screen)}\",\"ready\":${page_ready(s, pictures_coming)},\"rows\":${s.shelves.len()},\"results\":$results"
     out.push(",\"title\":${quoted(name)},\"id\":${quoted(s.details_id)},\"episodes\":${s.details.episodes.len()},\"sources\":$sources")
-    out.push(",\"resumeMs\":${s.mine.resume_ms},\"film\":${s.mine.player_on},\"inside\":${s.mine.inside},\"preview\":${s.hover is .Some(_)}")
+    out.push(",\"play\":${quoted(s.mine.play_label)},\"resumeMs\":${s.mine.resume_ms},\"film\":${s.mine.player_on},\"inside\":${s.mine.inside},\"preview\":${s.hover is .Some(_)}")
     out.push(",\"homeLoading\":${s.home_loading},\"pictures\":$pictures_coming,\"asked\":${s.x.asked.len()}")
     out.push(",\"menu\":${s.x.menu.len()},\"library\":${s.library.len()},\"playError\":${quoted(s.mine.play_error)},\"notice\":${quoted(s.notice)}}")
     out
