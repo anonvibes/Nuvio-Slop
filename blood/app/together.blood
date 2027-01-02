@@ -303,7 +303,7 @@ pub fn State.show_person(mut s: State, id: u64) {
 // The way back through titles, people and studios.
 
 pub enum Stop {
-    Title { kind: str, id: str, back: Screen }
+    Title { kind: str, id: str, back: Screen, trail: Vec<TitleRef> }
     Person(u64)
     Studio { kind: str, name: str, tmdb: i64, from: str }
 }
@@ -311,7 +311,7 @@ pub enum Stop {
 /// Leaving the title page for a person or studio.
 pub fn State.remember_title(mut s: State) {
     let kind = match s.details.media { .Some(m) => m.kind.clone(), .None => "" }
-    s.x.trail.push(Stop.Title { kind, id: s.details_id.clone(), back: s.back })
+    s.x.trail.push(Stop.Title { kind, id: s.details_id.clone(), back: s.back, trail: s.x.related.trail.clone() })
 }
 
 /// A title is being opened: from a person or studio that page is kept, from anywhere else the way starts anew.
@@ -327,10 +327,13 @@ pub fn State.last_page(mut s: State) {
     match try s.x.trail.pop() {
         .Err(_) => s.go(.Home),
         .Ok(stop) => match stop {
-            .Title { kind, id, back } => {
+            .Title { kind, id, back, trail } => {
                 s.screen = .Details
+                // Coming back is not going on: the title still loaded behind the person is no stop.
+                s.details = Details.empty()
                 s.open_details(kind, id)
                 s.back = back
+                s.x.related.trail = trail.clone()
             },
             .Person(id) => s.show_person(id),
             .Studio { kind, name, tmdb, from } => {

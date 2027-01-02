@@ -111,3 +111,52 @@ test "a late answer for one studio does not fill another's page" {
     assert s.notice.is_empty()
     assert s.topic("company").is_null() && s.x.rails.is_empty()
 }
+
+/// The engine's answer for the title on the page.
+fn title_arrives(mut s: State) {
+    s.apply_event("{\"topic\":\"details\",\"epoch\":0,\"data\":{\"requestId\":\"${s.details.request}\",\"loading\":false,\"media\":{\"id\":\"${s.details_id}\",\"type\":\"movie\",\"name\":\"Film\"}}}")
+}
+
+test "Back from a person or studio leaves no extra stop at the title" {
+    let s = State.new()
+    s.screen = .Home
+    s.open_details("movie", "tt1")
+    title_arrives(mut s)
+    s.remember_title()
+    s.show_person(7u64)
+    s.go_back()
+    title_arrives(mut s)
+    assert s.screen == .Details && s.details_id == "tt1"
+    s.go_back()
+    assert s.screen == .Home
+
+    // A title picked on the person's page does not come back afterwards.
+    s.open_details("movie", "tt1")
+    title_arrives(mut s)
+    s.remember_title()
+    s.show_person(7u64)
+    s.open_details("movie", "tt2")
+    title_arrives(mut s)
+    s.go_back()
+    assert s.screen == .Person
+    s.go_back()
+    title_arrives(mut s)
+    s.go_back()
+    assert s.screen == .Home
+
+    // A title reached from another keeps that way back, through a studio too.
+    s.open_details("movie", "tt0")
+    title_arrives(mut s)
+    s.open_details("movie", "tt1")
+    title_arrives(mut s)
+    s.x.companies = [Company { name: "P", tmdb: 6i64 }]
+    press(mut s, Act.Company(0u64))
+    s.go_back()
+    title_arrives(mut s)
+    assert s.screen == .Details && s.details_id == "tt1"
+    s.go_back()
+    title_arrives(mut s)
+    assert s.screen == .Details && s.details_id == "tt0"
+    s.go_back()
+    assert s.screen == .Home
+}
