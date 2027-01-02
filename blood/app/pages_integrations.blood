@@ -221,8 +221,15 @@ pub fn rows_debrid(s: State) -> Vec<Row> {
         head(mut rows, "FORMATTING")
         input(mut rows, "Name template", "Controls how result names appear. Leave blank to use the original result name.", "nameTemplate", shorten(json_str(d, "streamNameTemplate"), 60u64), "Save",
             Act.Save { key: "nameTemplate", method: "debrid.set", before: "{\"key\":\"streamNameTemplate\",\"value\":", after: "}" })
+        // Save stays off for an empty box, so a blank template has its own button.
+        if !json_str(d, "streamNameTemplate").is_empty() {
+            button_row(mut rows, "Saved name template", "", "Clear", act_set(set, "streamNameTemplate", quoted("")))
+        }
         input(mut rows, "Description template", "Controls the metadata shown under each result. Leave blank to use the original result details.", "descriptionTemplate", shorten(json_str(d, "streamDescriptionTemplate"), 60u64), "Save",
             Act.Save { key: "descriptionTemplate", method: "debrid.set", before: "{\"key\":\"streamDescriptionTemplate\",\"value\":", after: "}" })
+        if !json_str(d, "streamDescriptionTemplate").is_empty() {
+            button_row(mut rows, "Saved description template", "", "Clear", act_set(set, "streamDescriptionTemplate", quoted("")))
+        }
         button_row(mut rows, "Reset formatting", "Restore default result formatting.", "Reset", act_set(set, "resetStreamTemplates", "true"))
     } else {
         note(mut rows, "Connect a service above to filter, sort and rename results.")

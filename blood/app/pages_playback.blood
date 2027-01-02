@@ -131,6 +131,8 @@ pub fn rows_playback(s: State) -> Vec<Row> {
     let seekr = json_bool(p, "seekrApiKeyConfigured")
     input(mut rows, "Seekr API key", "Optional, for faster previews: get a free key at seekr.tv. Seekr sees which title you are watching.${if seekr { " A key is saved." } else { "" }}", "seekr", "Seekr API key", "Save",
         Act.Save { key: "seekr", method: PB, before: "{\"key\":\"seekrApiKey\",\"value\":", after: "}" })
+    // Save stays off for an empty box, so removing a saved value has its own button (here and below).
+    if seekr { button_row(mut rows, "Saved Seekr API key", "", "Clear", act_set(PB, "seekrApiKey", quoted(""))) }
     pb_toggle(mut rows, p, "Content Warnings", "Show parental guidance overlay when playback starts.", "showParentalGuide", true)
 
     head(mut rows, "EXTERNAL PLAYER")
@@ -258,6 +260,9 @@ pub fn rows_playback(s: State) -> Vec<Row> {
     if mode == "REGEX_MATCH" {
         input(mut rows, "Match pattern", "Now: ${json_str(p, "streamAutoPlayRegex")}", "regex", "720p|1080p", "Save",
             Act.Save { key: "regex", method: PB, before: "{\"key\":\"streamAutoPlayRegex\",\"value\":", after: "}" })
+        if !json_str(p, "streamAutoPlayRegex").is_empty() {
+            button_row(mut rows, "Saved pattern", "", "Clear", act_set(PB, "streamAutoPlayRegex", quoted("")))
+        }
     }
     if mode != "MANUAL" {
         let fallback = json_bool(p, "streamAutoPlayFallbackOnFailure")
@@ -348,6 +353,9 @@ fn rows_skip(mut rows: Vec<Row>, p: std.json.Value) {
 fn skip_credential(mut rows: Vec<Row>, title: str, key: str, saved: bool) {
     input(mut rows, title, if saved { "Saved. Type a new one to replace it." } else { "Not set" }, key, title, "Save",
         Act.Save { key: key.clone(), method: "playbackSettings.saveSkipCredential", before: "{\"key\":${quoted(key)},\"value\":", after: "}" })
+    if saved {
+        button_row(mut rows, "Saved $title", "", "Clear", act_call("playbackSettings.saveSkipCredential", obj2("key", quoted(key), "value", quoted(""))))
+    }
 }
 
 fn resolution_name(tier: str) -> str {

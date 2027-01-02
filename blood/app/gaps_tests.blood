@@ -10,8 +10,11 @@ impl ui.App<Msg> for Shown {
 }
 
 /// Clicks the middle of the last thing drawn with exactly these words (the last one is on top).
-fn click_on(mut p: Shown, words: str) -> bool {
-    let scene = ui.Scene.open<Msg>(4096u64, 1280.0, 3000.0)
+fn click_on(mut p: Shown, words: str) -> bool { click_in(mut p, words, 3000.0) }
+
+/// As `click_on`, in a window `tall` enough for a long page: a row below its edge cannot be clicked.
+fn click_in(mut p: Shown, words: str, tall: f32) -> bool {
+    let scene = ui.Scene.open<Msg>(8192u64, 1280.0, tall)
     defer scene.close()
     let shell = ui.Window.headless(.Dark)
     let _ = scene.step_with(p.s, mut shell, ui.OutlineText {}, { (state: State, mut v: ui.View<Msg>) -> () => draw_app(state, mut v) })

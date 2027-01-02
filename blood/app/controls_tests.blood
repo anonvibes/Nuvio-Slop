@@ -49,3 +49,31 @@ test "a Home row's own name can be cleared" {
     assert click_on(mut p, "Clear")
     assert params_of(p.s, "homePreferences.setCustomTitle") == "{\"key\":\"a\",\"title\":\"\"}"
 }
+
+test "saved playback values can be removed" {
+    let p = settings_page("playback", 0u64)
+    p.s.apply_event("{\"topic\":\"playbackSettings\",\"epoch\":0,\"data\":{}}")
+    assert !click_in(mut p, "Clear", 12000.0)
+    // One saved value at a time, as every button reads "Clear".
+    p.s.apply_event("{\"topic\":\"playbackSettings\",\"epoch\":0,\"data\":{\"seekrApiKeyConfigured\":true}}")
+    assert click_in(mut p, "Clear", 12000.0)
+    assert params_of(p.s, "playbackSettings.set") == "{\"key\":\"seekrApiKey\",\"value\":\"\"}"
+    p.s.apply_event("{\"topic\":\"playbackSettings\",\"epoch\":0,\"data\":{\"streamAutoPlayMode\":\"REGEX_MATCH\",\"streamAutoPlayRegex\":\"720p\"}}")
+    assert click_in(mut p, "Clear", 12000.0)
+    assert params_of(p.s, "playbackSettings.set") == "{\"key\":\"streamAutoPlayRegex\",\"value\":\"\"}"
+    p.s.apply_event("{\"topic\":\"playbackSettings\",\"epoch\":0,\"data\":{\"animeSkipClientId\":\"abc\"}}")
+    assert click_in(mut p, "Clear", 12000.0)
+    assert params_of(p.s, "playbackSettings.saveSkipCredential") == "{\"key\":\"animeSkipClientId\",\"value\":\"\"}"
+    p.s.apply_event("{\"topic\":\"playbackSettings\",\"epoch\":0,\"data\":{\"introDbApiKey\":\"abc\"}}")
+    assert click_in(mut p, "Clear", 12000.0)
+    assert params_of(p.s, "playbackSettings.saveSkipCredential") == "{\"key\":\"introDbApiKey\",\"value\":\"\"}"
+}
+
+test "saved result templates can be blanked" {
+    let p = settings_page("integrations/debrid", 0u64)
+    for field in ["streamNameTemplate", "streamDescriptionTemplate"] {
+        p.s.apply_event("{\"topic\":\"debrid\",\"epoch\":0,\"data\":{\"canResolvePlayableLinks\":true,\"$field\":\"{x}\"}}")
+        assert click_in(mut p, "Clear", 12000.0)
+        assert params_of(p.s, "debrid.set") == "{\"key\":\"$field\",\"value\":\"\"}"
+    }
+}
