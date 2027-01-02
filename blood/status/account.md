@@ -79,8 +79,8 @@ throwaway registry key (`bridge/session_flow_tests.blood`); real mode itself has
 - Coming back to the window loads the whole profile again only when the last load failed. It also pulls
   library and history 2.5 s later (at most every 2 minutes), and every 15 minutes while in front, as Rust
   does (`account/pull_schedule.blood`). Rust's 10 s minimum between whole-profile loads is not applied:
-  here that load also rebuilds Home. "In front" asks Windows which window is in front, so a film that has
-  the keyboard does not count as leaving; not tried in the running app.
+  here that load also rebuilds Home. As in the Rust shell, a film taking the keyboard counts as leaving
+  the window (read from both sources; not tried in the running app).
 - Rust also ends a paused film's scrobble when the window is hidden (`on_app_hidden`); not ported.
 - The settings export was compared with Rust's by reading and with a written-out fixture; Rust was not run
   on it.

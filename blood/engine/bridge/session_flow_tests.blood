@@ -452,7 +452,27 @@ priv fn history_cloud(down: bool) -> http.ClientStubConfig {
         .with_route(http.StubRoute.any(.Prefix { prefix: "/rest/v1/rpc/sync_get_" }, said(200u16, "0")))
         .with_route(http.StubRoute.any(.Prefix { prefix: "/rest/v1/rpc/sync_pull_watched_items" },
             said(200u16, "[{\"content_id\":\"tt9\",\"content_type\":\"movie\",\"title\":\"Nine\",\"watched_at\":5}]")))
+        .with_route(http.StubRoute.any(.Prefix { prefix: "/rest/v1/rpc/sync_pull_library_delta" }, said(200u16, "[]")))
+        .with_route(http.StubRoute.any(.Prefix { prefix: "/rest/v1/rpc/sync_pull_library" }, said(200u16,
+            "[{\"content_id\":\"tt1\",\"content_type\":\"movie\",\"name\":\"Theirs\"},{\"content_id\":\"tt8\",\"content_type\":\"movie\",\"name\":\"Other\"}]")))
+        .with_route(http.StubRoute.any(.Prefix { prefix: "/rest/v1/rpc/sync_pull_watch_progress" }, said(200u16,
+            "[{\"content_id\":\"tt2\",\"content_type\":\"movie\",\"video_id\":\"tt2\",\"position\":5,\"duration\":10,\"last_watched\":7,\"progress_key\":\"tt2\"},{\"content_id\":\"tt7\",\"content_type\":\"movie\",\"video_id\":\"tt7\",\"position\":5,\"duration\":10,\"last_watched\":7,\"progress_key\":\"tt7\"}]")))
         .with_default_reply(said(200u16, "[]"))
+}
+
+priv fn resume_at(app: nuvio.App, id: str) -> i64 {
+    for e in app.watch.progress.entries() { if e.video_id == id { return e.last_position_ms } }
+    -1i64
+}
+
+priv fn saved_name(app: nuvio.App, id: str) -> str {
+    match app.library.library.saved_item(id) { .Some(item) => item.name.clone(), .None => "" }
+}
+
+priv fn bring_to_front(app: nuvio.App)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
+    let params = std.json.Value.parse("{\"visible\":true}") ?? std.json.Value.Null
+    let _ = nuvio.account.handle(app, nuvio.bridge.Call { id: "1", method: "app.visibility", epoch: 0u64, params: move params })?
 }
 
 priv fn use_profile(app: nuvio.App, index: i32) {
@@ -485,9 +505,7 @@ priv fn make_unsent(app: nuvio.App)
 priv fn seen(app: nuvio.App, id: str) -> bool { app.watch.watched.is_watched(id, "movie", .None, .None) }
 
 priv fn unsent_kept(app: nuvio.App) -> bool {
-    let resume = false
-    for e in app.watch.progress.entries() { if e.video_id == "tt2" { resume = true } }
-    resume && seen(app, "tt3") && app.library.library.saved_item("tt1").is_some()
+    resume_at(app, "tt2") == 600000i64 && seen(app, "tt3") && saved_name(app, "tt1") == "Saved"
 }
 
 test "session flow: a pull after focus keeps what was never sent, and only for the account and profile in use" {
@@ -513,9 +531,12 @@ test "session flow: a pull after focus keeps what was never sent, and only for t
                 if kind == 2 { use_profile(app, 1) }
                 assert unsent_kept(app)
                 assert seen(app, "tt9") == (kind == 0)
+                assert (saved_name(app, "tt8") == "Other") == (kind == 0)
+                assert (resume_at(app, "tt7") >= 0i64) == (kind == 0)
                 if kind == 1 {
                     // A failed pull does not count: coming back asks again.
-                    app.account.set_visible(true)
+                    assert signed_in_as(app) == "me"
+                    bring_to_front(app)?
                     let _ = app.account.pull_turn(3000i64)
                     assert app.account.pull_turn(5500i64).is_some()
                 }
