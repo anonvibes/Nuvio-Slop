@@ -67,6 +67,14 @@ pub struct Extra {
     steps: Vec<EditStep>
     /// The status list of each saved title, by "type:id".
     statuses: Map<str, str>
+    /// Custom posters by screen, title, shape and pattern; "" when there is none to show.
+    custom: Map<str, str>
+    custom_asked: Set<str>
+    /// Watched titles whose missing picture was asked for.
+    art_asked: Set<str>
+    /// The custom poster address and the screens it is used on; "" when none is set.
+    art_pattern: str
+    art_screens: Vec<str>
 }
 
 pub enum ExtraMsg {
@@ -146,7 +154,7 @@ pub fn Extra.new() -> Extra {
         continuing: [], upcoming: [], streams_from: .Details,
         continue_style: "wide", continue_click: "", continue_visible: true, collections: [], rules: Map.new(), related: Related.new(), launched: false, rating: Rating.new(),
         page_title: "", page_from: .Home, catalog_items: [], remembered: "", offered: "",
-        clip: "", companies: [], company_kind: "", company: Company { name: "", tmdb: 0i64 }, company_from: "", trail: [], resume_for: 0u64, rails: [], steps: [], statuses: Map.new(),
+        clip: "", companies: [], company_kind: "", company: Company { name: "", tmdb: 0i64 }, company_from: "", trail: [], resume_for: 0u64, rails: [], steps: [], statuses: Map.new(), custom: Map.new(), custom_asked: Set.new(), art_asked: Set.new(), art_pattern: "", art_screens: [],
     }
 }
 
@@ -320,7 +328,9 @@ pub fn State.extra_topic(mut s: State, topic: str, data: std.json.Value) {
 
 pub fn State.extra_reply(mut s: State, id: str, method: str, result: std.json.Value) {
     if s.x.asked.remove(id.clone()) is .Some(topic) {
-        if topic.starts_with("debridKey:") {
+        if topic.starts_with("poster:") {
+            s.take_art(topic[7u64..topic.len()].clone(), result)
+        } else if topic.starts_with("debridKey:") {
             s.save_debrid_key(topic[10u64..topic.len()].clone(), json_bool(result, "valid"))
         } else {
             if topic == "random" {

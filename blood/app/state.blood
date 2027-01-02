@@ -206,6 +206,9 @@ fn State.forget_person(mut s: State) {
     s.search_first.clear()
     s.library = []
     s.x.statuses = Map.new()
+    s.x.custom = Map.new()
+    s.x.custom_asked = Set.new()
+    s.x.art_asked = Set.new()
     s.x.drafts = Map.new()
     s.x.offsets = Map.new()
     s.x.shown = []

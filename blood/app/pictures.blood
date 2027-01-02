@@ -75,7 +75,7 @@ fn want(mut jobs: Vec<PictureJob>, url: str, w: f32, h: f32, radius: f32, treatm
 
 fn want_row(s: State, mut jobs: Vec<PictureJob>, items: Vec<Media>, first: u64, count: u64) {
     let last = std.num.min(items.len(), first + count)
-    for i in first..last { want(mut jobs, card_picture(s.look, items[i]), s.look.poster_w, s.look.poster_h, s.look.poster_r, .Cover) }
+    for i in first..last { want(mut jobs, s.art(items[i]), s.look.poster_w, s.look.poster_h, s.look.poster_r, .Cover) }
 }
 
 /// Everything the screen being shown draws, for a window `width` by `height` points.

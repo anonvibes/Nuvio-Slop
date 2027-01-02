@@ -182,7 +182,7 @@ pub fn State.take_watching(mut s: State, topic: str, v: std.json.Value) -> bool 
 }
 
 /// Calls whose failure is not worth a message: the row or the ticks simply stay as they were.
-pub fn quiet_topic(topic: str) -> bool { topic == "homeWatched" || topic == "copyAddons" || topic == "profiles" || topic == "party" || topic == "resumePrompt" || topic == "playbackSettings" || topic == "autoplay" || topic.starts_with("shuffle:") || topic == "homeExtras" || topic == "collections" || topic == "appearance" || topic.starts_with("titleWatched:") || (topic.starts_with("rating:")) }
+pub fn quiet_topic(topic: str) -> bool { topic == "homeWatched" || topic == "copyAddons" || topic == "profiles" || topic == "party" || topic == "resumePrompt" || topic == "playbackSettings" || topic == "autoplay" || topic.starts_with("shuffle:") || topic.starts_with("poster:") || topic == "homeExtras" || topic == "collections" || topic == "appearance" || topic.starts_with("titleWatched:") || (topic.starts_with("rating:")) }
 
 pub fn State.ask(mut s: State, method: str, params: str, into: str) {
     let id = s.call(method, params)
@@ -411,7 +411,7 @@ fn continue_card(mut v: ui.View<Msg>, s: State, ix: u64, c: Continue, style: str
     let (w, h) = card_size(style)
     let card = v.style(ui.Style { bg: .Some(rgb(0x202020u32)), hover_bg: .Some(rgb(0x2B2B2Bu32)), radius: 13.0,
         border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
-    let (url, art_w, art_h) = continue_art(c, style)
+    let (url, art_w, art_h) = continue_art(s.with_custom_art(c), style)
     let small = type_style(mut v, 12.0, FACE_STRONG, TEXT)
     v.stack_at("card", ix, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: card }) { mut v =>
         v.on_click(Msg.Extra(ExtraMsg.Do(Act.Select(c.video.clone()))))
@@ -479,7 +479,7 @@ pub fn continue_pictures(s: State, mut jobs: Vec<PictureJob>, width: f32) {
         let (key, items) = pair
         let first = s.x.offsets.lookup(key.clone()) ?? 0u64
         for i in first..std.num.min(items.len(), first + across + 1u64) {
-            let (url, w, h) = continue_art(items[i], style)
+            let (url, w, h) = continue_art(s.with_custom_art(items[i]), style)
             want(mut jobs, url, w, h, 11.0, .Cover)
         }
     }

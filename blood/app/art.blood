@@ -1,0 +1,137 @@
+namespace nuvioapp
+
+// Artwork asked for while browsing: pictures for watched titles that arrive without one
+// (`watched.artwork`, React `watchedArtwork.ts`) and custom posters (`posters.resolve`).
+
+/// Custom posters asked for in one round, so a long page does not flood the engine.
+const ASK_AT_ONCE: u64 = 24
+
+/// The "screen" the custom poster settings name.
+pub fn State.art_screen(s: State) -> str {
+    if s.screen == .Library { "library" }
+    else if s.screen == .Details || s.screen == .Person { "details" }
+    else if s.screen == .Search || s.screen == .Catalog { "search" }
+    else if s.screen == .Folder { "collections" }
+    else { "home" }
+}
+
+fn State.art_key(s: State, screen: str, kind: str, id: str, shape: str) -> str {
+    "$screen|$kind|$id|$shape|${s.x.art_pattern}"
+}
+
+fn State.custom_art(s: State, screen: str, kind: str, id: str, shape: str) -> Option<str> {
+    if s.x.art_pattern.is_empty() || !s.x.art_screens.contains(screen.clone()) { return .None }
+    let url = s.x.custom.lookup(s.art_key(screen, kind, id, shape)) ?? ""
+    if url.is_empty() { .None } else { .Some(url) }
+}
+
+fn State.card_shape(s: State) -> str { if s.look.landscape { "landscape" } else { "poster" } }
+
+/// What a poster card shows: the custom poster once it is known, else the title's own.
+pub fn State.art(s: State, item: Media) -> str {
+    s.custom_art(s.art_screen(), item.kind, item.id, s.card_shape()) ?? card_picture(s.look, item)
+}
+
+/// A Continue Watching card with its custom art in place, for drawing only.
+pub fn State.with_custom_art(s: State, c: Continue) -> Continue {
+    let out = c.clone()
+    let kind: str = if c.kind.lower() == "movie" { "movie" } else { "series" }
+    if s.custom_art("continue_watching", kind, c.id, "poster") is .Some(url) { out.poster = url.clone() }
+    if s.custom_art("continue_watching", kind, c.id, "landscape") is .Some(url) { out.background = url.clone() }
+    out
+}
+
+/// A picture that could not be loaded: a custom one gives way to the title's own.
+pub fn State.art_lost(mut s: State, key: str) {
+    let broken: Vec<str> = []
+    for k in s.x.custom.keys() {
+        let url = s.x.custom.lookup(k.clone()) ?? ""
+        if !url.is_empty() && key.ends_with(":$url") { broken.push(k.clone()) }
+    }
+    for k in broken { s.x.custom.insert(k.clone(), "") }
+}
+
+/// The answer to `posters.resolve` for `key`.
+pub fn State.take_art(mut s: State, key: str, v: std.json.Value) {
+    let url = json_str(v, "url")
+    s.x.custom.insert(key.clone(), url)
+}
+
+fn add_all(mut out: Vec<Media>, items: Vec<Media>) {
+    for i in 0..items.len() { out.push(media_copy(items[i])) }
+}
+
+/// The titles whose posters the screen being shown draws.
+fn State.shown_titles(s: State) -> Vec<Media> {
+    let out: Vec<Media> = []
+    if s.screen == .Home {
+        for i in 0..s.shelves.len() { add_all(mut out, s.shelves[i].items) }
+    } else if s.screen == .Search {
+        for i in 0..s.results.len() { add_all(mut out, s.results[i].items) }
+        if s.results.is_empty() { add_all(mut out, parse_media_list(s.topic("discover"), "items")) }
+    } else if s.screen == .Library {
+        if s.x.library_tab == 0u64 { add_all(mut out, s.library) }
+        else if s.x.library_tab == 1u64 {
+            let watched = s.topic("watched")
+            add_all(mut out, parse_media_list(jsub(watched, "movies"), "items"))
+            add_all(mut out, parse_media_list(jsub(watched, "series"), "items"))
+        }
+    } else if s.screen == .Catalog { add_all(mut out, s.x.catalog_items) }
+    else if s.screen == .Folder {
+        for tab in jlist(s.topic("folderDetail"), "tabs") { add_all(mut out, parse_media_list(tab, "items")) }
+    } else if s.screen == .Details {
+        add_all(mut out, s.x.related.set_items)
+        add_all(mut out, s.x.related.similar)
+    } else if s.screen == .Person {
+        if s.mine.person is .Some(p) { add_all(mut out, p.credits) }
+    }
+    out
+}
+
+fn State.ask_custom(mut s: State, screen: str, kind: str, id: str, shape: str) -> bool {
+    let key = s.art_key(screen, kind, id, shape)
+    if !s.x.custom_asked.insert(key.clone()) { return false }
+    let params = "{\"id\":${quoted(id)},\"type\":${quoted(kind)},\"screen\":${quoted(screen)},\"shape\":${quoted(shape)}}"
+    s.ask("posters.resolve", params, "poster:$key")
+    true
+}
+
+/// Asks for whatever art the screen still needs. Called before pictures are fetched.
+pub fn State.ask_art(mut s: State) {
+    if s.screen == .Library && s.x.library_tab == 1u64 { s.ask_watched_art() }
+    if s.x.art_pattern.is_empty() { return }
+    let asked = 0u64
+    let screen = s.art_screen()
+    if s.x.art_screens.contains(screen.clone()) {
+        let titles = s.shown_titles()
+        let shape = s.card_shape()
+        for i in 0..titles.len() {
+            if asked >= ASK_AT_ONCE { return }
+            if s.ask_custom(screen, titles[i].kind, titles[i].id, shape) { asked += 1u64 }
+        }
+    }
+    if s.screen == .Home && s.x.art_screens.contains("continue_watching") {
+        let cards: Vec<(str, str)> = []
+        for c in s.x.continuing { if c.kind != "cloud" { cards.push((if c.kind.lower() == "movie" { "movie" } else { "series" }, c.id.clone())) } }
+        for c in s.x.upcoming { cards.push(("series", c.id.clone())) }
+        for i in 0..cards.len() {
+            if asked >= ASK_AT_ONCE { return }
+            let (kind, id) = cards[i].clone()
+            if s.ask_custom("continue_watching", kind, id, "poster") { asked += 1u64 }
+            if s.ask_custom("continue_watching", kind, id, "landscape") { asked += 1u64 }
+        }
+    }
+}
+
+fn State.ask_watched_art(mut s: State) {
+    let watched = s.topic("watched")
+    let titles: Vec<Media> = parse_media_list(jsub(watched, "movies"), "items")
+    add_all(mut titles, parse_media_list(jsub(watched, "series"), "items"))
+    let wanted = ""
+    for i in 0..titles.len() {
+        if !titles[i].poster.is_empty() || !s.x.art_asked.insert("${titles[i].kind}:${titles[i].id}") { continue }
+        if !wanted.is_empty() { wanted.push(",") }
+        wanted.push("{\"type\":${quoted(titles[i].kind)},\"id\":${quoted(titles[i].id)}}")
+    }
+    if !wanted.is_empty() { let _ = s.call("watched.artwork", "{\"items\":[$wanted]}") }
+}

@@ -57,6 +57,9 @@ pub fn State.take_look(mut s: State, appearance: std.json.Value, settings: std.j
         look.on_accent = parse_color(json_str(theme, "onAccent"), look.on_accent)
         break
     }
+    let posters = jsub(appearance, "posters")
+    s.x.art_pattern = json_str(posters, "pattern")
+    s.x.art_screens = jstrs(posters, "activeScreens")
     let card = jsub(appearance, "cardStyle")
     if !card.is_null() {
         let wide = jnum(card, "widthDp", 126.0)

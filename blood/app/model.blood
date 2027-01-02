@@ -126,7 +126,8 @@ pub fn parse_media(v: std.json.Value) -> Media {
         id: json_str(v, "id"),
         kind: json_str(v, "type"),
         name: json_str(v, "name"),
-        poster: json_str(v, "poster"),
+        // Custom posters are asked for where they are used; this is the title's own.
+        poster: if json_str(v, "rawPoster").is_empty() { json_str(v, "poster") } else { json_str(v, "rawPoster") },
         background: json_str(v, "background"),
         logo: json_str(v, "logo"),
         description: json_str(v, "description"),

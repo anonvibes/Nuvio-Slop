@@ -1,0 +1,38 @@
+namespace nuvioapp
+
+fn art_call(s: State) -> (str, str) {
+    let i = s.outbox.len() - 1u64
+    (s.outbox[i].method.clone(), s.outbox[i].params.clone())
+}
+
+test "watched titles without a picture are asked for once" {
+    let s = State.new()
+    s.screen = .Library
+    s.x.library_tab = 1u64
+    s.x.data.insert("watched", std.json.Value.parse("{\"movies\":{\"items\":[{\"id\":\"tt1\",\"type\":\"movie\",\"poster\":\"http://p\"},{\"id\":\"tt2\",\"type\":\"movie\"}]}}")?)
+    s.ask_art()
+    let (method, params) = art_call(s)
+    assert method == "watched.artwork"
+    assert params == "{\"items\":[{\"type\":\"movie\",\"id\":\"tt2\"}]}"
+    let sent = s.outbox.len()
+    s.ask_art()
+    assert s.outbox.len() == sent
+}
+
+test "custom posters are asked for and replace the title's own until they fail" {
+    let s = State.new()
+    s.screen = .Home
+    s.x.art_pattern = "http://art/{id}"
+    s.x.art_screens = ["home"]
+    s.apply_topic("home", std.json.Value.parse("{\"shelves\":[{\"key\":\"a\",\"title\":\"A\",\"items\":[{\"id\":\"tt1\",\"type\":\"movie\",\"poster\":\"http://own\"}]}]}")?)
+    let item = media_copy(s.shelves[0].items[0])
+    s.ask_art()
+    let (method, params) = art_call(s)
+    assert method == "posters.resolve"
+    assert params == "{\"id\":\"tt1\",\"type\":\"movie\",\"screen\":\"home\",\"shape\":\"poster\"}"
+    assert s.art(item) == "http://own"
+    s.apply_reply("b${s.sent}", "posters.resolve", "{\"result\":{\"url\":\"http://art/tt1\"}}")
+    assert s.art(item) == "http://art/tt1"
+    s.art_lost("0:150x225:http://art/tt1")
+    assert s.art(item) == "http://own"
+}

@@ -87,13 +87,13 @@ fn receive(
                 let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () =>
                     id = sh.upload_image(picture.rgba.view_of(), picture.w.to_u64(), picture.h.to_u64())
                 }
-                if id.is_none() { desk.lost(picture.key, std.sys.Clock.now()) }
+                if id.is_none() { desk.lost(picture.key, std.sys.Clock.now()); s.art_lost(picture.key) }
                 else {
                     desk.arrived(picture.key, picture.rgba.len(), std.sys.Clock.now())
                     s.pictures.insert(picture.key.clone(), Picture { id, w: picture.pt_w, h: picture.pt_h })
                 }
             },
-            .PictureFailed { key } => desk.lost(key, std.sys.Clock.now()),
+            .PictureFailed { key } => { desk.lost(key, std.sys.Clock.now()); s.art_lost(key) },
             .Failed { message } => { s.notice = move message; s.flow_failed() },
         }
     }
@@ -102,6 +102,7 @@ fn receive(
 
 /// Sends what the screens asked for: engine calls and missing pictures.
 fn send(mut s: State, pipes: Pipes, mut desk: PictureDesk, width: f32, height: f32) needs { std.sys.Clock } {
+    s.ask_art()
     let waiting = std.mem.take(mut s.outbox)
     for request in move waiting { let _ = pipes.requests.send(move request) }
     let jobs = wanted_pictures(s, width - side_w(s), height)
