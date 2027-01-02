@@ -70,6 +70,8 @@ pub struct State {
     hero: Vec<Media>
     hero_index: u64
     home_loading: bool
+    /// Why Home could not be filled, empty when it could.
+    home_error: str
     shelves: Vec<Shelf>
     continuing: Vec<Media>
     library: Vec<Media>
@@ -119,7 +121,7 @@ pub fn State.new() -> State {
     State {
         screen: .Connecting, back: .Home, epoch: 0u64, sent: 0u64, outbox: [],
         session: "loading", profiles: [], active_profile: 0u64,
-        hero: [], hero_index: 0u64, home_loading: true, shelves: [], continuing: [], library: [],
+        hero: [], hero_index: 0u64, home_loading: true, home_error: "", shelves: [], continuing: [], library: [],
         query: "", search_request: "", search_loading: false, results: [],
         home_first: [], search_first: [], details: Details.empty(), details_id: "", season: 1u64,
         extras_request: "", runtime: "", cast: [],
@@ -240,6 +242,7 @@ fn State.forget_home(mut s: State) {
     s.continuing = []
     s.home_first.clear()
     s.home_loading = true
+    s.home_error = ""
     s.x.continuing = []
     s.x.upcoming = []
     s.x.watched = Set.new()
@@ -298,6 +301,7 @@ pub fn State.apply_topic(mut s: State, topic: str, data: std.json.Value) {
     if topic == "session" { s.take_session(data) }
     else if topic == "home" {
         s.home_loading = json_bool(data, "loading")
+        s.home_error = json_str(data, "error")
         s.hero = parse_media_list(data, "hero")
         s.shelves = parse_shelves(data)
         s.continuing = parse_media_list(data, "continueWatching")

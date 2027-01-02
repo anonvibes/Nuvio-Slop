@@ -332,3 +332,15 @@ test "the banner fits the window, as in the React app" {
     assert hero_height(1920.0, 1080.0) == 691.0
     assert hero_height(2560.0, 1080.0) > 691.0
 }
+
+test "Home says why it is empty and offers to try again" {
+    let p = Shown { s: State.new() }
+    p.s.screen = .Home
+    p.s.session = "signedIn"
+    p.s.apply_event("{\"topic\":\"home\",\"epoch\":0,\"data\":{\"loading\":false,\"error\":\"network error: connect\",\"hero\":[],\"shelves\":[],\"continueWatching\":[]}}")
+    assert home_trouble_words(p.s.home_error).contains("internet connection")
+    assert click_on(mut p, "Try again")
+    assert params_of(p.s, "home.refresh") == "{\"force\":true}"
+    p.s.apply_event("{\"topic\":\"home\",\"epoch\":0,\"data\":{\"loading\":false,\"error\":null,\"hero\":[],\"shelves\":[],\"continueWatching\":[]}}")
+    assert p.s.home_error.is_empty()
+}

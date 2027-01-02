@@ -66,13 +66,27 @@ fn hero(mut v: ui.View<Msg>, s: State) {
     }
 }
 
+/// The engine's reason Home is empty or stale, in everyday words.
+pub fn home_trouble_words(error: str) -> str {
+    if error.starts_with("network error") || error.starts_with("HTTP ") { "Your catalogs could not be loaded. Check your internet connection, then try again." } else { error.clone() }
+}
+
+fn home_trouble(mut v: ui.View<Msg>, s: State) {
+    let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
+    v.col("trouble", ui.Box { align: .Center, gap: 16.0, pad: ui.Insets.all(32.0) }) { mut v =>
+        paragraph(mut v, "t", home_trouble_words(s.home_error), 80u64, 4u64, 16.0, MUTED)
+        pill(mut v, s, "retry", "Try again", 150.0, false, Msg.Extra(ExtraMsg.Do(act_call("home.refresh", "{\"force\":true}"))))
+    }
+}
+
 pub fn draw_home(mut v: ui.View<Msg>, s: State) {
     v.scroll("home", ui.Box { h: .Fill }) { mut v =>
         // The featured titles come last: their place is kept, so the rows do not jump down under the mouse.
         if !s.hero.is_empty() { hero(mut v, s) }
         else if s.hero_expected() { gap(mut v, "top", hero_height(v.vp().w, v.vp().h)) }
         else { gap(mut v, "top", 90.0) }
-        if s.shelves.is_empty() {
+        if !s.home_error.is_empty() { home_trouble(mut v, s) }
+        else if s.shelves.is_empty() {
             let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
             v.row("empty", ui.Box { justify: .Center, pad: ui.Insets.all(40.0) }) { mut v =>
                 let words = if s.home_loading { "Loading…" } else { "Nothing here yet. Add an add-on to fill Home." }
