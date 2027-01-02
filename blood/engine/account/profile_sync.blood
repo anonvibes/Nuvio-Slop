@@ -222,11 +222,24 @@ fn same_blob(a: Option<std.json.Value>, b: std.json.Value) -> bool {
     }
 }
 
+/// Every file `export_settings_blob` reads.
+fn settings_stores() -> Vec<str> {
+    ["nuvio_theme_settings", "nuvio_poster_card_style", "nuvio_custom_poster_url", "nuvio_card_depth_style",
+        "nuvio_player_settings", "nuvio_stream_badge_settings", "torrent_settings", "nuvio_debrid_settings",
+        "nuvio_tmdb_settings", "nuvio_mdblist_settings", "nuvio_meta_screen_settings",
+        "nuvio_collection_mobile_settings", "nuvio_continue_watching_preferences", "nuvio_trakt_settings",
+        RETIRED_COMMENTS_STORE, "nuvio_episode_release_notifications"]
+}
+
 /// Brings this device and the cloud into line for one profile. A setting changed here since the last
 /// sync is merged and uploaded, never overwritten unread. `current` is false once somebody else is signed in
 /// (or nobody is): an answer that arrives then is dropped.
 pub fn sync_settings(core: nuvio.core.Core, profile_id: i32, user_id: str, current: () -> bool)
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    // A file that cannot be read exports as "nothing chosen", which would look like an edit.
+    for store in settings_stores() {
+        if !core.storage.is_readable(store) { return }
+    }
     let pending_key = nuvio.core.profile_key("tmdb_pending_preferences", profile_id)
     let pending = core.storage.get_string("nuvio_tmdb_settings", pending_key)
     let synced = synced_record(core, profile_id, user_id)
@@ -338,11 +351,24 @@ fn copy_key(v: ProviderCredentialValue) -> ProviderCredentialValue {
     ProviderCredentialValue { provider: v.provider.clone(), field: v.field.clone(), value: v.value.clone() }
 }
 
-/// The account's provider keys over this device's. A key changed here since the last sync is uploaded
-/// first, so its older value is not pulled over it. Gives back the server's refusal, if there was one.
+/// Removes a mark only while it still holds what was sent: an edit made meanwhile stays.
+fn drop_mark(core: nuvio.core.Core, profile_id: i32, provider: str, sent: str) needs { std.sys.Fs, std.sys.Clock } {
+    let key = pending_credential_key(profile_id, provider)
+    if core.storage.get_string(PENDING_PROVIDER_CREDENTIALS_STORE, key) is .Some(held) && held.trim() == sent {
+        core.storage.remove(PENDING_PROVIDER_CREDENTIALS_STORE, key)
+    }
+}
+
+/// The account's provider keys over this device's. Only a key typed here and not yet uploaded (it has a
+/// mark) is sent first, so its older value is not pulled over it. Gives back the server's refusal, if any.
 pub fn sync_provider_keys(core: nuvio.core.Core, profile_id: i32, user_id: str, current: () -> bool) -> Option<nuvio.core.SupabaseError>
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let places = key_places()
+    // A file that cannot be read looks like "no key": nothing is decided from it.
+    if !core.storage.is_readable(PENDING_PROVIDER_CREDENTIALS_STORE) { return .None }
+    for place in places {
+        if !core.storage.is_readable(place.store) { return .None }
+    }
     let local: Vec<ProviderCredentialValue> = []
     let unsent: Vec<ProviderCredentialValue> = []
     for place in places {
@@ -355,20 +381,17 @@ pub fn sync_provider_keys(core: nuvio.core.Core, profile_id: i32, user_id: str, 
             put_stored_text(core, place.store, place.key, profile_id, value)
         }
         let item = ProviderCredentialValue { provider: place.provider.clone(), field: place.field.clone(), value: value }
-        let before = core.storage.get_string(PENDING_PROVIDER_CREDENTIALS_STORE,
-            nuvio.core.profile_key("synced_${place.provider}", profile_id))
-        let changed = match before {
-            // Another account's mark says nothing about this one: its cloud keys win.
-            .Some(text) => text.starts_with("$user_id\n") && text != "$user_id\n${item.value}",
-            .None => false,
-        }
-        if pending.is_some() || changed { unsent.push(copy_key(item)) }
+        // The TMDB key has a second mark of its own.
+        let own_mark = place.provider == "tmdb"
+            && core.storage.get_string(place.store, nuvio.core.profile_key("tmdb_pending_api_key", profile_id)) == .Some(item.value.clone())
+        if pending.is_some() || own_mark { unsent.push(copy_key(item)) }
         local.push(item)
     }
     if !unsent.is_empty() && push_keys(core, profile_id, unsent) is .Some(error) { return .Some(error) }
     if !current() { return .None }
     for item in unsent {
-        core.storage.remove(PENDING_PROVIDER_CREDENTIALS_STORE, pending_credential_key(profile_id, item.provider))
+        drop_mark(core, profile_id, item.provider, item.value)
+        if item.provider == "tmdb" { nuvio.metadata.clear_pending_tmdb_api_key(core.storage, profile_id, item.value) }
     }
     let asked = try core.supabase.rpc("sync_pull_provider_credentials", "{\"p_profile_id\":$profile_id}")
     let answer = match move asked {
@@ -401,11 +424,5 @@ pub fn sync_provider_keys(core: nuvio.core.Core, profile_id: i32, user_id: str, 
         if !sent && !value.value.is_empty() && !has_row.contains(value.provider) { missing.push(copy_key(value)) }
     }
     if !missing.is_empty() && push_keys(core, profile_id, missing) is .Some(error) { return .Some(error) }
-    if !current() { return .None }
-    for place in places {
-        let value = stored_text(core, place.store, place.key, profile_id).trim().clone()
-        core.storage.put_string(PENDING_PROVIDER_CREDENTIALS_STORE,
-            nuvio.core.profile_key("synced_${place.provider}", profile_id), .Some("$user_id\n$value"))
-    }
     .None
 }

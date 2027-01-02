@@ -104,6 +104,7 @@ pub fn DebridSettingsRepository.set_provider_api_key(r: DebridSettingsRepository
     // A key arriving after the settings were synced turns the saved switch back on.
     s.enabled = store.load_boolean(storage, ENABLED_KEY) == .Some(true) && s.has_resolver_provider()
     store.save_string(storage, provider_api_key_key(provider.id), normalized)
+    nuvio.account.record_key_edit(storage, profile_id, "debrid:${provider.id}", normalized)
     r.keep(s)
     .Some(CredentialEdit { provider: "debrid:${provider.id}", value: normalized.clone() })
 }

@@ -966,6 +966,7 @@ pub fn PlayerSettingsRepository.set_anime_skip_client_id(r: PlayerSettingsReposi
             s.values.anime_skip_client_id = value.clone()
             effects.changed = true
             store.save_string(storage, "animeskip_client_id", .Some(value.clone()))
+            nuvio.account.record_key_edit(storage, profile_id, "animeskip", nuvio.content.uni_trim(value))
         }
         effects
     }
@@ -982,6 +983,7 @@ pub fn PlayerSettingsRepository.set_intro_db_api_key(r: PlayerSettingsRepository
             s.values.intro_db_api_key = value.clone()
             effects.changed = true
             store.save_string(storage, "introdb_api_key", .Some(value.clone()))
+            nuvio.account.record_key_edit(storage, profile_id, "introdb", nuvio.content.uni_trim(value))
         }
         effects
     }

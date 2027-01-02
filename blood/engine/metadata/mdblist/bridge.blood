@@ -240,7 +240,11 @@ fn set_mdblist_value(app: nuvio.App, profile_id: i32, call: nuvio.bridge.Call)
         let .Some(raw) = call.opt_str("value") else { fail nuvio.bridge.BridgeError.of("INVALID_ARGUMENT", "$key must be a string") }
         if raw.len() > 2048 { fail nuvio.bridge.BridgeError.of("INVALID_ARGUMENT", "Invalid value for $key") }
         let trimmed: str = nuvio.metadata.unicode_trim(raw)
-        app.core.storage.put_string(SETTINGS_STORE, nuvio.core.profile_key(API_KEY_KEY, profile_id), .Some(move trimmed))
+        let scoped = nuvio.core.profile_key(API_KEY_KEY, profile_id)
+        if (app.core.storage.get_string(SETTINGS_STORE, scoped) ?? "") != trimmed {
+            nuvio.account.record_key_edit(app.core.storage, profile_id, "mdblist", trimmed)
+        }
+        app.core.storage.put_string(SETTINGS_STORE, scoped, .Some(move trimmed))
         return
     }
     if key != "enabled" && key != "showOnHero" {

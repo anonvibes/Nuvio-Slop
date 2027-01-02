@@ -46,7 +46,7 @@ test "a key changed here is uploaded, not overwritten" {
         let core = nuvio.core.Core.for_tests(.Some("https://nuvio.example"))?
         defer nuvio.core.Core.close(move core)
         sync_provider_keys(core, 1, "user-1", { => true })
-        core.storage.put_string("nuvio_tmdb_settings", "tmdb_api_key_1", .Some("typed-here"))
+        nuvio.metadata.save_pending_tmdb_api_key(core.storage, 1, "typed-here")
         sync_provider_keys(core, 1, "user-1", { => true })
         assert (core.storage.get_string("nuvio_tmdb_settings", "tmdb_api_key_1") ?? "") == "typed-here"
     }
@@ -77,6 +77,94 @@ test "an unreadable answer changes nothing" {
         sync_provider_keys(core, 1, "user-1", { => true })
         assert !nuvio.home.pull_collections(core, 1)
         assert (core.storage.get_string("nuvio_tmdb_settings", "tmdb_api_key_1") ?? "") == "mine"
+        assert synced_record(core, 1, "user-1").is_none()
+    }
+}
+
+test "a key that only differs from what was last seen is not uploaded over the account's" {
+    provide { http.Client.Stub(sync_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        for stale in ["stale-here", ""] {
+            let core = nuvio.core.Core.for_tests(.Some("https://nuvio.example"))?
+            defer nuvio.core.Core.close(move core)
+            core.storage.put_string("nuvio_pending_provider_credentials", "synced_tmdb_1", .Some("user-1\nseen-before"))
+            core.storage.put_string("nuvio_tmdb_settings", "tmdb_api_key_1", .Some(stale.clone()))
+            sync_provider_keys(core, 1, "user-1", { => true })
+            assert (core.storage.get_string("nuvio_tmdb_settings", "tmdb_api_key_1") ?? "") == "remote-key"
+        }
+    }
+}
+
+test "a key typed here is marked until it has been uploaded" {
+    provide { http.Client.Stub(sync_server()), std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let core = nuvio.core.Core.for_tests(.Some("https://nuvio.example"))?
+        defer nuvio.core.Core.close(move core)
+        let debrid = nuvio.debrid.DebridSettingsRepository.new()
+        let _ = debrid.set_provider_api_key(core.storage, 1, "torbox", " mine ")
+        nuvio.debrid.DebridSettingsRepository.close(move debrid)
+        let player = nuvio.player_settings.PlayerSettingsRepository.new()
+        let _ = player.set_intro_db_api_key(core.storage, 1, "intro")
+        let _ = player.set_anime_skip_client_id(core.storage, 1, "skip")
+        nuvio.player_settings.PlayerSettingsRepository.close(move player)
+        nuvio.metadata.save_pending_tmdb_api_key(core.storage, 1, "typed-here")
+        for (provider, value) in [("debrid:torbox", "mine"), ("introdb", "intro"), ("animeskip", "skip")] {
+            assert (core.storage.get_string("nuvio_pending_provider_credentials", pending_credential_key(1, provider)) ?? "") == value
+        }
+        assert sync_provider_keys(core, 1, "user-1", { => true }).is_none()
+        assert (core.storage.get_string("nuvio_tmdb_settings", "tmdb_api_key_1") ?? "") == "typed-here"
+        assert core.storage.get_string("nuvio_tmdb_settings", "tmdb_pending_api_key_1").is_none()
+        assert core.storage.get_string("nuvio_pending_provider_credentials", pending_credential_key(1, "introdb")).is_none()
+    }
+}
+
+// The saved files and the record the Rust app keeps of them (its `export_settings_blob`, as serde writes it).
+// A difference makes the first start here treat the settings as edited and upload over the account's.
+test "the settings of the Rust app's saved files export as the Rust app recorded them" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let core = nuvio.core.Core.for_tests(.Some("https://nuvio.example"))?
+        defer nuvio.core.Core.close(move core)
+        let saved: Vec<(str, str, str)> = [
+            ("nuvio_theme_settings", "selected_theme_1", "CRIMSON"),
+            ("nuvio_theme_settings", "amoled_enabled_1", "true"),
+            ("nuvio_poster_card_style", "poster_card_style_1", " {\"widthDp\":120} "),
+            ("nuvio_custom_poster_url", "custom_poster_enabled_screens_1", "[\"search\",\"home\"]"),
+            ("nuvio_player_settings", "show_loading_overlay_1", "false"),
+            ("nuvio_player_settings", "hold_to_speed_value_1", "2.0"),
+            ("nuvio_player_settings", "next_episode_threshold_percent_v2_1", "99.5"),
+            ("nuvio_player_settings", "next_episode_threshold_minutes_before_end_v2_1", "0.1"),
+            ("nuvio_player_settings", "subtitle_font_size_sp_1", "18"),
+            ("nuvio_player_settings", "preferred_audio_language_1", "ja"),
+            ("nuvio_player_settings", "stream_auto_play_selected_addons_1", "[\"b\",\"a\",\"b\"]"),
+            ("nuvio_player_settings", "animeskip_client_id_1", "secret"),
+            ("nuvio_player_settings", "introdb_api_key_1", "secret"),
+            ("nuvio_player_settings", "a_setting_from_a_newer_version_1", "x"),
+            ("nuvio_debrid_settings", "debrid_enabled_1", "true"),
+            ("nuvio_debrid_settings", "debrid_torbox_api_key_1", "secret"),
+            ("nuvio_debrid_settings", "debrid_stream_max_results_1", "20"),
+            ("nuvio_tmdb_settings", "tmdb_language_1", "de"),
+            ("nuvio_tmdb_settings", "tmdb_enabled_1", "true"),
+            ("nuvio_tmdb_settings", "tmdb_api_key_1", "secret"),
+            ("nuvio_mdblist_settings", "mdblist_use_imdb_1", "false"),
+        ]
+        for (store, key, value) in saved { core.storage.put_string(store, key, .Some(value.clone())) }
+        let recorded = "{\"version\":4,\"features\":{\"theme_settings\":{\"amoled_enabled\":{\"type\":\"boolean\",\"value\":true},\"selected_theme\":{\"type\":\"string\",\"value\":\"CRIMSON\"}},\"poster_card_style_settings_payload\":\"{\\\"widthDp\\\":120}\",\"custom_poster_url_pattern\":\"\",\"custom_poster_enabled_screens\":\"home,search\",\"card_depth_style_settings_payload\":\"\",\"player_settings\":{\"hold_to_speed_value\":{\"type\":\"float\",\"value\":2.0},\"next_episode_threshold_minutes_before_end_v2\":{\"type\":\"float\",\"value\":0.1},\"next_episode_threshold_percent_v2\":{\"type\":\"float\",\"value\":99.5},\"preferred_audio_language\":{\"type\":\"string\",\"value\":\"ja\"},\"show_loading_overlay\":{\"type\":\"boolean\",\"value\":false},\"stream_auto_play_selected_addons\":{\"type\":\"string_set\",\"value\":[\"a\",\"b\"]},\"subtitle_font_size_sp\":{\"type\":\"int\",\"value\":18}},\"stream_badge_settings\":{},\"p2p_settings\":{\"p2p_enabled\":false,\"enable_upload\":true,\"hide_torrent_stats\":false},\"debrid_settings\":{\"debrid_enabled\":{\"type\":\"boolean\",\"value\":true},\"debrid_stream_max_results\":{\"type\":\"int\",\"value\":20}},\"tmdb_settings\":{\"tmdb_enabled\":{\"type\":\"boolean\",\"value\":true},\"tmdb_language\":{\"type\":\"string\",\"value\":\"de\"}},\"mdblist_settings\":{\"mdblist_use_imdb\":{\"type\":\"boolean\",\"value\":false}},\"meta_screen_settings_payload\":\"\",\"collection_mobile_settings_payload\":\"\",\"continue_watching_settings_payload\":\"\",\"trakt_settings_payload\":\"\",\"trakt_comments_settings\":{},\"notifications_settings\":{\"episode_release_alerts_enabled\":false}}}"
+        core.storage.put_string("nuvio_tmdb_settings", "synced_profile_settings_1", .Some("user-1\n$recorded"))
+        let .Some(before) = synced_record(core, 1, "user-1") else { assert false
+            return }
+        let .Some(now) = export_settings_blob(core, 1) else { assert false
+            return }
+        if !same_json(before, now) { assert before.encode() == now.encode() }
+    }
+}
+
+test "an unreadable settings file uploads nothing" {
+    let config = sync_server()
+    provide { http.Client.Stub(move config), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/nuvio-test/data/nuvio_player_settings.properties")?
+        let core = nuvio.core.Core.for_tests(.Some("https://nuvio.example"))?
+        defer nuvio.core.Core.close(move core)
+        assert !core.storage.is_readable("nuvio_player_settings")
+        sync_settings(core, 1, "user-1", { => true })
+        assert core.storage.get_string("nuvio_poster_card_style", "poster_card_style_1").is_none()
         assert synced_record(core, 1, "user-1").is_none()
     }
 }

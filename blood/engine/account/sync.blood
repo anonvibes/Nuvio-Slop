@@ -725,6 +725,14 @@ pub fn merge_remote_credentials(
     .{ profile_id: local.profile_id, values: values }
 }
 
+/// A key typed here (empty for one removed): the next sync uploads it before it pulls (Rust's
+/// `record_local_edit`).
+pub fn record_key_edit(storage: nuvio.core.Storage, profile_id: i32, provider: str, value: str)
+    needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_string(PENDING_PROVIDER_CREDENTIALS_STORE, pending_credential_key(profile_id, provider),
+        .Some(value.clone()))
+}
+
 // The store key a pending provider key is kept under.
 pub fn pending_credential_key(profile_id: i32, provider: str) -> str {
     "pending_${provider}_$profile_id"
