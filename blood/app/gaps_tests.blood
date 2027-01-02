@@ -444,3 +444,22 @@ test "of the searches waiting to be sent only the newest goes" {
     assert sent.id == "b3"
     std.sync.Channel.release(move waiting)
 }
+
+test "the community page fetches its lists as it opens and shows the names" {
+    let p = Shown { s: State.new() }
+    p.s.screen = .Settings
+    p.s.apply_event("{\"topic\":\"about\",\"epoch\":0,\"data\":{\"membership\":{},\"community\":{\"contributorsConfigured\":true}}}")
+    update(mut p.s, Msg.Extra(ExtraMsg.Do(Act.Page("community"))))
+    assert calls_to(p.s, "about.refreshCommunity") == 2u64
+    assert p.s.asking("contributors")
+    let ids: Vec<str> = []
+    for r in p.s.outbox { if r.method == "about.refreshCommunity" { ids.push(r.id.clone()) } }
+    p.s.apply_reply(ids[0], "about.refreshCommunity", "{\"epoch\":0,\"result\":{\"kind\":\"contributors\",\"items\":[{\"login\":\"someone\"}]}}")
+    p.s.apply_reply(ids[1], "about.refreshCommunity", "{\"epoch\":0,\"result\":{\"kind\":\"supporters\",\"items\":[]}}")
+    let found = false
+    for row in rows_community(p.s) {
+        if row is .Info { title, value } { if title == "someone" { found = true } }
+    }
+    assert found
+    assert !p.s.asking("contributors")
+}

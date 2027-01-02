@@ -170,13 +170,19 @@ pub fn rows_community(s: State) -> Vec<Row> {
         button_row(mut rows, "Supporter membership", "Opens in your browser.", if supporter { "Manage" } else { "View" }, open_url(url))
     }
     head(mut rows, "COMMUNITY")
-    // A copy built without a contributors address can only show supporters, as in React.
-    let kinds: Vec<str> = ["contributors", "supporters"]
-    if !jbool_or(community, "contributorsConfigured", true) { let _ = kinds.remove(0u64) ?? "" }
-    for kind in kinds {
-        let list = jlist(s.topic(kind), "items")
+    // A build without a contributors address has only supporters to show.
+    let none = community.get_view("contributorsConfigured") is .Some(flag) && flag.as_bool() == .Some(false)
+    for kind in ["contributors", "supporters"] {
+        if none && kind == "contributors" { continue }
+        let answer = s.topic(kind)
+        let list = jlist(answer, "items")
         let title = if kind == "contributors" { "Contributors" } else { "Supporters" }
-        button_row(mut rows, title, if list.is_empty() { "" } else { "${list.len()} people" }, "Load", fetch("about.refreshCommunity", obj("kind", quoted(kind)), kind))
+        let state = if s.asking(kind) { "Loading…" }
+            else if answer.is_null() { "Could not be loaded." }
+            else if list.len() == 1u64 { "1 person" }
+            else { "${list.len()} people" }
+        button_row(mut rows, title, state, "Reload",
+            Act.Fetch { method: "about.refreshCommunity", params: obj("kind", quoted(kind)), into: kind.clone() })
         for i in 0..std.num.min(list.len(), 100u64) {
             let login = json_str(list[i], "login")
             let name = if login.is_empty() { json_str(list[i], "name") } else { login }

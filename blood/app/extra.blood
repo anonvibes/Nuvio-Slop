@@ -415,6 +415,20 @@ fn State.change(mut s: State, method: str, params: str) {
     let _ = s.x.changes.insert(move id)
 }
 
+/// Both lists of the Community page, fetched as it opens.
+fn State.ask_community(mut s: State) {
+    for kind in ["contributors", "supporters"] {
+        let _ = s.x.data.remove(kind)
+        s.act(Act.Fetch { method: "about.refreshCommunity", params: obj("kind", quoted(kind)), into: kind.clone() })
+    }
+}
+
+/// Whether an answer to be kept under `topic` is still on its way.
+pub fn State.asking(s: State, topic: str) -> bool {
+    for waited in s.x.asked.values_view() { if waited == topic { return true } }
+    false
+}
+
 /// The key was checked: keep it when the service accepted it.
 fn State.save_debrid_key(mut s: State, provider: str, valid: bool) {
     let key = s.x.drafts.lookup("debrid:$provider") ?? ""
@@ -489,6 +503,7 @@ fn State.act(mut s: State, act: Act) {
             s.x.picker = ""
             s.notice = ""
             if page == "tracking" { s.resume_trackers() }
+            if page == "community" { s.ask_community() }
             s.refresh_screen()
         },
         .Show(screen) => s.go(screen),
