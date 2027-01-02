@@ -251,6 +251,12 @@ fn set_mdblist_value(app: nuvio.App, profile_id: i32, call: nuvio.bridge.Call)
     app.core.storage.put_boolean(SETTINGS_STORE, nuvio.core.profile_key(stored, profile_id), value)
 }
 
+/// A settings change shows on the Home banner at once (Rust's runtime subscribes to the settings).
+fn refresh_home_ratings(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    app.home.home.load_hero_ratings(app, { => })
+    app.bridge.emit("home", nuvio.home.home_json(app))
+}
+
 /// Hides a list from Nuvio, or shows it again with its titles (library.rs `set_list_visible`).
 fn set_list_visible(app: nuvio.App, scope: MdbListAuthScope, key: str, visible: bool)
     needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
@@ -319,6 +325,7 @@ pub fn mdblist_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     let scope = current_account(app)
     if method == "mdblist.set" {
         set_mdblist_value(app, scope.profile_id, call)?
+        refresh_home_ratings(app)
     } else if method == "mdblist.setListVisible" {
         let key = call.str_param("key")?.clone()
         let visible = call.bool_param("visible")?
@@ -331,6 +338,7 @@ pub fn mdblist_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         }
         let enabled = call.bool_param("enabled")?
         app.core.storage.put_boolean(SETTINGS_STORE, nuvio.core.profile_key("mdblist_use_$provider", scope.profile_id), enabled)
+        refresh_home_ratings(app)
     } else if method == "mdblist.connect" {
         let url = connect_account(app, scope)
         let state = app.metadata.mdblist.client.store.state()

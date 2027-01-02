@@ -1,0 +1,100 @@
+namespace nuvio.metadata.mdblist
+
+// The ratings lookup of MdbListRatingsClient (ratings.rs), for the Home banner. The caller keeps the
+// answers; `MdbListRatingsRepository`'s own cache and 50 ms batching window are not needed for one list.
+
+const MAX_RATINGS_BATCH: u64 = 200
+
+/// The settings when ratings are wanted on the Home banner, with the connected account filled in.
+pub fn hero_rating_settings(app: nuvio.App) -> Option<MdbListSettings> needs { std.sys.Fs } {
+    let profile_id = app.account.active_profile_id()
+    let saved = load_mdblist_settings(app.core.storage, profile_id)
+    if !(saved.enabled && saved.show_on_hero) { return .None }
+    app.metadata.mdblist.client.store.select_profile(app.core.storage, profile_id)
+    let scope = app.metadata.mdblist.client.store.scope()
+    let auth = app.metadata.mdblist.client.store.state()
+    let settings = saved.with_account(auth.is_authenticated, scope, profile_id)
+    if !settings.is_active() || settings.enabled_providers_in_priority_order().is_empty() { return .None }
+    .Some(move settings)
+}
+
+/// The first "tt…" id in the text.
+pub fn imdb_id_in(text: str) -> Option<str> {
+    let parts = text.split("tt")
+    for i in 1..parts.len() {
+        let end: u64 = 0
+        while end < parts[i].len() && parts[i].byte(end) >= '0' && parts[i].byte(end) <= '9' { end += 1 }
+        if end > 0 {
+            let digits = parts[i][0..end].clone()
+            return .Some("tt$digits")
+        }
+    }
+    .None
+}
+
+priv fn key_request(url: str, body: Option<str>) -> Option<str> needs { http.Client, std.sys.Clock } {
+    let request = if body.is_some() { http.ClientRequest.post(url) } else { http.ClientRequest.get(url) }
+    let built = request.with_timeout(http.ClientTimeout { connect_ms: nuvio.core.CONNECT_TIMEOUT_MS,
+        headers_ms: nuvio.core.REQUEST_TIMEOUT_MS, total_ms: nuvio.core.REQUEST_TIMEOUT_MS })
+    if body is .Some(text) {
+        let next = try built.clone().with_header("Content-Type", "application/json")
+        if next is .Ok(ready) { built = ready.clone() } else { return .None }
+        built = built.clone().with_text_body(text)
+    }
+    let reply = try nuvio.core.send(move built)
+    let .Ok(response) = reply else { return .None }
+    let status = response.status.to_i32()
+    if status < 200 || status >= 300 { return .None }
+    .Some(response.text())
+}
+
+/// The ratings of up to one batch of titles of one kind ("movie" or "show"), by IMDb id; a title the service
+/// says nothing about gets an empty list. None: the request failed, ask again later.
+pub fn fetch_title_ratings(app: nuvio.App, settings: MdbListSettings, media_type: str, ids: [str])
+    -> Option<Map<str, Vec<nuvio.content.MetaExternalRating>>> needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    if ids.is_empty() || ids.len() > MAX_RATINGS_BATCH { return .None }
+    let .Some(credential) = settings.credential() else { return .None }
+    let single = ids.len() == 1
+    let path: str = if single { "/imdb/$media_type/${ids[0]}/" } else { "/imdb/$media_type/" }
+    let body: Option<str> = .None
+    if !single {
+        let quoted: Vec<str> = []
+        for i in 0..ids.len() { quoted.push(std.json.encode(ids[i].clone())) }
+        body = .Some("{\"ids\":[${std.text.join(quoted, ",")}],\"append_to_response\":[\"keyword\"]}")
+    }
+    let reply: Option<str> = match credential {
+        .ApiKey { key } => {
+            let encoded = form_encode(key)
+            let extra: str = if single { "&append_to_response=keyword" } else { "" }
+            key_request("$MDBLIST_BASE_URL$path?apikey=$encoded$extra", body)
+        },
+        .Account { scope } => {
+            let query: Vec<nuvio.metadata.QueryParam> = []
+            if single { query.push(nuvio.metadata.QueryParam { name: "append_to_response", value: "keyword" }) }
+            let method: MdbListHttpMethod = if single { MdbListHttpMethod.Get } else { MdbListHttpMethod.Post }
+            let accepted: Vec<i32> = []
+            let sent = try app.metadata.mdblist.client.call(app.core.storage, method, path, query.view_of(),
+                body ?? "", scope, accepted.view_of())
+            match sent {
+                .Ok(response) => .Some(response.body.clone()),
+                .Err(_) => .None,
+            }
+        },
+    }
+    let .Some(text) = reply else { return .None }
+    let out: Map<str, Vec<nuvio.content.MetaExternalRating>> = Map.new()
+    if single {
+        let parsed = try parse_mdb_list_ratings(text)
+        let .Ok(ratings) = parsed else { return .None }
+        out.insert(ids[0].clone(), ratings.clone())
+    } else {
+        let parsed = try parse_mdb_list_ratings_batch(text)
+        let .Ok(found) = parsed else { return .None }
+        for i in 0..ids.len() {
+            let ratings: Vec<nuvio.content.MetaExternalRating> = []
+            if found.lookup(ids[i]) is .Some(list) { ratings = list.clone() }
+            out.insert(ids[i].clone(), move ratings)
+        }
+    }
+    .Some(move out)
+}

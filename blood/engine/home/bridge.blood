@@ -143,11 +143,15 @@ pub fn home_json(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
     if profiles.state.active_profile is .Some(p) { profile = .Some(nuvio.account.copy_profile(p)) }
     let for_kids = nuvio.account.for_kids_catalogs(addons.addons.clone(), profile)
     let hero: Vec<HomeCard> = []
+    let ratings = nuvio.metadata.mdblist.hero_rating_settings(app)
     for item in state.hero_items {
         let enriched = item.clone()
         if app.home.home.hero_meta(item.stable_key()) is .Some(meta) { enriched = with_hero_meta(item, meta.clone()) }
-        // MDBList ratings on the banner are not ported, so none are shown.
-        enriched.external_ratings = []
+        enriched.external_ratings = if ratings is .Some(settings) {
+            app.home.home.hero_ratings_for(item, settings)
+        } else {
+            []
+        }
         hero.push(home_card(enriched))
     }
     let shelves: Vec<Shelf> = []

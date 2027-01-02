@@ -23,6 +23,8 @@ pub struct HomeInner {
     pub sections: Map<str, HomeCatalogSection> = Map.new(),
     pub fetched_at: Map<str, i64> = Map.new(),
     pub hero_metas: Map<str, HomeHeroMeta> = Map.new(),
+    // MDBList ratings of banner titles, by "movie|tt1" / "show|tt1".
+    pub hero_ratings: Map<str, Vec<nuvio.content.MetaExternalRating>> = Map.new(),
     pub last_error: Option<str> = .None,
     // The banner shown when no catalog gives one: titles out of the user's collections.
     pub catalog_hero_empty: bool = false,
@@ -59,6 +61,7 @@ pub fn HomeRepository.clear(r: HomeRepository) {
         s.sections = Map.new()
         s.fetched_at = Map.new()
         s.hero_metas = Map.new()
+        s.hero_ratings = Map.new()
         s.last_error = .None
         s.catalog_hero_empty = false
         s.collection_key = ""
@@ -539,14 +542,77 @@ fn HomeRepository.fill_collection_hero(r: HomeRepository, app: nuvio.App, profil
     if shown { on_update() }
 }
 
-/// Fills in the banner titles' details, all at once. MDBList ratings are left out.
+/// "movie|tt1": what a banner title's MDBList ratings are filed under. None without an IMDb id.
+fn hero_rating_key(r: HomeRepository, item: MetaPreview) -> Option<str> {
+    let imdb: Option<str> = nuvio.metadata.mdblist.imdb_id_in(item.id)
+    if imdb.is_none() {
+        if r.hero_meta(item.stable_key()) is .Some(meta) {
+            if meta.details is .Some(d) {
+                imdb = nuvio.metadata.mdblist.imdb_id_in(d.id)
+                if imdb.is_none() && d.imdb_id is .Some(other) { imdb = nuvio.metadata.mdblist.imdb_id_in(other) }
+            }
+        }
+    }
+    let .Some(id) = imdb else { return .None }
+    let kind: str = if std.text.eq_ignore_ascii_case(item.type_.trim(), "movie") { "movie" } else { "show" }
+    .Some("$kind|$id")
+}
+
+/// The ratings the banner shows for a title, as the settings are now.
+pub fn HomeRepository.hero_ratings_for(r: HomeRepository, item: MetaPreview, settings: nuvio.metadata.mdblist.MdbListSettings)
+    -> Vec<nuvio.content.MetaExternalRating> {
+    let .Some(key) = hero_rating_key(r, item) else { return [] }
+    let all: Vec<nuvio.content.MetaExternalRating> = r.inner.with { mut s =>
+        let out: Vec<nuvio.content.MetaExternalRating> = []
+        if s.hero_ratings.lookup(key) is .Some(found) { out = found.clone() }
+        move out
+    }
+    let providers = settings.enabled_providers_in_priority_order()
+    nuvio.metadata.mdblist.select_ratings(all.view_of(), providers.view_of())
+}
+
+/// Asks MDBList about the banner titles it has not answered for yet.
+pub fn HomeRepository.load_hero_ratings(r: HomeRepository, app: nuvio.App, on_update: () -> ())
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let .Some(settings) = nuvio.metadata.mdblist.hero_rating_settings(app) else { return }
+    let movies: Vec<str> = []
+    let shows: Vec<str> = []
+    for item in r.ui_state().hero_items {
+        let .Some(key) = hero_rating_key(r, item) else { continue }
+        if (r.inner.with { mut s => s.hero_ratings.lookup(key).is_some() }) { continue }
+        let parts = key.split("|")
+        if parts[0] == "movie" { movies.push(parts[1].clone()) } else { shows.push(parts[1].clone()) }
+    }
+    let changed = false
+    let kinds: Vec<str> = ["movie", "show"]
+    for k in 0..kinds.len() {
+        let kind = kinds[k].clone()
+        let ids: Vec<str> = if k == 0u64 { movies.clone() } else { shows.clone() }
+        if ids.is_empty() { continue }
+        let .Some(found) = nuvio.metadata.mdblist.fetch_title_ratings(app, settings, kind, ids.view_of()) else { continue }
+        for i in 0..ids.len() {
+            if found.lookup(ids[i]) is .Some(list) {
+                let key = "$kind|${ids[i]}"
+                let ratings = list.clone()
+                r.inner.with { mut s => s.hero_ratings.insert(key, ratings.clone()) }
+                changed = true
+            }
+        }
+    }
+    if changed { on_update() }
+}
+
+/// Fills in the banner titles' details, all at once, then their MDBList ratings.
 pub fn HomeRepository.load_hero_metas(r: HomeRepository, app: nuvio.App, on_update: () -> ())
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let wanted: Vec<MetaPreview> = []
     for item in r.ui_state().hero_items {
         if r.hero_meta(item.stable_key()).is_none() { wanted.push(item.clone()) }
     }
-    if wanted.is_empty() { return }
+    if wanted.is_empty() {
+        r.load_hero_ratings(app, on_update)
+        return
+    }
     let _done = std.tasks.for_n_bounded(wanted.len(), ROWS_AT_ONCE) { i =>
         let item = wanted[i].clone()
         if app.content.details.fetch(app, item.type_, item.id, true) is .Some(details) {
@@ -555,4 +621,5 @@ pub fn HomeRepository.load_hero_metas(r: HomeRepository, app: nuvio.App, on_upda
         true
     }
     on_update()
+    r.load_hero_ratings(app, on_update)
 }

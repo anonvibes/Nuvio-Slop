@@ -1,0 +1,44 @@
+namespace nuvio
+
+// MDBList ratings on the Home banner, against a stand-in MDBList; no real account or key.
+
+fn ratings_server() -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("") })
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/imdb/movie/tt1/" }, 200u16,
+        "{\"ratings\":[{\"source\":\"tmdb\",\"value\":76},{\"source\":\"imdb\",\"value\":8.1}]}"))
+    config.routes.push(http.StubRoute.text(.Post, .Exact { path: "/imdb/show/" }, 200u16,
+        "[{\"imdb_id\":\"tt2\",\"ratings\":[{\"source\":\"imdb\",\"value\":7}]}]"))
+    move config
+}
+
+fn set_mdblist(app: App, key: str, value: std.json.Value) needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let params = std.json.object()
+    params.push("key", std.json.Value.Str { value: key.clone() })
+    params.push("value", value)
+    let call = nuvio.bridge.Call { id: "1", method: "mdblist.set", epoch: 1u64, params: params.finish() }
+    let _ = try nuvio.metadata.mdblist.mdblist_handle(app, call)
+}
+
+test "the Home banner carries the MDBList ratings the settings ask for" {
+    provide { http.Client.Stub(ratings_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        app.home.home.inner.with { mut s =>
+            s.ui.hero_items = [
+                nuvio.home.MetaPreview { id: "tt1", type_: "movie", name: "Film" },
+                nuvio.home.MetaPreview { id: "tt2", type_: "series", name: "Show" },
+                nuvio.home.MetaPreview { id: "tt3", type_: "series", name: "Unrated" },
+            ]
+        }
+        set_mdblist(app, "apiKey", std.json.Value.Str { value: "test-key" })
+        set_mdblist(app, "enabled", std.json.Value.Bool { value: true })
+        assert !nuvio.home.home_json(app).contains("\"value\":8.1")
+        set_mdblist(app, "showOnHero", std.json.Value.Bool { value: true })
+        let shown = nuvio.home.home_json(app)
+        assert shown.contains("\"value\":8.1")
+        assert shown.contains("\"value\":76")
+        assert shown.contains("\"value\":7.0") || shown.contains("\"value\":7}")
+        set_mdblist(app, "showOnHero", std.json.Value.Bool { value: false })
+        assert !nuvio.home.home_json(app).contains("\"value\":8.1")
+    }
+}

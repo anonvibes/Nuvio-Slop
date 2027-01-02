@@ -32,7 +32,8 @@ Left out of those:
 - TMDB folder sources show their titles (`tmdb_collection_source`), and with no catalog banner it is
   filled from collections (stand-in server only). Home's collection rows are drawn by the screens from
   the `collections` and `appearance` topics, now sent after an account download and a profile switch.
-- No MDBList banner ratings.
+- MDBList ratings on the banner come after the titles' details, with no 5 s limit of their own. With a connected
+  account (rather than an API key) the ratings request has not been tested.
 
 `extras.blood` (2027-01-02, guest and stand-in only): `home.extras.snapshot/refresh`, the "homeExtras" topic,
 `home.continueWatching.*`, `home.resumePrompt.consume`, and `advanced.clearContinueWatchingCache`. Differences:
