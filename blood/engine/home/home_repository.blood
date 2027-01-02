@@ -14,6 +14,10 @@ const ROWS_AT_ONCE: u64 = 8
 pub struct HomeInner {
     pub ui: HomeUiState = HomeUiState {},
     pub request_key: str = "",
+    // The load now running: its number (0 is none) and what it asked for.
+    pub active_run: u64 = 0,
+    pub runs: u64 = 0,
+    pub active_key: str = "",
     pub sections: Map<str, HomeCatalogSection> = Map.new(),
     pub fetched_at: Map<str, i64> = Map.new(),
     pub hero_metas: Map<str, HomeHeroMeta> = Map.new(),
@@ -45,11 +49,20 @@ pub fn HomeRepository.clear(r: HomeRepository) {
     r.inner.with { mut s =>
         s.ui = HomeUiState {}
         s.request_key = ""
+        s.active_run = 0
         s.sections = Map.new()
         s.fetched_at = Map.new()
         s.hero_metas = Map.new()
         s.last_error = .None
     }
+}
+
+fn HomeRepository.is_loading_key(r: HomeRepository, key: str) -> bool {
+    r.inner.with { mut s => s.active_run != 0 && s.active_key == key }
+}
+
+fn HomeRepository.run_ended(r: HomeRepository, run: u64) {
+    r.inner.with { mut s => if s.active_run == run { s.active_run = 0 } }
 }
 
 /// One page of an add-on catalog.
@@ -287,6 +300,10 @@ pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on
         let key = cache_keys[i].clone()
         joined = "$joined$key"
     }
+    // The same rows are already on their way: wait for them and only apply today's settings.
+    if !force {
+        while !app.bridge.shutdown_requested() && r.is_loading_key(joined) { std.time.sleep(std.time.millis(50)) }
+    }
     let plan = HomePlan {
         pattern: load_custom_poster_pattern(app.core.storage, profile_id),
         today: nuvio.watch.today_iso_date(),
@@ -317,6 +334,15 @@ pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on
         }
         out
     }
+    let run: u64 = 0
+    if !to_fetch.is_empty() {
+        run = r.inner.with { mut s =>
+            s.runs += 1
+            s.active_run = s.runs
+            s.active_key = plan.request_key.clone()
+            s.runs
+        }
+    }
     r.publish(plan, !to_fetch.is_empty(), to_fetch.is_empty())
     on_update()
     // Rows are asked for several at once.
@@ -343,7 +369,10 @@ pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on
                     true
                 }
             }
-            if !current { return }
+            if !current {
+                r.run_ended(run)
+                return
+            }
         }
         r.publish(plan, true, false)
         on_update()
@@ -351,6 +380,7 @@ pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on
     }
     if !to_fetch.is_empty() {
         r.publish(plan, false, true)
+        r.run_ended(run)
         on_update()
     }
 }

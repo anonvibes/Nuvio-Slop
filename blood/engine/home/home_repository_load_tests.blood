@@ -29,3 +29,22 @@ test "Home loads an add-on's row and banner" {
         assert json.contains("\"hasMore\":false}]")
     }
 }
+
+test "two automatic Home loads at once fetch the rows once" {
+    provide { http.Client.Stub(row_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        app.content.addons.initialize(app.core)
+        let _ = app.content.addons.add_addon(app.core, app.bridge, "https://cat.example/manifest.json")
+        let shown = std.sync.Mutex.new(0u64)
+        let _done = std.tasks.for_n_bounded(2u64, 2u64) { i =>
+            app.home.home.refresh(app, false, { => shown.with { mut n => n += 1 } })
+            true
+        }
+        // The load shows: started, the row, finished. The one that waited only shows the result.
+        assert std.sync.Mutex.into_inner(move shown) == 4
+        assert app.home.home.ui_state().sections.len() == 1
+        assert app.home.home.ui_state().hero_items.len() == 1
+        assert !app.home.home.ui_state().is_loading
+    }
+}

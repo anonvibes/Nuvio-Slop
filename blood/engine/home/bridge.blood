@@ -165,7 +165,10 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
     app.content.addons.initialize(app.core)
     if call.method == "home.refresh" {
-        app.home.home.refresh(app, true, { => app.bridge.emit(HOME_TOPIC, home_json(app)) })
+        // The screens send `force: false` when they only need rows; the refresh button sends nothing.
+        let force = true
+        if call.params.get_view("force").is_some() { force = call.bool_param("force")? }
+        app.home.home.refresh(app, force, { => app.bridge.emit(HOME_TOPIC, home_json(app)) })
         app.home.home.load_hero_metas(app, { => app.bridge.emit(HOME_TOPIC, home_json(app)) })
         return home_json(app)
     }

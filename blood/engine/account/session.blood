@@ -421,7 +421,7 @@ pub fn load_profile_data(app: nuvio.App)
     if overtaken(app, epoch) { return }
     publish(app, "library")
     publish(app, "libraryExtras")
-    app.home.home.refresh(app, true, { => publish(app, "home") })
+    app.home.home.refresh(app, false, { => publish(app, "home") })
     if overtaken(app, epoch) { return }
     app.home.home.load_hero_metas(app, { => publish(app, "home") })
 }
