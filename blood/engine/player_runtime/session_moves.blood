@@ -570,7 +570,18 @@ pub fn Session.publish_next(mut s: Session, app: nuvio.App) needs { std.sys.Fs }
 pub fn Session.cancel_next(mut s: Session) {
     s.next.cancel_auto_play()
     s.episode_pick = .None
+    // A next episode still being looked up is called off too, its fallback with it.
+    if s.next_lookup().is_some() { s.pick = .None }
     s.next.publish_fields(mut s.controls, s.args.is_series(), s.still.countdown, false)
+}
+
+/// The episode whose auto-picked stream is still being looked up.
+fn Session.next_lookup(s: Session) -> Option<str> {
+    let .Some(waiting) = s.pick else { return .None }
+    match waiting.kind {
+        .Episode { video, automatic: _, tried } => if tried.is_some() { .Some(video.id.clone()) } else { .None },
+        _ => .None,
+    }
 }
 
 pub fn Session.cancel_still(mut s: Session) {
@@ -639,6 +650,11 @@ pub fn Session.begin_episode_pick(mut s: Session, app: nuvio.App, move video: nu
     if s.next.searching || s.next.countdown.is_some() { return }
     let .Some(card) = episode_card(video) else { return }
     if !card.has_aired { return }
+    // One lookup for an episode at a time: another episode's is dropped, its panel list is about to go.
+    if s.next_lookup() is .Some(waiting) {
+        if waiting == video.id { return }
+        s.pick = .None
+    }
     // A downloaded copy is played without looking for sources.
     if s.play_download(app, video, automatic, now_ms) { return }
     if explicit { s.next.selected = .Some(move card) }

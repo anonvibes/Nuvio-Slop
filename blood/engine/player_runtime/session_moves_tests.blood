@@ -254,6 +254,35 @@ test "a next episode source that debrid cannot give is followed by the next one,
     }
 }
 
+test "opening another episode's list calls off the next episode's lookup and its fallback" {
+    let h = new_host()
+    let p = new_recorder()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let driver = Driver.new()
+        moves_begin(app, mut driver, moves_show(), "tt2:1:1")?
+        let found = std.mem.replace(mut driver.session, .None)
+        let session = found.get()?
+        moves_enable_debrid(app)
+        moves_next_episode(app, mut session, [moves_debrid_stream("aaaa"), moves_debrid_stream("bbbb")])
+        let first = moves_asked(app).get()?
+        let playing: str = session.active.url.clone()
+        session.episodes.videos = [copy_video(session.videos[0]), copy_video(session.videos[1])]
+        // Asking for the same episode again leaves its lookup running.
+        session.begin_episode_pick(app, copy_video(session.videos[1]), false, false, 18000i64)
+        assert session.episode_pick.is_none() && session.pick.is_some()
+        assert session.on_control(app, "openEpisodeStreams", 0.0, 19000i64) is .Stay
+        moves_found(app, .EpisodeStreams, [moves_debrid_stream("cccc")])
+        session.resolved(app, first.ticket, .NotCached, 20000i64)
+        assert moves_asked(app).is_none()
+        assert session.active.url == playing
+        let listed = session.episodes.streams_for.get()?
+        assert listed.id == "tt2:1:1"
+    }
+}
+
 test "dismissing the still watching card leaves the player" {
     let h = new_host()
     let p = new_recorder()
