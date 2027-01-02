@@ -16,6 +16,9 @@ const DOWNLOAD_WORKERS: u64 = 3
 /// How often the sign-in is checked for renewal.
 const REFRESH_CHECK_MS: i64 = 30000i64
 const PULL_SESSION_MS: i64 = 1000i64
+/// The shell waits three seconds for the answer to "app.shutdown" and then ends the process.
+const RENEWAL_WAIT_MS: i64 = 2000i64
+const SHUTDOWN_WAIT_MS: i64 = 3000i64
 const LOOPBACK: u32 = 2130706433
 const LISTENER: u64 = 9223372036854775808
 
@@ -479,6 +482,9 @@ pub fn open_saved_session(app: nuvio.App, registry: Option<str>) -> nuvio.core.S
     sync
 }
 
+/// Closing waits for a renewal that is out: its token has to be saved, as the one it replaced is used up.
+fn holds_for_renewal(renewing: bool, waited_ms: i64) -> bool { renewing && waited_ms < RENEWAL_WAIT_MS }
+
 fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut poll: std.sys.Poller,
     mut sync: nuvio.core.SessionSync)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, nuvio.core.Windows }
@@ -487,6 +493,7 @@ fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut po
     let s = Server { clients: Vec.new_linear<Conn>(), next_id: 0u64 }
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     let stopping_turns: u64 = 0
+    let stopping_at: Option<i64> = .None
     let refresh_at: i64 = nuvio.core.now_millis() + REFRESH_CHECK_MS
     let sync_failed = false
     // Another app shares the saved sign-in, so it is looked at often, and before anything acts on it.
@@ -531,6 +538,13 @@ fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut po
             sync.pull(app.core.supabase)
             let _ = q.beside.try_send(Job.Refresh)
         }
+        if app.bridge.shutdown_requested() && stopping_at is .None {
+            app.core.supabase.stop_renewing()
+            stopping_at = .Some(nuvio.core.now_millis())
+        }
+        let stopping_for: i64 = match stopping_at { .Some(at) => nuvio.core.now_millis() - at, .None => 0i64 }
+        // Asked before `push`, so a renewal that has just ended is saved by it.
+        let held = stopping_at is .Some(_) && holds_for_renewal(app.core.supabase.is_renewing(), stopping_for)
         // Read before `push`: a sign-in lost from here on is looked at by the next turn's `push` first.
         let session = app.core.supabase.session_generation()
         let saved = sync.push(app.core.supabase, app.core.storage)
@@ -546,17 +560,18 @@ fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut po
             sync.pull(app.core.supabase)
             let _ = q.serial.try_send(Job.SessionProblem { problem })
         }
-        deliver(app, q, token, mut s, mut poll)
+        // Nothing is sent while closing waits for a renewal: the answer to "app.shutdown" ends the process.
+        if !held { deliver(app, q, token, mut s, mut poll) }
         if app.account.take_profile_data_request() { let _ = q.beside.try_send(Job.ProfileData) }
         print_logs(app)
         if app.bridge.shutdown_requested() {
             stopping_turns += 1
             // The last reply goes out first; never wait more than about three seconds.
-            if (stopping_turns > 5 && !pending(s)) || stopping_turns > 200 { break .None }
+            if !held && ((stopping_turns > 5 && !pending(s)) || stopping_for > SHUTDOWN_WAIT_MS) { break .None }
         }
         continue(turn + 1)
     }
-    let _ = sync.push(app.core.supabase, app.core.storage)
+    let _ = sync.flush(app.core.supabase, app.core.storage)
     let Server { clients, next_id } = move s
     let rest = move clients
     while rest.len() > 0 {
@@ -691,6 +706,8 @@ pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd, mut sync: nuv
         std.tasks.Task.join_ok(move requests)
         std.tasks.Task.join_ok(move playback)
         std.tasks.Task.join_ok(move publishing)
+        // Whatever the last calls changed.
+        let _ = sync.flush(app.core.supabase, app.core.storage)
     }
     Queues.release(move q)
     try { std.sys.Poll.close(mut poll)? } catch { std.sys.IoError { .. } => {} }

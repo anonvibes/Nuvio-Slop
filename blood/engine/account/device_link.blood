@@ -276,6 +276,6 @@ priv fn complete_device_session(app: nuvio.App, device_code: str, nonce: str, mi
     session.push_str(user)
     // Cancelled while the exchange was out: stay signed out.
     if (app.account.link.with { mut l => l.generation != mine }) { return false }
-    app.core.supabase.import_session(nuvio.core.Session { json: finish_object(move session) })
+    app.core.supabase.sign_in_session(nuvio.core.Session { json: finish_object(move session) })
     true
 }

@@ -202,3 +202,20 @@ test "the network probe reports what it can reach" {
         assert probe_network(true, server).name() == "NoInternet"
     }
 }
+
+test "no renewal is started once the app is closing" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16,
+        body: std.bytes.of_str("{\"access_token\":\"a-new\",\"refresh_token\":\"new\",\"expires_in\":3600}") })),
+        std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let core = Core.for_tests(.Some("https://nuvio.example"))?
+        defer Core.close(move core)
+        if Session.from_json("{\"access_token\":\"a-old\",\"refresh_token\":\"old\"}") is .Some(s) { core.supabase.import_session(s) }
+        let first: Result<Session, SupabaseError> = try core.supabase.refresh_session()
+        assert first.is_ok()
+        assert !core.supabase.is_renewing()
+        core.supabase.stop_renewing()
+        let second: Result<Session, SupabaseError> = try core.supabase.refresh_session()
+        assert second.is_err()
+        assert core.supabase.current_session().is_some()
+    }
+}

@@ -88,7 +88,7 @@ test "a sign-in, a renewal and a sign-out reach the registry" {
             // A sign-in of ours is written.
             let mine = Session.from_json("{\"access_token\":\"third\",\"user\":{\"id\":\"me\"}}")
             assert mine.is_some()
-            if mine is .Some(s) { core.supabase.import_session(s) }
+            if mine is .Some(s) { core.supabase.sign_in_session(s) }
             assert sync.push(core.supabase, core.storage)
             assert (store.load() ?? "").contains("\"third\"")
 
@@ -98,11 +98,39 @@ test "a sign-in, a renewal and a sign-out reach the registry" {
             assert sync.push(core.supabase, core.storage)
             assert (store.load() ?? "").contains("theirs")
 
-            if mine is .Some(s) { core.supabase.import_session(s) }
+            if mine is .Some(s) { core.supabase.sign_in_session(s) }
             assert sync.push(core.supabase, core.storage)
             let _ = core.supabase.clear_session()
             assert sync.push(core.supabase, core.storage)
             assert store.load() is .None
+        }
+    }
+}
+
+test "a sign-in the registry refused is written at a later try" {
+    if std.os.target() is .Windows {
+        provide { Windows, std.sys.MemFs, std.sys.Clock.Live } {
+            let path = "Software\\NuvioBloodTest_retry"
+            let _ = delete_registry_tree(path)
+            defer { let _ = delete_registry_tree(path) }
+            let core = Core.for_tests(.Some("http://127.0.0.1:1")) catch { _ => { assert false
+                return } }
+            defer Core.close(move core)
+            let sync = SessionSync.start(core.supabase, path)
+            let mine = Session.from_json("{\"access_token\":\"mine\",\"user\":{\"id\":\"me\"}}")
+            if mine is .Some(s) { core.supabase.sign_in_session(s) }
+            // A key name longer than Windows allows: the write fails.
+            let long: str = ""
+            for i in 0..30u64 { long.push("0123456789") }
+            sync.path = "$path\\$long"
+            assert !sync.push(core.supabase, core.storage)
+            sync.path = path.clone()
+            // Not at once: no tight loop.
+            assert !sync.push(core.supabase, core.storage)
+            std.time.sleep(std.time.millis(5200))
+            assert sync.push(core.supabase, core.storage)
+            let store = RegistrySessionStore { path: path.clone(), name: session_key("http://127.0.0.1:1") }
+            assert (store.load() ?? "").contains("\"mine\"")
         }
     }
 }

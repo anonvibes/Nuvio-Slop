@@ -6,3 +6,10 @@ test "a connection asked to close stays until its queued call is answered" {
     assert close_due(true, false, 0u64)
     assert !close_due(false, false, 0u64)
 }
+
+test "closing waits a bounded time for a renewal that is out" {
+    assert holds_for_renewal(true, 0i64)
+    assert holds_for_renewal(true, 1999i64)
+    assert !holds_for_renewal(true, 2000i64)
+    assert !holds_for_renewal(false, 0i64)
+}

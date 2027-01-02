@@ -167,6 +167,11 @@ fn detach(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
 /// do what follows only when that changes who is signed in or whether the login is still pending.
 pub fn follow_session(app: nuvio.App)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    // Another account took the saved sign-in while ours was in use: as when ours is refused then.
+    if app.core.supabase.take_displaced() && app.core.supabase.current_session().is_some() {
+        save_auth_flag(app, KEY_HAD_ACCOUNT_SESSION, false)
+        detach(app)
+    }
     take_session(app)
     let auth = app.account.auth_state()
     let handled = app.account.state.with { mut st =>

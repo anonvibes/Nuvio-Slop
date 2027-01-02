@@ -4,6 +4,9 @@ namespace nuvio.core
 // without naming them in every area's signatures, so the server keeps its session in memory and the server
 // loop (which owns this) copies it to and from the registry.
 
+/// How long after a refused write the registry is tried again.
+const RETRY_MS: i64 = 5000i64
+
 /// How old the memory copy of the saved sign-in may get. Another app can renew it at any moment, and a
 /// refresh token used twice signs both out. Kept below the server's 10 s grace for a reused token.
 const SAVED_CHECK_MS: i64 = 1000i64
@@ -24,6 +27,11 @@ pub struct SessionSync {
     priv held: str
     /// When the registry was last looked at.
     priv read_at: i64
+    /// The sign-ins made here that have been written.
+    priv sign_ins: u64
+    /// The change that could not be written, and when to try it again.
+    priv failed: u64
+    priv retry_at: i64
 }
 
 fn server_url(supabase: Supabase) -> str {
@@ -40,7 +48,7 @@ fn store_at(path: str, url: str) -> RegistrySessionStore {
 
 /// For every mode but the real one.
 pub fn SessionSync.off() -> SessionSync {
-    SessionSync { active: false, path: "", url: "", generation: 0u64, written: "", owner: "", held: "", read_at: 0i64 }
+    SessionSync { active: false, path: "", url: "", generation: 0u64, written: "", owner: "", held: "", read_at: 0i64, sign_ins: 0u64, failed: 0u64, retry_at: 0i64 }
 }
 
 /// Loads the saved sign-in into `supabase`. `path` is `JAVA_PREFS_ROOT` for the real app.
@@ -54,7 +62,7 @@ pub fn SessionSync.start(supabase: Supabase, path: str) -> SessionSync needs { W
     let owner = session_user(written)
     let held = session_refresh(written)
     SessionSync { active: true, path: path.clone(), url: move url, generation: supabase.session_generation(), written: move written,
-        owner: move owner, held: move held, read_at: now_millis() }
+        owner: move owner, held: move held, read_at: now_millis(), sign_ins: supabase.sign_ins(), failed: 0u64, retry_at: 0i64 }
 }
 
 /// Call often: writes a sign-in, sign-out or renewal. Cheap when nothing changed.
@@ -63,7 +71,20 @@ pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase, storage: Stor
     if !sync.active { return true }
     let url = server_url(supabase)
     if url != sync.url {
-        // Another server was picked: its own saved sign-in replaces the old server's.
+        // Another server was picked. The old one's sign-in is removed when we signed out of it (the switch
+        // clears this mark first) and it is still ours, never another account's.
+        if !sync.url.is_empty() && !sync.owner.is_empty()
+            && !(storage.get_boolean("nuvio_auth", "had_account_session") ?? false) {
+            if now_millis() < sync.retry_at { return false }
+            let old = store_at(sync.path, sync.url)
+            if session_user(old.load() ?? "") == sync.owner && !old.clear() {
+                sync.retry_at = now_millis() + RETRY_MS
+                return false
+            }
+        }
+        // Its own saved sign-in replaces the old server's.
+        sync.sign_ins = supabase.sign_ins()
+        sync.retry_at = 0i64
         sync.url = url.clone()
         let saved: Option<str> = if url.is_empty() { .None } else { store_at(sync.path, url).load() }
         sync.written = match saved {
@@ -91,8 +112,11 @@ pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase, storage: Stor
     }
     let generation = supabase.session_generation()
     if generation == sync.generation { return true }
-    sync.generation = generation
-    if url.is_empty() { return true }
+    if generation == sync.failed && now < sync.retry_at { return false }
+    if url.is_empty() {
+        sync.generation = generation
+        return true
+    }
     let store = store_at(sync.path, url)
     match supabase.current_session() {
         .Some(session) => {
@@ -101,16 +125,41 @@ pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase, storage: Stor
                 && saved.refresh_token() == session.refresh_token() {
                 sync.owner = session_user(sync.written)
                 sync.held = session_refresh(sync.written)
+                sync.generation = generation
+                sync.sign_ins = supabase.sign_ins()
                 return true
             }
+            // Only a sign-in made here may replace another account's: a renewal never does.
+            let sign_ins = supabase.sign_ins()
+            if sign_ins == sync.sign_ins {
+                let saved: str = store.load() ?? ""
+                let theirs = session_user(saved)
+                if !theirs.is_empty() && theirs != (session.user_id() ?? "") {
+                    if Session.from_json(saved) is .Some(found) { supabase.save_session_elsewhere(found) }
+                    sync.written = saved.clone()
+                    supabase.displace()
+                    sync.generation = generation
+                    return true
+                }
+            }
             let text = session.to_json()
-            if !store.save(text) { return false }
+            if !store.save(text) {
+                sync.failed = generation
+                sync.retry_at = now + RETRY_MS
+                return false
+            }
+            // The copy renewals compare with holds what the registry now does.
+            supabase.save_session_elsewhere(session)
+            sync.generation = generation
+            sync.sign_ins = sign_ins
             sync.written = text
             sync.owner = session_user(sync.written)
             sync.held = session_refresh(sync.written)
             true
         },
         .None => {
+            // A sign-in that is gone again gives nothing that follows it the right to replace another's.
+            sync.sign_ins = supabase.sign_ins()
             // Never delete another account's sign-in, saved by another app since ours was written.
             let saved: str = match store.load() {
                 .Some(text) => text.clone(),
@@ -119,6 +168,7 @@ pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase, storage: Stor
             let theirs = session_user(saved)
             if !theirs.is_empty() && theirs != sync.owner {
                 sync.written = saved.clone()
+                sync.generation = generation
                 return true
             }
             // Not signed out on purpose (that clears this mark first): our renewal was refused because the
@@ -132,11 +182,22 @@ pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase, storage: Stor
                 sync.generation = supabase.session_generation()
                 return true
             }
-            if !store.clear() { return false }
+            if !store.clear() {
+                sync.failed = generation
+                sync.retry_at = now + RETRY_MS
+                return false
+            }
+            sync.generation = generation
             sync.written = ""
             true
         },
     }
+}
+
+/// The last write before closing: a refused one is tried again now.
+pub fn SessionSync.flush(mut sync: SessionSync, supabase: Supabase, storage: Storage) -> bool needs { Windows, std.sys.Fs, std.sys.Clock } {
+    sync.retry_at = 0i64
+    sync.push(supabase, storage)
 }
 
 fn session_user(text: str) -> str {

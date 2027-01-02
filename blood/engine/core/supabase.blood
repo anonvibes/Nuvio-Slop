@@ -62,6 +62,14 @@ struct SupabaseState {
     cooldown_until: i64
     /// Grows with every change of the signed-in session.
     generation: u64
+    /// Grows when the user signs in here, which a renewal or a taken-over sign-in does not.
+    sign_ins: u64
+    /// Another account's sign-in was found where ours is saved, and nothing has acted on it yet.
+    displaced: bool
+    /// A renewal is out.
+    renewing: bool
+    /// The app is closing: no renewal is started, as its answer might never be saved.
+    closing: bool
 }
 
 /// Safe to use from any thread.
@@ -107,6 +115,10 @@ pub fn Supabase.new(options: SupabaseOptions) -> Supabase needs { std.sys.Fs } f
         memory: "",
         cooldown_until: 0i64,
         generation: 0u64,
+        sign_ins: 0u64,
+        displaced: false,
+        renewing: false,
+        closing: false,
     }
     Supabase {
         official_allowed: options.official_allowed,
@@ -251,6 +263,45 @@ fn Supabase.adopt_renewed(s: Supabase, used: str) -> Option<Session> needs { std
 }
 
 pub fn Supabase.import_session(s: Supabase, session: Session) needs { std.sys.Fs } { s.store_session(session) }
+
+fn Supabase.note_sign_in(s: Supabase) {
+    s.state.with(|mut st| {
+        st.sign_ins += 1
+        st.displaced = false
+    })
+}
+
+/// A sign-in the user made here: it may replace whatever is saved.
+pub fn Supabase.sign_in_session(s: Supabase, session: Session) needs { std.sys.Fs } {
+    s.note_sign_in()
+    s.store_session(session)
+}
+
+pub fn Supabase.sign_ins(s: Supabase) -> u64 { s.state.with(|mut st| st.sign_ins) }
+
+/// Another account now has the saved sign-in. Counts as a change of the session, so it gets looked at.
+pub fn Supabase.displace(s: Supabase) {
+    s.state.with(|mut st| {
+        if !st.displaced {
+            st.displaced = true
+            st.generation += 1
+        }
+    })
+}
+
+/// True once after `displace`.
+pub fn Supabase.take_displaced(s: Supabase) -> bool {
+    s.state.with(|mut st| {
+        let was = st.displaced
+        st.displaced = false
+        was
+    })
+}
+
+pub fn Supabase.is_renewing(s: Supabase) -> bool { s.state.with(|mut st| st.renewing) }
+
+/// The app is closing. A renewal already out is finished; no other is started.
+pub fn Supabase.stop_renewing(s: Supabase) { s.state.with(|mut st| { st.closing = true }) }
 
 /// Forget the session locally without telling the server. False means the saved copy is still on this
 /// computer; the running app is signed out either way.
@@ -539,7 +590,7 @@ fn Supabase.token_answer(s: Supabase, path_and_query: str, body: str) -> Session
 pub fn Supabase.sign_in_with_password(s: Supabase, email: str, password: str) -> Session
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
     let session = s.token_answer("token?grant_type=password", json_pair("email", email, "password", password))?
-    s.store_session(session)
+    s.sign_in_session(session)
     session
 }
 
@@ -548,7 +599,7 @@ pub fn Supabase.sign_up(s: Supabase, email: str, password: str) -> Option<Sessio
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SupabaseError } {
     let answer = s.request_with_token("POST", "/auth/v1/signup", .Some(json_pair("email", email, "password", password)), .None)?
     let .Some(session) = Session.from_server(std.json.Value.encode(answer), now_millis()) else { return .None }
-    s.store_session(session)
+    s.sign_in_session(session)
     .Some(move session)
 }
 
@@ -560,12 +611,28 @@ fn Supabase.refresh_with(s: Supabase, refresh_token: str) -> Session
         if !expires_soon(renewed, now_millis()) { return Session { json: renewed.json.clone() } }
         token = renewed.refresh_token()
     }
+    // A renewed sign-in would be saved over the other account's.
+    if s.other_saved_account().is_some() {
+        s.displace()
+        fail SupabaseError.NoSession
+    }
+    let closing = s.state.with(|mut st| {
+        if !st.closing { st.renewing = true }
+        st.closing
+    })
+    if closing { fail SupabaseError.Network { kind: "closing" } }
+    // Until the new token is in place.
+    defer s.state.with(|mut st| { st.renewing = false })
     let answer: Result<Session, SupabaseError> = try s.token_answer("token?grant_type=refresh_token", json_pair("refresh_token", token, "", ""))
     // Signed out, switched or renewed while the server was answering: the answer is out of date.
     let .Some(current) = s.current_session() else { fail SupabaseError.NoSession }
     if current.refresh_token() != token { return Session { json: current.json.clone() } }
     match move answer {
         .Ok(session) => {
+            if s.other_saved_account().is_some() {
+                s.displace()
+                fail SupabaseError.NoSession
+            }
             s.store_session(session)
             session
         },
@@ -603,6 +670,20 @@ pub fn Supabase.access_token(s: Supabase) -> Option<str>
     }
 }
 
+/// Only these say the sign-in itself is over. Anything else (a proxy's 403, a timeout, a missing route)
+/// says nothing about it.
+fn refuses_refresh_token(error: SupabaseError) -> bool {
+    let .Http { status, code, message, body } = error else { return false }
+    if status < 400 || status >= 500 || status == 408 || status == 429 { return false }
+    let said = std.text.ascii_lower_str("${code ?? ""} $message $body")
+    for marker in ["invalid_grant", "invalid refresh token", "refresh token is not valid", "refresh token not found",
+        "refresh_token_not_found", "refresh_token_already_used", "session not found", "session_not_found",
+        "session_expired", "invalid session", "user_not_found", "user not found", "user_banned", "bad_jwt"] {
+        if said.contains(marker) { return true }
+    }
+    false
+}
+
 /// supabase-kt `alwaysAutoRefresh`, as a step to call now and then: renews the session once 90% of its
 /// life is over, and signs out when the server no longer accepts it.
 pub fn Supabase.refresh_if_due(s: Supabase) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
@@ -614,9 +695,7 @@ pub fn Supabase.refresh_if_due(s: Supabase) needs { http.Client, std.sys.Fs, std
     match move renewed {
         .Ok(_) => {},
         .Err(error) => {
-            if error.status() is .Some(status) && status >= 400 && status < 500 && status != 429 {
-                let _ = s.clear_session()
-            }
+            if refuses_refresh_token(error) { let _ = s.clear_session() }
         },
     }
 }

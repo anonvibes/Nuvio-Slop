@@ -340,3 +340,76 @@ test "session flow: a late failure of the account before does not sign out the n
         }
     }
 }
+
+test "session flow: switching server removes the old server's sign-in from this computer" {
+    if std.os.target() is .Windows {
+        provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks, http.Client.Stub(answers(renewed(), said(200u16, "{}"))) } {
+            let path = "Software\\NuvioBloodTest_flow_leave"
+            let _ = nuvio.core.delete_registry_tree(path)
+            defer { let _ = nuvio.core.delete_registry_tree(path) }
+            assert registry(path).save(saved_as("me", "old", LATER))
+            let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+            defer nuvio.App.close(move app)
+            let sync = open_saved_session(app, .Some(path.clone()))
+            nuvio.account.on_auth_state(app)
+            assert nuvio.account.prepare_for_server_switch(app)
+            app.core.supabase.reset(.Some(nuvio.core.ServerEndpoint.of("https://second.example", "k")), .None)?
+            nuvio.account.initialize_auth(app)
+            nuvio.account.on_auth_state(app)
+            turn(app, mut sync)
+            assert registry(path).load() is .None
+        }
+    }
+}
+
+test "session flow: an answer that does not refuse the refresh token keeps the sign-in" {
+    if std.os.target() is .Windows {
+        let cases: Vec<(u16, str)> = [(403u16, "<html>Blocked by proxy</html>"), (408u16, ""), (400u16, ""), (404u16, "{\"message\":\"no Route matched\"}")]
+        for i in 0..cases.len() {
+            let (status, body) = cases[i].clone()
+            provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks, http.Client.Stub(answers(said(status, body), said(200u16, "{}"))) } {
+                let path = "Software\\NuvioBloodTest_flow_proxy"
+                let _ = nuvio.core.delete_registry_tree(path)
+                defer { let _ = nuvio.core.delete_registry_tree(path) }
+                assert registry(path).save(saved_as("me", "old", PAST))
+                let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+                defer nuvio.App.close(move app)
+                let sync = open_saved_session(app, .Some(path.clone()))
+                nuvio.account.on_auth_state(app)
+                app.core.supabase.refresh_if_due()
+                turn(app, mut sync)
+                assert signed_in_as(app) == "me"
+                assert (registry(path).load() ?? "").contains("a-old")
+            }
+        }
+    }
+}
+
+test "session flow: a renewal is never written over another account's sign-in" {
+    if std.os.target() is .Windows {
+        // 0: the other sign-in was already noticed. 1: it arrived just before our renewal was written.
+        for kind in 0..2u64 {
+            provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks, http.Client.Stub(answers(renewed(), said(200u16, "{}"))) } {
+                let path = "Software\\NuvioBloodTest_flow_overwrite"
+                let _ = nuvio.core.delete_registry_tree(path)
+                defer { let _ = nuvio.core.delete_registry_tree(path) }
+                assert registry(path).save(saved_as("me", "old", PAST))
+                let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+                defer nuvio.App.close(move app)
+                let sync = open_saved_session(app, .Some(path.clone()))
+                nuvio.account.on_auth_state(app)
+                app.core.storage.put_string("nuvio_other", "kept", .Some("yes"))
+                assert registry(path).save(saved_as("them", "theirs", LATER))
+                if kind == 0 { sync.pull(app.core.supabase) }
+                app.core.supabase.refresh_if_due()
+                turn(app, mut sync)
+                turn(app, mut sync)
+                assert (registry(path).load() ?? "").contains("a-theirs")
+                assert signed_in_as(app) == ""
+                assert nuvio.account.session_json(app).contains("signed in to a different account")
+                assert (app.core.storage.get_string("nuvio_other", "kept") ?? "") == "yes"
+            }
+        }
+    }
+}
+
