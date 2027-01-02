@@ -240,8 +240,12 @@ fn Session.run_episode_effect(mut s: Session, app: nuvio.App, effect: EpisodeEff
 /// Resolves the stream when it needs debrid, then plays it.
 fn Session.pick_stream(mut s: Session, app: nuvio.App, move stream: nuvio.streams.StreamItem, move kind: PickKind,
     now_ms: i64) needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
-    // An NZB link is not playable here; media servers and in-app YouTube are not ported.
-    if stream.needs_server_preparation() || stream.you_tube_id_to_resolve().is_some() {
+    if stream.needs_server_preparation() {
+        s.prepare_picked(app, move stream, move kind)
+        return
+    }
+    // An NZB link is not playable here; in-app YouTube is not ported.
+    if stream.you_tube_id_to_resolve().is_some() {
         s.controls.notify(NO_PLAYABLE_SOURCE)
         return
     }
@@ -260,6 +264,84 @@ fn Session.pick_stream(mut s: Session, app: nuvio.App, move stream: nuvio.stream
     app.player.queue(Job.Resolve { generation: s.generation, ticket: ticket, stream: stream.clone(),
         season: season, episode: episode, force_refresh: false })
     s.pick = .Some(PendingPick { ticket: ticket, stream: move stream, kind: move kind })
+}
+
+/// A media server makes the link on a job thread; `prepared` takes it from there.
+fn Session.prepare_picked(mut s: Session, app: nuvio.App, move stream: nuvio.streams.StreamItem, move kind: PickKind)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let resume = false
+    let saved_at: Option<i64> = .None
+    if kind is .Episode { video, automatic: _ } {
+        resume = true
+        let video_id = episode_video_id(s.args.parent_meta_id, video)
+        let saved = app.watch.progress.progress_for_video(video_id, .Some(s.args.parent_meta_id.clone()),
+            video.season, video.episode)
+        if saved is .Some(entry) { saved_at = .Some(entry.last_updated_epoch_ms) }
+    }
+    let ticket = app.player.next_id()
+    app.player.queue(Job.PrepareServer { generation: s.generation, ticket: ticket, stream: stream.clone(),
+        resume: resume, saved_at_ms: saved_at })
+    s.pick = .Some(PendingPick { ticket: ticket, stream: move stream, kind: move kind })
+}
+
+pub fn Session.prepared(mut s: Session, app: nuvio.App, ticket: u64, move stream: Option<nuvio.streams.StreamItem>,
+    resume_ms: Option<i64>, failure: str, now_ms: i64) needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    let .Some(found) = std.mem.replace(mut s.pick, .None) else { return }
+    let waiting = found
+    if waiting.ticket != ticket {
+        s.pick = .Some(move waiting)
+        return
+    }
+    let PendingPick { ticket: _, stream: _, kind } = move waiting
+    if stream is .Some(ready) {
+        s.server_resume_ms = resume_ms
+        s.play_picked(app, ready.clone(), move kind, now_ms)
+        s.server_resume_ms = .None
+        return
+    }
+    match move kind {
+        .Replacement { search } => {
+            let again = search
+            again.next_ms = now_ms
+            s.search = .Some(move again)
+        },
+        .Source => s.controls.notify(failure),
+        .Episode { video: _, automatic: _ } => s.controls.notify(failure),
+    }
+    s.push_controls()
+}
+
+/// The server's other way to play the current item, or None when it has none.
+pub fn Session.server_restarted(mut s: Session, app: nuvio.App, url: str, audio: bool,
+    move playback: Option<nuvio.servers.ServerPlaybackSession>, message: str, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    if s.active.url != url {
+        // Something else plays by now.
+        if playback is .Some(unused) { app.servers.stop_playback(unused.url) }
+        return
+    }
+    if !audio { s.fallback.refresh_running = false }
+    let .Some(found) = playback else {
+        if audio {
+            s.controls.notify("Couldn't switch the audio track.")
+        } else {
+            s.state.set_error(.Some(message.clone()))
+            s.forget_saved_link(app)
+        }
+        s.push_controls()
+        return
+    }
+    let keep = if audio { s.state.initial_seek_applied } else { s.state.initial_load_completed }
+    if keep {
+        let position = s.state.snapshot.position_ms
+        s.active.initial_position_ms = if position > 0i64 { position } else { 0i64 }
+        s.active.initial_progress_fraction = .None
+    }
+    s.active.external_subtitles = found.subtitles.clone()
+    s.active.url = found.url.clone()
+    s.active.headers = header_pairs(sanitize_playback_headers(.Some(found.headers.clone())))
+    s.restart_player(app, now_ms)
+    s.push_controls()
 }
 
 /// The debrid answer for the waiting pick.
@@ -341,6 +423,7 @@ fn Session.play_replacement(mut s: Session, app: nuvio.App, stream: nuvio.stream
     let loaded = s.state.initial_load_completed
     let position = s.state.snapshot.position_ms
     s.flush_progress(app, .Stop)
+    if s.active.url != url { app.servers.stop_playback(s.active.url) }
     let identity: Option<str> = s.active.identity_key.clone()
     apply_stream_fields(mut s.active, stream, url)
     if s.active.identity_key.is_none() { s.active.identity_key = move identity }
@@ -375,8 +458,14 @@ fn Session.play_episode(mut s: Session, app: nuvio.App, move video: nuvio.conten
     let resume = episode_resume(.None, saved)
     s.save_for_reuse(app, stream, video_id, video.season, video.episode)
     s.fallback.restart(url, .None)
+    if s.active.url != url { app.servers.stop_playback(s.active.url) }
     apply_stream_fields(mut s.active, stream, url)
     apply_episode_fields(mut s.active, video, video_id, resume)
+    // A media server may hold a newer resume point than this device.
+    if s.server_resume_ms is .Some(position) {
+        s.active.initial_position_ms = position
+        s.active.initial_progress_fraction = .None
+    }
     s.state.controls_visible = true
     s.restart_player(app, now_ms)
 }
@@ -679,10 +768,10 @@ fn Session.run_fallback(mut s: Session, app: nuvio.App, move action: FallbackAct
             s.start_search(app, true, .MANUAL, false, message, now_ms)
             true
         },
-        // Media-server playback is not ported.
         .RetryServer => {
-            s.fallback.refresh_running = false
-            false
+            app.player.queue(Job.RestartServer { generation: s.generation, url: s.active.url.clone(), audio: .None,
+                message: message.clone() })
+            true
         },
         .StopClip => {
             s.forget_saved_link(app)

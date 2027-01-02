@@ -293,6 +293,13 @@ fn Session.take_answers(mut s: Session, app: nuvio.App, now_ms: i64) -> SessionE
             .Resolved { generation, ticket, result } => {
                 if generation == s.generation { s.resolved(app, ticket, result, now_ms) }
             },
+            .Prepared { generation, ticket, stream, resume_ms, failure } => {
+                if generation == s.generation { s.prepared(app, ticket, stream.clone(), resume_ms, failure, now_ms) }
+            },
+            .ServerRestarted { generation: _, url, audio, playback, message } => {
+                // Matched by link: a restart for another item is thrown away inside.
+                s.server_restarted(app, url, audio, playback.clone(), message, now_ms)
+            },
         }
     }
     .Stay
@@ -308,6 +315,10 @@ fn Session.poll(mut s: Session, app: nuvio.App, now_ms: i64) -> SessionExit
         if (app.social.party.with { mut r => r.playback_rate() }) is .Some(rate) { seen.playback_speed = rate }
     }
     let changed = s.state.take_snapshot(seen)
+    if changed {
+        app.servers.on_playback_snapshot(s.active.url, reported.position_ms, reported.is_playing, reported.is_loading,
+            reported.is_ended)
+    }
     if s.check_error_clip(app, now_ms) {
         s.push_controls()
         return .Stay
@@ -425,6 +436,7 @@ fn Session.tick_tracks(mut s: Session, app: nuvio.App, now_ms: i64) needs { Play
     let duration = s.state.snapshot.duration_ms
     let done = s.scan.tick(mut s.tracks, mut s.controls, context, now_ms, duration, false, false)
     if done.refresh_panel { s.publish_tracks(app) }
+    s.choose_server_tracks(app, context)
     if s.state.startup_hold is .Some(hold) {
         let loaded_for: Option<i64> = match s.loaded_at_ms {
             .Some(t) => .Some(now_ms - t),
@@ -434,6 +446,28 @@ fn Session.tick_tracks(mut s: Session, app: nuvio.App, now_ms: i64) needs { Play
             s.state.startup_hold = .None
             if s.state.should_play { Player.play() }
         }
+    }
+}
+
+/// A transcoding server sends one audio track: the preferred one is asked for once per source, and a subtitle
+/// it burns in counts as the viewer's choice.
+fn Session.choose_server_tracks(mut s: Session, app: nuvio.App, context: TrackContext) needs { std.sys.Fs } {
+    for track in app.servers.burn_in_subtitles(s.active.url) {
+        if track.selected {
+            s.tracks.user_explicit_subtitle = true
+            s.tracks.preferred_subtitle_applied = true
+        }
+    }
+    let tracks: Vec<nuvio.player_settings.AudioTrack> = []
+    for t in app.servers.server_audio_tracks(s.active.url) {
+        tracks.push(nuvio.player_settings.AudioTrack { index: t.index, id: "${t.index}", label: t.label.clone(),
+            language: t.language.clone(), is_selected: t.selected })
+    }
+    let identity: str = s.active.identity_key.clone() ?? ""
+    let key = "$identity:${s.active.video_id}"
+    if s.tracks.server_audio_switch(key, tracks, context) is .Some(index) {
+        app.player.queue(Job.RestartServer { generation: s.generation, url: s.active.url.clone(), audio: .Some(index),
+            message: "" })
     }
 }
 

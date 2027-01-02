@@ -61,6 +61,11 @@ pub enum Job {
     Resolve { generation: u64, ticket: u64, stream: nuvio.streams.StreamItem, season: Option<i32>,
         episode: Option<i32>, force_refresh: bool },
     PushProgress { profile_id: i32, entry: nuvio.watch.WatchProgressEntry },
+    /// Ask the media server for a playable link. `resume` also asks where it says to carry on.
+    PrepareServer { generation: u64, ticket: u64, stream: nuvio.streams.StreamItem, resume: bool,
+        saved_at_ms: Option<i64> },
+    /// Another way to play the server item at `url`: another audio track, or (`audio` None) a fallback.
+    RestartServer { generation: u64, url: str, audio: Option<i32>, message: str },
 }
 
 pub enum JobResult {
@@ -68,6 +73,10 @@ pub enum JobResult {
     Subtitles { generation: u64, subtitles: Vec<nuvio.player_settings.AddonSubtitle> },
     ParentalGuide { generation: u64, guide: Option<ParentalGuideResult> },
     Resolved { generation: u64, ticket: u64, result: nuvio.debrid.DirectDebridPlayableResult },
+    Prepared { generation: u64, ticket: u64, stream: Option<nuvio.streams.StreamItem>, resume_ms: Option<i64>,
+        failure: str },
+    ServerRestarted { generation: u64, url: str, audio: bool, playback: Option<nuvio.servers.ServerPlaybackSession>,
+        message: str },
 }
 
 struct Shared {

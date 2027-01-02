@@ -54,6 +54,34 @@ pub fn Worker.run_one(mut w: Worker, app: nuvio.App) -> bool
             let result = app.player.debrid.resolve_to_playable_stream(settings, stream, season, episode, force_refresh)
             app.player.answer(JobResult.Resolved { generation: generation, ticket: ticket, result: result })
         },
+        .PrepareServer { generation, ticket, stream, resume, saved_at_ms } => {
+            let profile_id = nuvio.watch.active_profile_id(app)
+            let prepared: Option<nuvio.streams.StreamItem> = .None
+            let failure: str = ""
+            try {
+                prepared = .Some(app.servers.prepare_stream(app.core, profile_id, stream.clone())?)
+            } catch {
+                e => failure = nuvio.servers.server_playback_message(.Some(e))
+            }
+            let resume_ms: Option<i64> = .None
+            if resume && prepared is .Some(ready) {
+                if ready.playable_direct_url() is .Some(url) {
+                    resume_ms = app.servers.newer_resume_position_ms(app.core, url, saved_at_ms)
+                }
+            }
+            app.player.answer(JobResult.Prepared { generation: generation, ticket: ticket, stream: move prepared,
+                resume_ms: resume_ms, failure: move failure })
+        },
+        .RestartServer { generation, url, audio, message } => {
+            let playback: Option<nuvio.servers.ServerPlaybackSession> = .None
+            if audio is .Some(index) {
+                playback = app.servers.switch_server_audio(app.core, url, index)
+            } else {
+                playback = app.servers.playback_fallback(app.core, url)
+            }
+            app.player.answer(JobResult.ServerRestarted { generation: generation, url: url.clone(),
+                audio: audio.is_some(), playback: move playback, message: message.clone() })
+        },
         .PushProgress { profile_id, entry } => {
             let entries: Vec<nuvio.watch.WatchProgressEntry> = [move entry]
             app.watch.progress.push_entries(app.core, app.bridge, profile_id, entries)
@@ -90,7 +118,7 @@ fn fetch_group(target: nuvio.streams.InstalledStreamAddonTarget, kind: str, vide
 /// The port of `fetch_streams` the panels need: every stream add-on is asked at once and the panel fills
 /// as answers arrive.
 fn search_streams(app: nuvio.App, panel: PanelKind, serial: u64, kind: str, video_id: str)
-    needs { http.Client, std.tasks.Tasks } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let embedded = app.content.details.find_embedded_streams(video_id)
     if !embedded.is_empty() {
         let group = nuvio.streams.AddonStreamGroup { addon_name: embedded[0].addon_name.clone(),
@@ -101,9 +129,15 @@ fn search_streams(app: nuvio.App, panel: PanelKind, serial: u64, kind: str, vide
         })
         return
     }
-    let addons = nuvio.content.enabled_addons(app.content.addons.ui_state().addons)
+    // A media server's own title is asked of that server alone.
+    let addons: Vec<nuvio.content.ManagedAddon> = []
+    if !nuvio.servers.is_server_video(video_id) {
+        addons = nuvio.content.enabled_addons(app.content.addons.ui_state().addons)
+    }
     let targets = nuvio.streams.stream_addon_targets(addons, kind, video_id)
-    if targets.is_empty() {
+    let profile_id = nuvio.watch.active_profile_id(app)
+    let servers = nuvio.servers.server_stream_sources(app, profile_id, kind, video_id, .None, .None, false)
+    if targets.is_empty() && servers.is_empty() {
         let reason: nuvio.streams.StreamsEmptyStateReason =
             if addons.is_empty() { .NoAddonsInstalled } else { .NoCompatibleAddons }
         let _ = app.player.update_panel(panel, serial, { mut state =>
@@ -115,6 +149,10 @@ fn search_streams(app: nuvio.App, panel: PanelKind, serial: u64, kind: str, vide
     }
     let started = app.player.update_panel(panel, serial, { mut state =>
         let groups: Vec<nuvio.streams.AddonStreamGroup> = []
+        for source in servers {
+            groups.push(nuvio.streams.AddonStreamGroup { addon_name: source.addon_name.clone(),
+                addon_id: source.addon_id.clone(), streams: [], is_loading: true })
+        }
         for i in 0..targets.len() {
             groups.push(nuvio.streams.AddonStreamGroup { addon_name: targets[i].addon_name.clone(),
                 addon_id: targets[i].addon_id.clone(), streams: [], is_loading: true })
@@ -128,6 +166,20 @@ fn search_streams(app: nuvio.App, panel: PanelKind, serial: u64, kind: str, vide
         for i in 0..targets.len() {
             fetches.push_linear(fork {
                 let group = fetch_group(targets[i], kind, video_id)
+                let _ = app.player.update_panel(panel, serial, { mut state =>
+                    for g in 0..state.groups.len() {
+                        if state.groups[g].addon_id == group.addon_id {
+                            state.groups[g].streams = group.streams.clone()
+                            state.groups[g].error = group.error.clone()
+                            state.groups[g].is_loading = false
+                        }
+                    }
+                })
+            })
+        }
+        for i in 0..servers.len() {
+            fetches.push_linear(fork {
+                let group = app.servers.stream_group(app, profile_id, servers[i])
                 let _ = app.player.update_panel(panel, serial, { mut state =>
                     for g in 0..state.groups.len() {
                         if state.groups[g].addon_id == group.addon_id {

@@ -183,11 +183,15 @@ pub fn prepare_start(app: nuvio.App, call: nuvio.bridge.Call) -> Launch
         number = e.episode
     }
 
-    // Media servers have no player session in this port yet.
-    if record.stream.needs_server_preparation() {
-        fail nuvio.bridge.BridgeError.failed(nuvio.servers.server_playback_message(.None))
-    }
     let playable = record.stream.clone()
+    if record.stream.needs_server_preparation() {
+        try {
+            playable = app.servers.prepare_stream(app.core, profile_id, record.stream.clone())?
+        } catch {
+            e => { fail nuvio.bridge.BridgeError.failed(nuvio.servers.server_playback_message(.Some(e))) }
+        }
+        if call.epoch != app.bridge.epoch() { fail nuvio.bridge.BridgeError.of("CANCELLED", START_CANCELLED) }
+    }
     if needs_debrid {
         match app.player.debrid.resolve_to_playable_stream(debrid_settings, record.stream, season, number, false) {
             .Success(resolved) => playable = resolved.clone(),
@@ -216,6 +220,15 @@ pub fn prepare_start(app: nuvio.App, call: nuvio.bridge.Call) -> Launch
     for i in 0..found_meta.videos.len() { videos.push(copy_video(found_meta.videos[i])) }
     let args = start_playback_args(profile_id, found_meta, playable, url, video_id, episode, resumable,
         start_from_beginning, false, false)
+    // A media server may hold a newer resume point than this device.
+    if playable.server_target.is_some() && !start_from_beginning {
+        let saved_at: Option<i64> = .None
+        if progress is .Some(entry) { saved_at = .Some(entry.last_updated_epoch_ms) }
+        if app.servers.newer_resume_position_ms(app.core, url, saved_at) is .Some(position) {
+            args.initial_position_ms = position
+            args.initial_progress_fraction = .None
+        }
+    }
     .Player { plan: StartPlan {
         args: move args,
         videos: move videos,

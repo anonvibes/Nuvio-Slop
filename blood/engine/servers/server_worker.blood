@@ -39,4 +39,7 @@ fn report(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, htt
     while !app.bridge.shutdown_requested() {
         if !app.servers.send_report(app) { std.time.sleep(std.time.millis(250)) }
     }
+    // The stop of what was playing when the app closed.
+    let sent: u32 = 0u32
+    while sent < 16u32 && app.servers.send_report(app) { sent += 1u32 }
 }

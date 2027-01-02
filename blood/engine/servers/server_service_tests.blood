@@ -66,3 +66,35 @@ test "a refused server gets the fixed message and guided providers refuse passwo
         assert app.servers.list(app.core, 1).len() == 0
     }
 }
+
+test "a server stream is prepared and what it plays is reported" {
+    let config = http.ClientStubConfig.empty()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(move config) } {
+        stand_in_jellyfin()
+        http.ClientStubCtrl.on_post("/Items/film/PlaybackInfo", 200u16,
+            r#"{"PlaySessionId":"play","MediaSources":[{"Id":"s1","SupportsDirectPlay":true,"SupportsDirectStream":true,"Container":"mkv","MediaStreams":[]}]}"#)
+        http.ClientStubCtrl.on_post("/Sessions/Playing", 204u16, "")
+        http.ClientStubCtrl.on_post("/Sessions/Playing/Stopped", 204u16, "")
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let connection = app.servers.connect_with_password(app.core, 1, "jellyfin", "http://den:8096", "Sam", "pw")?
+        let stream = nuvio.streams.StreamItem { name: .Some("1080p"), addon_name: "Den", addon_id: "server:${connection.id}",
+            server_target: .Some(ServerPlaybackTarget { item: ServerItemRef { connection_id: connection.id.clone(), item_id: "film" },
+                media_source_id: .Some("s1") }) }
+        let ready = app.servers.prepare_stream(app.core, 1, stream)?
+        let url: str = ready.url.clone() ?? ""
+        assert url.starts_with("http://den:8096/")
+        http.ClientStubCtrl.clear_requests()
+        app.servers.on_playback_snapshot(url, 0i64, true, false, false)
+        app.servers.stop_playback(url)
+        assert app.servers.send_report(app)
+        assert app.servers.send_report(app)
+        assert !app.servers.send_report(app)
+        assert http.ClientStubCtrl.request_count() == 2u64
+        assert app.servers.playback_session(url) is .None
+        // Home offers this server's rows, and its settings list them.
+        let rows = server_home_definitions(app, 1)
+        assert rows.len() == 2u64
+        assert rows[1].title_for(false).contains("Movies")
+    }
+}
