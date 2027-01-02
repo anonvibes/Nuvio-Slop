@@ -317,3 +317,11 @@ test "the PIN keypad and the delete question sit in the middle of the window, no
     let unlock = words_top(p, "Enter PIN")
     assert unlock > 0.0 && unlock < 300.0
 }
+
+test "a switch that cannot be used is dimmed, a usable one is not" {
+    let rows: Vec<Row> = []
+    toggle(mut rows, "Cloud library", "", true, Act.Nothing)
+    toggle(mut rows, "Trailers", "", true, act_call("tmdb.set", "{}"))
+    assert switched_off(rows[0u64])
+    assert !switched_off(rows[1u64])
+}

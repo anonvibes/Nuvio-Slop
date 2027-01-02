@@ -153,15 +153,19 @@ pub fn small_button(mut v: ui.View<Msg>, key: str, label: str, width: f32, live:
     }
 }
 
+/// A switch that cannot be used now; its whole row is dimmed, as in the React app.
+pub fn switched_off(row: Row) -> bool { row is .Toggle { on: _, act, .. } && act is .Nothing }
+
 fn click(act: Act) -> Msg { Msg.Extra(ExtraMsg.Do(act.clone())) }
 
 fn draw_row(mut v: ui.View<Msg>, s: State, ix: u64, row: Row, width: f32) {
     let hover = v.style(ui.Style { hover_bg: .Some(rgb(0x232323u32)), radius: 20.0 })
     let plain = ui.StyleId.none()
+    let off = v.style(ui.Style { opacity: 0.5 })
     let clickable = row is .Link || row is .LinkSwitch || row is .Pick || (row is .Toggle { on: _, act, .. } && !(act is .Nothing))
     let shape = ui.Box {
         w: .Fixed { pt: width }, min_h: 74.0, gap: 14.0, align: .Center,
-        pad: ui.Insets.xy(ROW_PAD, 15.0), style: if clickable { hover } else { plain },
+        pad: ui.Insets.xy(ROW_PAD, 15.0), style: if clickable { hover } else if switched_off(row) { off } else { plain },
     }
     let inner = width - 2.0 * ROW_PAD
     if row is .Input { draw_input(mut v, s, ix, row, width); return }
