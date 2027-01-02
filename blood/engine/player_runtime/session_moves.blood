@@ -287,9 +287,12 @@ fn Session.pick_stream(mut s: Session, app: nuvio.App, move stream: nuvio.stream
         season = video.season
         episode = video.episode
     }
+    // An expired link is asked for again, not taken from the resolver's cache.
+    let fresh = false
+    if kind is .Replacement { search } { fresh = search.refresh }
     let ticket = app.player.next_id()
     app.player.queue(Job.Resolve { generation: s.generation, ticket: ticket, stream: stream.clone(),
-        season: season, episode: episode, force_refresh: false })
+        season: season, episode: episode, force_refresh: fresh })
     s.pick = .Some(PendingPick { ticket: ticket, stream: move stream, kind: move kind })
 }
 
@@ -334,11 +337,7 @@ pub fn Session.prepared(mut s: Session, app: nuvio.App, ticket: u64, move stream
         return
     }
     match move kind {
-        .Replacement { search } => {
-            let again = search
-            again.next_ms = now_ms
-            s.search = .Some(move again)
-        },
+        .Replacement { search } => s.replacement_failed(app, move search, now_ms),
         .Source => s.controls.notify(failure),
         .Episode { video: _, automatic: _ } => s.controls.notify(failure),
     }
@@ -406,12 +405,7 @@ pub fn Session.resolved(mut s: Session, app: nuvio.App, ticket: u64, move result
         return
     }
     match move kind {
-        .Replacement { search } => {
-            // Try the next candidate.
-            let again = search
-            again.next_ms = now_ms
-            s.search = .Some(move again)
-        },
+        .Replacement { search } => s.replacement_failed(app, move search, now_ms),
         .Source => {
             s.controls.notify(failure)
             if stale { s.load_sources(app, true) }
@@ -427,13 +421,6 @@ pub fn Session.resolved(mut s: Session, app: nuvio.App, ticket: u64, move result
 fn Session.play_picked(mut s: Session, app: nuvio.App, move stream: nuvio.streams.StreamItem, move kind: PickKind,
     now_ms: i64) needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
     match source_switch(stream, s.active.url) {
-        .Ignore => {},
-        .OpenExternal(url) => {
-            if !PlayerHost.open_url(url) { s.controls.notify("The link could not be opened.") }
-        },
-        .SameUrl(key) => {
-            if kind is .Source { s.active.identity_key = key.clone() }
-        },
         .Play(url) => match move kind {
             .Source => s.play_replacement(app, stream, url, now_ms),
             .Replacement { search } => {
@@ -442,9 +429,23 @@ fn Session.play_picked(mut s: Session, app: nuvio.App, move stream: nuvio.stream
             },
             .Episode { video, automatic } => s.play_episode(app, move video, stream, url, automatic, now_ms),
         },
+        // A search wants another link to play: nothing else counts, and no browser is opened for it.
+        other => match move kind {
+            .Replacement { search } => s.replacement_failed(app, move search, now_ms),
+            .Source => match move other {
+                .SameUrl(key) => s.active.identity_key = key.clone(),
+                .OpenExternal(url) => s.open_external(url),
+                _ => {},
+            },
+            .Episode { video: _, automatic: _ } => if other is .OpenExternal(url) { s.open_external(url) },
+        },
     }
     s.refresh_panels(app)
     s.push_controls()
+}
+
+fn Session.open_external(mut s: Session, url: str) needs { PlayerHost } {
+    if !PlayerHost.open_url(url) { s.controls.notify("The link could not be opened.") }
 }
 
 /// Plays `stream` in place of the current source, from where it stands.
@@ -912,6 +913,29 @@ fn Session.give_up(mut s: Session, app: nuvio.App, message: str)
     s.push_controls()
 }
 
+/// The stream a search picked cannot be played. The next source search tries another; a refresh is tried once.
+fn Session.replacement_failed(mut s: Session, app: nuvio.App, move search: SourceSearch, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    if search.refresh {
+        s.refresh_failed(app, search.message, now_ms)
+        return
+    }
+    let again = search
+    again.next_ms = now_ms
+    s.search = .Some(move again)
+}
+
+/// No fresh link: the next source if this one was picked automatically, else the player's error.
+fn Session.refresh_failed(mut s: Session, app: nuvio.App, message: str, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    app.player.stop_search(.Sources)
+    s.fallback.refresh_running = false
+    let facts = s.facts()
+    let action = s.fallback.try_next_source(s.active, facts)
+    if !s.run_fallback(app, move action, message, now_ms) { s.state.set_error(.Some(message.clone())) }
+    s.push_controls()
+}
+
 fn Session.tick_search(mut s: Session, app: nuvio.App, now_ms: i64)
     needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
     if s.pick.is_some() { return }
@@ -948,20 +972,29 @@ fn Session.tick_search(mut s: Session, app: nuvio.App, now_ms: i64)
             s.fallback.attempts += 1
         }
         search.next_ms = now_ms + SEARCH_STEP_MS
-        let playing_same = match next.playable_direct_url() {
-            .Some(url) => url == search.failed_url,
-            .None => false,
+        let chosen = next.clone()
+        if search.refresh {
+            // A link debrid made before is the one that expired.
+            if chosen.debrid_resolved {
+                chosen.url = .None
+                chosen.debrid_resolved = false
+            }
+        } else if chosen.playable_direct_url() is .Some(url) {
+            if url == search.failed_url {
+                s.search = .Some(move search)
+                return
+            }
         }
-        if playing_same {
-            s.search = .Some(move search)
-            return
-        }
-        s.pick_stream(app, next.clone(), .Replacement { search: move search }, now_ms)
+        s.pick_stream(app, move chosen, .Replacement { search: move search }, now_ms)
         return
     }
     let search_done = state.empty_state_reason.is_some() || (!state.is_any_loading && !state.groups.is_empty())
     if search_done || search.polls >= SOURCE_FALLBACK_POLL_COUNT {
-        s.give_up(app, search.message)
+        if search.refresh {
+            s.refresh_failed(app, search.message, now_ms)
+        } else {
+            s.give_up(app, search.message)
+        }
         return
     }
     search.polls += 1u32

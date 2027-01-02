@@ -103,6 +103,48 @@ fn moves_expire(app: nuvio.App, mut session: Session)
     session.tick_moves(app, 2000i64)
 }
 
+test "an expired debrid link is asked for afresh, once, and the error shows when it cannot be had" {
+    let h = new_host()
+    let p = new_recorder()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let driver = Driver.new()
+        moves_begin(app, mut driver, moves_film(), "tt1")?
+        let found = std.mem.replace(mut driver.session, .None)
+        let session = found.get()?
+        moves_expire(app, mut session)
+        let asked = moves_asked(app).get()?
+        assert asked.force_refresh
+        assert asked.url.is_none() && !asked.debrid_resolved
+        session.resolved(app, asked.ticket, .NotCached, 2100i64)
+        for i in 0..6 { session.tick_moves(app, 3000i64 + 1000i64 * i.to_i64()) }
+        assert moves_asked(app).is_none()
+        assert !session.fallback.refresh_running
+        assert (session.state.error_message.clone() ?? "") == "boom"
+    }
+}
+
+test "a refresh that answers with the dead link again ends with the error" {
+    let h = new_host()
+    let p = new_recorder()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let driver = Driver.new()
+        moves_begin(app, mut driver, moves_film(), "tt1")?
+        let found = std.mem.replace(mut driver.session, .None)
+        let session = found.get()?
+        moves_expire(app, mut session)
+        let asked = moves_asked(app).get()?
+        session.resolved(app, asked.ticket, .Success(moves_stream("https://cdn.example/film.mkv")), 2100i64)
+        assert !session.fallback.refresh_running
+        assert (session.state.error_message.clone() ?? "") == "boom"
+    }
+}
+
 /// The film was picked by auto source selection and fails, so a search for the next source runs.
 fn moves_fall_back(app: nuvio.App, mut session: Session)
     needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
