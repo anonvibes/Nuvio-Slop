@@ -181,14 +181,35 @@ test "watching with the party from the player opens what the party watches" {
     bare.mine.player_on = true
     bare.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"state\":\"paused\",\"active\":true,\"openParty\":{\"metaType\":\"movie\",\"metaId\":\"tt8\",\"videoId\":\"tt8\"}}}")
     assert bare.screen == .Streams && bare.mine.video_id == "tt8"
+
+    // The engine sends it with the closing "stopped", which must not also take us back.
+    let closed = State.new()
+    closed.screen = .Streams
+    closed.x.streams_from = .Details
+    closed.mine.player_on = true
+    closed.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"state\":\"stopped\",\"active\":false,\"openParty\":{\"metaType\":\"movie\",\"metaId\":\"tt1\",\"videoId\":\"tt1\"}}}")
+    assert closed.screen == .Streams && closed.mine.video_id == "tt1" && !closed.mine.player_on
 }
 
 test "a title's late extras do not make the studio page drop its own answer" {
     let s = State.new()
-    s.show_company("company", Company { name: "X", tmdb: 6i64 })
+    s.screen = .Home
+    s.open_details("movie", "tt1")
+    title_arrives(mut s)
+    s.x.companies = [Company { name: "X", tmdb: 6i64 }]
+    s.x.company_kind = "company"
+    press(mut s, Act.Company(0u64))
     let asked = s.outbox[s.outbox.len() - 1u64].id.clone()
-    // A series left behind answers now: its companies are networks.
-    s.take_companies(std.json.Value.parse("{\"networks\":[{\"name\":\"N\",\"tmdbId\":9}]}") catch { std.json.Bad { .. } => null_value() })
-    s.apply_reply(asked, "details.entity", "{\"epoch\":0,\"result\":{\"rails\":[{\"mediaType\":\"movie\",\"railType\":\"popular\",\"items\":[{\"id\":\"ttx\",\"type\":\"movie\",\"name\":\"Of X\"}]}]}}")
+    // A series from the studio's rows, left again before the rest of it has arrived.
+    s.open_details("series", "tt2")
+    s.apply_event("{\"topic\":\"details\",\"epoch\":0,\"data\":{\"requestId\":\"${s.details.request}\",\"loading\":false,\"media\":{\"id\":\"tt2\",\"type\":\"series\",\"name\":\"Show\"}}}")
+    let extras = s.extras_request.clone()
+    s.go_back()
+    assert s.screen == .Company
+    let again = s.outbox[s.outbox.len() - 1u64].id.clone()
+    assert again != asked
+    s.apply_reply(extras, "details.extras", "{\"epoch\":0,\"result\":{\"networks\":[{\"name\":\"N\",\"tmdbId\":9}]}}")
+    assert s.x.company_kind == "network"
+    s.apply_reply(again, "details.entity", "{\"epoch\":0,\"result\":{\"rails\":[{\"mediaType\":\"movie\",\"railType\":\"popular\",\"items\":[{\"id\":\"ttx\",\"type\":\"movie\",\"name\":\"Of X\"}]}]}}")
     assert s.x.rails.len() == 1u64 && s.x.rails[0].items[0].id == "ttx"
 }
