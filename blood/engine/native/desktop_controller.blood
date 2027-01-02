@@ -6,9 +6,10 @@ namespace nuvio.native
 // The session has one owner at a time. It is parked in a shared slot: the program takes it to `pump`,
 // the layer takes it for each call, and both put it back.
 
-/// `SubtitleStyleState` as it is handed to mpv. The custom-font lookup of the Rust settings is not
-/// ported, so a custom font falls back to sans-serif.
-pub fn mpv_subtitle_style(style: nuvio.player_settings.SubtitleStyleState) -> MpvSubtitleStyle {
+/// `SubtitleStyleState` as it is handed to mpv. An imported font is read from under `data_root` and
+/// copied to a folder of its own under `font_cache`, which mpv is pointed at.
+pub fn mpv_subtitle_style(style: nuvio.player_settings.SubtitleStyleState, data_root: str, font_cache: str)
+    -> MpvSubtitleStyle needs { std.sys.Fs } {
     let shadow = subtitle_shadow(
         style.outline_enabled,
         style.outline_width,
@@ -19,12 +20,7 @@ pub fn mpv_subtitle_style(style: nuvio.player_settings.SubtitleStyleState) -> Mp
         style.appearance.shadow_opacity,
         style.appearance.shadow_size,
     )
-    let id: str = style.appearance.font_id.clone()
-    let font: str = match id {
-        "serif" => "serif",
-        "mono" => "monospace",
-        _ => "sans-serif",
-    }
+    let font: str = nuvio.player_settings.mpv_subtitle_font_name(data_root, font_cache, style.appearance.font_id)
     MpvSubtitleStyle {
         text_color: style.text_color.to_storage_hex_string(),
         background_color: style.background_color.to_storage_hex_string(),
@@ -36,7 +32,7 @@ pub fn mpv_subtitle_style(style: nuvio.player_settings.SubtitleStyleState) -> Mp
         use_libass: !style.appearance.customize_ass,
         strip_sdh: style.strip_sdh,
         font: font,
-        fonts_dir: "",
+        fonts_dir: nuvio.player_settings.subtitle_fonts_dir(font_cache),
         shadow_color: shadow.color.clone(),
         shadow_offset: shadow.offset,
         shadow_blur: shadow.blur,
@@ -48,6 +44,9 @@ pub struct Desktop {
     pub session: PlayerSession
     /// Where downloaded subtitles are kept.
     pub cache_directory: str = ""
+    /// Where imported subtitle fonts live, and where the one in use is copied.
+    pub data_root: str = ""
+    pub font_cache: str = ""
     /// Request headers for add-on and stream subtitles of the playing source.
     pub subtitle_headers: Vec<Header> = []
 }
@@ -238,7 +237,7 @@ pub layer PlayerNative(slot: u64): nuvio.player_runtime.Player
     fn apply_subtitle_style(style: nuvio.player_settings.SubtitleStyleState) {
         let .Some(found) = take_desktop(slot) else { return }
         let d = found
-        d.session.apply_subtitle_style(mpv_subtitle_style(style))
+        d.session.apply_subtitle_style(mpv_subtitle_style(style, d.data_root, d.font_cache))
         put_desktop(slot, move d)
     }
     fn renders_ass_natively() -> bool { true }

@@ -164,7 +164,8 @@ pub fn PlayerService.attach(mut s: PlayerService, title: str, request: AttachReq
             .Err(error)
         },
         .Ok(_) => {
-            s.slot = share_desktop(Desktop { session: session, cache_directory: s.cache_directory.clone() })
+            s.slot = share_desktop(Desktop { session: session, cache_directory: s.cache_directory.clone(),
+                data_root: storage.root.clone(), font_cache: storage.cache.clone() })
             .Ok(s.slot)
         },
     }

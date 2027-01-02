@@ -31,10 +31,35 @@ test "the player service reaches the parked session and parks it again" {
 }
 
 test "subtitle style turns into mpv values" {
-    let style = mpv_subtitle_style(nuvio.player_settings.SubtitleStyleState {})
+    provide { std.sys.MemFs } {
+    let style = mpv_subtitle_style(nuvio.player_settings.SubtitleStyleState {}, "/data", "/cache")
     assert style.text_color == "#FFFFFFFF"
     assert style.font == "sans-serif"
     assert style.font_size == 54.0f32
     assert style.sub_pos == 90i32
     assert style.use_libass
+    assert style.fonts_dir == ""
+    }
+}
+
+/// A minimal font: one `name` table holding the Windows family name "Ab".
+priv fn one_name_font() -> Vec<u8> {
+    [
+        0u8, 1u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        110u8, 97u8, 109u8, 101u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 28u8, 0u8, 0u8, 0u8, 22u8,
+        0u8, 0u8, 0u8, 1u8, 0u8, 18u8,
+        0u8, 3u8, 0u8, 1u8, 4u8, 9u8, 0u8, 1u8, 0u8, 4u8, 0u8, 0u8,
+        0u8, 65u8, 0u8, 98u8,
+    ]
+}
+
+test "an imported subtitle font is handed to mpv by its family name" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let font = nuvio.player_settings.import_subtitle_font("/data", "mine.ttf", one_name_font())?
+        let chosen = nuvio.player_settings.SubtitleStyleState {
+            appearance: nuvio.player_settings.SubtitleAppearance { font_id: font.id.clone() } }
+        let style = mpv_subtitle_style(chosen, "/data", "/cache")
+        assert style.font == "Ab"
+        assert style.fonts_dir == "/cache/subtitle-font-active"
+    }
 }
