@@ -62,8 +62,8 @@ test "scrolling a long grid moves the wanted pictures with it" {
     let _ = scene.step_with(p.s, mut shell, ui.OutlineText {}, { (state: State, mut v: ui.View<Msg>) -> () => draw_app(state, mut v) })
     p.s.x.grid_at = grid_place(scene)
     let .Some(down) = p.s.x.grid_at else { assert false; return }
-    assert down.0 == at_top.0 - 20000.0 && down.1 > 200.0
-    let across = columns(p.s, 1280.0)
-    let here = ((0.0f32 - down.0) / down.1).to_u64() * across
+    assert down.top == at_top.top - 20000.0 && down.row_h > 200.0
+    assert down.across == columns(p.s, 1280.0) && down.view_h == 800.0
+    let here = ((0.0f32 - down.top) / down.row_h).to_u64() * down.across
     assert wants(p.s, here) && !wants(p.s, 0u64)
 }

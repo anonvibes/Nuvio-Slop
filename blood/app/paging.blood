@@ -11,15 +11,22 @@ pub fn near_end(top: f32, height: f32, window: f32) -> bool { top + height - win
 /// Marks the grid's box, so the window loop can find where it has been scrolled to.
 const GRID_MARK: str = "grid-mark"
 
-/// Where the drawn grid is: its top in the window, and the height of one of its rows.
-pub fn grid_place(w: ui.Scene<Msg>) -> Option<(f32, f32)> {
+/// The drawn grid: its top in the window, the height of one of its rows, how many posters a row
+/// holds, and the height of the part that scrolls. As drawn, so the interface size is allowed for.
+@derive(Copy)
+pub struct GridPlace { pub top: f32, pub row_h: f32, pub across: u64, pub view_h: f32 }
+
+pub fn grid_place(w: ui.Scene<Msg>) -> Option<GridPlace> {
     let n = w.slab.v.decl.parent.len()
     for i in 1..n {
         let up = w.slab.v.decl.parent[i]
         if up == ui.NO_NODE || w.slab.v.decl.id[i] != w.slab.v.decl.id[up.to_u64()].child(GRID_MARK) { continue }
         let .Some(box) = spot_of(w, w.slab.v.decl.id[up.to_u64()]) else { return .None }
         for row in i + 1u64..n {
-            if w.slab.v.decl.parent[row] == up && row < w.slab.laid.target.len() { return .Some((box.at.y, w.slab.laid.target[row].h)) }
+            if w.slab.v.decl.parent[row] != up || row >= w.slab.laid.target.len() || box.inside == ui.NO_NODE { continue }
+            let across = 0u64
+            for card in row + 1u64..n { if w.slab.v.decl.parent[card].to_u64() == row { across += 1u64 } }
+            return .Some(GridPlace { top: box.at.y, row_h: w.slab.laid.target[row].h, across, view_h: w.slab.laid.target[box.inside.to_u64()].h })
         }
         return .None
     }
@@ -27,7 +34,7 @@ pub fn grid_place(w: ui.Scene<Msg>) -> Option<(f32, f32)> {
 }
 
 /// The same for the window.
-pub fn grid_place_in(mut r: ui.app.Runner<ui.app.Main, Msg>) -> Option<(f32, f32)> {
+pub fn grid_place_in(mut r: ui.app.Runner<ui.app.Main, Msg>) -> Option<GridPlace> {
     let .Some(ix) = r.find_slot(ui.app.MAIN) else { return .None }
     let leased = r.take_slot(ix)
     let .Some(lw) = move leased else { return .None }
@@ -49,8 +56,8 @@ pub fn grid_near(across: u64, top: f32, row_h: f32, height: f32) -> (u64, u64) {
 /// The pictures of a `paged_grid` that are near the window.
 fn want_grid(s: State, mut jobs: Vec<PictureJob>, items: Vec<Media>, width: f32, height: f32) {
     // Before the grid has been drawn: from the top, with a guess at the height of a row.
-    let (top, row_h) = s.x.grid_at ?? (0.0f32, s.look.poster_h + 50.0f32)
-    let (first, count) = grid_near(columns(s, width), top, row_h, height)
+    let at = s.x.grid_at ?? GridPlace { top: 0.0f32, row_h: s.look.poster_h + 50.0f32, across: columns(s, width), view_h: height }
+    let (first, count) = grid_near(at.across, at.top, at.row_h, at.view_h)
     want_row(s, mut jobs, items, first, count)
 }
 

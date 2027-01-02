@@ -59,7 +59,7 @@ pub struct Extra {
     /// When the window loop first saw the search box as it is now (ns); 0 until it has.
     typed_at: u64
     /// Where the drawn poster grid is (`grid_place`), to know which of its pictures are near.
-    grid_at: Option<(f32, f32)>
+    grid_at: Option<GridPlace>
     /// What the download list on screen is for.
     offered: str
     /// Text on its way to the clipboard.
