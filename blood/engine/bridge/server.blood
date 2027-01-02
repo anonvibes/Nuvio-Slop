@@ -571,14 +571,21 @@ fn playback_threads(app: nuvio.App)
         for i in 0..PLAYER_JOB_WORKERS {
             workers.push_linear(fork { nuvio.player_runtime.work(app, i > 0u64) })
         }
-        workers.push_linear(fork { nuvio.subsync_auto.work(app) })
-        workers.push_linear(fork { nuvio.subsync_auto.work_cues(app) })
         workers.push_linear(fork { nuvio.player_runtime.notify(app) })
         workers.push_linear(fork { nuvio.player_runtime.follow_external(app) })
         for i in 0..STREAM_WORKERS {
             workers.push_linear(fork { nuvio.streams.fetch(app) })
         }
         workers.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
+}
+
+/// The automatic subtitle timing threads.
+fn subtitle_threads(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, http.Client, std.tasks.Tasks } {
+    scope {
+        let search = fork { nuvio.subsync_auto.work(app) }
+        nuvio.subsync_auto.work_cues(app)
+        std.tasks.Task.join_ok(move search)
     }
 }
 
@@ -589,7 +596,9 @@ fn publishing_threads(app: nuvio.App)
     scope {
         let publisher = fork { nuvio.streams.publish(app) }
         let servers = fork { nuvio.servers.work(app) }
+        let subtitles = fork { subtitle_threads(app) }
         nuvio.social.run_social(app)
+        std.tasks.Task.join_ok(move subtitles)
         std.tasks.Task.join_ok(move servers)
         std.tasks.Task.join_ok(move publisher)
     }
