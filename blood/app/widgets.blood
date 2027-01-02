@@ -192,6 +192,41 @@ pub fn rail(mut v: ui.View<Msg>, s: State, shelf: u64, row: Shelf, first: u64, s
     }
 }
 
+fn menu_item(mut v: ui.View<Msg>, s: State, key: str, glyph: str, label: str, on: bool, wide: bool, move msg: Msg) {
+    let item = v.style(ui.Style {
+        bg: .Some(if on { rgb(s.look.raised) } else { rgba(0x000000u32, 0.0) }), hover_bg: .Some(rgb(0x303030u32)), radius: 9.0,
+        border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)),
+    })
+    let color = if on { TEXT } else { 0xA8ADB4u32 }
+    v.row(key, ui.Box { h: .Fixed { pt: 43.0 }, gap: 12.0, align: .Center, justify: if wide { .Start } else { .Center }, pad: ui.Insets.xy(if wide { 12.0 } else { 0.0 }, 0.0), style: item }) { mut v =>
+        v.on_click(move msg)
+        icon(mut v, "i", glyph, 18.0, color)
+        if wide {
+            let style = type_style(mut v, 15.0, if on { FACE_STRONG } else { FACE_TEXT }, color)
+            v.text("l", label, style)
+        }
+    }
+}
+
+/// The menu down the left side. Adaptive opens over the page while the mouse is on it.
+pub fn side_menu(mut v: ui.View<Msg>, s: State) {
+    v.col("sidemenu", ui.Box { w: .Hug, h: .Fill }) { mut v =>
+        let here = v.scope_id()
+        let wide = s.look.nav == .Expanded || (s.look.nav == .Adaptive && v.hover_within(here))
+        let panel = v.style(ui.Style { bg: .Some(rgb(0x0D0E10u32)), border: .Some(rgb(LINE)), border_w: 1.0 })
+        v.col("panel", ui.Box { w: .Fixed { pt: if wide { SIDE_OPEN } else { SIDE_SHUT } }, h: .Fill, gap: 5.0, pad: ui.Insets.xy(if wide { 12.0 } else { 8.0 }, 18.0), style: panel }) { mut v =>
+            menu_item(mut v, s, "home", ICON_HOME, "Home", s.screen == .Home, wide, Msg.Go(.Home))
+            menu_item(mut v, s, "search", ICON_SEARCH, "Search", s.screen == .Search, wide, Msg.Go(.Search))
+            menu_item(mut v, s, "library", ICON_LIBRARY, "Library", s.screen == .Library, wide, Msg.Go(.Library))
+            menu_item(mut v, s, "calendar", ICON_CALENDAR, "Calendar", s.screen == .Calendar, wide, Msg.Go(.Calendar))
+            menu_item(mut v, s, "settings", ICON_SETTINGS, "Settings", s.screen == .Settings, wide, Msg.Go(.Settings))
+            v.space()
+            party_button(mut v, s)
+            menu_item(mut v, s, "who", ICON_PEOPLE, "Switch profile", false, wide, Msg.Go(.Profiles))
+        }
+    }
+}
+
 fn nav_item(mut v: ui.View<Msg>, s: State, ix: u64, screen: Screen, glyph: str, label: str, labels: bool) {
     let on = s.screen == screen
     let item = v.style(ui.Style {
@@ -214,7 +249,7 @@ fn nav_item(mut v: ui.View<Msg>, s: State, ix: u64, screen: Screen, glyph: str, 
 
 /// The pill at the top. Over the home hero it shows icons only, like the React "adaptive" style.
 pub fn nav_bar(mut v: ui.View<Msg>, s: State) {
-    let labels = s.screen != .Home
+    let labels = s.look.nav == .Expanded || (s.look.nav == .Adaptive && s.screen != .Home)
     v.row("navrow", ui.Box { justify: .Center, gap: 8.0, align: .Center, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
         let bar = fill_style(mut v, rgba(0x141414u32, 0.8), 24.0)
         v.row("bar", ui.Box { w: .Hug, gap: 4.0, pad: ui.Insets.all(4.0), style: bar }) { mut v =>

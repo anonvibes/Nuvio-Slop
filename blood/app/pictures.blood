@@ -133,6 +133,7 @@ fn flow_pictures(mut jobs: Vec<PictureJob>, s: State, width: f32, height: f32) {
     } else if s.screen == .Streams {
         want(mut jobs, s.mine.backdrop, width, height, 0.0, .Backdrop)
         want(mut jobs, s.mine.logo, LOGO_W, LOGO_H, 0.0, .Fit)
+        stream_pictures(s, mut jobs)
     } else if s.screen == .Person {
         if s.mine.person is .Some(p) {
             want(mut jobs, p.photo, PHOTO_W, PHOTO_H, 16.0, .Cover)

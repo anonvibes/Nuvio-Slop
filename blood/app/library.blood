@@ -245,10 +245,10 @@ fn tab_chip(mut v: ui.View<Msg>, s: State, ix: u64, label: str) {
 }
 
 pub fn draw_library(mut v: ui.View<Msg>, s: State) {
-    let width = v.vp().w
+    let width = page_w(mut v, s)
     let extras = s.topic("libraryExtras")
     v.scroll("library", ui.Box { h: .Fill }) { mut v =>
-        v.col("head", ui.Box { gap: 14.0, pad: ui.Insets { left: PAGE_PAD, top: 120.0, right: PAGE_PAD, bottom: 12.0 } }) { mut v =>
+        v.col("head", ui.Box { gap: 14.0, pad: ui.Insets { left: PAGE_PAD, top: top_pad(s, 120.0), right: PAGE_PAD, bottom: 12.0 } }) { mut v =>
             v.row("title", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
                 let title = type_style(mut v, 38.0, FACE_HEAVY, TEXT)
                 v.text("t", "Library", title)

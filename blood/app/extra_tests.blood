@@ -1,5 +1,12 @@
 namespace nuvioapp
 
+test "a server password is shown as stars and sent as typed" {
+    let s = State.new()
+    update(mut s, Msg.Extra(ExtraMsg.Draft { key: "signin:password", text: "a" }))
+    update(mut s, Msg.Extra(ExtraMsg.Draft { key: "signin:password", text: "*b" }))
+    assert s.draft("signin:password") == "ab"
+}
+
 test "numbers read the way people write them" {
     assert number_text(2.0) == "2"
     assert number_text(1.25) == "1.25"

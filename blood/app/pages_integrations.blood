@@ -246,7 +246,7 @@ fn server_login(mut rows: Vec<Row>, provider: str, name: str) {
     input(mut rows, "Server address", "", address, "http://192.168.1.10:8096", "Connect", Act.Nothing)
     input(mut rows, "Username", "", user, "Username", "Connect", Act.Nothing)
     // Blood has no hidden-text field yet.
-    input(mut rows, "Password", "Your password is only used to sign in. It shows as you type.", password, "Password", "Connect",
+    input(mut rows, "Password", "Your password is only used to sign in.", password, "Password", "Connect",
         Act.Submit { method: "servers.connect", fixed: "\"provider\":${quoted(provider)}", names: ["address", "username", "password"], keys: [address.clone(), user.clone(), password.clone()] })
 }
 
@@ -302,7 +302,7 @@ fn rows_guided(mut rows: Vec<Row>, state: std.json.Value) {
     if step == "PROFILES" { people(mut rows, state, "profiles", "servers.signIn.siloProfile") }
     if step == "PIN" {
         if json_bool(state, "pinWrong") { note(mut rows, "Wrong PIN. Try again.") }
-        input(mut rows, "PIN for ${json_str(state, "pinFor")}", "It shows as you type.", "signin:pin", "PIN", "Continue",
+        input(mut rows, "PIN for ${json_str(state, "pinFor")}", "", "signin:pin", "PIN", "Continue",
             Act.Submit { method: "servers.signIn.pin", fixed: "", names: ["pin"], keys: ["signin:pin"] })
     }
     if step == "ADDRESS" {

@@ -27,7 +27,7 @@ fn fitting(width: f32, each: f32) -> u64 {
 
 fn cast_row(mut v: ui.View<Msg>, s: State) {
     if s.mine.cast.is_empty() { return }
-    let across = fitting(v.vp().w, 112.0)
+    let across = fitting(page_w(mut v, s), 112.0)
     v.col("cast", ui.Box { gap: 14.0 }) { mut v =>
         row_head(mut v, s, "cast", "Cast", "", s.mine.cast.len(), across)
         v.row("people", ui.Box { gap: 18.0 }) { mut v =>
@@ -56,7 +56,7 @@ fn cast_row(mut v: ui.View<Msg>, s: State) {
 
 fn trailer_row(mut v: ui.View<Msg>, s: State) {
     if s.mine.trailers.is_empty() { return }
-    let across = fitting(v.vp().w, TRAILER_W)
+    let across = fitting(page_w(mut v, s), TRAILER_W)
     v.col("trailers", ui.Box { gap: 14.0 }) { mut v =>
         row_head(mut v, s, "trailers", "Trailers", "", s.mine.trailers.len(), across)
         v.row("cards", ui.Box { gap: 18.0 }) { mut v =>

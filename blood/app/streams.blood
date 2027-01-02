@@ -2,6 +2,44 @@ namespace nuvioapp
 
 // The stream list for one film or episode, and what the window shows while the player is up.
 
+pub const BADGE_W: f32 = 92.0
+pub const BADGE_H: f32 = 20.0
+
+fn badge_setting(s: State, name: str) -> bool {
+    match s.topic("streamSelection").get_view("badges") { .Some(b) => json_bool(b, name), .None => false }
+}
+
+fn badges_on_top(s: State) -> bool {
+    match s.topic("streamSelection").get_view("badges") { .Some(b) => std.text.lower(json_str(b, "placement")) == "top", .None => false }
+}
+
+/// The badge pictures and provider logos of the streams listed first.
+pub fn stream_pictures(s: State, mut jobs: Vec<PictureJob>) {
+    let logos = badge_setting(s, "showAddonLogo")
+    for g in 0..s.mine.groups.len() {
+        for i in 0..std.num.min(s.mine.groups[g].streams.len(), 60u64) {
+            if logos { want(mut jobs, s.mine.groups[g].streams[i].logo, BADGE_W, BADGE_H, 0.0, .Fit) }
+            for b in s.mine.groups[g].streams[i].badges { want(mut jobs, b.image, BADGE_W, BADGE_H, 4.0, .Fit) }
+        }
+    }
+}
+
+fn badge_row(mut v: ui.View<Msg>, s: State, stream: StreamRow) {
+    let size = badge_setting(s, "showFileSize") && stream.size > 0.0
+    if stream.badges.is_empty() && !size { return }
+    v.row("badges", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        for i in 0..std.num.min(stream.badges.len(), 10u64) {
+            v.row_at("b", i, ui.Box { w: .Hug, align: .Center }) { mut v =>
+                if !picture(mut v, s, "i", stream.badges[i].image, BADGE_W, BADGE_H, .Fit) {
+                    backed(mut v, "t", shorten(stream.badges[i].name, 20u64), 11.0, rgb(parse_color(stream.badges[i].fill, 0x141414u32)),
+                        rgb(parse_color(stream.badges[i].ink, TEXT)), 5.0, ui.Insets.xy(6.0, 2.0))
+                }
+            }
+        }
+        if size { backed(mut v, "size", "SIZE ${size_text(stream.size)}", 11.0, rgb(0x141414u32), rgb(TEXT), 5.0, ui.Insets.xy(6.0, 2.0)) }
+    }
+}
+
 fn stream_card(mut v: ui.View<Msg>, s: State, group: u64, ix: u64) {
     let card = v.style(ui.Style {
         bg: .Some(rgba(0x1A1A1Au32, 0.92)), hover_bg: .Some(rgb(0x2C2C2Cu32)),
@@ -12,11 +50,16 @@ fn stream_card(mut v: ui.View<Msg>, s: State, group: u64, ix: u64) {
     v.col_at("stream", ix, ui.Box { gap: 6.0, pad: ui.Insets.xy(18.0, 14.0), style: card }) { mut v =>
         if s.mine.groups[group].streams[ix].playable { v.on_click(Msg.Flow(FlowMsg.PlayStream { group, ix })) }
         v.on_right_click(Msg.Extra(ExtraMsg.Menu(MenuFor.Stream { group, ix })))
+        let top = badges_on_top(s)
+        if top { badge_row(mut v, s, s.mine.groups[group].streams[ix]) }
         v.text("name", shorten(s.mine.groups[group].streams[ix].name, 60u64), name)
         let lines = s.mine.groups[group].streams[ix].description.split("\n")
         for i in 0..std.num.min(lines.len(), 4u64) {
             if !lines[i].trim().is_empty() { v.text("l$i", shorten(lines[i], 72u64), small) }
         }
+        for i in 0..s.mine.groups[group].streams[ix].facts.len() { v.text("f$i", shorten(s.mine.groups[group].streams[ix].facts[i], 72u64), small) }
+        if badge_setting(s, "showAddonLogo") { let _ = picture(mut v, s, "logo", s.mine.groups[group].streams[ix].logo, BADGE_W, BADGE_H, .Fit) }
+        if !top { badge_row(mut v, s, s.mine.groups[group].streams[ix]) }
     }
 }
 

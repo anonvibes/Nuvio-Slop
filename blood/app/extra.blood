@@ -510,7 +510,10 @@ pub fn State.extra_update(mut s: State, move msg: ExtraMsg) {
             if closes { s.x.picker = "" }
             s.act(act)
         },
-        .Draft { key, text } => s.x.drafts.insert(key.clone(), text.clone()),
+        .Draft { key, text } => {
+            let old = s.x.drafts.lookup(key.clone()) ?? ""
+            s.x.drafts.insert(key.clone(), if is_secret(key) { unmask(old, text) } else { text.clone() })
+        },
         .Close => {
             if !s.x.menu.is_empty() { s.x.menu.clear() }
             else if !s.x.picker.is_empty() { s.x.picker = "" }

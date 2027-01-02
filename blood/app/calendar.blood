@@ -98,7 +98,7 @@ fn section(mut v: ui.View<Msg>, s: State, key: str, title: str, days: Vec<std.js
 }
 
 pub fn draw_calendar(mut v: ui.View<Msg>, s: State) {
-    let wide = std.num.min(v.vp().w - 2.0 * PAGE_PAD, 860.0)
+    let wide = std.num.min(page_w(mut v, s) - 2.0 * PAGE_PAD, 860.0)
     let calendar = s.topic("calendar")
     let today = json_str(calendar, "today")
     let upcoming: Vec<std.json.Value> = []
@@ -111,7 +111,7 @@ pub fn draw_calendar(mut v: ui.View<Msg>, s: State) {
         else { recent.insert(0u64, days[i].clone()) ?? () }
     }
     v.scroll("calendar", ui.Box { h: .Fill }) { mut v =>
-        v.col("page", ui.Box { gap: 22.0, pad: ui.Insets { left: 66.0, top: 120.0, right: PAGE_PAD, bottom: 40.0 } }) { mut v =>
+        v.col("page", ui.Box { gap: 22.0, pad: ui.Insets { left: 66.0, top: top_pad(s, 120.0), right: PAGE_PAD, bottom: 40.0 } }) { mut v =>
             let title = type_style(mut v, 38.0, FACE_HEAVY, TEXT)
             v.text("t", "Calendar", title)
             if json_bool(calendar, "refreshing") && !json_bool(calendar, "loading") {

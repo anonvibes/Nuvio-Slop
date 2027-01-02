@@ -48,7 +48,7 @@ fn empty_words(reason: str, failed: bool) -> (str, str) {
 }
 
 pub fn draw_discover(mut v: ui.View<Msg>, s: State) {
-    let width = v.vp().w
+    let width = page_w(mut v, s)
     let d = s.topic("discover")
     let items = parse_media_list(d, "items")
     let failure = json_str(d, "error")

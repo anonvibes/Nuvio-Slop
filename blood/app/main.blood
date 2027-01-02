@@ -104,7 +104,7 @@ fn receive(
 fn send(mut s: State, pipes: Pipes, mut desk: PictureDesk, width: f32, height: f32) needs { std.sys.Clock } {
     let waiting = std.mem.take(mut s.outbox)
     for request in move waiting { let _ = pipes.requests.send(move request) }
-    let jobs = wanted_pictures(s, width, height)
+    let jobs = wanted_pictures(s, width - side_w(s), height)
     let now = std.sys.Clock.now()
     for job in move jobs { if desk.wanted(job.key, now) { let _ = pipes.pictures.send(move job) } }
 }
@@ -218,7 +218,7 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
                 if in_front { desk.failed = Map.new(); let _ = s.call("app.visibility", "{\"visible\":true}") }
             }
         }
-        s.per_row = std.num.max(((width - PAGE_PAD) / (s.look.poster_w + POSTER_GAP)).to_u64(), 1u64)
+        s.per_row = std.num.max(((width - side_w(s) - PAGE_PAD) / (s.look.poster_w + POSTER_GAP)).to_u64(), 1u64)
         if s.mine.scroll != 0i32 {
             // A wheel movement, in sixteenths of a point; content moves up to go down.
             let dy = s.mine.scroll * -1920i32

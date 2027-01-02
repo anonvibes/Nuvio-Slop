@@ -100,7 +100,7 @@ fn row_head(mut v: ui.View<Msg>, s: State, key: str, title: str, about: str, cou
 
 fn title_rail(mut v: ui.View<Msg>, s: State, key: str, title: str, about: str, items: Vec<Media>) {
     if items.is_empty() { return }
-    let across = std.num.max(((v.vp().w - 66.0 + POSTER_GAP) / (s.look.poster_w + POSTER_GAP)).to_u64(), 1u64)
+    let across = std.num.max(((page_w(mut v, s) - 66.0 + POSTER_GAP) / (s.look.poster_w + POSTER_GAP)).to_u64(), 1u64)
     let first = page_first_of(s, key, items.len())
     v.col(key, ui.Box { gap: 14.0 }) { mut v =>
         row_head(mut v, s, key, title, about, items.len(), across)

@@ -11,8 +11,13 @@ pub fn next_hero(s: State) -> u64 {
     if count == 0u64 { 0u64 } else { (s.hero_index + 1u64) % count }
 }
 
+/// Home is still filling and its banner is switched on.
+pub fn State.hero_expected(s: State) -> bool {
+    s.home_loading && jbool_or(jsub(s.topic("appearance"), "home"), "heroEnabled", true)
+}
+
 fn hero(mut v: ui.View<Msg>, s: State) {
-    let width = v.vp().w
+    let width = page_w(mut v, s)
     v.stack("hero", ui.Box { h: .Fixed { pt: HERO_H } }) { mut v =>
         if s.hero_index >= s.hero.len() { return }
         let item = s.hero_index
@@ -51,7 +56,9 @@ fn hero(mut v: ui.View<Msg>, s: State) {
 
 pub fn draw_home(mut v: ui.View<Msg>, s: State) {
     v.scroll("home", ui.Box { h: .Fill }) { mut v =>
+        // The featured titles come last: their place is kept, so the rows do not jump down under the mouse.
         if !s.hero.is_empty() { hero(mut v, s) }
+        else if s.hero_expected() { gap(mut v, "top", HERO_H) }
         else { gap(mut v, "top", 90.0) }
         if s.shelves.is_empty() {
             let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)

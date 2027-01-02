@@ -16,7 +16,7 @@ pub fn Session.attach_request(s: Session, app: nuvio.App) -> (nuvio.native.Attac
     let persisted = s.preference(app)
     let title = TitleLanguage { language: s.args.content_language.clone(),
         launch_language: s.args.content_language.clone() }
-    build_attach_request(s.settings, s.active, persisted, title, app.player.device_languages(), .None,
+    build_attach_request(s.settings, s.active, persisted, title, app.player.device_languages(), nuvio.content.slim_master_lavf_options(s.active.url),
         s.state.should_play)
 }
 

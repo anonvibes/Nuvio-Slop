@@ -53,7 +53,7 @@ pub fn State.party_play(mut s: State) {
     if s.screen != .Streams { s.x.streams_from = s.screen }
     s.screen = .Streams
     s.mine.auto.manual = false
-    s.load_streams()
+    s.load_streams(false)
 }
 
 fn State.open_party(mut s: State) {
@@ -248,7 +248,7 @@ pub fn company_row(mut v: ui.View<Msg>, s: State) {
         v.text("h", if s.x.company_kind == "network" { "Networks" } else { "Production" }, heading)
         v.row("chips", ui.Box { gap: 10.0 }) { mut v =>
             let font = ui.Font.sized(14.0, FACE_STRONG)
-            let left = v.vp().w - 66.0
+            let left = page_w(mut v, s) - 66.0
             for i in 0..s.x.companies.len() {
                 let name = fit_line(mut v, s.x.companies[i].name, font, 240.0)
                 let w = v.measure_text(name, font) + 36.0
@@ -387,7 +387,7 @@ fn rail_title(rail: Rail) -> str {
 }
 
 pub fn draw_company(mut v: ui.View<Msg>, s: State) {
-    let width = v.vp().w
+    let width = page_w(mut v, s)
     let answer = s.topic("company")
     let header = jsub(answer, "header")
     v.stack("company", ui.Box { h: .Fill }) { mut v =>

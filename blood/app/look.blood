@@ -2,8 +2,18 @@ namespace nuvioapp
 
 // What Settings > Layout says about colours and poster cards, in the numbers the drawing code uses.
 
+pub const SIDE_OPEN: f32 = 214.0
+pub const SIDE_SHUT: f32 = 76.0
+
+/// When the names beside the menu icons show.
+@derive(Copy, Eq)
+pub enum NavStyle { Adaptive, Expanded, Compact }
+
 @derive(Copy)
 pub struct Look {
+    /// The menu is down the left side, not along the top.
+    side: bool
+    nav: NavStyle
     bg: u32
     surface: u32
     raised: u32
@@ -18,7 +28,7 @@ pub struct Look {
 }
 
 pub fn Look.new() -> Look {
-    Look { bg: BG, surface: SURFACE, raised: RAISED, accent: ACCENT, on_accent: ON_ACCENT, poster_w: POSTER_W, poster_h: POSTER_H,
+    Look { side: false, nav: .Adaptive, bg: BG, surface: SURFACE, raised: RAISED, accent: ACCENT, on_accent: ON_ACCENT, poster_w: POSTER_W, poster_h: POSTER_H,
         poster_r: POSTER_RADIUS, landscape: false, labels: true, saved_mark: false }
 }
 
@@ -27,6 +37,12 @@ pub fn State.take_look(mut s: State, appearance: std.json.Value, settings: std.j
     let look = Look.new()
     let chosen = if appearance.is_null() { json_str(settings, "theme") } else { json_str(appearance, "theme") }
     if !appearance.is_null() && !jbool_or(appearance, "amoledEnabled", true) { look.bg = 0x0D0D0Du32 }
+    look.side = json_str(appearance, "navigationLayout") == "sidebar"
+    look.nav = match json_str(appearance, "navBarStyle") {
+        "expanded" | "classic" => NavStyle.Expanded,
+        "compact" => NavStyle.Compact,
+        _ => NavStyle.Adaptive,
+    }
     let black = look.bg == s.look.bg
     for theme in jlist(settings, "themes") {
         // The plain theme keeps the greys the screens were matched to.
@@ -55,6 +71,21 @@ pub fn State.take_look(mut s: State, appearance: std.json.Value, settings: std.j
     }
     s.look = look
 }
+
+/// The pages that show the menu.
+pub fn State.has_menu(s: State) -> bool {
+    s.screen == .Home || s.screen == .Search || s.screen == .Library || s.screen == .Settings || s.screen == .Calendar
+}
+
+/// How much of the window's width the side menu keeps for itself.
+pub fn side_w(s: State) -> f32 {
+    if !s.look.side || !s.has_menu() { 0.0 } else if s.look.nav == .Expanded { SIDE_OPEN } else { SIDE_SHUT }
+}
+
+pub fn page_w(mut v: ui.View<Msg>, s: State) -> f32 { v.vp().w - side_w(s) }
+
+/// Space above a page: the top bar needs `normal`, the side menu none.
+pub fn top_pad(s: State, normal: f32) -> f32 { if s.look.side { 40.0 } else { normal } }
 
 /// The picture a title's card shows: its wide one on landscape cards.
 pub fn card_picture(look: Look, item: Media) -> str {

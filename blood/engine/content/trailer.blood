@@ -16,12 +16,17 @@ const COOLDOWN_MS: i64 = 90000
 const YT_ACCEPT_LANGUAGE: str = "en-US,en;q=0.9"
 const YT_USER_AGENT: str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 const YT_BASE_URL: str = "https://www.youtube.com"
+const SLIM_MASTER_FILE_PREFIX: str = "nuvio-youtube-hls-"
+// The addresses inside expire after about six hours.
+const SLIM_MASTER_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000
 const YT_LOG_TAG: str = "InAppYouTubeExtractor"
 
 @derive(std.Eq)
 pub struct TrailerPlaybackSource {
     pub video_url: str,
     pub audio_url: Option<str>,
+    /// The text of the HLS master at `video_url`.
+    pub master: Option<str> = .None,
 }
 
 fn copy_source(s: TrailerPlaybackSource) -> TrailerPlaybackSource {
@@ -121,12 +126,56 @@ pub fn TrailerPlaybackResolver.resolve_web_playable(r: TrailerPlaybackResolver, 
     source
 }
 
-/// One address for the native player (an HLS master when YouTube offers one).
+/// One address for the native player: a slim copy of the HLS master under `cache` when YouTube offers one.
 pub fn TrailerPlaybackResolver.resolve_single_url(r: TrailerPlaybackResolver, youtube_url: str,
-    bridge: nuvio.bridge.Hub) -> Option<str> needs { http.Client, std.sys.Clock } {
+    bridge: nuvio.bridge.Hub, cache: str) -> Option<str> needs { http.Client, std.sys.Fs, std.sys.Clock } {
     if is_blank(youtube_url) { return .None }
-    if extract_trailer(youtube_url, false, bridge) is .Some(s) { return .Some(s.video_url.clone()) }
-    .None
+    let .Some(found) = extract_trailer(youtube_url, false, bridge) else { return .None }
+    if found.master is .Some(text) {
+        if write_slim_master(cache, extract_video_id(youtube_url) ?? "", found.video_url, text) is .Some(address) { return .Some(address) }
+    }
+    .Some(found.video_url.clone())
+}
+
+/// FFmpeg opens every picture size and language a playlist lists before the first picture, which takes
+/// many seconds for YouTube's; the copy lists one size. None when it cannot be made.
+fn write_slim_master(cache: str, video_id: str, master_url: str, text: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(slim) = slim_hls_master(text, master_url) else { return .None }
+    let dir = "$cache/youtube-hls"
+    let made = try std.sys.Fs.make_dir_all(dir)
+    if made is .Err(_) { return .None }
+    let now = nuvio.core.now_millis()
+    let listed = try std.sys.Fs.list(dir)
+    if move listed is .Ok(entries) {
+        for i in 0..entries.len() {
+            let name: str = entries[i].name.clone()
+            if slim_master_is_old(name, now) { let _ = try std.sys.Fs.remove("$dir/$name") }
+        }
+    }
+    let path = "$dir/$SLIM_MASTER_FILE_PREFIX$video_id-$now.m3u8"
+    let written = try std.sys.Fs.write(path, std.bytes.of_str(slim))
+    if written is .Err(_) { return .None }
+    .Some(nuvio.native.file_url(path).replace("file:///", "file:/"))
+}
+
+/// The name ends in the time it was written.
+pub fn slim_master_is_old(name: str, now: i64) -> bool {
+    if !name.starts_with(SLIM_MASTER_FILE_PREFIX) || !name.ends_with(".m3u8") { return false }
+    let stem: str = name[0..name.len() - 5u64].clone()
+    let parts = stem.split("-")
+    let at: Option<i64> = try std.num.parse_i64(parts[parts.len() - 1])
+    now - (at ?? 0) > SLIM_MASTER_MAX_AGE_MS
+}
+
+/// mpv's `demuxer-lavf-o` for such a copy, otherwise None: FFmpeg lets a playlist opened from a file open
+/// only files, so the network protocols are added.
+pub fn slim_master_lavf_options(source_url: str) -> Option<str> {
+    if !std.text.lower(source_url).starts_with("file:") { return .None }
+    let parts = source_url.split("/")
+    let name = std.text.lower(parts[parts.len() - 1])
+    if !name.starts_with(SLIM_MASTER_FILE_PREFIX) || !name.ends_with(".m3u8") { return .None }
+    let protocols = "file,http,https,tls,tcp,crypto,data"
+    .Some("protocol_whitelist=%${protocols.len()}%$protocols")
 }
 
 // ---- the extractor ----
@@ -391,6 +440,7 @@ struct ManifestCandidate {
     manifest_url: str,
     height: i64,
     bandwidth: i64,
+    text: str,
 }
 
 fn attribute_i64(attributes: Map<str, str>, name: str) -> i64 {
@@ -442,7 +492,7 @@ fn parse_hls_manifest(manifest_url: str) -> Option<ManifestCandidate> needs { ht
         }
     }
     if !found { return .None }
-    .Some(ManifestCandidate { manifest_url: manifest_url.clone(), height: height, bandwidth: bandwidth })
+    .Some(ManifestCandidate { manifest_url: manifest_url.clone(), height: height, bandwidth: bandwidth, text: move text })
 }
 
 fn is_url_reachable(url: str) -> bool needs { http.Client } {
@@ -587,6 +637,8 @@ pub fn extract_trailer(youtube_url: str, web_playable: bool, bridge: nuvio.bridg
     let manifests: Vec<str> = []
     let any = false
     for client in youtube_clients() {
+        // The player needs only the playlist, which the first client nearly always gives.
+        if !web_playable && !manifests.is_empty() { break }
         let .Some(response) = player_response(api_key, video_id, client, visitor.clone()) else { continue }
         let data = field(response, "streamingData")
         let .Object { keys, values } = data else { continue }
@@ -654,10 +706,10 @@ pub fn extract_trailer(youtube_url: str, web_playable: bool, bridge: nuvio.bridg
         }
         if take {
             best = .Some(ManifestCandidate { manifest_url: candidate.manifest_url.clone(), height: candidate.height,
-                bandwidth: candidate.bandwidth })
+                bandwidth: candidate.bandwidth, text: candidate.text.clone() })
         }
     }
-    if best is .Some(m) { return .Some(TrailerPlaybackSource { video_url: m.manifest_url.clone(), audio_url: .None }) }
+    if best is .Some(m) { return .Some(TrailerPlaybackSource { video_url: m.manifest_url.clone(), audio_url: .None, master: .Some(m.text.clone()) }) }
     build_playback_source(progressive, .None, .None)
 }
 

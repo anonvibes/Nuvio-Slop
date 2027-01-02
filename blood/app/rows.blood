@@ -232,13 +232,17 @@ fn draw_row(mut v: ui.View<Msg>, s: State, ix: u64, row: Row, width: f32) {
     }
 }
 
+/// A box that shows stars for what is typed.
+pub fn is_secret(key: str) -> bool { key.ends_with(":password") }
+
 fn draw_input(mut v: ui.View<Msg>, s: State, ix: u64, row: Row, width: f32) {
     let .Input { title, note, key, hint, label, act } = row else { return }
     let inner = width - 2.0 * ROW_PAD
     v.col_at("row", ix, ui.Box { w: .Fixed { pt: width }, gap: 12.0, pad: ui.Insets.xy(ROW_PAD, 15.0) }) { mut v =>
         words(mut v, title, note, inner)
         v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            let typed = s.x.drafts.lookup(key.clone()) ?? ""
+            let held = s.x.drafts.lookup(key.clone()) ?? ""
+            let typed = if is_secret(key) { masked(held) } else { held.clone() }
             let field = v.style(ui.Style {
                 font: ui.Font.sized(15.0, FACE_TEXT), color: .Some(field_ink(typed)), caret_ink: .Some(rgb(TEXT)), bg: .Some(rgb(0x101012u32)),
                 border: .Some(rgb(0x3A3F44u32)), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(14.0, 11.0),

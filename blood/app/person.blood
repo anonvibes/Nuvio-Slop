@@ -6,7 +6,7 @@ pub const PHOTO_W: f32 = 220.0
 pub const PHOTO_H: f32 = 330.0
 
 pub fn draw_person(mut v: ui.View<Msg>, s: State) {
-    let width = v.vp().w
+    let width = page_w(mut v, s)
     v.stack("person", ui.Box { h: .Fill }) { mut v =>
         v.scroll("page", ui.Box { h: .Fill }) { mut v =>
             v.col("body", ui.Box { gap: 28.0, pad: ui.Insets { left: 40.0, top: 90.0, right: 40.0, bottom: 60.0 } }) { mut v =>

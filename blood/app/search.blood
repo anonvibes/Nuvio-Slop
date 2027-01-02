@@ -1,9 +1,9 @@
 namespace nuvioapp
 
 pub fn draw_search(mut v: ui.View<Msg>, s: State) {
-    let width = v.vp().w
+    let width = page_w(mut v, s)
     v.scroll("search", ui.Box { h: .Fill }) { mut v =>
-        v.col("head", ui.Box { gap: 20.0, pad: ui.Insets { left: 16.0, top: 128.0, right: 16.0, bottom: 10.0 } }) { mut v =>
+        v.col("head", ui.Box { gap: 20.0, pad: ui.Insets { left: 16.0, top: top_pad(s, 128.0), right: 16.0, bottom: 10.0 } }) { mut v =>
             let title = type_style(mut v, 38.0, FACE_HEAVY, TEXT)
             v.row("top", ui.Box { align: .Center }) { mut v =>
                 v.text("title", "Search", title)

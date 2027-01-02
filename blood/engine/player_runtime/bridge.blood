@@ -166,9 +166,9 @@ pub fn prepare_start(app: nuvio.App, call: nuvio.bridge.Call) -> Launch
 
 /// A YouTube stream with the address the player can open.
 pub fn youtube_direct(app: nuvio.App, stream: nuvio.streams.StreamItem) -> Option<nuvio.streams.StreamItem>
-    needs { http.Client, std.sys.Clock } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
     let .Some(video_id) = stream.you_tube_id_to_resolve() else { return .Some(stream.clone()) }
-    let .Some(url) = app.content.trailers.resolve_single_url(nuvio.streams.youtube_watch_url(video_id), app.bridge) else { return .None }
+    let .Some(url) = app.content.trailers.resolve_single_url(nuvio.streams.youtube_watch_url(video_id), app.bridge, app.core.storage.cache) else { return .None }
     let out = stream.clone()
     out.url = .Some(url.trim().clone())
     .Some(move out)

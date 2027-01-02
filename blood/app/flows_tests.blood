@@ -61,6 +61,38 @@ test "sign-in checks the boxes first and shows the engine's refusal" {
     assert s.mine.auth_request.is_empty()
 }
 
+test "a stream row carries its badges, size and facts" {
+    let row = parse_stream_row(std.json.Value.parse("{\"id\":\"s\",\"name\":\"n\",\"playable\":true,\"presentation\":{\"fileSizeBytes\":2147483648,\"providerLogo\":null,\"badges\":[{\"name\":\"4K\",\"imageUrl\":\"\",\"tagColor\":\"#112233\",\"tagStyle\":\"filled\",\"textColor\":\"\",\"borderColor\":\"\"}],\"metadata\":{\"resolution\":\"2160p\",\"quality\":\"WEB\",\"codec\":null,\"hdr\":[\"DV\"],\"audio\":[\"Atmos\"],\"channels\":[],\"year\":1988}}}")?)
+    assert row.badges.len() == 1u64 && row.badges[0].fill == "#112233"
+    assert row.facts.len() == 3u64
+    assert row.facts[0] == "2160p · WEB" && row.facts[1] == "DV · Atmos" && row.facts[2] == "1988"
+    assert size_text(row.size) == "2.0 GB"
+    assert row.logo.is_empty()
+}
+
+test "the banner's place is kept only while Home fills and it is switched on" {
+    let s = State.new()
+    s.apply_event("{\"topic\":\"home\",\"epoch\":0,\"data\":{\"loading\":true}}")
+    assert s.hero_expected()
+    s.apply_event("{\"topic\":\"appearance\",\"epoch\":0,\"data\":{\"home\":{\"heroEnabled\":false}}}")
+    assert !s.hero_expected()
+    s.apply_event("{\"topic\":\"appearance\",\"epoch\":0,\"data\":{\"home\":{\"heroEnabled\":true}}}")
+    s.apply_event("{\"topic\":\"home\",\"epoch\":0,\"data\":{\"loading\":false}}")
+    assert !s.hero_expected()
+}
+
+test "the side menu takes its width only on the pages that show it" {
+    let s = State.new()
+    s.apply_event("{\"topic\":\"appearance\",\"epoch\":0,\"data\":{\"navigationLayout\":\"sidebar\",\"navBarStyle\":\"expanded\"}}")
+    s.screen = .Home
+    assert side_w(s) == SIDE_OPEN
+    s.screen = .Details
+    assert side_w(s) == 0.0
+    s.apply_event("{\"topic\":\"appearance\",\"epoch\":0,\"data\":{\"navigationLayout\":\"topbar\",\"navBarStyle\":\"compact\"}}")
+    s.screen = .Home
+    assert side_w(s) == 0.0 && s.look.nav == .Compact
+}
+
 test "the stream list belongs to the latest search, and Play sends the chosen row" {
     let s = State.new()
     s.apply_event("{\"topic\":\"session\",\"epoch\":1,\"data\":{\"status\":\"signedIn\"}}")

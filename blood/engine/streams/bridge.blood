@@ -364,6 +364,8 @@ fn load(app: nuvio.App, call: nuvio.bridge.Call) -> str
     }
     if call.opt_i64("season") is .Some(n) { season = .Some(n.to_i32()) }
     if call.opt_i64("episode") is .Some(n) { episode = .Some(n.to_i32()) }
+    // The Refresh button: kept answers are asked for again.
+    if call.opt_bool("refresh") ?? false { app.streams.lookups.forget(video_id) }
     start_search(app, LoadRequest { request_id: call.id.clone(), kind: kind.clone(), video_id: video_id.clone(),
         parent_meta_id: parent.clone(), season, episode, manual_selection: call.opt_bool("manualSelection") ?? false,
         meta: move meta })

@@ -14,6 +14,16 @@ test "the slim master keeps the best variant, its audio and all subtitles" {
     assert slim_hls_master("#EXTM3U\n#EXTINF:5.0,\nhttps://h/seg1.ts", MASTER_URL).is_none()
 }
 
+test "a slim master is a file of ours that may open the network, and goes after a day" {
+    let name = "nuvio-youtube-hls-a-B_c-1000.m3u8"
+    assert slim_master_lavf_options("file:/C:/x/$name") == .Some("protocol_whitelist=%35%file,http,https,tls,tcp,crypto,data")
+    assert slim_master_lavf_options("https://h/$name").is_none()
+    assert slim_master_lavf_options("file:/C:/x/film.m3u8").is_none()
+    assert !slim_master_is_old(name, 86401000)
+    assert slim_master_is_old(name, 86401001)
+    assert !slim_master_is_old("other.m3u8", 999999999)
+}
+
 test "a failed title waits, and three bad results hold every title" {
     let guard = TrailerResolveGuard {}
     guard.record_failure("a", 0)

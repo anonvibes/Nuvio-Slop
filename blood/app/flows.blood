@@ -19,12 +19,24 @@ pub enum PinMode {
     Password
 }
 
+pub struct StreamBadge {
+    name: str
+    image: str
+    fill: str
+    ink: str
+}
+
 pub struct StreamRow {
     id: str
     name: str
     description: str
     playable: bool
     downloadable: bool
+    badges: Vec<StreamBadge>
+    /// Lines of small facts: picture, sound, year.
+    facts: Vec<str>
+    logo: str
+    size: f64
 }
 
 pub struct StreamGroup {
@@ -380,17 +392,18 @@ fn State.open_streams(mut s: State, video_id: str, season: u64, episode: u64, ep
     s.x.streams_from = .Details
     s.screen = .Streams
     s.mine.auto.manual = manual
-    s.load_streams()
+    s.load_streams(false)
 }
 
-fn State.load_streams(mut s: State) {
+/// `again`: the Refresh button, which does not take a kept answer.
+fn State.load_streams(mut s: State, again: bool) {
     s.mine.groups = []
     s.mine.streams_loading = true
     s.mine.auto = Auto.new(s.mine.auto.manual)
     s.ask("playbackSettings.snapshot", "{}", "playbackSettings")
     s.mine.play_error = ""
     let numbers = if s.mine.season > 0u64 || s.mine.episode > 0u64 { ",\"season\":${s.mine.season},\"episode\":${s.mine.episode}" } else { "" }
-    let params = "{\"type\":${quoted(s.mine.kind)},\"videoId\":${quoted(s.mine.video_id)},\"parentMetaId\":${quoted(s.mine.title_id)},\"manualSelection\":${s.mine.auto.manual}$numbers}"
+    let params = "{\"type\":${quoted(s.mine.kind)},\"videoId\":${quoted(s.mine.video_id)},\"parentMetaId\":${quoted(s.mine.title_id)},\"manualSelection\":${s.mine.auto.manual},\"refresh\":$again$numbers}"
     s.mine.streams_request = s.call("streams.load", params)
 }
 
@@ -540,7 +553,7 @@ pub fn State.flow(mut s: State, move msg: FlowMsg) {
         .PlayManually => s.play_title(false, true),
         .PlayFromStart => s.play_title(true, false),
         .PlayEpisode(i) => s.play_episode(i, false, false),
-        .RefreshStreams => s.load_streams(),
+        .RefreshStreams => s.load_streams(true),
         .Filter(id) => s.mine.filter = id,
         .PlayStream { group, ix } => s.play_stream(group, ix),
         .StopPlayback => s.go_back(),
@@ -727,6 +740,49 @@ pub fn State.flow_new_title(mut s: State) {
     s.mine.cast = []
 }
 
+fn parse_stream_badges(v: std.json.Value) -> Vec<StreamBadge> {
+    let out: Vec<StreamBadge> = []
+    for b in jlist(v, "badges") {
+        let filled = std.text.lower(json_str(b, "tagStyle")) == "filled"
+        out.push(StreamBadge { name: json_str(b, "name"), image: json_str(b, "imageUrl"),
+            fill: if filled { json_str(b, "tagColor") } else { "" }, ink: json_str(b, "textColor") })
+    }
+    out
+}
+
+fn words_of(v: std.json.Value, keys: [str]) -> str {
+    let out: Vec<str> = []
+    for key in keys {
+        if v.get_view(key) is .Some(found) {
+            if found.as_str() is .Some(text) { if !text.is_empty() { out.push(text.clone()) } }
+            else { for i in 0..found.len() { if found.at_view(i) is .Some(part) { if part.as_str() is .Some(text) { out.push(text.clone()) } } } }
+        }
+    }
+    std.text.join(out, " · ")
+}
+
+fn parse_stream_row(item: std.json.Value) -> StreamRow {
+    let row = StreamRow {
+        id: json_str(item, "id"),
+        name: json_str(item, "name"),
+        description: json_str(item, "description"),
+        playable: json_bool(item, "playable"),
+        downloadable: json_bool(item, "downloadable"),
+        badges: [], facts: [], logo: "", size: 0.0,
+    }
+    let .Some(more) = item.get_view("presentation") else { return row }
+    row.badges = parse_stream_badges(more)
+    row.logo = json_str(more, "providerLogo")
+    row.size = jnum(more, "fileSizeBytes", 0.0)
+    if more.get_view("metadata") is .Some(m) {
+        let year = jint(m, "year", 0i64)
+        for line in [words_of(m, ["resolution", "quality", "codec"]), words_of(m, ["hdr", "audio", "channels"]), if year > 0i64 { "$year" } else { "" }] {
+            if !line.is_empty() { row.facts.push(line.clone()) }
+        }
+    }
+    row
+}
+
 pub fn parse_stream_groups(v: std.json.Value) -> Vec<StreamGroup> {
     let out: Vec<StreamGroup> = []
     let .Some(groups) = v.get_view("groups") else { return out }
@@ -736,13 +792,7 @@ pub fn parse_stream_groups(v: std.json.Value) -> Vec<StreamGroup> {
             if group.get_view("streams") is .Some(list) {
                 for j in 0..list.len() {
                     if list.at_view(j) is .Some(item) {
-                        rows.push(StreamRow {
-                            id: json_str(item, "id"),
-                            name: json_str(item, "name"),
-                            description: json_str(item, "description"),
-                            playable: json_bool(item, "playable"),
-                            downloadable: json_bool(item, "downloadable"),
-                        })
+                        rows.push(parse_stream_row(item))
                     }
                 }
             }

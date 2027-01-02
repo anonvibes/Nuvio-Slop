@@ -358,7 +358,7 @@ pub fn State.play_card(mut s: State, c: Continue, from_beginning: bool) {
     s.x.streams_from = s.screen
     s.screen = .Streams
     s.mine.auto.manual = false
-    s.load_streams()
+    s.load_streams(false)
 }
 
 // Drawing.
@@ -439,7 +439,7 @@ fn continue_card(mut v: ui.View<Msg>, s: State, ix: u64, c: Continue, style: str
 fn continue_rail(mut v: ui.View<Msg>, s: State, key: str, title: str, items: Vec<Continue>, style: str) {
     if items.is_empty() { return }
     let head = type_style(mut v, 22.0, FACE_STRONG, TEXT)
-    let across = cards_across(style, v.vp().w)
+    let across = cards_across(style, page_w(mut v, s))
     let first = s.x.offsets.lookup(key.clone()) ?? 0u64
     if first >= items.len() { first = 0u64 }
     v.col(key, ui.Box { gap: 14.0, pad: ui.Insets.xy(PAGE_PAD, 12.0) }) { mut v =>
