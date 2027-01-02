@@ -27,7 +27,7 @@ Nothing here has driven a real player or been run against a real service.
 ## Playing from the screens
 
 `streams.load` registers every listed stream with the player, so `playback.start` accepts its id. A Kids
-profile is also checked in `playback.start`. Playing a media-server stream is not ported yet.
+profile is also checked in `playback.start`.
 
 ## Watch party and presence
 
@@ -37,12 +37,12 @@ player (2027-01-02); hosting and episode changes inside the player have no end-t
 
 ## Left out
 
-- media-server playback, in-app YouTube, plugin scrapers, downloads playback;
+- in-app YouTube; playing the downloaded copy when moving to another episode inside the player;
 - external player launch (web links do open, on Windows only);
 - copying the party invite (there is no clipboard here; the party code is shown instead);
-- stream badges and debrid presentation in the panels, Data Saver in auto-play;
-- resume prompt, subtitle auto sync, theme colours, seek previews;
-- watched marks and blur in the episodes panel, stream info panel and the submit-intro send;
+- debrid presentation in the panels, Data Saver in auto-play;
+- subtitle auto sync, theme colours, seek previews;
+- watched marks and blur in the episodes panel, the stream info panel and sending a submitted intro;
 - the app language comes from the saved setting only.
 
 ## Rust tests not ported

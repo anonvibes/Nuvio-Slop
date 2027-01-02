@@ -20,9 +20,7 @@ Not ported:
 - Simkl list changes, ratings writes, related titles, the anime watched fallback, and the
   automatic refresh every 15 minutes. Only sign-in and "sync now" call `sync`.
 - Settings changes are not marked for account settings sync (TMDB, debrid; account area).
-- `reset(app, profile)` is there for the account area to call on sign-out and profile change.
-- Anything using `WatchedItem` / `WatchProgressEntry` / `LibraryItem` projections, alternate watched
-  keys, history push guards, `tracking_reads`, `tracking_library_*`, `tracking_list_manager`.
+- `tracking_reads`, `tracking_library_*` and `tracking_list_manager` (putting a title on a tracker's lists).
 
 Differences from Rust:
 - No background tasks: `simkl.connect` asks for the code itself and answers with the address; the

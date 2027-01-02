@@ -9,21 +9,14 @@ Evidence (2027-01-02): `blood check` and `blood build` clean. These files' tests
 With `--engine vm`, 104 pass and 4 stubbed-HTTP skip service tests are refused (they need native).
 Nothing here has driven a real player or been run against a real service.
 
-The session_* files hold state and rules and return what the host has to do. No host performs those effects
-yet, so none of this is reachable from the running app.
+The session_* files hold state and rules; `driver.blood`, `session_run.blood`, `session_moves.blood`,
+`session_party_host.blood` and `jobs.blood` perform what they ask for (see `player_runtime.md` for what is
+still left out).
 
 ## Left out
 
-- Timers, background tasks and cancelling them: sleep, countdowns, the party tick, live stats polling.
-- `playback.*` bridge methods.
-- Running searches: the stream panels' search jobs, the next episode's wait for a stream, debrid resolve and
-  source fallback, the episode shuffle, reading the series' details.
-- Skip interval requests run one after another (Rust runs them together); the 4 s overall timeout and the
-  TMDB lookup for movie ids are the caller's job. The IntroDB base URL is passed in.
-- Party repository and player calls, including publishing after a seek, rate change or sleep timer, sharing
-  the stream, and the clipboard copy of the invite.
-- Reading chapters and media info from the player, picture-in-picture, display sleep.
-- Rows of an episode's stream list (passed in as JSON), blur and watched answers (passed in).
+- Skip interval requests run one after another (Rust runs them together), without the 4 s overall timeout.
+- Blur and watched answers for episode rows; the clipboard copy of the party invite.
 
 ## Rust tests not ported
 

@@ -5,7 +5,7 @@ Evidence: `blood check .` clean; `blood test library` (native), 49 pass against 
 | Rust file | Blood file | State |
 | --- | --- | --- |
 | data_use_preset.rs | data_use_preset.blood | done |
-| download_filter_models.rs | download_filter_models.blood | rules done; takes a `QualityStream` (text, known size, downloadable), and the adapter from `StreamItem` and `download_stream_filter` over add-on groups are not written |
+| download_filter_models.rs | download_filter_models.blood | rules done; `actions_bridge.blood` builds the `QualityStream`s for quality choices; `download_stream_filter` over add-on groups is not written |
 | download_filter_settings_repository.rs | download_filter_settings_repository.blood | done except a caller's own default rules and the first-load copy from an older rule set (`load_legacy`); the profile number is a parameter |
 | library_models.rs | library_models.blood | done |
 | library_display_settings.rs | library_display_settings.blood, bridge.blood | done |
@@ -14,7 +14,7 @@ Evidence: `blood check .` clean; `blood test library` (native), 49 pass against 
 | library_repository.rs | library_service.blood, library_watched.blood | local, Nuvio Sync and MDBList library done; the Simkl library, list membership and add-on library events are not |
 | cloud_library_models.rs | cloud_library_models.blood | done (provider and UI state in cloud_library_state.blood) |
 | cloud_library_repository.rs | cloud_library_items.blood, cloud_library_state.blood, cloud_library_service.blood | done (Torbox, Premiumize, refresh, playback address); a refresh answers when finished instead of first sending a loading state |
-| downloads_models.rs | downloads_models.blood | done; watch status takes the progress entry; the subtitle request type is repeated here until player_settings has it |
+| downloads_models.rs | downloads_models.blood | done; watch status takes the progress entry; has its own stored subtitle request type |
 | downloads_repository.rs | downloads_repository.blood, downloads_service.blood | done (list, enqueue, pause, resume, remove, subtitle saving) |
 | downloads_platform_downloader.rs | downloads_service.blood | transfers done (resume, ranges, redirects, retries); opening the folder is not |
 | download_subtitles.rs | download_subtitles.blood | done; saved one download at a time, Rust does two |

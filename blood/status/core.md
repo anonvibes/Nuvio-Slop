@@ -7,8 +7,6 @@ protocol types, event hub, router,
 Windows saved sign-in (registry), web view data folder, US time layout (`core.us_layout`), and the local server (POST /rpc, WS /events, token, ready handshake).
 
 Not done:
-- core/storage/local_account_data_cleaner.rs: needs the other areas' `clear_local_state`; whoever joins the
-  areas writes it.
 - core/network/dns.rs (user-chosen DNS servers): the system DNS is always used.
 - Handshake checked against what supervisor.rs expects by a test script, not with the real shell.
 - No real Nuvio server was contacted (practice mode); server calls are tested against a stub only.

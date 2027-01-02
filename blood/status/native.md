@@ -23,11 +23,9 @@ A real player: no video, no WebView2, no controls page in a window. So the DLL i
 the event and log callbacks, and fullscreen, picture-in-picture, thumbnails from the DLL, subtitles and
 `preload` are untried.
 
-## Not wired up
+## Wiring
 
-Nothing in the bridge or `main` creates a `PlayerService` yet (only the check does). Whoever does needs
-to: call `pump` and `step_seek_preview` regularly from one place, write `take_log`, and ship
-`player/ui` and `player/fonts` as a `player` folder beside the program.
+`main.blood` creates the `PlayerService` that the player runtime drives. Never run on Windows with a video.
 
 ## Differences from Rust
 

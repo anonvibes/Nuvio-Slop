@@ -31,7 +31,7 @@ Differences in the new parts:
 Not done:
 - MDBList: edits to your own lists (only the watchlist can be switched), the "added"/"released" orders asked of
   MDBList, and the ratings/metadata services, episode mapping service.
-- TMDB and MDBList settings repositories with events; metadata_settings_bridge.rs.
+- TMDB and MDBList settings repositories with events.
 - Rust tests that need a service or network, and the "release state" case of the release tests.
 
 Tests condensed from Rust: the 0.00..100.00 percent loop in the progress tests is only covered by single
@@ -42,7 +42,7 @@ collections, trailers, season posters and "more like this" have no test of their
 
 MDBList account and sync (2027-01-02, stand-in server only): `mdblist.snapshot/set/setProviderEnabled/
 connect/resume/cancel/disconnect/sync` and the `mdblist` topic. The synced history is saved (Rust's
-format) but nothing in Blood reads it into watched, progress or library yet. Signing in needs an MDBList
+format) but nothing in Blood reads it into watched or progress yet (the MDBList lists are the library). Signing in needs an MDBList
 client id, which Rust takes from local.properties; core has no setting for it, so `mdblist.connect`
 answers MISSING_CLIENT_ID (`MDBLIST_CLIENT_ID` in metadata/mdblist/bridge.blood). No automatic 15-minute
 sync and no background sign-in polling.

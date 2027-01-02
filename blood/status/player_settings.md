@@ -16,7 +16,7 @@ Evidence: `blood test engine/player_settings` from `blood/` (native), 66 pass (R
 | player_track_selection.rs | player_track_selection.blood | done |
 | external_player_platform.rs | external_player_platform.blood | partly: no Windows registry lookup, file dialog, or `external_playback_session` |
 | external_playback.rs | external_playback.blood | partly: tracker and mpv/VLC reply parsing done; starting the player, reading its pipe/socket, saving progress and scrobbling are not |
-| subtitle_repository.rs | subtitle_repository.blood | done except reading the installed add-ons (passed in); runs on the caller, not as a background job |
+| subtitle_repository.rs | subtitle_repository.blood | done except reading the installed add-ons (passed in); the caller passes the add-ons; the player runs it on its job thread |
 | subtitle_fonts.rs | subtitle_fonts.blood | done |
 | player_live_stats.rs | player_live_stats.blood | done |
 | playback_settings_bridge.rs | bridge.blood, service.blood | partly, see below |
@@ -37,5 +37,5 @@ Bridge methods not ported (they answer with an error, or are not registered)
 - The active profile is read from the saved profile list.
 
 Other notes
-- Setting types that belong to `player_runtime` (not ported) are defined in the repository file.
+- Some setting types used by `player_runtime` are defined in the repository file.
 - The repository and storage take the profile as a parameter and return what changed.

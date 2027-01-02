@@ -16,16 +16,15 @@ Nothing has talked to a real Plex, Silo, Jellyfin or Emby server.
 - Jellyfin/Emby: mapper and provider.
 - Matcher logic (pure part), saved credentials, account sync merge, the saved server list (`server_repository`).
 
+## Wired in
+
+The provider registry, saved-sign-in calls, catalog, streams, playback, watched sync, sign-in flows, the
+`servers.*` methods and the Plex/Silo picture addresses are in the app (`servers/`).
+
 ## Not ported
 
-- The provider registry (an enum over the three providers) and `ServerRepository.call` / `connect`: running a
-  request with a saved sign-in and renewing the token once. Everything below waits on this.
-- `server_catalog`, `server_streams`, `server_playback`, `server_watched`, `server_user_state_projection`,
-  the matcher service.
-- `plex_sign_in_flow`, `silo_sign_in_flow`, `server_sign_in_bridge`, `servers_bridge`: no bridge methods are
-  registered, so the screens cannot reach any of this yet.
-- `plex_art_proxy` (core has no local web server) and Silo's artwork refresher / `fresh_artwork`.
-- Nothing is wired into `nuvio.App`.
+- Marking a title watched or unwatched is not passed on to media servers: `watched_changed` in
+  `server_watched.blood` has no caller.
 
 ## Differences from Rust
 

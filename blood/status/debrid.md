@@ -23,7 +23,7 @@ All Blood files are under `engine/debrid/`.
 | direct_debrid_stream_preparer.rs | direct_debrid_stream_preparer.blood | done |
 | p2p_streaming.rs | p2p_streaming.blood | done |
 | debrid_keys_tests.rs | debrid_settings_repository_tests.blood | done |
-| mod.rs `Service` | - | not wired into `App`: the area owns no bridge methods; whoever calls it builds it |
+| mod.rs `Service` | - | no own service; the app and player hold the repository and resolver |
 
 Notes
 - No live profile or credential-sync service yet: callers pass the profile and get change flags back.

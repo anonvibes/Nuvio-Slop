@@ -34,7 +34,7 @@ are shown; a title it refused, did not answer about, or could not be asked about
 | Downloads list | filtered | downloads show and change only allowed titles |
 | Pause, resume, retry, remove a download | refused unless allowed | same |
 | Download choices, starting and playing a download, playing a cloud file | refused unless allowed (cloud files always) | `download_actions_routes_tests.blood` |
-| Watched, collections, folders, catalog, discover | filtered (most of these screens are not served yet) | every other list sent to the screens... |
+| Watched, collections, folders, catalog, discover | filtered  | every other list sent to the screens... |
 | Calendar | filtered | same |
 | Search history | emptied | cloud files and search history are emptied |
 | Cloud library | emptied | same |
@@ -51,12 +51,6 @@ are shown; a title it refused, did not answer about, or could not be asked about
 | Search, Discover, catalog pages | KidsScreen add-on only, and only allowed titles | search and Discover show allowed titles only (`browse_routes_tests.blood`) |
 | TMDB extras off by default, synced choice | as Rust | `metadata/tmdb_settings*_tests.blood`, `account/sync_tests.blood` |
 | Adult profiles | nothing changed, nothing asked | adult profiles are not filtered |
-
-## Not done (closed to Kids: the method is not served, so nothing is shown)
-
-Test: "nothing that is not served yet answers at all".
-
-- Media servers (Plex, Silo, Jellyfin, Emby).
 
 ## Differences from Rust
 
