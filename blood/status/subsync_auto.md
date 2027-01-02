@@ -1,6 +1,6 @@
 # subsync_auto
 
-Evidence: `blood check` clean; `blood test engine/subsync_load/*_tests.blood engine/subsync_auto/*_tests.blood` 67/67 (native).
+Evidence: `blood check` clean; `blood test engine/subsync_auto` 37/37 and `engine/subsync_load` 33/33 (native).
 The heavy retimer and search cases exceed the VM step budget, so `--engine vm` refuses them.
 
 | Rust file | Blood file | Tests | State |
@@ -15,12 +15,10 @@ The heavy retimer and search cases exceed the VM step budget, so `--engine vm` r
 | auto_sync_run_policy.rs | same name | yes | ported |
 | auto_sync_delay_preflight.rs | same name | through search | ported |
 | automatic_subtitle_sync.rs | automatic_subtitle_sync, reference_ranking, automatic_subtitle_sync_types | yes | ported, see below |
-| auto_sync_mpv_coordinator.rs | auto_sync_mpv_platform, service, `player_runtime/session_subsync.blood` | service_tests, driver_tests | ported, without the audio fallback |
+| auto_sync_mpv_coordinator.rs | auto_sync_mpv_platform, service, `player_runtime/session_subsync.blood` | service_tests, driver_tests | ported; the audio fallback is in `audiosync` |
 | mod.rs (Service) | service | service_tests | ported |
 
 Not ported:
-- The audio fallback (listening to the video when no subtitle track can serve as reference): it needs the
-  `audiosync` engines wired to the native libraries.
 - Only tried against made-up videos and subtitles; not on Windows with a real player.
 
 Differences from Rust:

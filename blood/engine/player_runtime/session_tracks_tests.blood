@@ -346,7 +346,7 @@ test "an add-on subtitle picked in the controls survives the next refresh" {
         assert asked
         assert t.handle_control("subtitleDelayReset", 0.0, ctx, ctx.addons, mut c).is_some()
         let called_off = false
-        if t.sync_intent is .Some(.Cancel) { called_off = true }
+        if t.sync_intent is .Some(.ManualDelay) { called_off = true }
         assert called_off
     }
 }
