@@ -173,7 +173,7 @@ pub fn rows_community(s: State) -> Vec<Row> {
     for kind in ["contributors", "supporters"] {
         let list = jlist(s.topic(kind), "items")
         let title = if kind == "contributors" { "Contributors" } else { "Supporters" }
-        button_row(mut rows, title, if list.is_empty() { "" } else { "${list.len()} people" }, "Load", act_call("about.refreshCommunity", obj("kind", quoted(kind))))
+        button_row(mut rows, title, if list.is_empty() { "" } else { "${list.len()} people" }, "Load", fetch("about.refreshCommunity", obj("kind", quoted(kind)), kind))
         for i in 0..std.num.min(list.len(), 100u64) {
             let login = json_str(list[i], "login")
             let name = if login.is_empty() { json_str(list[i], "name") } else { login }
