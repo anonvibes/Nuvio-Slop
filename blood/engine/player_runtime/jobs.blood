@@ -26,6 +26,17 @@ pub fn work(app: nuvio.App, searches: bool)
     }
 }
 
+/// Fetches the parts of a resumed film the player asks for first. On its own, because it can take a while.
+pub fn warm_streams(app: nuvio.App) needs { http.Client, std.tasks.Tasks } {
+    loop {
+        if app.bridge.shutdown_requested() { break }
+        if app.player.take_warm() is .Some(wanted) {
+            nuvio.native.warm_stream(wanted.url, wanted.size, .Some(wanted.resume_fraction))
+        }
+        try { std.tasks.sleep(std.time.millis(IDLE_STEP_MS))? } catch { std.tasks.Cancelled { .. } => break }
+    }
+}
+
 /// Runs the oldest waiting job. False when there is none.
 pub fn Worker.run_one(mut w: Worker, app: nuvio.App, searches: bool) -> bool
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, nuvio.streams.QuickJs } {

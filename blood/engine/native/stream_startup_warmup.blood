@@ -6,7 +6,6 @@ namespace nuvio.native
 
 pub const RESOLVE_BUDGET_MS: i64 = 5000
 const WARM_FETCH_TIMEOUT_MS: u64 = 20000
-const ENTRY_LIFETIME_MS: i64 = 120000
 const MAX_REDIRECTS: u64 = 8
 const MB: i64 = 1048576
 const HEAD_BYTES: i64 = 4 * 1048576
@@ -132,46 +131,4 @@ pub fn warm_stream(url: str, size: Option<i64>, resume_fraction: Option<f64>) ne
     let .Some(total) = size else { return }
     let ranges = warm_ranges(total, fraction)
     std.tasks.par_for(ranges.view_of()) { range => fetch_range(url, range.0, range.1) }
-}
-
-/// One warm-up at a time: the player runtime keeps it, runs `resolve_stream` + `warm_stream` in a task, and
-/// `take`s the address when the player is about to open. (Rust keeps this in a process-wide slot.)
-pub struct Warmup {
-    source_url: str = ""
-    started_ms: i64 = 0i64
-    resolved: Option<str> = .None
-    consumed: bool = true
-}
-
-/// Starts a new warm-up, replacing an earlier one. False: this source is left untouched.
-pub fn Warmup.begin(mut w: Warmup, source_url: str, has_request_headers: bool, now_ms: i64) -> bool {
-    w.cancel()
-    // Streams that need custom headers keep their existing path untouched.
-    if has_request_headers || !eligible_url(source_url, false) { return false }
-    w.source_url = source_url.clone()
-    w.started_ms = now_ms
-    w.consumed = false
-    true
-}
-
-/// The final address arrived for `source_url`.
-pub fn Warmup.resolved_to(mut w: Warmup, source_url: str, url: str) {
-    if w.source_url == source_url && !w.consumed { w.resolved = .Some(url.clone()) }
-}
-
-/// The address mpv should open for `source_url`: the warmed final one if it is there. Single use.
-pub fn Warmup.take(mut w: Warmup, source_url: str, now_ms: i64) -> str {
-    if w.source_url != source_url || w.consumed { return source_url.clone() }
-    w.consumed = true
-    if now_ms - w.started_ms > ENTRY_LIFETIME_MS { return source_url.clone() }
-    match w.resolved {
-        .Some(url) => url.clone(),
-        .None => source_url.clone(),
-    }
-}
-
-pub fn Warmup.cancel(mut w: Warmup) {
-    w.source_url = ""
-    w.resolved = .None
-    w.consumed = true
 }

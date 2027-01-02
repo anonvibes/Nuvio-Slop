@@ -364,12 +364,24 @@ fn prepare_record(app: nuvio.App, call: nuvio.bridge.Call, move record: StreamRe
             args.initial_progress_fraction = .None
         }
     }
+    // Rust's stream_startup_warmup: follow the link to its real address and fetch what the player reads first.
+    let warmed: Option<str> = .None
+    if args.source_headers.is_empty() && nuvio.native.eligible_url(url, false) {
+        if nuvio.native.resolve_stream(url, nuvio.native.RESOLVE_BUDGET_MS) is .Some(found) {
+            if found.url != url { warmed = .Some(found.url.clone()) }
+            if !start_from_beginning && resumable is .Some(r) {
+                app.player.warm(found.url, found.size, r.progress_fraction().to_f64())
+            }
+        }
+        if call.epoch != app.bridge.epoch() { fail nuvio.bridge.BridgeError.of("CANCELLED", START_CANCELLED) }
+    }
     .Player { plan: StartPlan {
         args: move args,
         videos: move videos,
         stream_id: stream_id.clone(),
         embedded_window: call.opt_i64("tauriHostWindow"),
         embedded_fullscreen: call.opt_bool("tauriHostFullscreen") ?? false,
+        warmed_address: move warmed,
     } }
 }
 

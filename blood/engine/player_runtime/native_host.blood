@@ -32,6 +32,7 @@ pub layer PlayerHost.Native(move initial: nuvio.native.PlayerService, player: u6
             }
         }
     }
+    fn use_warmed_address(address: str) { cell.with { mut service => service.use_warmed_address(address) } }
     fn replace_source(request: nuvio.native.AttachRequest) {
         if !(std.os.target() is .Windows) { return }
         cell.with { mut service =>

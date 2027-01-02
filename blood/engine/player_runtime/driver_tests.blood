@@ -34,6 +34,7 @@ layer PlayerHost.Fake(handle: u64): PlayerHost {
         note(handle, "attach $title")
         std.hot.try_with_box_mut<FakeHost, Option<str>>(handle) { mut h => h.attach_error.clone() } ?? .None
     }
+    fn use_warmed_address(address: str) { note(handle, "warmed $address") }
     fn replace_source(request: nuvio.native.AttachRequest) { note(handle, "replace") }
     fn release() { note(handle, "release") }
     fn pump(storage: nuvio.core.Storage) -> Vec<nuvio.native.PlayerEvent> {
@@ -72,10 +73,10 @@ priv fn film() -> nuvio.content.MetaDetails {
     nuvio.content.MetaDetails { id: "tt1", type_: "movie", name: "Film" }
 }
 
-priv fn start_call(stream_id: str) -> nuvio.bridge.Call {
+priv fn start_call(app: nuvio.App, stream_id: str) -> nuvio.bridge.Call {
     let params = "{\"streamId\":${json_text(stream_id)}}"
     let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
-    nuvio.bridge.Call { id: "1", method: "playback.start", epoch: 0u64, params: move value }
+    nuvio.bridge.Call { id: "1", method: "playback.start", epoch: app.bridge.epoch(), params: move value }
 }
 
 /// Lists one stream, prepares its start and gives it to the player thread.
@@ -83,7 +84,7 @@ priv fn begin(app: nuvio.App, mut driver: Driver, ticket: u64, embedded: Option<
     needs { PlayerHost, std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
     fails { nuvio.bridge.BridgeError } {
     let id = app.player.register_stream(film_stream(), .Some(film()), .Some("tt1"), "movie", "tt1")
-    match move prepare_start(app, start_call(id))? {
+    match move prepare_start(app, start_call(app, id))? {
         .Player { plan } => {
             let ready = move plan
             ready.embedded_window = embedded
@@ -135,6 +136,40 @@ test "a playback starts, saves where it got to and releases the player when stop
     }
 }
 
+test "a link that leads elsewhere is opened at its final address and its parts are fetched ahead" {
+    let h = new_host()
+    let p = new_recorder()
+    let moved = http.ClientHeaders.new()
+    let _ = try moved.set("location", "https://store.example/real.mkv")
+    let sized = http.ClientHeaders.new()
+    let _ = try sized.set("content-range", "bytes 0-0/900000000")
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 206u16, headers: sized })
+    config.routes.push(http.StubRoute { matcher: .Exact { path: "/film.mkv" },
+        reply: .Ok { status: 302u16, headers: moved } })
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(config), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let driver = Driver.new()
+        begin(app, mut driver, 7u64, .None)?
+        assert seen(h) == "warmed https://store.example/real.mkv,attach Film"
+        // From the start the player reads the head itself.
+        assert app.player.take_warm().is_none()
+        let _ = std.hot.try_with_box_mut<FakeHost, ()>(h) { mut f =>
+            f.duration_ms = 3600000i64
+            f.position_ms = 900000i64
+        }
+        give(h, .Attached)
+        for i in 0..20 { driver.tick(app, 1000i64 + 250i64 * i.to_i64()) }
+        driver.stop(app)
+        begin(app, mut driver, 8u64, .None)?
+        let wanted = app.player.take_warm() ?? WarmRequest { url: "nothing", size: .None, resume_fraction: 0.0 }
+        assert wanted.url == "https://store.example/real.mkv" && wanted.size == .Some(900000000i64)
+        assert wanted.resume_fraction > 0.24 && wanted.resume_fraction < 0.26
+        driver.stop(app)
+    }
+}
+
 test "an embedded start waits for the controls page and gives up after the limit" {
     let h = new_host()
     let p = new_recorder()
@@ -174,7 +209,7 @@ test "a player that does not attach fails the start, and a stale stream id is re
         assert app.player.state_name() == "failed"
 
         let refused: str = try {
-            let _ = prepare_start(app, start_call("stream-nope"))?
+            let _ = prepare_start(app, start_call(app, "stream-nope"))?
             "accepted"
         } catch { nuvio.bridge.BridgeError { code, message } => message.clone() }
         assert refused == STREAM_GONE
@@ -267,7 +302,7 @@ test "a trailer plays without being kept as watched" {
         let driver = Driver.new()
         let meta = nuvio.content.MetaDetails { id: "trailer:k", type_: TRAILER_TYPE, name: "Teaser" }
         let id = app.player.register_stream(film_stream(), .Some(meta), .Some("trailer:k"), TRAILER_TYPE, "trailer:k")
-        let .Player { plan } = prepare_start(app, start_call(id))? else { assert false; return }
+        let .Player { plan } = prepare_start(app, start_call(app, id))? else { assert false; return }
         app.player.send(Command.Start { ticket: 1u64, generation: app.bridge.playback_generation(), plan: move plan })
         driver.run_commands(app, 1000i64)
         let _ = std.hot.try_with_box_mut<FakeHost, ()>(h) { mut f =>
@@ -310,7 +345,7 @@ test "the episodes panel ticks watched episodes and moves to a downloaded copy" 
         let meta = nuvio.content.MetaDetails { id: "tt2", type_: "series", name: "Show", videos: move videos }
         let driver = Driver.new()
         let id = app.player.register_stream(film_stream(), .Some(meta), .Some("tt2:1:1"), "series", "tt2")
-        let .Player { plan } = prepare_start(app, start_call(id))? else { assert false; return }
+        let .Player { plan } = prepare_start(app, start_call(app, id))? else { assert false; return }
         app.player.send(Command.Start { ticket: 1u64, generation: app.bridge.playback_generation(), plan: move plan })
         driver.run_commands(app, 1000i64)
         give(h, .Attached)
@@ -346,7 +381,7 @@ test "a start with an external player chosen launches that program instead of th
         let _ = app.player_settings.repository.set_external_player_enabled(app.core.storage, profile, true)
         let stream = app.player.register_stream(film_stream(), .Some(film()), .Some("tt1"), "movie", "tt1")
         let driver = Driver.new()
-        match move prepare_start(app, start_call(stream))? {
+        match move prepare_start(app, start_call(app, stream))? {
             .App { program, arguments, follow } => {
                 assert follow.is_none()
                 assert program == "/apps/My player.exe"
@@ -381,7 +416,7 @@ test "a start with mpv chosen asks it to report back, and follows it once it has
         let _ = app.player_settings.repository.set_external_player_enabled(app.core.storage, profile, true)
         let stream = app.player.register_stream(film_stream(), .Some(film()), .Some("tt1"), "movie", "tt1")
         let driver = Driver.new()
-        match move prepare_start(app, start_call(stream))? {
+        match move prepare_start(app, start_call(app, stream))? {
             .App { program, arguments, follow } => {
                 assert arguments.contains("--input-ipc-server=")
                 assert follow.is_some()
@@ -474,10 +509,10 @@ test "semi automatic rewatch tracking asks before playing a watched film again" 
         nuvio.tracking.simkl.save_simkl_sync_snapshot(app.core.storage, profile, snapshot)
         nuvio.tracking.change_tracking_setting(app.core.storage, profile, .Rewatch { mode: .SemiAutomatic })
         let id = app.player.register_stream(film_stream(), .Some(film()), .Some("tt1"), "movie", "tt1")
-        assert prepare_start(app, start_call(id))? is .AskRewatch
+        assert prepare_start(app, start_call(app, id))? is .AskRewatch
         let value = std.json.Value.parse("{\"answer\":\"no\"}")?
-        let answer = nuvio.bridge.Call { id: "2", method: "playback.answerRewatch", epoch: 0u64, params: move value }
+        let answer = nuvio.bridge.Call { id: "2", method: "playback.answerRewatch", epoch: app.bridge.epoch(), params: move value }
         assert handle(app, answer)? == "{\"answered\":true}"
-        assert prepare_start(app, start_call(id))? is .Player { .. }
+        assert prepare_start(app, start_call(app, id))? is .Player { .. }
     }
 }

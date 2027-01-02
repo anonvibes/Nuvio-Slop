@@ -1,6 +1,6 @@
 namespace nuvio.native
 
-// The pure tests of native/stream_startup_warmup_tests.rs and the single-use rules. The ones that serve a
+// The pure tests of native/stream_startup_warmup_tests.rs. The ones that serve a
 // fake file over a local socket are not ported (see status/native.md).
 
 const ONE_MB: i64 = 1048576
@@ -24,16 +24,4 @@ test "loopback local and credential links are not warmed" {
         assert !eligible_url(link, false)
     }
     assert eligible_url("https://example.invalid/a", false)
-}
-
-test "the warmed url is used only once" {
-    let w = Warmup {}
-    assert w.begin("https://example.invalid/a", false, 0i64)
-    w.resolved_to("https://example.invalid/a", "https://cdn.invalid/file.mkv")
-    assert w.take("https://example.invalid/a", 10i64) == "https://cdn.invalid/file.mkv"
-    assert w.take("https://example.invalid/a", 20i64) == "https://example.invalid/a"
-    assert w.begin("https://example.invalid/a", false, 0i64)
-    w.resolved_to("https://example.invalid/a", "https://cdn.invalid/file.mkv")
-    assert w.take("https://example.invalid/a", ENTRY_LIFETIME_MS + 1) == "https://example.invalid/a"
-    assert !w.begin("https://example.invalid/a", true, 0i64)
 }

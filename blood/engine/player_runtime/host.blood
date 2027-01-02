@@ -6,6 +6,8 @@ namespace nuvio.player_runtime
 pub service PlayerHost {
     /// Starts a player for the source, replacing any running one. Some is why it did not start.
     fn attach(title: str, request: nuvio.native.AttachRequest, storage: nuvio.core.Storage) -> Option<str>;
+    /// The address the next `attach` opens instead of the source's own; a later retry uses the source's own.
+    fn use_warmed_address(address: str);
     /// Points the running player at another source.
     fn replace_source(request: nuvio.native.AttachRequest);
     fn release();

@@ -23,6 +23,15 @@ pub struct StartPlan {
     pub stream_id: str = ""
     pub embedded_window: Option<i64> = .None
     pub embedded_fullscreen: bool = false
+    /// The final address behind the link's redirects, when it is another one.
+    pub warmed_address: Option<str> = .None
+}
+
+/// The parts of a film to fetch ahead, so the player finds them ready.
+pub struct WarmRequest {
+    pub url: str
+    pub size: Option<i64>
+    pub resume_fraction: f64
 }
 
 pub enum Command {
@@ -97,6 +106,7 @@ struct Shared {
     /// The player thread has stopped: no more notices come.
     ended: bool = false
     results: Vec<JobResult> = []
+    warm: Option<WarmRequest> = .None
     streams: Vec<StreamRecord> = []
     sources: StreamPanel = StreamPanel {}
     episode_streams: StreamPanel = StreamPanel {}
@@ -259,6 +269,17 @@ pub fn Runtime.take_job(r: Runtime, searches: bool) -> Option<Job> {
         if at is .Some(i) { first = try s.jobs.remove(i) }
         move first
     }
+}
+
+/// Only the newest start is worth warming.
+pub fn Runtime.warm(r: Runtime, url: str, size: Option<i64>, resume_fraction: f64) {
+    r.shared.with { mut s =>
+        s.warm = .Some(WarmRequest { url: url.clone(), size: size, resume_fraction: resume_fraction })
+    }
+}
+
+pub fn Runtime.take_warm(r: Runtime) -> Option<WarmRequest> {
+    r.shared.with { mut s => std.mem.replace(mut s.warm, .None) }
 }
 
 pub fn Runtime.ended(r: Runtime) -> bool { r.shared.with { s => s.ended } }

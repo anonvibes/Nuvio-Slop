@@ -571,6 +571,7 @@ fn playback_threads(app: nuvio.App)
         for i in 0..PLAYER_JOB_WORKERS {
             workers.push_linear(fork { nuvio.player_runtime.work(app, i > 0u64) })
         }
+        workers.push_linear(fork { nuvio.player_runtime.warm_streams(app) })
         workers.push_linear(fork { nuvio.player_runtime.notify(app) })
         workers.push_linear(fork { nuvio.player_runtime.follow_external(app) })
         for i in 0..STREAM_WORKERS {

@@ -27,7 +27,7 @@ pub struct PlayerService {
     resize: ResizeMode = ResizeMode.Fit
     /// The running player's parked Desktop, 0 when nothing plays.
     slot: u64 = 0u64
-    /// The warmed final address for the next playback (`Warmup.take`), used once.
+    /// The warmed final address for the next playback (`resolve_stream`), used once.
     warmed_address: Option<str> = .None
     hosts: FallbackHosts
 }

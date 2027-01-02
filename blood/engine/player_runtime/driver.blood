@@ -142,7 +142,7 @@ fn Driver.start(mut d: Driver, app: nuvio.App, ticket: u64, generation: u64, mov
         return
     }
     d.stop(app)
-    let StartPlan { args, videos, stream_id: _, embedded_window, embedded_fullscreen } = move plan
+    let StartPlan { args, videos, stream_id: _, embedded_window, embedded_fullscreen, warmed_address } = move plan
     let settings = player_settings_of(app, args.profile_id)
     let embedded = embedded_window.is_some()
     let active = ActiveSource.from_args(args)
@@ -162,6 +162,7 @@ fn Driver.start(mut d: Driver, app: nuvio.App, ticket: u64, generation: u64, mov
     session.sync_resize_mode()
     app.player.set_active(true)
     app.player.pause_searches()
+    if warmed_address is .Some(address) { PlayerHost.use_warmed_address(address) }
     if PlayerHost.attach(session.args.title, request, app.core.storage) is .Some(error) {
         app.bridge.log("PlayerRuntime", "the player did not attach: $error")
         PlayerHost.clear_embedded_host()
