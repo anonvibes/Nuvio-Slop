@@ -23,5 +23,5 @@ Notes
 - Server calls happen on the calling thread (Rust starts them in the background); saves are immediate.
 - The external player (mpv/VLC) is followed (status/player_runtime.md); never run with a real player.
 - `details.watched.*` (`content/details_watched_bridge.blood`, tests `watched_routes_tests.blood`): history changes
-  send "watched", "homeWatched" and "home". Missing: the Simkl anime fallback, and sending "homeWatched" for changes made elsewhere (playback, sync).
+  send "watched", "homeWatched" and "home". Missing: sending "homeWatched" for changes made elsewhere (playback, sync).
 - Only a few Rust service tests are mirrored.

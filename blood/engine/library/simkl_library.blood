@@ -1,7 +1,7 @@
 namespace nuvio.library
 
 // `to_simkl_library_projection` (simkl_projections.rs): the Simkl lists as this app's library, read
-// from the saved Simkl download. Changing those lists from here is not ported.
+// from the saved Simkl download, and the add/remove that changes them (`apply_status_membership`).
 
 fn simkl_item(entry: nuvio.tracking.simkl.SimklLibraryEntry, list_key: str, synced_at: Option<i64>,
     preference: nuvio.tracking.simkl.SimklAnimeIdPreference) -> Option<LibraryItem> {
@@ -79,4 +79,38 @@ pub fn simkl_library_state(app: nuvio.App, profile_id: i32) -> LibraryUiState ne
     }
     out.items = newest_distinct(all)
     out
+}
+
+/// `library.add` and `library.remove` with Simkl's lists as the library: a title on no list goes to Plan to
+/// Watch; a listed one is taken off, unless that would also erase watched history or a rating, which Simkl
+/// only does after a confirmation no screen here asks for.
+pub fn switch_simkl_list(app: nuvio.App, profile_id: i32, item: LibraryItem)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    if nuvio.servers.ServerItemRef.is_server_id(.Some(item.id.clone())) {
+        fail nuvio.bridge.BridgeError.failed("Media server titles cannot be added to a tracker's lists.")
+    }
+    let preference = nuvio.tracking.load_tracking_settings(app.core.storage, profile_id).simkl_anime_id_preference
+    let listed: Option<str> = .None
+    for held in simkl_library_state(app, profile_id).items {
+        if held.id == item.id && held.type_ == item.type_ { listed = .Some(held.id.clone()) }
+    }
+    let snapshot = nuvio.tracking.simkl.load_simkl_sync_snapshot(app.core.storage, profile_id)
+    let media = nuvio.tracking.simkl.media_reference(snapshot, item.id, item.type_,
+        nuvio.tracking.simkl.MediaReferenceFields {
+            title: .Some(item.name.clone()), release_info: item.release_info.clone(), season: .None,
+            episode: .None, video_id: .None, poster_url: item.poster.clone(),
+        }, preference)
+    let receipt: Option<nuvio.tracking.simkl.SimklMutationReceipt> = .None
+    if listed is .Some(id) {
+        if nuvio.tracking.simkl.membership_removal_confirmation(snapshot, id, preference).is_some() { return }
+        receipt = app.tracking.simkl.remove_from_lists(app.core, profile_id, move media, preference)
+    } else {
+        receipt = app.tracking.simkl.move_to_list(app.core, profile_id, move media, .PlanToWatch, preference)
+    }
+    let .Some(done) = receipt else { fail nuvio.bridge.BridgeError.failed("Simkl did not accept the change.") }
+    if !done.result.is_complete() {
+        fail nuvio.bridge.BridgeError.failed(
+            "Simkl could not match ${done.result.not_found_count} of ${done.result.attempted_count} library items")
+    }
+    if done.requires_reconciliation { let _ = nuvio.watch.show_watch_source(app, profile_id, .Invalidated) }
 }

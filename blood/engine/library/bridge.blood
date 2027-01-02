@@ -229,7 +229,7 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         if !saved {
             let item = meta_details_to_library_item(found, nuvio.core.now_millis())
             if library_source(app) == .Simkl {
-                fail nuvio.bridge.BridgeError.failed("Changing Simkl lists is not available here yet.")
+                switch_simkl_list(app, profile, item)?
             } else if library_source(app) == .Mdblist {
                 switch_watchlist(app, item)?
             } else {
@@ -250,7 +250,7 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         for item in matches { if chosen.is_none() && item.type_ == media_type { chosen = .Some(item.clone()) } }
         if chosen.is_none() && matches.len() == 1 { chosen = .Some(matches[0].clone()) }
         if library_source(app) == .Simkl {
-            fail nuvio.bridge.BridgeError.failed("Changing Simkl lists is not available here yet.")
+            if chosen is .Some(item) { switch_simkl_list(app, profile, item)? }
         } else if library_source(app) == .Mdblist {
             if chosen is .Some(item) { switch_watchlist(app, item)? }
         } else if matches.is_empty() {

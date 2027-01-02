@@ -1,7 +1,7 @@
 namespace nuvio.metadata.mdblist
 
 // The user's own rating: `details.rating.*` of content/bridge.rs with TrackingRatings and MDBList's
-// writer. MDBList is the only rating service that can be written to so far.
+// writer, or Simkl's (simkl_ratings.rs), whichever the settings choose.
 
 fn rating_reference(meta: nuvio.content.MetaDetails, episode: Option<nuvio.content.MetaVideo>)
     -> nuvio.tracking.TrackingMediaReference {
@@ -25,6 +25,31 @@ fn rating_reference(meta: nuvio.content.MetaDetails, episode: Option<nuvio.conte
     reference
 }
 
+/// The profile, when Simkl is the chosen and connected rating service and this is a title (not an episode).
+fn simkl_place(app: nuvio.App, reference: nuvio.tracking.TrackingMediaReference) -> Option<i32>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let profile_id = nuvio.watch.active_profile_id(app)
+    let wanted: bool = match nuvio.tracking.load_tracking_settings(app.core.storage, profile_id).rating_source {
+        .Some(p) => p == nuvio.tracking.TrackingProviderId.Simkl,
+        .None => false,
+    }
+    if !wanted || !nuvio.tracking.simkl.simkl_supports_rating(reference) { return .None }
+    app.tracking.simkl.ensure_loaded(app.core, profile_id)
+    if !app.tracking.simkl.is_connected() { return .None }
+    .Some(profile_id)
+}
+
+fn simkl_rating_json(app: nuvio.App, profile_id: i32, reference: nuvio.tracking.TrackingMediaReference) -> str
+    needs { std.sys.Fs } {
+    let preference = nuvio.tracking.load_tracking_settings(app.core.storage, profile_id).simkl_anime_id_preference
+    let snapshot = nuvio.tracking.simkl.load_simkl_sync_snapshot(app.core.storage, profile_id)
+    let rating: str = "null"
+    if nuvio.tracking.simkl.rating_entry_index(snapshot, reference, preference) is .Some(i) {
+        if snapshot.entries[i].user_rating is .Some(r) { rating = "$r" }
+    }
+    "{\"available\":true,\"provider\":\"Simkl\",\"rating\":$rating}"
+}
+
 /// The account's snapshot and the item in it, when MDBList is the chosen and connected rating service.
 fn rating_place(app: nuvio.App, reference: nuvio.tracking.TrackingMediaReference)
     -> Option<(MdbListAuthScope, MdbListSyncSnapshot, MdbListMutationTarget)> needs { std.sys.Fs } {
@@ -44,7 +69,9 @@ fn rating_place(app: nuvio.App, reference: nuvio.tracking.TrackingMediaReference
     .Some((scope, snapshot.clone(), target.clone()))
 }
 
-fn rating_json(app: nuvio.App, reference: nuvio.tracking.TrackingMediaReference) -> str needs { std.sys.Fs } {
+fn rating_json(app: nuvio.App, reference: nuvio.tracking.TrackingMediaReference) -> str
+    needs { std.sys.Fs, std.sys.Clock } {
+    if simkl_place(app, reference) is .Some(profile_id) { return simkl_rating_json(app, profile_id, reference) }
     let .Some((_, snapshot, target)) = rating_place(app, reference) else {
         return "{\"available\":false,\"provider\":null,\"rating\":null}"
     }
@@ -57,7 +84,11 @@ fn rating_json(app: nuvio.App, reference: nuvio.tracking.TrackingMediaReference)
 
 /// Sends the rating (None removes it). A failure asks for the ratings again at the next sync.
 fn send_rating(app: nuvio.App, reference: nuvio.tracking.TrackingMediaReference, rating: Option<i32>) -> bool
-    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if simkl_place(app, reference) is .Some(profile_id) {
+        let preference = nuvio.tracking.load_tracking_settings(app.core.storage, profile_id).simkl_anime_id_preference
+        return app.tracking.simkl.rate(app.core, profile_id, reference, rating, preference)
+    }
     let .Some((scope, snapshot, target)) = rating_place(app, reference) else { return false }
     let value: Option<std.json.Value> = .None
     if rating is .Some(r) { value = .Some(std.json.Value.parse("$r") catch { _ => return false }) }

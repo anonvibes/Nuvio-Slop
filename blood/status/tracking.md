@@ -19,9 +19,14 @@ watch history and resume points come from it (Simkl's lists are the library too)
 on choosing or signing in, after a history write or a stop, and when 15 minutes old. Removing a resume
 point removes it there. Stand-in servers only.
 
+Adding to and removing from the library changes Simkl's lists, title ratings go to Simkl when it is the
+chosen rating service, and an anime episode watched under its own id counts in episode lists (without Rust's
+hiding of just-unmarked ones until the next download). A removal that would also erase watched history or a
+rating does nothing, as in Rust without its confirmation. Tried against stand-in servers only.
+
 Not ported:
-- Changing Simkl's lists, ratings writes, related titles, the anime watched fallback and alternate anime
-  ids, and MDBList's episode numbering maps between add-ons.
+- Related titles, the extra watched keys under an anime's other ids, and MDBList's episode numbering maps
+  between add-ons.
 - Settings changes are not marked for account settings sync (TMDB, debrid; account area).
 - `tracking_reads`, `tracking_library_*` and `tracking_list_manager` (putting a title on a tracker's lists).
 

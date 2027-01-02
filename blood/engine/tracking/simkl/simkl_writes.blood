@@ -1,7 +1,7 @@
 namespace nuvio.tracking.simkl
 
 // Port of the history writer and scrobbler of engine-rs/src/tracking/simkl/simkl_mutation_repository.rs and
-// the watched adapter's push and delete. Not ported: the optimistic anime watched fallback.
+// the watched adapter's push and delete, list changes and ratings.
 
 fn SimklService.write(s: SimklService, core: nuvio.core.Core, profile_id: i32, request: SimklApiRequest) -> Option<SimklApiResponse>
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
@@ -97,4 +97,61 @@ pub fn SimklService.remove_playback(s: SimklService, core: nuvio.core.Core, prof
     if without_playback_sessions(load_simkl_sync_snapshot(core.storage, profile_id), removed) is .Some(next) {
         save_simkl_sync_snapshot(core.storage, profile_id, next)
     }
+}
+
+/// Puts a title on one of Simkl's lists. None when Simkl could not be asked or does not take it.
+pub fn SimklService.move_to_list(s: SimklService, core: nuvio.core.Core, profile_id: i32,
+    move media: nuvio.tracking.TrackingMediaReference, destination: nuvio.tracking.TrackingListStatus,
+    preference: SimklAnimeIdPreference) -> Option<SimklMutationReceipt>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    s.ensure_loaded(core, profile_id)
+    if !s.is_connected() || !media.has_resolvable_identity() { return .None }
+    let items: Vec<nuvio.tracking.TrackingMediaReference> = [move media]
+    let request = SimklApiRequest { method: .Post, path: "/sync/add-to-list",
+        body: build_simkl_list_mutation_body(items, destination), retry_policy: .SyncWrite }
+    let .Some(response) = s.write(core, profile_id, request) else { return .None }
+    let receipt = to_list_mutation_receipt(response, items)
+    let next = apply_mutation_receipt(load_simkl_sync_snapshot(core.storage, profile_id), receipt,
+        nuvio.core.now_millis(), preference)
+    save_simkl_sync_snapshot(core.storage, profile_id, next)
+    .Some(receipt)
+}
+
+/// Takes a title off Simkl's lists, which is a removal from its history.
+pub fn SimklService.remove_from_lists(s: SimklService, core: nuvio.core.Core, profile_id: i32,
+    move media: nuvio.tracking.TrackingMediaReference, preference: SimklAnimeIdPreference) -> Option<SimklMutationReceipt>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    s.ensure_loaded(core, profile_id)
+    if !s.is_connected() || !media.has_resolvable_identity() { return .None }
+    let items: Vec<nuvio.tracking.TrackingMediaReference> = [move media]
+    let request = SimklApiRequest { method: .Post, path: "/sync/history/remove",
+        body: build_simkl_history_removal_body(items), retry_policy: .SyncWrite }
+    let .Some(response) = s.write(core, profile_id, request) else { return .None }
+    let receipt = to_history_removal_receipt(response, items)
+    let next = apply_mutation_receipt(load_simkl_sync_snapshot(core.storage, profile_id), receipt,
+        nuvio.core.now_millis(), preference)
+    save_simkl_sync_snapshot(core.storage, profile_id, next)
+    .Some(receipt)
+}
+
+/// Sends a title's rating (None removes it). True when Simkl took it.
+pub fn SimklService.rate(s: SimklService, core: nuvio.core.Core, profile_id: i32,
+    media: nuvio.tracking.TrackingMediaReference, rating: Option<i32>, preference: SimklAnimeIdPreference) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    s.ensure_loaded(core, profile_id)
+    if !s.is_connected() { return false }
+    let snapshot = load_simkl_sync_snapshot(core.storage, profile_id)
+    let entry: Option<SimklLibraryEntry> = .None
+    if rating_entry_index(snapshot, media, preference) is .Some(i) { entry = .Some(snapshot.entries[i].clone()) }
+    let path: str = if rating.is_none() { "/sync/ratings/remove" } else { "/sync/ratings" }
+    let request = SimklApiRequest { method: .Post, path: move path,
+        body: build_simkl_rating_body(enrich_media_reference(snapshot, media), entry, rating), retry_policy: .SyncWrite }
+    let .Some(response) = s.write(core, profile_id, request) else { return false }
+    if simkl_not_found_count(response.body) != 0 { return false }
+    let current = load_simkl_sync_snapshot(core.storage, profile_id)
+    let now = nuvio.core.millis_to_iso(nuvio.core.now_millis())
+    if with_rating(current, media, rating, .Some(move now), preference) is .Some(next) {
+        save_simkl_sync_snapshot(core.storage, profile_id, next)
+    }
+    true
 }

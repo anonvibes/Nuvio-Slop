@@ -119,8 +119,10 @@ fn Session.publish_episode_rows(mut s: Session, app: nuvio.App) needs { std.sys.
     let entries = app.watch.progress.entries()
     let watched: Set<str> = []
     for e in entries { if e.is_effectively_completed() { let _ = watched.insert(e.video_id.clone()) } }
+    let anime = nuvio.tracking.simkl.load_simkl_sync_snapshot(app.core.storage, s.args.profile_id)
     for v in s.episodes.videos {
-        if app.watch.watched.is_watched(s.args.parent_meta_id, s.args.parent_meta_type, v.season, v.episode) {
+        if app.watch.watched.is_watched(s.args.parent_meta_id, s.args.parent_meta_type, v.season, v.episode)
+            || nuvio.watch.simkl_anime_seen(anime, v.id, v.episode) {
             let _ = watched.insert(nuvio.watch.build_playback_video_id(s.args.parent_meta_id, v.season, v.episode,
                 .Some(v.id.clone())))
         }
@@ -527,7 +529,7 @@ fn Session.restart_player(mut s: Session, app: nuvio.App, now_ms: i64)
 
 // ---- the next episode ---------------------------------------------------------------------------
 
-pub fn Session.publish_next(mut s: Session, app: nuvio.App) {
+pub fn Session.publish_next(mut s: Session, app: nuvio.App) needs { std.sys.Fs } {
     // The next episode's picture stays blurred until it was seen, when the setting asks for that.
     let blurred = s.next.blur_unwatched
     let shown: Option<EpisodeCard> = match s.next.selected {
@@ -535,7 +537,9 @@ pub fn Session.publish_next(mut s: Session, app: nuvio.App) {
         .None => match s.next.info { .Some(c) => .Some(copy_card(c)), .None => .None },
     }
     if blurred && shown is .Some(c) {
-        if app.watch.watched.is_watched(s.args.parent_meta_id, s.args.parent_meta_type, .Some(c.season), .Some(c.episode)) {
+        let anime = nuvio.tracking.simkl.load_simkl_sync_snapshot(app.core.storage, s.args.profile_id)
+        if app.watch.watched.is_watched(s.args.parent_meta_id, s.args.parent_meta_type, .Some(c.season), .Some(c.episode))
+            || nuvio.watch.simkl_anime_seen(anime, c.id, .Some(c.episode)) {
             blurred = false
         }
     }

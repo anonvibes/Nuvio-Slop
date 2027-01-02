@@ -7,3 +7,10 @@ test "an unmarked video reads as unwatched at once" {
     fallback.mark_optimistically_removed("mal:123:1")
     assert !fallback.is_watched(snapshot, "mal:123:1", 1)
 }
+
+test "an anime episode watched under its own id counts for the series that lists it" {
+    let snapshot = multi_season()
+    assert nuvio.watch.simkl_anime_seen(snapshot, "mal:123:1", .Some(1))
+    assert !nuvio.watch.simkl_anime_seen(snapshot, "mal:123:1", .None)
+    assert !nuvio.watch.simkl_anime_seen(snapshot, "tt999:1:1", .Some(1))
+}

@@ -100,6 +100,16 @@ pub fn clear_progress_for(app: nuvio.App, profile_id: i32, video_ids: [str], par
     send_provider_removals(app, profile_id)
 }
 
+/// A franchise's anime episodes are watched on Simkl under their own ids, not the series'
+/// (simkl_anime_watched_fallback.rs).
+pub fn simkl_anime_seen(snapshot: nuvio.tracking.simkl.SimklSyncSnapshot, video_id: str, episode: Option<i32>) -> bool {
+    if episode is .Some(number) {
+        let fallback = nuvio.tracking.simkl.SimklAnimeWatchedFallback {}
+        return fallback.is_watched(snapshot, video_id, number)
+    }
+    false
+}
+
 // A series is marked seen when every released episode of its main seasons is, and unmarked when not. Add-ons
 // were told about the episode itself; the whole series would be wrong.
 pub fn reconcile_series_watched_state(app: nuvio.App, profile_id: i32, meta: nuvio.content.MetaDetails)
@@ -108,9 +118,11 @@ pub fn reconcile_series_watched_state(app: nuvio.App, profile_id: i32, meta: nuv
     app.watch.watched.ensure_loaded(app.core, profile_id)
     app.watch.progress.ensure_loaded(app.core, profile_id)
     let keys = app.watch.watched.ui_state().watched_keys.clone()
+    let anime = nuvio.tracking.simkl.load_simkl_sync_snapshot(app.core.storage, profile_id)
     let should_mark = meta_has_watched_all_main_season_episodes(meta, { e =>
         let seen = false
         for k in watched_item_keys(meta.type_, meta.id, e.season, e.episode) { if keys.contains(k) { seen = true } }
+        if !seen { seen = simkl_anime_seen(anime, e.id, e.episode) }
         if !seen {
             if app.watch.progress.progress_for_video(episode_playback_id(meta, e), .Some(meta.id.clone()), e.season, e.episode) is .Some(p) {
                 seen = p.is_completed
