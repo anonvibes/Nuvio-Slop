@@ -204,7 +204,7 @@ pub fn draw_catalog(mut v: ui.View<Msg>, s: State) {
         v.scroll("page", ui.Box { h: .Fill }) { mut v =>
             page_head(mut v, if json_str(c, "title").is_empty() { s.x.page_title.clone() } else { json_str(c, "title") }, json_str(c, "subtitle"))
             let problem = json_str(c, "error")
-            if !s.x.catalog_items.is_empty() { grid(mut v, s, s.x.catalog_items, width) }
+            if !s.x.catalog_items.is_empty() { paged_grid(mut v, s, s.x.catalog_items, width, json_bool(c, "hasMore") && !json_bool(c, "loading"), fetch("catalog.loadMore", "{}", "catalog")) }
             else if c.is_null() && !s.extra_busy() { page_words(mut v, "This catalog is no longer available.") }
             else if c.is_null() || json_bool(c, "loading") { page_words(mut v, "Loading…") }
             else { page_words(mut v, if problem.is_empty() { "Nothing here yet." } else { problem }) }
@@ -269,12 +269,12 @@ fn folder_tabs(mut v: ui.View<Msg>, s: State, tabs: Vec<std.json.Value>, selecte
         page_words(mut v, if json_bool(tab, "isLoading") { "Loading…" } else { folder_words([tab.clone()]) })
         return
     }
-    grid(mut v, s, items, width)
     let more = json_bool(tab, "canLoadMore")
     let busy = json_bool(tab, "isLoadingMore")
     if json_bool(tab, "isAllTab") {
         for t in tabs { if json_bool(t, "canLoadMore") { more = true }; if json_bool(t, "isLoadingMore") { busy = true } }
     }
+    paged_grid(mut v, s, items, width, more && !busy, fetch("collections.folder.loadMore", "{}", "folderDetail"))
     if more { more_button(mut v, !busy, fetch("collections.folder.loadMore", "{}", "folderDetail")) }
 }
 

@@ -75,7 +75,7 @@ pub fn draw_discover(mut v: ui.View<Msg>, s: State) {
         }
         return
     }
-    grid(mut v, s, items, width)
+    paged_grid(mut v, s, items, width, json_bool(d, "hasMore") && !json_bool(d, "loading"), act_call("discover.loadMore", "{}"))
     if json_bool(d, "hasMore") {
         v.row("more", ui.Box { justify: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
             small_button(mut v, "b", "Show more", 140.0, !json_bool(d, "loading"), Msg.Extra(ExtraMsg.Do(act_call("discover.loadMore", "{}"))))

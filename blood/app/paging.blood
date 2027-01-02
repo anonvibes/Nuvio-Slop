@@ -1,0 +1,35 @@
+namespace nuvioapp
+
+// Discover, catalog and folder pages load the next page when scrolled near the end. The drawing
+// library does not say how far a page is scrolled, but a wheel event says where the grid is.
+
+/// How far below the window the grid's end may still be when the next page is asked for.
+const NEAR_END: f32 = 600.0
+
+pub fn near_end(top: f32, height: f32, window: f32) -> bool { top + height - window < NEAR_END }
+
+/// A grid of posters that asks for more with `more` near its end. `ready` is false while nothing
+/// more can be asked.
+pub fn paged_grid(mut v: ui.View<Msg>, s: State, items: Vec<Media>, width: f32, ready: bool, move more: Act) {
+    let window = v.vp().h
+    let key = "${s.screen_name()}:${items.len()}"
+    let wanted = ready && s.x.asked_more != key
+    v.col("paged", ui.Box {}) { mut v =>
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+            if wanted && near_end(ev.rect.y, ev.rect.h, window) { ui.Reply.Send(Msg.Extra(ExtraMsg.More { key: key.clone(), act: more.clone() })) }
+            else { ui.Reply.Pass }
+        }
+        grid(mut v, s, items, width)
+    }
+}
+
+fn State.screen_name(s: State) -> str {
+    if s.screen == .Search { "discover" } else if s.screen == .Catalog { "catalog:${s.x.page_title}" } else { "folder:${s.x.page_title}" }
+}
+
+/// Asks for the next page once for each length of the list.
+pub fn State.load_more(mut s: State, key: str, act: Act) {
+    if s.x.asked_more == key { return }
+    s.x.asked_more = key.clone()
+    s.act(act)
+}

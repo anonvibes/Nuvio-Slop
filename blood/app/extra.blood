@@ -75,6 +75,8 @@ pub struct Extra {
     /// The custom poster address and the screens it is used on; "" when none is set.
     art_pattern: str
     art_screens: Vec<str>
+    /// The grid length the next page was last asked for.
+    asked_more: str
 }
 
 pub enum ExtraMsg {
@@ -88,6 +90,8 @@ pub enum ExtraMsg {
     Random(str)
     /// Opens the right-click menu of a card.
     Menu(MenuFor)
+    /// The next page of a long grid; `key` names the page and its length.
+    More { key: str, act: Act }
 }
 
 /// What a click on one of these screens does.
@@ -154,7 +158,7 @@ pub fn Extra.new() -> Extra {
         continuing: [], upcoming: [], streams_from: .Details,
         continue_style: "wide", continue_click: "", continue_visible: true, collections: [], rules: Map.new(), related: Related.new(), launched: false, rating: Rating.new(),
         page_title: "", page_from: .Home, catalog_items: [], remembered: "", offered: "",
-        clip: "", companies: [], company_kind: "", company: Company { name: "", tmdb: 0i64 }, company_from: "", trail: [], resume_for: 0u64, rails: [], steps: [], statuses: Map.new(), custom: Map.new(), custom_asked: Set.new(), art_asked: Set.new(), art_pattern: "", art_screens: [],
+        clip: "", companies: [], company_kind: "", company: Company { name: "", tmdb: 0i64 }, company_from: "", trail: [], resume_for: 0u64, rails: [], steps: [], statuses: Map.new(), custom: Map.new(), custom_asked: Set.new(), art_asked: Set.new(), art_pattern: "", art_screens: [], asked_more: "",
     }
 }
 
@@ -308,6 +312,7 @@ pub fn State.extra_escape(mut s: State) -> bool {
 }
 
 pub fn State.extra_entered(mut s: State, screen: Screen) {
+    s.x.asked_more = ""
     s.x.picker = ""
     s.x.menu.clear()
     if screen == .Home { s.ask_home() }
@@ -516,6 +521,7 @@ pub fn parent_page(page: str) -> str {
 pub fn State.extra_update(mut s: State, move msg: ExtraMsg) {
     match msg {
         .Menu(target) => s.open_menu(target),
+        .More { key, act } => s.load_more(key, act),
         .Do(act) => {
             s.x.menu.clear()
             // A choice made in the pop-up closes it, unless the row keeps it open.

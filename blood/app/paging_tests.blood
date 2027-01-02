@@ -1,0 +1,10 @@
+namespace nuvioapp
+
+test "the next page is asked for near the end, once for each length" {
+    assert near_end(-2000.0, 2900.0, 800.0)
+    assert !near_end(100.0, 3000.0, 800.0)
+    let s = State.new()
+    update(mut s, Msg.Extra(ExtraMsg.More { key: "discover:20", act: act_call("discover.loadMore", "{}") }))
+    update(mut s, Msg.Extra(ExtraMsg.More { key: "discover:20", act: act_call("discover.loadMore", "{}") }))
+    assert s.outbox.len() == 1u64 && s.outbox[0].method == "discover.loadMore"
+}
