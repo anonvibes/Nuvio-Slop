@@ -79,10 +79,10 @@ test "a sign-in, a renewal and a sign-out reach the registry" {
             // What another app saves is noticed within a second, without waiting for the next renewal check.
             assert store.save("{\"access_token\":\"other\",\"user\":{\"id\":\"them\"}}")
             std.time.sleep(std.time.millis(1100))
-            assert sync.push(core.supabase)
+            assert sync.push(core.supabase, core.storage)
             assert (core.supabase.other_saved_account() ?? "") == "them"
             let _ = core.supabase.clear_session()
-            assert sync.push(core.supabase)
+            assert sync.push(core.supabase, core.storage)
             assert (store.load() ?? "").contains("\"other\"")
 
             // A sign-in of ours is written.

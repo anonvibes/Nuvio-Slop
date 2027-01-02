@@ -117,7 +117,10 @@ pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase, storage: Stor
                 .None => "",
             }
             let theirs = session_user(saved)
-            if !theirs.is_empty() && theirs != sync.owner { return true }
+            if !theirs.is_empty() && theirs != sync.owner {
+                sync.written = saved.clone()
+                return true
+            }
             // Not signed out on purpose (that clears this mark first): our renewal was refused because the
             // other app had just renewed the same account. Its sign-in is taken over, not removed.
             let renewed = !theirs.is_empty() && session_refresh(saved) != sync.held
