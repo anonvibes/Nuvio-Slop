@@ -13,8 +13,7 @@ Every method in the schema has an engine handler. "Everyday" is how much an ordi
 Playing:
 - Auto sync cannot fall back to listening to the film when there is no reference subtitle. Everyday: some.
 - Custom subtitle fonts fall back to a standard font. Everyday: little.
-- Next episode inside the player: the panels lack debrid badges, auto-play ignores Data Saver and the binge
-  group is not saved for external players. Everyday: little.
+- The binge group is not saved for external players. Everyday: little.
 - External player (mpv, VLC): never run against the real programs. Everyday: only those who use one.
 
 Sign-in, profiles, library, Home, search:

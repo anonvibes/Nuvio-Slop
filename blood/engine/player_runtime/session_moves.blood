@@ -73,12 +73,13 @@ fn Session.debrid_settings(s: Session, app: nuvio.App) -> nuvio.debrid.DebridSet
 }
 
 /// How automatic selection reads the settings.
-fn Session.auto_play_request(s: Session, app: nuvio.App, mode: nuvio.streams.StreamAutoPlayMode)
+fn Session.auto_play_request(s: Session, app: nuvio.App, mode: nuvio.streams.StreamAutoPlayMode, video_id: str)
     -> nuvio.streams.StreamAutoPlayRequest needs { std.sys.Fs, std.sys.Clock } {
     let installed: Set<str> = []
     let addons = nuvio.content.enabled_addons(app.content.addons.ui_state().addons)
     for i in 0..addons.len() { let _ = installed.insert(addons[i].display_title()) }
     let debrid = s.debrid_settings(app)
+    let saver = nuvio.social.load_data_saver_playback(app.core, s.args.profile_id)
     nuvio.streams.StreamAutoPlayRequest {
         mode: mode,
         regex_pattern: s.settings.stream_auto_play_regex.clone(),
@@ -89,6 +90,10 @@ fn Session.auto_play_request(s: Session, app: nuvio.App, mode: nuvio.streams.Str
         debrid_enabled: debrid.can_resolve_playable_links(),
         active_resolver_provider_id: debrid.active_resolver_provider_id(),
         content_title: .Some(s.args.title.clone()),
+        prefer_matching_release_titles: debrid.stream_preferences.prefer_matching_release_titles,
+        data_saver_targets: if saver.enabled { .Some(saver.clone()) } else { .None },
+        runtime_seconds: nuvio.library.download_runtime_seconds(s.meta(app), .Some(video_id.clone())),
+        data_saver_max_resolution: nuvio.social.load_data_saver_filter(app.core, s.args.profile_id).max_resolution,
     }
 }
 
@@ -696,8 +701,14 @@ fn Session.tick_episode_pick(mut s: Session, app: nuvio.App, now_ms: i64)
     // Before the delay only the same binge group is taken.
     let choose: Option<nuvio.streams.StreamItem> = .None
     if delay_over || group.is_some() {
-        let request = s.auto_play_request(app, rules.mode)
-        if rules.mode != s.settings.stream_auto_play_mode { request.regex_pattern = "" }
+        let request = s.auto_play_request(app, rules.mode, pick.video.id)
+        if rules.mode != s.settings.stream_auto_play_mode {
+            // Choosing by hand is on: the next episode still starts by itself, from any source.
+            request.regex_pattern = ""
+            request.source = .ALL_SOURCES
+            request.selected_addons = []
+            request.selected_plugins = []
+        }
         request.preferred_binge_group = group.clone()
         request.prefer_binge_group_in_selection = s.settings.stream_auto_play_prefer_binge_group
         request.binge_group_only = rules.binge_only || !delay_over
@@ -915,7 +926,7 @@ fn Session.tick_search(mut s: Session, app: nuvio.App, now_ms: i64)
             candidate = .Some(streams[i].clone())
         }
     } else if s.fallback.attempts < s.settings.stream_auto_play_fallback_max_sources {
-        let request = s.auto_play_request(app, search.mode)
+        let request = s.auto_play_request(app, search.mode, s.active.video_id)
         candidate = next_source_fallback_candidate(streams, request, s.fallback.tried,
             search.failed_addon_id.clone(), search.failed_info_hash.clone())
     } else {
