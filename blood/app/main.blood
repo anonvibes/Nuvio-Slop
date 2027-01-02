@@ -302,6 +302,7 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
             trailer_turn(mut s, mut pane, mut r, pipes.trailer_orders, pipes.trailer_frames, width, height, s.host_window, focused)
             if s.trailer.muted_dirty { s.trailer.muted_dirty = false; save_trailer_muted(options.data, s.trailer.title_muted) }
         }
+        s.x.grid_at = if s.screen == .Catalog || s.screen == .Folder || s.screen == .Search { grid_place_in(mut r) } else { .None }
         send(mut s, pipes, mut desk, width, height)
         if !report_file.is_empty() {
             let line = report_line(s, desk.busy())

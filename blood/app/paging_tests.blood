@@ -22,3 +22,48 @@ test "scrolling a catalog asks for its next page" {
     scene.input(mut p, ui.Input.Wheel { x: 90.0, y: 260.0, dy: 40.0 })
     assert p.s.outbox.len() == 1u64 && p.s.outbox[0].method == "catalog.loadMore"
 }
+
+fn long_catalog() -> State {
+    let s = State.new()
+    s.screen = .Catalog
+    let items = "["
+    for i in 0u64..1000u64 {
+        if i > 0u64 { items.push(",") }
+        items.push("{\"id\":\"tt$i\",\"type\":\"movie\",\"name\":\"Film $i\",\"poster\":\"https://a.example/n$i.jpg\"}")
+    }
+    items.push("]")
+    s.apply_event("{\"topic\":\"catalog\",\"epoch\":0,\"data\":{\"title\":\"All\",\"hasMore\":false,\"loading\":false,\"items\":$items}}")
+    s
+}
+
+fn wants(s: State, number: u64) -> bool {
+    for job in wanted_pictures(s, 1280.0, 800.0) { if job.key.contains("/n$number.jpg") { return true } }
+    false
+}
+
+test "a long grid wants only the pictures near the window" {
+    assert grid_near(6u64, 0.0, 300.0, 800.0) == (0u64, 36u64)
+    assert grid_near(6u64, -30000.0, 300.0, 800.0) == (582u64, 54u64)
+    let s = long_catalog()
+    assert wanted_pictures(s, 1280.0, 800.0).len() < 100u64
+    assert wants(s, 0u64) && !wants(s, 999u64)
+}
+
+test "scrolling a long grid moves the wanted pictures with it" {
+    let p = Page { s: long_catalog() }
+    let scene = ui.Scene.open<Msg>(65536u64, 1280.0, 800.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(p.s, mut shell, ui.OutlineText {}, { (state: State, mut v: ui.View<Msg>) -> () => draw_app(state, mut v) })
+    let .Some(at_top) = grid_place(scene) else { assert false; return }
+    let page = ui.Id.none()
+    for i in 0..scene.slab.v.decl.parent.len() { if scene.slab.v.decl.kind[i] is .Scroll { page = scene.slab.v.decl.id[i] } }
+    let _ = scene.set_host_scroll(page, 20000.0, .Settled, scene.now_ns)
+    let _ = scene.step_with(p.s, mut shell, ui.OutlineText {}, { (state: State, mut v: ui.View<Msg>) -> () => draw_app(state, mut v) })
+    p.s.x.grid_at = grid_place(scene)
+    let .Some(down) = p.s.x.grid_at else { assert false; return }
+    assert down.0 == at_top.0 - 20000.0 && down.1 > 200.0
+    let across = columns(p.s, 1280.0)
+    let here = ((0.0f32 - down.0) / down.1).to_u64() * across
+    assert wants(p.s, here) && !wants(p.s, 0u64)
+}

@@ -58,6 +58,8 @@ pub struct Extra {
     remembered: str
     /// When the window loop first saw the search box as it is now (ns); 0 until it has.
     typed_at: u64
+    /// Where the drawn poster grid is (`grid_place`), to know which of its pictures are near.
+    grid_at: Option<(f32, f32)>
     /// What the download list on screen is for.
     offered: str
     /// Text on its way to the clipboard.
@@ -186,7 +188,7 @@ pub fn Extra.new() -> Extra {
         menu: [], menu_title: "", watched: Set.new(), title_watched: TitleWatched.new(), rewatch: "", net_known: false, season_chosen: false,
         continuing: [], upcoming: [], streams_from: .Details,
         continue_style: "wide", continue_click: "", continue_visible: true, collections: [], rules: Map.new(), related: Related.new(), launched: false, rating: Rating.new(),
-        page_title: "", page_from: .Home, catalog_items: [], remembered: "", typed_at: 0u64, offered: "",
+        page_title: "", page_from: .Home, catalog_items: [], remembered: "", typed_at: 0u64, grid_at: .None, offered: "",
         clip: "", companies: [], company_kind: "", page_kind: "", company: Company { name: "", tmdb: 0i64 }, company_from: "", trail: [], resume_for: 0u64, rails: [], steps: [], statuses: Map.new(), custom: Map.new(), custom_asked: Set.new(), art_asked: Set.new(), art_pattern: "", art_screens: [], asked_more: "", controller: true, art_due: true, zoom: 100u64, zoom_changed: false,
     }
 }

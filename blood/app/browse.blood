@@ -373,7 +373,7 @@ pub fn recent_searches(mut v: ui.View<Msg>, s: State) {
 }
 
 /// The pictures of the pages above.
-pub fn browse_pictures(s: State, mut jobs: Vec<PictureJob>, width: f32) {
+pub fn browse_pictures(s: State, mut jobs: Vec<PictureJob>, width: f32, height: f32) {
     if s.screen == .Home {
         for c in s.x.collections {
             let first = s.x.offsets.lookup("collection:${c.id}") ?? 0u64
@@ -382,9 +382,11 @@ pub fn browse_pictures(s: State, mut jobs: Vec<PictureJob>, width: f32) {
                 want(mut jobs, c.folders[i].image, w, h, s.look.poster_r, .Cover)
             }
         }
+    } else if s.screen == .Search {
+        if s.results.is_empty() { want_grid(s, mut jobs, parse_media_list(s.topic("discover"), "items"), width, height) }
     } else if s.screen == .Company {
         for i in 0..s.x.rails.len() { want_row(s, mut jobs, s.x.rails[i].items, s.x.offsets.lookup("company:$i") ?? 0u64, s.per_row + 1u64) }
-    } else if s.screen == .Catalog { want_row(s, mut jobs, s.x.catalog_items, 0u64, s.x.catalog_items.len()) }
+    } else if s.screen == .Catalog { want_grid(s, mut jobs, s.x.catalog_items, width, height) }
     else if s.screen == .Folder {
         let f = s.topic("folderDetail")
         let tabs = jlist(f, "tabs")
@@ -392,7 +394,8 @@ pub fn browse_pictures(s: State, mut jobs: Vec<PictureJob>, width: f32) {
         for i in 0..tabs.len() {
             if whole && i.to_i64() != jint(f, "selectedTabIndex", 0i64) { continue }
             let items = parse_media_list(tabs[i], "items")
-            want_row(s, mut jobs, items, if whole { 0u64 } else { s.x.offsets.lookup("folder:$i") ?? 0u64 }, if whole { items.len() } else { s.per_row + 1u64 })
+            if whole { want_grid(s, mut jobs, items, width, height) }
+            else { want_row(s, mut jobs, items, s.x.offsets.lookup("folder:$i") ?? 0u64, s.per_row + 1u64) }
         }
     }
 }

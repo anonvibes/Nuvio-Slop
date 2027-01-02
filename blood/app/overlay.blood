@@ -102,11 +102,6 @@ fn extra_pictures(s: State, mut jobs: Vec<PictureJob>) {
                 for i in 0..shelves.len() { want_rail(s, mut jobs, shelves[i].items, "saved:${shelves[i].key}") }
             }
         }
-    } else if s.screen == .Search {
-        if s.results.is_empty() {
-            let items = parse_media_list(s.topic("discover"), "items")
-            want_row(s, mut jobs, items, 0u64, items.len())
-        }
     } else if s.screen == .Calendar {
         for day in jlist(s.topic("calendar"), "days") {
             for item in jlist(day, "items") { want(mut jobs, json_str(item, "poster"), ART_W, ART_H, 8.0, .Cover) }

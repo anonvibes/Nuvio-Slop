@@ -1,12 +1,58 @@
 namespace nuvioapp
 
-// Discover, catalog and folder pages load the next page when scrolled near the end. The drawing
-// library does not say how far a page is scrolled, but a wheel event says where the grid is.
+// Discover, catalog and folder pages load the next page when scrolled near the end (a wheel event
+// says where the grid is), and want only the pictures of the posters near the window.
 
 /// How far below the window the grid's end may still be when the next page is asked for.
 const NEAR_END: f32 = 600.0
 
 pub fn near_end(top: f32, height: f32, window: f32) -> bool { top + height - window < NEAR_END }
+
+/// Marks the grid's box, so the window loop can find where it has been scrolled to.
+const GRID_MARK: str = "grid-mark"
+
+/// Where the drawn grid is: its top in the window, and the height of one of its rows.
+pub fn grid_place(w: ui.Scene<Msg>) -> Option<(f32, f32)> {
+    let n = w.slab.v.decl.parent.len()
+    for i in 1..n {
+        let up = w.slab.v.decl.parent[i]
+        if up == ui.NO_NODE || w.slab.v.decl.id[i] != w.slab.v.decl.id[up.to_u64()].child(GRID_MARK) { continue }
+        let .Some(box) = spot_of(w, w.slab.v.decl.id[up.to_u64()]) else { return .None }
+        for row in i + 1u64..n {
+            if w.slab.v.decl.parent[row] == up && row < w.slab.laid.target.len() { return .Some((box.at.y, w.slab.laid.target[row].h)) }
+        }
+        return .None
+    }
+    .None
+}
+
+/// The same for the window.
+pub fn grid_place_in(mut r: ui.app.Runner<ui.app.Main, Msg>) -> Option<(f32, f32)> {
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return .None }
+    let leased = r.take_slot(ix)
+    let .Some(lw) = move leased else { return .None }
+    let found = grid_place(lw.session.scene)
+    r.restore_slot(ix, move lw)
+    found
+}
+
+/// Which posters to have pictures for: those in a window `height` tall and one window either side of it.
+/// Gives the first one and how many, never more than `GRID_PICTURES`.
+pub fn grid_near(across: u64, top: f32, row_h: f32, height: f32) -> (u64, u64) {
+    let tall = std.num.max(row_h, 1.0f32)
+    let first = (std.num.max(0.0f32 - top - height, 0.0f32) / tall).to_u64()
+    let last = (std.num.max(2.0f32 * height - top, 0.0f32) / tall).to_u64() + 1u64
+    let count = if last > first { (last - first) * across } else { 0u64 }
+    (first * across, std.num.min(count, GRID_PICTURES))
+}
+
+/// The pictures of a `paged_grid` that are near the window.
+fn want_grid(s: State, mut jobs: Vec<PictureJob>, items: Vec<Media>, width: f32, height: f32) {
+    // Before the grid has been drawn: from the top, with a guess at the height of a row.
+    let (top, row_h) = s.x.grid_at ?? (0.0f32, s.look.poster_h + 50.0f32)
+    let (first, count) = grid_near(columns(s, width), top, row_h, height)
+    want_row(s, mut jobs, items, first, count)
+}
 
 /// A grid of posters that asks for more with `more` near its end. `ready` is false while nothing
 /// more can be asked.
@@ -15,6 +61,7 @@ pub fn paged_grid(mut v: ui.View<Msg>, s: State, items: Vec<Media>, width: f32, 
     let key = "${s.screen_name()}:${items.len()}"
     let wanted = ready && s.x.asked_more != key
     v.col("paged", ui.Box {}) { mut v =>
+        v.spacer(GRID_MARK, .Fixed { pt: 1.0 }, .Fixed { pt: 0.0 })
         grid(mut v, s, items, width)
     }
     // Watches the box just closed; inside the box it would do nothing.
