@@ -70,4 +70,6 @@ sign-in the server refuses signs out (`account/session_check.blood`). Tested aga
 throwaway registry key (`bridge/session_flow_tests.blood`); real mode itself has not been run.
 - Differs from Rust: a renewal refused while another app has its own account saved leaves the data folder
   alone (Rust's automatic renewal empties it). A refused call is acted on by the server loop, a moment later.
+- Differs from Rust: a server switch drops the old server's sign-in held in memory, and a refused call is
+  ignored once someone has signed in again since it was made.
 - Not ported: the sign-out check after a failed media server sync.
