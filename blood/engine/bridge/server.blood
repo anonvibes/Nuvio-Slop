@@ -531,12 +531,13 @@ fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut po
             sync.pull(app.core.supabase)
             let _ = q.beside.try_send(Job.Refresh)
         }
-        let saved = sync.push(app.core.supabase)
+        // Read before `push`: a sign-in lost from here on is looked at by the next turn's `push` first.
+        let session = app.core.supabase.session_generation()
+        let saved = sync.push(app.core.supabase, app.core.storage)
         if !saved && !sync_failed { app.bridge.log("Auth", "The sign-in could not be saved on this computer") }
         sync_failed = !saved
         // A renewal, a lost sign-in or another server's saved one: the account follows, in turn with the
         // screens' calls. A call that signed in or out has done that itself by then.
-        let session = app.core.supabase.session_generation()
         if session != seen_session {
             seen_session = session
             let _ = q.serial.try_send(Job.SessionChanged)
@@ -555,7 +556,7 @@ fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut po
         }
         continue(turn + 1)
     }
-    let _ = sync.push(app.core.supabase)
+    let _ = sync.push(app.core.supabase, app.core.storage)
     let Server { clients, next_id } = move s
     let rest = move clients
     while rest.len() > 0 {

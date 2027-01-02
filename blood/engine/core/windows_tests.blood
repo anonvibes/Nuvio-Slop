@@ -74,7 +74,7 @@ test "a sign-in, a renewal and a sign-out reach the registry" {
             // Another app renews it.
             assert store.save("{\"access_token\":\"second\",\"user\":{\"id\":\"me\"}}")
             sync.pull(core.supabase)
-            assert sync.push(core.supabase)
+            assert sync.push(core.supabase, core.storage)
 
             // What another app saves is noticed within a second, without waiting for the next renewal check.
             assert store.save("{\"access_token\":\"other\",\"user\":{\"id\":\"them\"}}")
@@ -89,19 +89,19 @@ test "a sign-in, a renewal and a sign-out reach the registry" {
             let mine = Session.from_json("{\"access_token\":\"third\",\"user\":{\"id\":\"me\"}}")
             assert mine.is_some()
             if mine is .Some(s) { core.supabase.import_session(s) }
-            assert sync.push(core.supabase)
+            assert sync.push(core.supabase, core.storage)
             assert (store.load() ?? "").contains("\"third\"")
 
             // Signing out never deletes another account's sign-in.
             assert store.save("{\"access_token\":\"theirs\",\"user\":{\"id\":\"them\"}}")
             let _ = core.supabase.clear_session()
-            assert sync.push(core.supabase)
+            assert sync.push(core.supabase, core.storage)
             assert (store.load() ?? "").contains("theirs")
 
             if mine is .Some(s) { core.supabase.import_session(s) }
-            assert sync.push(core.supabase)
+            assert sync.push(core.supabase, core.storage)
             let _ = core.supabase.clear_session()
-            assert sync.push(core.supabase)
+            assert sync.push(core.supabase, core.storage)
             assert store.load() is .None
         }
     }

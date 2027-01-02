@@ -48,13 +48,13 @@ priv fn had_account(app: nuvio.App) -> bool needs { std.sys.Fs } {
 /// What the server loop does after it sees the sign-in change or a problem noted.
 priv fn turn(app: nuvio.App, mut sync: nuvio.core.SessionSync)
     needs { nuvio.core.Windows, std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
-    let _ = sync.push(app.core.supabase)
+    let _ = sync.push(app.core.supabase, app.core.storage)
     if app.account.take_session_problem() is .Some(problem) {
         sync.pull(app.core.supabase)
         nuvio.account.act_on_session_problem(app, problem)
     }
     nuvio.account.follow_session(app)
-    let _ = sync.push(app.core.supabase)
+    let _ = sync.push(app.core.supabase, app.core.storage)
 }
 
 test "session flow: a saved sign-in is there from the first call" {
@@ -240,6 +240,36 @@ test "session flow: another server's saved sign-in is picked up after a switch" 
             nuvio.account.on_auth_state(app)
             turn(app, mut sync)
             assert signed_in_as(app) == "there"
+        }
+    }
+}
+
+test "session flow: the other app renewing the same account first does not sign anyone out" {
+    if std.os.target() is .Windows {
+        provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks, http.Client.Stub(answers(refused(), said(200u16, "{}"))) } {
+            let path = "Software\\NuvioBloodTest_flow_renewed"
+            let _ = nuvio.core.delete_registry_tree(path)
+            defer { let _ = nuvio.core.delete_registry_tree(path) }
+            assert registry(path).save(saved_as("me", "old", PAST))
+            let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+            defer nuvio.App.close(move app)
+            let sync = open_saved_session(app, .Some(path.clone()))
+            nuvio.account.on_auth_state(app)
+            app.core.storage.put_string("nuvio_other", "kept", .Some("yes"))
+            // Saved after this run last looked.
+            assert registry(path).save(saved_as("me", "theirs", LATER))
+            app.core.supabase.refresh_if_due()
+            turn(app, mut sync)
+            assert signed_in_as(app) == "me"
+            assert !pending_of(app)
+            assert (registry(path).load() ?? "").contains("a-theirs")
+            assert (app.core.storage.get_string("nuvio_other", "kept") ?? "") == "yes"
+            // Signing out on purpose still removes the shared sign-in, renewed or not.
+            assert registry(path).save(saved_as("me", "newer", LATER))
+            sync.pull(app.core.supabase)
+            nuvio.account.sign_out(app)
+            turn(app, mut sync)
+            assert registry(path).load() is .None
         }
     }
 }

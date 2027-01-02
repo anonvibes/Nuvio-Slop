@@ -16,6 +16,8 @@ pub struct SessionSync {
     priv written: str
     /// The account whose sign-in this run holds or held. Not that of `written`, which may be another app's.
     priv owner: str
+    /// The refresh token of the sign-in this run last held.
+    priv held: str
 }
 
 fn server_url(supabase: Supabase) -> str {
@@ -32,7 +34,7 @@ fn store_at(path: str, url: str) -> RegistrySessionStore {
 
 /// For every mode but the real one.
 pub fn SessionSync.off() -> SessionSync {
-    SessionSync { active: false, path: "", url: "", generation: 0u64, written: "", owner: "" }
+    SessionSync { active: false, path: "", url: "", generation: 0u64, written: "", owner: "", held: "" }
 }
 
 /// Loads the saved sign-in into `supabase`. `path` is `JAVA_PREFS_ROOT` for the real app.
@@ -44,13 +46,14 @@ pub fn SessionSync.start(supabase: Supabase, path: str) -> SessionSync needs { W
         if Session.from_json(text) is .Some(session) { supabase.import_session(session) }
     }
     let owner = session_user(written)
+    let held = session_refresh(written)
     SessionSync { active: true, path: path.clone(), url: move url, generation: supabase.session_generation(), written: move written,
-        owner: move owner }
+        owner: move owner, held: move held }
 }
 
 /// Call often: writes a sign-in, sign-out or renewal. Cheap when nothing changed.
-/// False when the registry could not be written.
-pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase) -> bool needs { Windows, std.sys.Fs } {
+/// False when the registry could not be written. `storage` says whether the account meant to stay signed in.
+pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase, storage: Storage) -> bool needs { Windows, std.sys.Fs } {
     if !sync.active { return true }
     let url = server_url(supabase)
     if url != sync.url {
@@ -70,6 +73,7 @@ pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase) -> bool needs
             .None => { let _ = supabase.clear_session() },
         }
         sync.owner = session_user(sync.written)
+        sync.held = session_refresh(sync.written)
         sync.generation = supabase.session_generation()
         return true
     }
@@ -84,15 +88,28 @@ pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase) -> bool needs
             if !store.save(text) { return false }
             sync.written = text
             sync.owner = session_user(sync.written)
+            sync.held = session_refresh(sync.written)
             true
         },
         .None => {
             // Never delete another account's sign-in, saved by another app since ours was written.
-            let theirs: str = match store.load() {
-                .Some(text) => session_user(text),
+            let saved: str = match store.load() {
+                .Some(text) => text.clone(),
                 .None => "",
             }
+            let theirs = session_user(saved)
             if !theirs.is_empty() && theirs != sync.owner { return true }
+            // Not signed out on purpose (that clears this mark first): our renewal was refused because the
+            // other app had just renewed the same account. Its sign-in is taken over, not removed.
+            let renewed = !theirs.is_empty() && session_refresh(saved) != sync.held
+                && (storage.get_boolean("nuvio_auth", "had_account_session") ?? false)
+            if renewed && Session.from_json(saved) is .Some(found) {
+                sync.held = session_refresh(saved)
+                sync.written = saved.clone()
+                supabase.import_session(found)
+                sync.generation = supabase.session_generation()
+                return true
+            }
             if !store.clear() { return false }
             sync.written = ""
             true
@@ -103,6 +120,11 @@ pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase) -> bool needs
 fn session_user(text: str) -> str {
     let .Some(session) = Session.from_json(text) else { return "" }
     session.user_id() ?? ""
+}
+
+fn session_refresh(text: str) -> str {
+    let .Some(session) = Session.from_json(text) else { return "" }
+    session.refresh_token()
 }
 
 /// Call before a renewal: takes note of what another app (which shares the sign-in) saved, so a refresh
