@@ -11,10 +11,10 @@ The film shows inside the app window; if that window cannot be found the engine 
 Every method in the schema has an engine handler. "Everyday" is how much an ordinary user would notice.
 
 Playing:
-- Auto sync cannot fall back to listening to the film when there is no reference subtitle. Everyday: some.
 - Custom subtitle fonts fall back to a standard font. Everyday: little.
 - The binge group is not saved for external players. Everyday: little.
-- External player (mpv, VLC): never run against the real programs. Everyday: only those who use one.
+- External player: mpv was run for real (playing, and the window keeping its stream list); VLC never. Everyday:
+  only those who use one.
 
 Sign-in, profiles, library, Home, search:
 
@@ -51,18 +51,26 @@ the decoding; 1-2% once stopped. Not light: converting full-HD pictures in memor
 - Real window (posted mouse and key messages, not a hand on the mouse): sign-in typing and refusal, Tab, Left/Right,
   Up/Down, Escape, wheel, resizing, create and delete a profile, PIN keypad, Play, Stop.
 - Playing: only a local test file from a stand-in add-on.
-- Never run with a real account, so a successful sign-in, a PIN that saves or unlocks, and "Forgot PIN" are untried.
-- Added later on 2027-01-02, tested only by clicking the drawn window in tests, never on a real screen:
-  Copy stream link, Restore to main player (real picture-in-picture untried), the sign-out and add-on questions,
-  catalog "Try again", the search box's X, the profile loading screen, random episode "Start from beginning",
-  the debrid code asking by itself (never with a real service).
-- People pages need a TMDB key: only the layout was checked. Opening a trailer was not tried.
-- Closing the player with its own X was not tried. The "too many PIN
-  attempts" wait is not shown.
-- Settings, Calendar, Downloads and Watched were looked at as pictures; their buttons were not used in a real
-  window. Cloud was seen only with no service connected.
-- Added on 2027-01-02 and never tried in a real window: status lists, custom posters, next page on
-  scroll, calendar to stream list, game controller, settings search, theme editor, interface size, profile backgrounds.
+- Never run with a real account (throwaway only), so a successful sign-in typed into the window is untried.
+- Still only tested in the drawn window: Copy stream link, Restore to main player, random episode "Start from
+  beginning", catalog "Try again", the debrid code asking by itself, status lists from a tracking service.
+- People pages need a TMDB key: only the layout was checked, and no cast member could be opened.
+- Exercised in the real window in a later pass on 2027-01-02, with the throwaway account and the local test files:
+  profile PIN (set, wrong, right), profile loading screen and switching, library Saved/Watched/Cloud, sort, status
+  selector, series page (season tabs, side-by-side episode cards, blurred unwatched, episode menu, mark watched),
+  title page buttons (Resume, Start over, library, watched, download and delete, trailer), collections (create,
+  open a folder, delete), the settings pages, recent and empty results, window sizes, closing and reopening, starting
+  with the account server unreachable, an external player (mpv, set to open no window).
+- Still not seen in a real window: the mouse Back button, picture-in-picture (its window would show on screen),
+  a game controller, no internet at all (only the account server was cut off, so the "Try again" line on Home is
+  covered by a test only), the message for no external player (mpv is installed here), "Forgot PIN", the debrid
+  code, people pages, hover preview, custom posters, theme editor, interface size, profile backgrounds, tab groups
+  on the title page, the Plugins, Community and Licenses pages.
+- Closing the player with its own X was not tried. The "too many PIN attempts" wait is not shown.
+- Settings that were changed and read back after a restart: Home Layout, Details page, Streams, Hover Preview,
+  Playback, Layout, Poster Card Style, Advanced. Not checked after a restart: Continue Watching, Integrations,
+  Content & Discovery, Account.
+- Seen but left: under 900 points wide the Home text would wrap twice (the window cannot be made that small).
 
 ## Differs from the React screens
 - Profiles: no background glow. The stream list is its own screen.
