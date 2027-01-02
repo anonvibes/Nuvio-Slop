@@ -280,9 +280,14 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
         if r.window(ui.app.MAIN) is .Some(info) {
             if info.w > 0.0 { width = info.w; height = info.h }
             // Coming back to the app is when the engine looks at the network again.
-            if opened && !shooting && info.focused != in_front {
-                in_front = info.focused
-                if in_front { desk.failed = Map.new(); let _ = s.call("app.visibility", "{\"visible\":true}") }
+            // The film's own window inside ours has the keyboard while it plays, so ask Windows whether
+            // ours is the window in front.
+            let there = if s.host_window == 0u64 { info.focused }
+                else { AppWindow.in_front() == s.host_window && AppWindow.iconic(s.host_window) == 0i32 }
+            if opened && !shooting && there != in_front {
+                in_front = there
+                if in_front { desk.failed = Map.new() }
+                let _ = s.call("app.visibility", "{\"visible\":${in_front}}")
             }
         }
         if s.x.zoom_changed && size_known(turns) {

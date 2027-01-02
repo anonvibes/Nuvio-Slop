@@ -134,7 +134,7 @@ pub fn show_watch_source(app: nuvio.App, profile_id: i32, intent: nuvio.tracking
 }
 
 // Enough of the shown history to notice a change.
-fn watch_view_stamp(app: nuvio.App) -> str {
+pub fn watch_view_stamp(app: nuvio.App) -> str {
     let out = ""
     for e in app.watch.progress.entries() { out.push("${e.video_id}:${e.last_position_ms}:${e.is_completed};") }
     for i in app.watch.watched.ui_state().items { out.push("${watched_key_of(i)};") }

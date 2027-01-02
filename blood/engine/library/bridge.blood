@@ -229,6 +229,24 @@ pub fn pull_all(app: nuvio.App, profile_id: i32)
     refresh_provider_library(app)
 }
 
+/// Whether the library shown is Nuvio's own, not a tracking service's.
+pub fn library_is_own(app: nuvio.App) -> bool needs { std.sys.Fs, std.sys.Clock } { library_source(app) == .Local }
+
+/// The library in use, brought up to date (Rust's `pull_from_server`); the screens are told when
+/// it changed.
+pub fn pull_activity(app: nuvio.App, profile_id: i32)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    app.library.library.ensure_loaded(app.core, profile_id)
+    if library_source(app) == .Local {
+        let before = library_snapshot(app)
+        app.library.library.pull_from_server(app.core, app.bridge, profile_id)
+        if library_snapshot(app) != before { emit_library(app) }
+    } else {
+        refresh_provider_library(app)
+        app.library.library.push_pending(app.core, app.bridge)
+    }
+}
+
 pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     match method {
         // These wait for the cloud service, so they run beside other calls.

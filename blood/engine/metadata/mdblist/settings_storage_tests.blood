@@ -20,3 +20,15 @@ test "mdblist settings load with defaults and survive a sync round trip" {
         std.test.assert_eq("removed", copied.enabled, false)
     }
 }
+
+test "a typed MDBList key is marked for upload" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let profile = current_account(app).profile_id
+        let mark = nuvio.account.pending_credential_key(profile, "mdblist")
+        let params = std.json.Value.parse("{\"key\":\"apiKey\",\"value\":\" typed \"}")?
+        let _ = mdblist_handle(app, nuvio.bridge.Call { id: "1", method: "mdblist.set", epoch: 0u64, params: move params })?
+        assert app.core.storage.get_string(nuvio.account.PENDING_PROVIDER_CREDENTIALS_STORE, mark) == .Some("typed")
+    }
+}

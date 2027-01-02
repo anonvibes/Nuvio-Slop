@@ -1,0 +1,99 @@
+namespace nuvio.account
+
+// When the library and history are pulled again while the app is open: Rust's
+// runtime/bridge_sync_lifecycle.rs and the focus and 15-minute pulls of account/sync.rs.
+
+
+struct PullTimer { profile: i32, due_ms: i64 }
+
+pub struct PullSchedule {
+    visible: bool = true,
+    /// `app.visibility` arrived since the last turn.
+    told: bool = false,
+    user: Option<str> = .None,
+    profile: i32 = 0,
+    foreground: Option<PullTimer> = .None,
+    periodic: Option<PullTimer> = .None,
+    /// The profile of each sync now running.
+    syncing: Vec<i32> = [],
+    fresh: ProfilePullFreshness = .{ profile_id: .None, completed_at_ms: 0i64 },
+}
+
+pub struct PullDue { pub profile: i32, pub periodic: bool }
+
+pub fn PullSchedule.set_visible(mut s: PullSchedule, visible: bool) {
+    s.visible = visible
+    s.told = true
+}
+
+/// `target` is the account and profile that may be synced: none for a guest, a sign-in not yet
+/// renewed, or no sign-in. Returns the pull that is due now.
+pub fn PullSchedule.turn(mut s: PullSchedule, target: Option<(str, i32)>, now: i64) -> Option<PullDue> {
+    let (user, profile): (Option<str>, i32) = match target {
+        .Some(pair) => {
+            let (u, p) = pair.clone()
+            (.Some(move u), p)
+        },
+        .None => (.None, 0i32),
+    }
+    let changed = user != s.user || profile != s.profile
+    if changed {
+        // Another account, or none: nothing pulled or planned for the last one counts.
+        if user != s.user {
+            s.fresh = .{ profile_id: .None, completed_at_ms: 0i64 }
+            s.foreground = .None
+        }
+        s.periodic = .None
+        s.user = move user
+        s.profile = profile
+    }
+    if changed || s.told {
+        s.told = false
+        if s.user.is_some() && s.visible {
+            let running = match s.periodic { .Some(t) => t.profile == profile, .None => false }
+            if !running { s.periodic = .Some(.{ profile, due_ms: now + PERIODIC_NUVIO_SYNC_PULL_INTERVAL_MS.to_i64() }) }
+            let planned = match s.foreground { .Some(t) => t.profile == profile, .None => false }
+            if !planned && !pull_is_recent(s.fresh, profile, FOREGROUND_ACTIVITY_PULL_MIN_INTERVAL_MS, now) {
+                s.foreground = .Some(.{ profile, due_ms: now + FOREGROUND_PULL_DELAY_MS.to_i64() })
+            }
+        } else {
+            // A focus pull already planned still runs, as in Rust.
+            s.periodic = .None
+        }
+    }
+    if s.user.is_none() { return .None }
+    if s.foreground is .Some(t) && now >= t.due_ms {
+        let wanted = t.profile
+        s.foreground = .None
+        if wanted == s.profile && !pull_is_recent(s.fresh, wanted, FOREGROUND_ACTIVITY_PULL_MIN_INTERVAL_MS, now) {
+            return .Some(.{ profile: wanted, periodic: false })
+        }
+    }
+    if s.periodic is .Some(t) && now >= t.due_ms {
+        let wanted = t.profile
+        s.periodic = .Some(.{ profile: wanted, due_ms: now + PERIODIC_NUVIO_SYNC_PULL_INTERVAL_MS.to_i64() })
+        if wanted == s.profile { return .Some(.{ profile: wanted, periodic: true }) }
+    }
+    .None
+}
+
+/// A whole-profile load has started.
+pub fn PullSchedule.start_full(mut s: PullSchedule, profile: i32) { s.syncing.push(profile) }
+
+/// False when this profile is being synced already: one sync at a time.
+pub fn PullSchedule.start_activity(mut s: PullSchedule, profile: i32) -> bool {
+    for p in s.syncing { if p == profile { return false } }
+    s.syncing.push(profile)
+    true
+}
+
+/// Only a pull that worked counts towards the minimum gap.
+pub fn PullSchedule.finish(mut s: PullSchedule, profile: i32, succeeded: bool, now: i64) {
+    let kept: Vec<i32> = []
+    let dropped = false
+    for p in s.syncing {
+        if !dropped && p == profile { dropped = true } else { kept.push(p) }
+    }
+    s.syncing = move kept
+    record_pull(mut s.fresh, profile, succeeded, now)
+}

@@ -76,8 +76,12 @@ throwaway registry key (`bridge/session_flow_tests.blood`); real mode itself has
 - A refused registry write is tried again after 5 s. Closing waits up to 2 s for a renewal that is out.
 - A settings or key file that cannot be read stops that sync.
 - Only a key typed here and not yet uploaded is sent before the pull, as in Rust.
-- Coming back to the window loads the account's data again only when the last load failed. Rust's pull of
-  library and history on focus (at most every 2 minutes) and every 15 minutes is not ported.
+- Coming back to the window loads the whole profile again only when the last load failed. It also pulls
+  library and history 2.5 s later (at most every 2 minutes), and every 15 minutes while in front, as Rust
+  does (`account/pull_schedule.blood`). Rust's 10 s minimum between whole-profile loads is not applied:
+  here that load also rebuilds Home. "In front" asks Windows which window is in front, so a film that has
+  the keyboard does not count as leaving; not tried in the running app.
+- Rust also ends a paused film's scrobble when the window is hidden (`on_app_hidden`); not ported.
 - The settings export was compared with Rust's by reading and with a written-out fixture; Rust was not run
   on it.
 - The start check still signs out on any 401 from the user lookup, as Rust does.

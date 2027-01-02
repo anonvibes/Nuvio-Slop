@@ -456,6 +456,16 @@ pub fn load_profile_data(app: nuvio.App)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
     if app.account.user_id() is .None { return }
     let profile = app.account.active_profile_id()
+    // A focus or 15-minute pull waits for this one, and does not follow it at once.
+    app.account.state.with { mut st => st.pulls.start_full(profile) }
+    let succeeded = load_all_of(app, profile)
+    let now = nuvio.core.now_millis()
+    app.account.state.with { mut st => st.pulls.finish(profile, succeeded, now) }
+}
+
+/// True when everything was fetched and the load ran to its end.
+priv fn load_all_of(app: nuvio.App, profile: i32) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
     let epoch = app.bridge.epoch()
     let login = app.account.login_count()
     // Saved settings and provider keys are an account's; a guest has none.
@@ -466,14 +476,14 @@ pub fn load_profile_data(app: nuvio.App)
     }
     if account_id is .Some(user_id) {
         sync_settings(app.core, profile, user_id, { => app.bridge.epoch() == epoch })
-        if overtaken(app, epoch) { return }
+        if overtaken(app, epoch) { return false }
         let refused = sync_provider_keys(app.core, profile, user_id, { => app.bridge.epoch() == epoch })
         let missed = refused.is_some()
         app.account.state.with { mut st => st.pull_missed = missed }
         if refused is .Some(error) {
             report_session_error(app, login, error, "Provider credential sync")
         }
-        if overtaken(app, epoch) { return }
+        if overtaken(app, epoch) { return false }
         app.player_settings.repository.clear_local_state()
         app.tracking.debrid.on_profile_changed(app.core.storage, profile)
         for topic in ["appearance", "settings", "playbackSettings", "dataSaver", "tmdb", "debrid", "tracking"] {
@@ -481,34 +491,71 @@ pub fn load_profile_data(app: nuvio.App)
         }
     }
     app.content.addons.pull_from_server(app.core, app.bridge, profile)
-    if overtaken(app, epoch) { return }
+    if overtaken(app, epoch) { return false }
     // A new guest profile starts with the built-in catalogue add-on; this does nothing for an account.
     app.content.addons.seed_default_addons_if_empty(app.core, app.bridge, profile)
-    if overtaken(app, epoch) { return }
+    if overtaken(app, epoch) { return false }
     publish(app, "addons")
     if account_id is .Some(_) {
         let _plugins = nuvio.streams.pull_plugins_from_server(app.core, profile)
-        if overtaken(app, epoch) { return }
+        if overtaken(app, epoch) { return false }
         publish(app, "plugins")
         let _ = nuvio.home.pull_collections(app.core, profile)
-        if overtaken(app, epoch) { return }
+        if overtaken(app, epoch) { return false }
         nuvio.home.pull_home_settings(app.core, profile, nuvio.content.enabled_addons(app.content.addons.ui_state().addons.view_of()))
-        if overtaken(app, epoch) { return }
+        if overtaken(app, epoch) { return false }
         nuvio.home.publish_collections(app)
     }
-    nuvio.watch.pull_all(app, profile)
-    if overtaken(app, epoch) { return }
+    let watch_pulled = nuvio.watch.pull_all(app, profile)
+    if overtaken(app, epoch) { return false }
     publish(app, "watched")
     nuvio.library.pull_all(app, profile)
-    if overtaken(app, epoch) { return }
+    if overtaken(app, epoch) { return false }
     publish(app, "library")
     publish(app, "libraryExtras")
     app.home.home.refresh(app, false, { => publish(app, "home") })
-    if overtaken(app, epoch) { return }
+    if overtaken(app, epoch) { return false }
     app.home.home.load_hero_metas(app, { => publish(app, "home") })
-    if overtaken(app, epoch) { return }
+    if overtaken(app, epoch) { return false }
     // What was watched on other devices, with names, pictures and the next episodes.
     let _ = nuvio.home.refreshed(app)
+    watch_pulled && !app.account.state.with { mut st => st.pull_missed }
+}
+
+// ---- pulls while the app is open -----------------------------------------------------------------
+
+/// The signed-in account (not a guest's) still has `profile` in use.
+priv fn may_pull(app: nuvio.App, profile: i32) -> bool {
+    let renewed = match app.account.auth_state() {
+        .Authenticated { is_anonymous, session_pending, .. } => !is_anonymous && !session_pending,
+        _ => false,
+    }
+    renewed && app.account.active_profile_id() == profile
+}
+
+/// The library and watch history of the sources in use, after the window came to the front or 15
+/// minutes passed (Rust's `run_activity_profile_sync`). The 15-minute one leaves out what a tracking
+/// service supplies. Unsent changes are kept by the merges.
+pub fn pull_activity(app: nuvio.App, profile: i32, periodic: bool)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    if !may_pull(app, profile) { return }
+    let library = !periodic || nuvio.library.library_is_own(app)
+    let watch = !periodic || nuvio.watch.watch_source(app, profile) == .NuvioSync
+    if !library && !watch { return }
+    if !(app.account.state.with { mut st => st.pulls.start_activity(profile) }) { return }
+    let succeeded = true
+    if watch {
+        let (ok, changed) = nuvio.watch.pull_activity(app, profile)
+        succeeded = ok
+        if changed && may_pull(app, profile) {
+            publish(app, "watched")
+            publish(app, "home")
+            let _ = nuvio.home.refreshed(app)
+        }
+    }
+    if library && may_pull(app, profile) { nuvio.library.pull_activity(app, profile) }
+    let now = nuvio.core.now_millis()
+    app.account.state.with { mut st => st.pulls.finish(profile, succeeded, now) }
 }
 
 // ---- the sign-in changed -------------------------------------------------------------------------

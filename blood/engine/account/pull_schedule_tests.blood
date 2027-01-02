@@ -1,0 +1,73 @@
+namespace nuvio.account
+
+priv fn me(profile: i32) -> Option<(str, i32)> { .Some(("me", profile)) }
+
+priv fn due(mut s: PullSchedule, target: Option<(str, i32)>, now: i64) -> str {
+    match s.turn(target, now) {
+        .Some(d) => "${d.profile} ${d.periodic}",
+        .None => "",
+    }
+}
+
+test "pulls: one 2.5 s after the window comes to the front, and not again within 2 minutes" {
+    let s = PullSchedule {}
+    assert due(mut s, me(1), 0i64) == ""
+    assert due(mut s, me(1), 2499i64) == ""
+    assert due(mut s, me(1), 2500i64) == "1 false"
+    assert s.start_activity(1)
+    assert !s.start_activity(1)
+    s.finish(1, true, 3000i64)
+    s.set_visible(true)
+    assert due(mut s, me(1), 60000i64) == ""
+    assert due(mut s, me(1), 70000i64) == ""
+    s.set_visible(true)
+    assert due(mut s, me(1), 123000i64) == ""
+    assert due(mut s, me(1), 125500i64) == "1 false"
+}
+
+test "pulls: a pull that failed does not count towards the gap" {
+    let s = PullSchedule {}
+    let _ = due(mut s, me(1), 0i64)
+    assert due(mut s, me(1), 2500i64) == "1 false"
+    assert s.start_activity(1)
+    s.finish(1, false, 3000i64)
+    s.set_visible(true)
+    let _ = due(mut s, me(1), 4000i64)
+    assert due(mut s, me(1), 6500i64) == "1 false"
+}
+
+test "pulls: every 15 minutes while in front, starting again after the window was left" {
+    let s = PullSchedule {}
+    let _ = due(mut s, me(1), 0i64)
+    let _ = due(mut s, me(1), 2500i64)
+    assert due(mut s, me(1), 899999i64) == ""
+    assert due(mut s, me(1), 900000i64) == "1 true"
+    assert due(mut s, me(1), 1800000i64) == "1 true"
+    s.set_visible(false)
+    assert due(mut s, me(1), 1900000i64) == ""
+    assert due(mut s, me(1), 4000000i64) == ""
+    s.set_visible(true)
+    assert due(mut s, me(1), 5000000i64) == ""
+    assert due(mut s, me(1), 5002500i64) == "1 false"
+    assert due(mut s, me(1), 5899999i64) == ""
+    assert due(mut s, me(1), 5900000i64) == "1 true"
+}
+
+test "pulls: leaving the window keeps a planned pull; no account and another profile drop it" {
+    let s = PullSchedule {}
+    let _ = due(mut s, me(1), 0i64)
+    s.set_visible(false)
+    assert due(mut s, me(1), 100i64) == ""
+    assert due(mut s, me(1), 2500i64) == "1 false"
+
+    let out = PullSchedule {}
+    let _ = due(mut out, me(1), 0i64)
+    assert due(mut out, .None, 100i64) == ""
+    assert due(mut out, .None, 1000000i64) == ""
+
+    let other = PullSchedule {}
+    let _ = due(mut other, me(1), 0i64)
+    assert due(mut other, me(2), 1000i64) == ""
+    assert due(mut other, me(2), 2500i64) == ""
+    assert due(mut other, me(2), 3500i64) == "2 false"
+}

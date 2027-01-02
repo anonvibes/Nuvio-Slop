@@ -168,3 +168,15 @@ test "an unreadable settings file uploads nothing" {
         assert synced_record(core, 1, "user-1").is_none()
     }
 }
+
+test "an unreadable key file stops the sync" {
+    provide { http.Client.Stub(sync_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/nuvio-test/data/nuvio_mdblist_settings.properties")?
+        let core = nuvio.core.Core.for_tests(.Some("https://nuvio.example"))?
+        defer nuvio.core.Core.close(move core)
+        assert !core.storage.is_readable("nuvio_mdblist_settings")
+        assert sync_provider_keys(core, 1, "user-1", { => true }).is_none()
+        // The account answers with a TMDB key; it was never asked.
+        assert core.storage.get_string("nuvio_tmdb_settings", "tmdb_api_key_1").is_none()
+    }
+}

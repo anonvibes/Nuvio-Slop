@@ -37,6 +37,8 @@ enum Job {
     Events { events: Vec<Held> }
     /// The active profile's cloud data, after a sign-in or a profile switch.
     ProfileData
+    /// The library and history again, after a focus or 15 minutes.
+    ActivityPull { profile: i32, periodic: bool }
 }
 
 /// An event waiting for its check: dropped if the topic changed again or the profile did.
@@ -105,6 +107,7 @@ fn run_job(app: nuvio.App, q: Queues, move job: Job)
         },
         .Startup => nuvio.startup(app),
         .ProfileData => nuvio.account.load_profile_data(app),
+        .ActivityPull { profile, periodic } => nuvio.account.pull_activity(app, profile, periodic),
         .Events { events } => {
             for i in 0..events.len() {
                 let topic: str = events[i].topic.clone()
@@ -563,6 +566,9 @@ fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut po
         // Nothing is sent while closing waits for a renewal: the answer to "app.shutdown" ends the process.
         if !held { deliver(app, q, token, mut s, mut poll) }
         if app.account.take_profile_data_request() { let _ = q.beside.try_send(Job.ProfileData) }
+        if stopping_at is .None && app.account.pull_turn(nuvio.core.now_millis()) is .Some(due) {
+            let _ = q.beside.try_send(Job.ActivityPull { profile: due.profile, periodic: due.periodic })
+        }
         print_logs(app)
         if app.bridge.shutdown_requested() {
             stopping_turns += 1

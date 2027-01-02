@@ -159,14 +159,32 @@ pub fn emit_watched(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
 
 // Brings watched history and progress up to date with the account and resends what is queued.
 // For the account area to call after a sign-in or a profile change.
-pub fn pull_all(app: nuvio.App, profile_id: i32)
+pub fn pull_all(app: nuvio.App, profile_id: i32) -> bool
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    let _ = app.watch.watched.refresh(app.core, app.bridge, profile_id, false)
-    let _ = app.watch.progress.refresh(app.core, app.bridge, profile_id, false)
+    let watched = app.watch.watched.refresh(app.core, app.bridge, profile_id, false)
+    let progress = app.watch.progress.refresh(app.core, app.bridge, profile_id, false)
     app.watch.watched.push_pending(app.core, app.bridge, profile_id)
     app.watch.progress.push_pending(app.core, app.bridge, profile_id)
     // A chosen tracking provider's history, over Nuvio's.
-    let _ = refresh_watch_source(app, profile_id, .Automatic)
+    let provider = refresh_watch_source(app, profile_id, .Automatic)
+    watched && progress && provider
+}
+
+/// The history of the source in use only, with nothing sent (Rust's `refresh_active_source`).
+/// Returns whether it was read, and whether what is shown changed.
+pub fn pull_activity(app: nuvio.App, profile_id: i32) -> (bool, bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    app.watch.progress.ensure_loaded(app.core, profile_id)
+    app.watch.watched.ensure_loaded(app.core, profile_id)
+    let before = watch_view_stamp(app)
+    let ok = true
+    if watch_source(app, profile_id) == .NuvioSync {
+        let watched = app.watch.watched.refresh(app.core, app.bridge, profile_id, false)
+        let progress = app.watch.progress.refresh(app.core, app.bridge, profile_id, false)
+        ok = watched && progress
+    }
+    let provider = refresh_watch_source(app, profile_id, .Automatic)
+    (ok && provider, watch_view_stamp(app) != before)
 }
 
 pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {

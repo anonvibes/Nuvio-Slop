@@ -615,7 +615,7 @@ fn refresh_progress(app: nuvio.App, profile_id: i32) needs { http.Client, std.sy
     let ok = true
     if own {
         let _ = nuvio.watch.show_watch_source(app, profile_id, .Automatic)
-        nuvio.watch.pull_all(app, profile_id)
+        let _ = nuvio.watch.pull_all(app, profile_id)
     } else {
         ok = nuvio.watch.show_watch_source(app, profile_id, .UserInitiated)
     }

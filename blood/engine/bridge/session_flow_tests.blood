@@ -444,3 +444,82 @@ test "session flow: after a start without network, coming back to the window loa
         }
     }
 }
+
+priv fn history_cloud(down: bool) -> http.ClientStubConfig {
+    if down { return http.ClientStubConfig.empty().with_default_reply(no_network()) }
+    http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.any(.Prefix { prefix: "/rest/v1/rpc/sync_push" }, said(500u16, "{}")))
+        .with_route(http.StubRoute.any(.Prefix { prefix: "/rest/v1/rpc/sync_get_" }, said(200u16, "0")))
+        .with_route(http.StubRoute.any(.Prefix { prefix: "/rest/v1/rpc/sync_pull_watched_items" },
+            said(200u16, "[{\"content_id\":\"tt9\",\"content_type\":\"movie\",\"title\":\"Nine\",\"watched_at\":5}]")))
+        .with_default_reply(said(200u16, "[]"))
+}
+
+priv fn use_profile(app: nuvio.App, index: i32) {
+    let repo = app.account.repo()
+    repo.active_profile_index = index
+    let profile = nuvio.account.default_profile()
+    profile.profile_index = index
+    repo.state.active_profile = .Some(move profile)
+    app.account.store_repo(move repo)
+}
+
+priv fn film_mark(id: str) -> nuvio.watch.WatchedItem {
+    nuvio.watch.WatchedItem { id: id.clone(), type_: "movie", name: "Mine", marked_at_epoch_ms: 0i64 }
+}
+
+// A saved title, a resume point and a watched mark that have not reached the account.
+priv fn make_unsent(app: nuvio.App)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let _ = app.library.library.toggle_saved(app.core, 1,
+        nuvio.library.LibraryItem { id: "tt1", type_: "movie", name: "Saved", saved_at_epoch_ms: 1i64 })
+    let entry = nuvio.watch.WatchProgressEntry {
+        content_type: "movie", parent_meta_id: "tt2", parent_meta_type: "movie", video_id: "tt2", title: "Half",
+        last_position_ms: 0i64, duration_ms: 0i64, last_updated_epoch_ms: 0i64,
+    }
+    let _ = app.watch.progress.record_playback(app.core, 1,
+        nuvio.watch.ProgressCandidate { profile_id: 1, position_ms: 600000i64, duration_ms: 1200000i64, entry }, true)
+    let _ = app.watch.watched.mark_local(app.core, 1, [film_mark("tt3")], false)
+}
+
+priv fn seen(app: nuvio.App, id: str) -> bool { app.watch.watched.is_watched(id, "movie", .None, .None) }
+
+priv fn unsent_kept(app: nuvio.App) -> bool {
+    let resume = false
+    for e in app.watch.progress.entries() { if e.video_id == "tt2" { resume = true } }
+    resume && seen(app, "tt3") && app.library.library.saved_item("tt1").is_some()
+}
+
+test "session flow: a pull after focus keeps what was never sent, and only for the account and profile in use" {
+    if std.os.target() is .Windows {
+        // 0: the account answers. 1: no network. 2: another profile. 3: the sign-in is not renewed yet.
+        for kind in 0..4u64 {
+            provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks, http.Client.Stub(history_cloud(kind == 1)) } {
+                let path = "Software\\NuvioBloodTest_flow_pull"
+                let _ = nuvio.core.delete_registry_tree(path)
+                defer { let _ = nuvio.core.delete_registry_tree(path) }
+                assert registry(path).save(saved_as("me", "old", if kind == 3 { PAST } else { LATER }))
+                let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+                defer nuvio.App.close(move app)
+                let sync = open_saved_session(app, .Some(path.clone()))
+                use_profile(app, 1)
+                make_unsent(app)
+                assert unsent_kept(app)
+                assert app.account.pull_turn(0i64).is_none()
+                let first = app.account.pull_turn(2500i64)
+                assert first.is_some() == (kind != 3)
+                if kind == 2 { use_profile(app, 2) }
+                nuvio.account.pull_activity(app, 1, false)
+                if kind == 2 { use_profile(app, 1) }
+                assert unsent_kept(app)
+                assert seen(app, "tt9") == (kind == 0)
+                if kind == 1 {
+                    // A failed pull does not count: coming back asks again.
+                    app.account.set_visible(true)
+                    let _ = app.account.pull_turn(3000i64)
+                    assert app.account.pull_turn(5500i64).is_some()
+                }
+            }
+        }
+    }
+}

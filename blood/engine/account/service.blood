@@ -27,6 +27,8 @@ pub struct AccountState {
     pub validated_user: Option<str>
     /// The account's cloud data could not be fetched: asked for again when the window is back in front.
     pub pull_missed: bool
+    /// The focus and 15-minute pulls.
+    pub pulls: PullSchedule
     /// Grows each time someone signs in; a renewal of the same sign-in leaves it.
     pub logins: u64
     /// The sign-in that `on_auth_state` last acted on.
@@ -78,6 +80,7 @@ pub fn Service.new() -> Service {
             shared_by_other: false,
             validated_user: .None,
             pull_missed: false,
+            pulls: PullSchedule {},
             logins: 0u64,
             observed_auth: .None,
             status: "loading",
@@ -152,6 +155,27 @@ pub fn Service.want_profile_data(s: Service) { s.data_wanted.with { mut wanted =
 pub fn Service.take_profile_data_request(s: Service) -> bool {
     s.data_wanted.with { mut wanted => std.mem.replace(mut wanted, false) }
 }
+
+/// The pull that is due now, for a signed-in account (not a guest's) and its profile.
+pub fn Service.pull_turn(s: Service, now: i64) -> Option<PullDue> {
+    s.state.with { mut st =>
+        let user: Option<str> = match st.auth {
+            .Authenticated { user_id, is_anonymous, session_pending, .. } =>
+                if is_anonymous || session_pending { .None } else { .Some(user_id.clone()) },
+            _ => .None,
+        }
+        let target: Option<(str, i32)> = match st.repo.state.active_profile {
+            .Some(p) => match user {
+                .Some(u) => .Some((u.clone(), p.profile_index)),
+                .None => .None,
+            },
+            .None => .None,
+        }
+        st.pulls.turn(target, now)
+    }
+}
+
+pub fn Service.set_visible(s: Service, visible: bool) { s.state.with { mut st => st.pulls.set_visible(visible) } }
 
 pub fn Service.note_session_problem(s: Service, move problem: SessionProblem) {
     s.problem.with { mut held => held = .Some(move problem) }
