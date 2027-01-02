@@ -467,7 +467,10 @@ pub fn load_profile_data(app: nuvio.App)
     if account_id is .Some(user_id) {
         sync_settings(app.core, profile, user_id, { => app.bridge.epoch() == epoch })
         if overtaken(app, epoch) { return }
-        if sync_provider_keys(app.core, profile, user_id, { => app.bridge.epoch() == epoch }) is .Some(error) {
+        let refused = sync_provider_keys(app.core, profile, user_id, { => app.bridge.epoch() == epoch })
+        let missed = refused.is_some()
+        app.account.state.with { mut st => st.pull_missed = missed }
+        if refused is .Some(error) {
             report_session_error(app, login, error, "Provider credential sync")
         }
         if overtaken(app, epoch) { return }

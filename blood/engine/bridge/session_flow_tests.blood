@@ -413,3 +413,34 @@ test "session flow: a renewal is never written over another account's sign-in" {
     }
 }
 
+priv fn offline_cloud(down: bool) -> http.ClientStubConfig {
+    let reply = if down { no_network() } else { said(200u16, "[]") }
+    http.ClientStubConfig.empty().with_default_reply(move reply)
+}
+
+test "session flow: after a start without network, coming back to the window loads the account's data" {
+    if std.os.target() is .Windows {
+        for down in [true, false] {
+            provide { nuvio.core.Windows, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks, http.Client.Stub(offline_cloud(down)) } {
+                let path = "Software\\NuvioBloodTest_flow_focus"
+                let _ = nuvio.core.delete_registry_tree(path)
+                defer { let _ = nuvio.core.delete_registry_tree(path) }
+                assert registry(path).save(saved_as("me", "old", LATER))
+                let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(URL))?)
+                defer nuvio.App.close(move app)
+                let sync = open_saved_session(app, .Some(path.clone()))
+                nuvio.account.on_auth_state(app)
+                let _ = app.account.take_profile_data_request()
+                nuvio.account.load_profile_data(app)
+                let _ = app.account.take_profile_data_request()
+                let params = std.json.Value.parse("{\"visible\":true}")?
+                let _ = nuvio.account.handle(app, nuvio.bridge.Call { id: "1", method: "app.visibility", epoch: 0u64, params: move params })?
+                assert app.account.take_profile_data_request() == down
+                // Once asked, not again until that load has failed.
+                let more = std.json.Value.parse("{\"visible\":true}")?
+                let _ = nuvio.account.handle(app, nuvio.bridge.Call { id: "2", method: "app.visibility", epoch: 0u64, params: move more })?
+                assert !app.account.take_profile_data_request()
+            }
+        }
+    }
+}

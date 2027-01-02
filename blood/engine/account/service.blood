@@ -25,6 +25,8 @@ pub struct AccountState {
     pub shared_by_other: bool
     /// The account the server has confirmed in this run.
     pub validated_user: Option<str>
+    /// The account's cloud data could not be fetched: asked for again when the window is back in front.
+    pub pull_missed: bool
     /// Grows each time someone signs in; a renewal of the same sign-in leaves it.
     pub logins: u64
     /// The sign-in that `on_auth_state` last acted on.
@@ -75,6 +77,7 @@ pub fn Service.new() -> Service {
             detached: false,
             shared_by_other: false,
             validated_user: .None,
+            pull_missed: false,
             logins: 0u64,
             observed_auth: .None,
             status: "loading",

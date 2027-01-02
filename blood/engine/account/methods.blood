@@ -788,7 +788,16 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     if method == "app.openExternal" { return nuvio.player_runtime.open_external(app, call)? }
     if method == "app.visibility" {
         let .Some(visible) = call.opt_bool("visible") else { fail nuvio.bridge.BridgeError.failed("visible must be a boolean") }
-        if visible { check_network(app) }
+        if visible {
+            check_network(app)
+            // A start without a network left the account's data unfetched.
+            let missed = app.account.state.with { mut st =>
+                let was = st.pull_missed
+                st.pull_missed = false
+                was
+            }
+            if missed { app.account.want_profile_data() }
+        }
         return if visible { "{\"visible\":true}" } else { "{\"visible\":false}" }
     }
     if method == "profiles.select" {
