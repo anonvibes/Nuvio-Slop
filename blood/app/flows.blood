@@ -137,6 +137,11 @@ pub struct Mine {
     from_beginning: bool
     auto: Auto
     /// The film is in its picture-in-picture window.
+    /// The profile being opened: its Home has no rows yet. 0 when none.
+    entering: u64
+    entering_request: str
+    /// When the loading screen came up, 0 until the clock has been read.
+    entering_since: u64
     pip: bool
     restore_request: str
     restore_failed: bool
@@ -162,7 +167,7 @@ pub fn Mine.new() -> Mine {
         play_video: "", play_label: "", resume_ms: 0u64, resume_total: 0u64, trailers: [], cast: [],
         kind: "", title_id: "", video_id: "", season: 0u64, episode: 0u64, heading: "", subheading: "",
         backdrop: "", logo: "", streams_request: "", streams_loading: false, groups: [], filter: "",
-        play_request: "", rewatch_request: "", playing: "", player_on: false, heard: 0u64, player_host: "", inside: false, full: false, full_asked: false, play_error: "", from_beginning: false, auto: Auto.new(true), pip: false, restore_request: "", restore_failed: false,
+        play_request: "", rewatch_request: "", playing: "", player_on: false, heard: 0u64, player_host: "", inside: false, full: false, full_asked: false, play_error: "", from_beginning: false, auto: Auto.new(true), entering: 0u64, entering_request: "", entering_since: 0u64, pip: false, restore_request: "", restore_failed: false,
         person_request: "", person_id: 0u64, person: .None, person_error: "", step: 0i32, scroll: 0i32,
     }
 }
@@ -293,7 +298,25 @@ fn State.pin_close(mut s: State) {
 
 fn State.select_profile(mut s: State, id: u64, pin: str) {
     let extra = if pin.is_empty() { "" } else { ",\"pin\":${quoted(pin)}" }
-    let _ = s.call("profiles.select", "{\"id\":$id$extra}")
+    s.mine.entering_request = s.call("profiles.select", "{\"id\":$id$extra}")
+    s.mine.entering = id
+    s.mine.entering_since = 0u64
+}
+
+pub const ENTERING_NS: u64 = 5_000_000_000u64
+
+/// The loading screen ends as soon as Home has something to show.
+fn State.entered(mut s: State) {
+    if s.mine.entering_request.is_empty() && !s.shelves.is_empty() { s.mine.entering = 0u64 }
+}
+
+/// Never longer than five seconds. True when the screen changed.
+pub fn State.enter_tick(mut s: State, now: u64) -> bool {
+    if s.mine.entering == 0u64 { return false }
+    if s.mine.entering_since == 0u64 { s.mine.entering_since = now; return false }
+    if now - s.mine.entering_since < ENTERING_NS { return false }
+    s.mine.entering = 0u64
+    true
 }
 
 fn State.choose_profile(mut s: State, id: u64) {
@@ -630,6 +653,8 @@ pub fn State.flow_error(mut s: State, id: str, code: str, message: str) -> bool 
     // The film starts whether or not the rewatch could be noted.
     if id == s.mine.rewatch_request { s.after_rewatch(); return true }
     if id == s.mine.restore_request { s.mine.restore_failed = true; return true }
+    // Back to the chooser, with the reason at the bottom of the window.
+    if id == s.mine.entering_request { s.mine.entering = 0u64; s.mine.entering_request = "" }
     if id == s.mine.auth_request {
         s.mine.auth_request = ""
         s.mine.auth_error = message.clone()
@@ -677,6 +702,8 @@ pub fn State.flow_error(mut s: State, id: str, code: str, message: str) -> bool 
 
 /// The engine stopped answering: nothing is still on its way.
 pub fn State.flow_failed(mut s: State) {
+    s.mine.entering = 0u64
+    s.mine.entering_request = ""
     s.mine.auth_request = ""
     s.mine.pin_request = ""
     s.mine.edit_request = ""

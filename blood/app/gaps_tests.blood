@@ -173,3 +173,38 @@ test "a new profile can sync its settings with another one" {
     assert click_on(mut p, "Create profile")
     assert params_of(p.s, "profiles.create").contains("\"settingsCopyProfileId\":1")
 }
+
+fn chooser() -> Shown {
+    let p = Shown { s: State.new() }
+    p.s.apply_event("{\"topic\":\"session\",\"epoch\":0,\"data\":{\"status\":\"signedIn\",\"profiles\":[{\"id\":1,\"name\":\"Sam\"}]}}")
+    p
+}
+
+const SELECTED: str = "{\"epoch\":0,\"result\":{\"status\":\"signedIn\",\"activeProfile\":1,\"profiles\":[{\"id\":1,\"name\":\"Sam\"}]}}"
+
+test "the loading screen stays until Home has rows" {
+    let p = chooser()
+    assert click_on(mut p, "S")
+    let id = p.s.mine.entering_request.clone()
+    p.s.apply_reply(id, "profiles.select", SELECTED)
+    assert words_on(p.s).contains("Loading…")
+    p.s.apply_event("{\"topic\":\"home\",\"epoch\":0,\"data\":{\"loading\":false,\"shelves\":[]}}")
+    assert p.s.mine.entering == 1u64
+    p.s.apply_event("{\"topic\":\"home\",\"epoch\":0,\"data\":{\"loading\":true,\"shelves\":[{\"key\":\"a\",\"title\":\"First row\",\"items\":[]}]}}")
+    assert p.s.mine.entering == 0u64
+    assert words_on(p.s).contains("First row")
+}
+
+test "the loading screen gives up after five seconds, or when the profile is refused" {
+    let p = chooser()
+    assert click_on(mut p, "S")
+    assert !p.s.enter_tick(1_000_000_000u64)
+    assert !p.s.enter_tick(5_900_000_000u64)
+    assert p.s.enter_tick(6_000_000_000u64)
+    assert p.s.mine.entering == 0u64
+    let refused = chooser()
+    assert click_on(mut refused, "S")
+    let id = refused.s.mine.entering_request.clone()
+    refused.s.apply_reply(id, "profiles.select", "{\"epoch\":0,\"error\":{\"code\":\"x\",\"message\":\"No\"}}")
+    assert refused.s.mine.entering == 0u64 && refused.s.notice == "No"
+}

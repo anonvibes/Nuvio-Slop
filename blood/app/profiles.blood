@@ -9,6 +9,22 @@ pub fn draw_connecting(mut v: ui.View<Msg>) {
     }
 }
 
+/// Between "Who's watching?" and Home.
+pub fn draw_entering(mut v: ui.View<Msg>, s: State) {
+    let name = ""
+    let color = 0x1E88E5u32
+    for p in s.profiles { if p.id == s.mine.entering { name = p.name.clone(); color = p.color } }
+    let page = fill_style(mut v, rgb(s.look.bg), 0.0)
+    let brand = type_style(mut v, 40.0, FACE_HEAVY, TEXT)
+    let who = type_style(mut v, 20.0, FACE_STRONG, color)
+    let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
+    v.col("entering", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 22.0, style: page }) { mut v =>
+        v.text("brand", "Nuvio-Slop", brand)
+        if !name.is_empty() { v.text("who", shorten(name, 24u64), who) }
+        v.text("wait", "Loading…", muted)
+    }
+}
+
 /// A boxed one-line text field with its name above it.
 fn labelled_field(mut v: ui.View<Msg>, key: str, label: str, value: str, width: f32, move submit: FlowMsg, send: |move str| -> Msg) {
     let small = type_style(mut v, 13.0, FACE_STRONG, MUTED)
