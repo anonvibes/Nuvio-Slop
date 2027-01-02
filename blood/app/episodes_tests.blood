@@ -63,3 +63,14 @@ test "a title shows its name while it loads, and every season has a button" {
     for n in 2..30u64 { page.details.episodes.push(Episode { id: "x$n", title: "P", season: n, episode: 1u64, thumbnail: "", overview: "" }) }
     assert words_on(page).contains("S29")
 }
+
+test "another season's row of cards starts at its first episode" {
+    let p = Shown { s: series_page("horizontal", "") }
+    p.s.details.episodes.push(Episode { id: "tt1:2:1", title: "Again", season: 2u64, episode: 1u64, thumbnail: "", overview: "" })
+    p.s.x.offsets.insert("episodes", 2u64)
+    assert click_on(mut p, "S1")
+    assert (p.s.x.offsets.lookup("episodes") ?? 0u64) == 2u64
+    assert click_on(mut p, "S2")
+    assert p.s.season == 2u64
+    assert (p.s.x.offsets.lookup("episodes") ?? 0u64) == 0u64
+}

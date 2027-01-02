@@ -451,7 +451,12 @@ pub fn update(mut s: State, move msg: Msg) {
                 let _ = s.call(method, params)
             }
         },
-        .PickSeason(n) => { s.season = n; s.x.season_chosen = true },
+        .PickSeason(n) => {
+            // Another season's row starts at its first episode.
+            if n != s.season { let _ = s.x.offsets.remove("episodes") }
+            s.season = n
+            s.x.season_chosen = true
+        },
         .ToggleAddon(i) => {
             if i < s.addons.len() {
                 let params = "{\"id\":${quoted(s.addons[i].id)},\"enabled\":${!s.addons[i].enabled}}"
