@@ -382,6 +382,8 @@ pub fn State.extra_failed(mut s: State, id: str) -> bool {
     match s.x.asked.remove(id.clone()) {
         .Some(topic) => {
             s.edit_failed(topic)
+            // A lost connection is not the end of the code: ask again after the usual wait.
+            if topic == "debridPoll" { s.mine.debrid_next = -1i64 }
             if topic == "copyAddons" { s.x.drafts.insert("copy:failed", s.draft("copy:from")) }
             if topic.starts_with("quality:") { s.x.menu.clear() }
             quiet_topic(topic)

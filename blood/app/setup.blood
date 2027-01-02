@@ -186,6 +186,41 @@ pub fn State.poll_trackers(mut s: State) -> bool {
     s.outbox.len() > before
 }
 
+// Debrid sign-in with a code: asked about by itself while its page is open.
+
+/// `now` is Unix time in ms. True when something was sent.
+pub fn State.debrid_tick(mut s: State, now: i64) -> bool {
+    if s.screen != .Settings || s.x.page != "integrations/debrid" { return false }
+    let code = s.topic("debridCode")
+    let id = json_str(code, "providerId")
+    if id.is_empty() { return false }
+    for topic in s.x.asked.values() { if topic == "debridPoll" { return false } }
+    let wait = std.num.max(jint(code, "intervalSeconds", 5i64), 1i64) * 1000i64
+    if s.mine.debrid_next == 0i64 { s.mine.debrid_next = jint(code, "nextPollAtEpochMs", -1i64) }
+    if s.mine.debrid_next < 0i64 { s.mine.debrid_next = now + wait }
+    if now < s.mine.debrid_next || now - s.mine.debrid_last < 1000i64 { return false }
+    s.mine.debrid_last = now
+    let asked = s.call("debrid.device.poll", obj("providerId", quoted(id)))
+    s.x.asked.insert(asked, "debridPoll")
+    true
+}
+
+fn State.take_debrid_poll(mut s: State, v: std.json.Value) {
+    // An answer about a code that is no longer the one on screen.
+    if json_str(v, "providerId") != json_str(s.topic("debridCode"), "providerId") { return }
+    let status = json_str(v, "status")
+    if status == "authorized" || status == "expired" || status == "failed" {
+        let _ = s.x.data.remove("debridCode")
+        s.notice = if status == "authorized" { ACCOUNT_CONNECTED } else if status == "expired" { "This code expired. Press Get code to try again." }
+            else { "Could not finish signing in. Press Get code to try again." }
+        if status == "authorized" { s.refresh_screen() }
+    } else {
+        s.mine.debrid_next = jint(v, "nextPollAtEpochMs", -1i64)
+    }
+}
+
+pub const ACCOUNT_CONNECTED: str = "Account connected."
+
 // One plugin's own settings.
 
 fn State.take_plugin_settings(mut s: State, v: std.json.Value) {
@@ -282,6 +317,9 @@ pub fn draw_resume(mut v: ui.View<Msg>, s: State) {
 /// Answers for this file. True when the topic has been dealt with.
 pub fn State.take_setup(mut s: State, topic: str, v: std.json.Value) -> bool {
     if topic == "pluginSettings" { s.take_plugin_settings(v); return true }
+    if topic == "debridPoll" { s.take_debrid_poll(v); return true }
+    // A new code is waited on from the start.
+    if topic == "debridCode" { s.mine.debrid_next = 0i64; s.mine.debrid_last = 0i64 }
     if topic == "servers" && json_str(jsub(v, "signIn"), "step") == "CONNECTED" { let _ = s.call("servers.signIn.acknowledge", "{}") }
     if topic == "resumePrompt" && v.is_null() { let _ = s.x.data.remove("resumePrompt"); return true }
     false

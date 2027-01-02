@@ -12,7 +12,7 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
         return
     }
     if s.mine.entering != 0u64 { draw_entering(mut v, s); return }
-    let good = s.notice == DOWNLOAD_STARTED || s.notice == COPIED || s.notice.starts_with(DOWNLOAD_DONE) || s.notice.starts_with("Episode marked")
+    let good = s.notice == DOWNLOAD_STARTED || s.notice == ACCOUNT_CONNECTED || s.notice == COPIED || s.notice.starts_with(DOWNLOAD_DONE) || s.notice.starts_with("Episode marked")
     let page = fill_style(mut v, rgb(s.look.bg), 0.0)
     v.stack("app", ui.Box { h: .Fill, style: page }) { mut v =>
         v.col("page", ui.Box { h: .Fill, pad: ui.Insets { left: side_w(s), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>

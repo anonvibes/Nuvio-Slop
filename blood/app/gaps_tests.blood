@@ -208,3 +208,65 @@ test "the loading screen gives up after five seconds, or when the profile is ref
     refused.s.apply_reply(id, "profiles.select", "{\"epoch\":0,\"error\":{\"code\":\"x\",\"message\":\"No\"}}")
     assert refused.s.mine.entering == 0u64 && refused.s.notice == "No"
 }
+
+test "Start from beginning on a random episode clears the saved place first" {
+    let p = Shown { s: State.new() }
+    p.s.open_details("series", "tt1")
+    p.s.apply_event("{\"topic\":\"details\",\"epoch\":0,\"data\":{\"requestId\":\"${p.s.details.request}\",\"loading\":false,\"media\":{\"id\":\"tt1\",\"type\":\"series\",\"name\":\"Show\"},\"episodes\":[{\"id\":\"tt1:1:2\",\"season\":1,\"episode\":2,\"title\":\"Two\"}]}}")
+    p.s.x.data.insert("shuffle:tt1", parsed("{\"available\":true,\"resume\":true,\"episode\":{\"id\":\"tt1:1:2\",\"season\":1,\"episode\":2,\"title\":\"Two\"}}"))
+    assert click_on(mut p, "Random episode")
+    assert click_on(mut p, "Start from beginning")
+    assert params_of(p.s, "home.continueWatching.reset") == "{\"parentMetaId\":\"tt1\",\"videoId\":\"tt1:1:2\"}"
+    assert calls_to(p.s, "streams.load") == 0u64
+    let id = p.s.mine.reset_request.clone()
+    p.s.apply_reply(id, "home.continueWatching.reset", "{\"epoch\":0,\"result\":{}}")
+    assert calls_to(p.s, "streams.load") == 1u64
+    assert p.s.screen == .Streams && p.s.mine.from_beginning
+}
+
+const CODE: str = "{\"providerId\":\"rd\",\"userCode\":\"ABCD\",\"verificationUrl\":\"https://example.com\",\"intervalSeconds\":5,\"nextPollAtEpochMs\":10000}"
+
+fn waiting_for_code() -> Shown {
+    let p = settings_page("integrations/debrid", 1u64)
+    p.s.x.data.insert("debrid", parsed("{\"providers\":[{\"id\":\"rd\",\"displayName\":\"Service\",\"authMethod\":\"DeviceCode\",\"configured\":false}]}"))
+    assert click_on(mut p, "Get code")
+    let id = p.s.outbox[p.s.outbox.len() - 1u64].id.clone()
+    p.s.apply_reply(id, "debrid.device.start", "{\"epoch\":0,\"result\":$CODE}")
+    p
+}
+
+fn answer_poll(mut s: State, status: str) {
+    let id = s.outbox[s.outbox.len() - 1u64].id.clone()
+    s.apply_reply(id, "debrid.device.poll", "{\"epoch\":0,\"result\":{\"providerId\":\"rd\",\"status\":\"$status\",\"nextPollAtEpochMs\":15000}}")
+}
+
+test "the sign-in code is asked about by itself until it is approved" {
+    let p = waiting_for_code()
+    assert !click_on(mut p, "Check")
+    assert !p.s.debrid_tick(9000i64)
+    assert p.s.debrid_tick(10000i64)
+    // One question at a time.
+    assert !p.s.debrid_tick(20000i64)
+    answer_poll(mut p.s, "pending")
+    assert !p.s.debrid_tick(14000i64)
+    assert p.s.debrid_tick(15000i64)
+    answer_poll(mut p.s, "authorized")
+    assert p.s.notice == ACCOUNT_CONNECTED
+    assert !p.s.debrid_tick(60000i64)
+    assert calls_to(p.s, "debrid.device.poll") == 2u64
+}
+
+test "an expired code, a lost answer and leaving the page" {
+    let p = waiting_for_code()
+    assert p.s.debrid_tick(10000i64)
+    let id = p.s.outbox[p.s.outbox.len() - 1u64].id.clone()
+    p.s.apply_reply(id, "debrid.device.poll", "{\"epoch\":0,\"error\":{\"code\":\"x\",\"message\":\"offline\"}}")
+    assert p.s.notice.is_empty()
+    assert !p.s.debrid_tick(20000i64)
+    assert p.s.debrid_tick(25000i64)
+    answer_poll(mut p.s, "expired")
+    assert p.s.notice.contains("expired") && !p.s.debrid_tick(60000i64)
+    let left = waiting_for_code()
+    left.s.x.page = ""
+    assert !left.s.debrid_tick(60000i64)
+}

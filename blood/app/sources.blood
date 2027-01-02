@@ -222,9 +222,24 @@ fn State.shuffle_menu(mut s: State) {
 pub fn State.play_random(mut s: State, video: str, manual: bool, restart: bool) {
     let with_seen = json_bool(s.topic("shuffle:${s.details_id}"), "includeWatched")
     s.ask("details.shuffle.save", "${shuffle_base(s)},\"enabled\":true,\"includeWatched\":$with_seen}", "shuffle:${s.details_id}")
+    if !restart { s.play_video_id(video, manual, false); return }
+    // The saved place is cleared first, and the episode starts once the engine says it is done.
+    s.mine.reset_video = video.clone()
+    s.mine.reset_manual = manual
+    s.mine.reset_title = s.details_id.clone()
+    s.mine.reset_request = s.call("home.continueWatching.reset", obj2("parentMetaId", quoted(s.details_id), "videoId", quoted(video)))
+}
+
+fn State.play_video_id(mut s: State, video: str, manual: bool, restart: bool) {
     for i in 0..s.details.episodes.len() {
         if s.details.episodes[i].id == video { s.play_episode(i, restart, manual); return }
     }
+}
+
+/// The saved place is gone. Nothing starts if the person has moved on meanwhile.
+pub fn State.after_reset(mut s: State) {
+    s.mine.reset_request = ""
+    if s.screen == .Details && s.details_id == s.mine.reset_title { s.play_video_id(s.mine.reset_video.clone(), s.mine.reset_manual, true) }
 }
 
 /// Answers and events for this file. True when the topic has been dealt with.

@@ -142,6 +142,14 @@ pub struct Mine {
     entering_request: str
     /// When the loading screen came up, 0 until the clock has been read.
     entering_since: u64
+    /// "Start from beginning" waiting for the saved place to be cleared.
+    reset_request: str
+    reset_video: str
+    reset_title: str
+    reset_manual: bool
+    /// When the debrid sign-in code is next asked about (Unix ms): 0 as the code says, -1 one interval from now.
+    debrid_next: i64
+    debrid_last: i64
     pip: bool
     restore_request: str
     restore_failed: bool
@@ -167,7 +175,7 @@ pub fn Mine.new() -> Mine {
         play_video: "", play_label: "", resume_ms: 0u64, resume_total: 0u64, trailers: [], cast: [],
         kind: "", title_id: "", video_id: "", season: 0u64, episode: 0u64, heading: "", subheading: "",
         backdrop: "", logo: "", streams_request: "", streams_loading: false, groups: [], filter: "",
-        play_request: "", rewatch_request: "", playing: "", player_on: false, heard: 0u64, player_host: "", inside: false, full: false, full_asked: false, play_error: "", from_beginning: false, auto: Auto.new(true), entering: 0u64, entering_request: "", entering_since: 0u64, pip: false, restore_request: "", restore_failed: false,
+        play_request: "", rewatch_request: "", playing: "", player_on: false, heard: 0u64, player_host: "", inside: false, full: false, full_asked: false, play_error: "", from_beginning: false, auto: Auto.new(true), entering: 0u64, entering_request: "", entering_since: 0u64, reset_request: "", reset_video: "", reset_title: "", reset_manual: false, debrid_next: 0i64, debrid_last: 0i64, pip: false, restore_request: "", restore_failed: false,
         person_request: "", person_id: 0u64, person: .None, person_error: "", step: 0i32, scroll: 0i32,
     }
 }
@@ -765,6 +773,8 @@ pub fn State.flow_reply(mut s: State, id: str, method: str, result: std.json.Val
             let waiting = std.mem.take(mut s.mine.playing)
             if json_bool(result, "askRewatch") { s.ask_rewatch(waiting) }
         }
+    } else if id == s.mine.reset_request {
+        s.after_reset()
     } else if method == "playback.answerRewatch" {
         s.after_rewatch()
     } else if id == s.mine.person_request {

@@ -165,7 +165,7 @@ pub fn rows_debrid(s: State) -> Vec<Row> {
             if json_str(pending, "providerId") == id {
                 info(mut rows, "Your code", json_str(pending, "userCode"))
                 button_row(mut rows, "Open the sign-in page", json_str(pending, "verificationUrl"), "Open", open_url(json_str(pending, "verificationUrl")))
-                button_row(mut rows, "Approved it?", "Press once you have entered the code.", "Check", act_call("debrid.device.poll", obj("providerId", quoted(id))))
+                info(mut rows, "Waiting for approval…", "")
             }
         }
         input(mut rows, "$name API key", "Connect your $name account with its API key.", "debrid:$id", "API key", "Save",
