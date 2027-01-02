@@ -515,7 +515,7 @@ pub fn rating_check_id_key(method: str, params: std.json.Value) -> Option<str> {
     }
     let details = method.starts_with("details.")
         && method != "details.person" && method != "details.entity" && method != "details.entity.page"
-    if details || method == "library.add" || method == "library.remove" {
+    if details || method == "library.add" || method == "library.remove" || method == "library.setStatus" {
         return .Some("id")
     }
     .None

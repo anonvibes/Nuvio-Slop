@@ -146,7 +146,7 @@ test "service addresses need https except on this computer" {
 
 test "only title operations need the rating check" {
     let params = json_object("{\"type\":\"movie\",\"id\":\"tt1\",\"parentMetaId\":\"tt1\"}")?
-    for method in ["details.load", "details.watched.toggle", "library.add", "library.remove"] {
+    for method in ["details.load", "details.watched.toggle", "library.add", "library.remove", "library.setStatus"] {
         assert rating_check_id_key(method, params) == .Some("id")
     }
     assert rating_check_id_key("streams.load", params) == .Some("parentMetaId")

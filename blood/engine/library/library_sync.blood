@@ -18,6 +18,8 @@ pub struct LibrarySyncItem {
     pub genres: Vec<str> = [],
     pub addon_base_url: Option<str> = .None,
     pub added_at: i64 = 0,
+    pub status: Option<str> = .None,
+    pub status_updated_at: Option<i64> = .None,
 }
 
 // A change row: the item's fields beside the event's own.
@@ -38,6 +40,8 @@ pub struct LibraryDeltaSyncItem {
     pub genres: Vec<str> = [],
     pub addon_base_url: Option<str> = .None,
     pub added_at: i64 = 0,
+    pub status: Option<str> = .None,
+    pub status_updated_at: Option<i64> = .None,
 }
 
 pub fn LibraryDeltaSyncItem.to_delta_event(e: LibraryDeltaSyncItem) -> LibraryDeltaEvent {
@@ -55,6 +59,8 @@ pub fn LibraryDeltaSyncItem.to_delta_event(e: LibraryDeltaSyncItem) -> LibraryDe
         genres: e.genres.clone(),
         addon_base_url: e.addon_base_url.clone(),
         added_at: e.added_at,
+        status: e.status.clone(),
+        status_updated_at: e.status_updated_at,
     }
     .{ event_id: e.event_id, operation: e.operation.clone(), item: item.to_library_item() }
 }
@@ -78,6 +84,8 @@ pub fn LibrarySyncItem.to_library_item(s: LibrarySyncItem) -> LibraryItem {
         genres: s.genres.clone(),
         poster_shape: nuvio.home.to_poster_shape(.Some(nuvio.content.uni_trim(s.poster_shape))),
         addon_base_url: s.addon_base_url.clone(),
+        status: nuvio.tracking.tracking_list_status_from_wire_value(s.status.clone()),
+        status_updated_at: s.status_updated_at ?? 0i64,
     }
 }
 
@@ -111,6 +119,8 @@ pub fn LibraryItem.to_sync_item(i: LibraryItem) -> LibrarySyncItem {
         genres: i.genres.clone(),
         addon_base_url: i.addon_base_url.clone(),
         added_at: i.saved_at_epoch_ms,
+        status: if i.status is .Some(s) { .Some(s.wire_value()) } else { .None },
+        status_updated_at: if i.status.is_some() { .Some(i.status_updated_at) } else { .None },
     }
 }
 

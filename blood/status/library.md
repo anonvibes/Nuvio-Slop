@@ -36,3 +36,7 @@ Downloads, what differs or is missing:
 - A failed transfer's retry count restarts when the engine restarts, as in Rust.
 - The account area should call `app.library.downloads.clear_local_state()` on sign-out, and
   `ensure_loaded` on a profile change to stop the other profile's transfers at once.
+
+Status lists (`library.setStatus`, `library_status.blood`): statuses follow watch history when a screen reads the
+library or a watched mark changes (Rust watches continuously with a 1.5 s pause), and an automatic move is uploaded
+with the next library push. Nuvio Sync with statuses was only tried against stand-in servers.

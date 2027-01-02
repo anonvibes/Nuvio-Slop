@@ -55,29 +55,11 @@ pub fn LibraryService.snapshot(l: LibraryService) -> LibraryLocalSnapshot {
     l.state.with { mut s => s.snapshot() }
 }
 
-// Newest saved first, grouped by content type, the groups in title order.
+// Newest saved first, grouped by the status list each title is on.
 pub fn local_library_ui_state(snapshot: LibraryLocalSnapshot) -> LibraryUiState {
     let items = snapshot.items.clone()
     items.sort_by { a, b => b.saved_at_epoch_ms.cmp(a.saved_at_epoch_ms) }
-    let sections: Vec<LibrarySection> = []
-    for item in items {
-        let found = false
-        for i in 0..sections.len() {
-            if sections[i].type_ == item.type_ {
-                sections[i].items.push(item.clone())
-                found = true
-                break
-            }
-        }
-        if !found {
-            sections.push(LibrarySection {
-                type_: item.type_.clone(),
-                display_title: to_library_display_title(item.type_),
-                items: [item.clone()],
-            })
-        }
-    }
-    sections.sort_by { a, b => a.display_title.cmp(b.display_title) }
+    let sections = local_status_sections(items)
     LibraryUiState { source_mode: .Local, items: move items, sections: move sections, is_loading: snapshot.is_loading }
 }
 
@@ -104,6 +86,46 @@ pub fn LibraryService.toggle_saved(l: LibraryService, core: nuvio.core.Core, pro
         let toggled = s.toggle(saved.clone())
         save_library(core.storage, toggled.snapshot)
         toggled.saved
+    }
+}
+
+/// Follows what has been watched: starts and finishes move a saved title between lists. True when one moved.
+pub fn LibraryService.apply_automatic_statuses(l: LibraryService, core: nuvio.core.Core, profile_id: i32,
+    progress: [nuvio.watch.WatchProgressEntry], watched: [nuvio.watch.WatchedItem], fully: Vec<str>) -> bool
+    needs { std.sys.Fs, std.sys.Clock } {
+    l.state.with { mut s =>
+        load_library_locked(mut s, core.storage, profile_id)
+        let items: Vec<LibraryItem> = s.snapshot().items.clone()
+        let changes = library_status_changes(items, progress, watched, fully)
+        let moved = s.set_statuses(changes)
+        if moved { save_library(core.storage, s.snapshot()) }
+        moved
+    }
+}
+
+/// Puts a saved title on the status list the person picked.
+pub fn LibraryService.set_status(l: LibraryService, core: nuvio.core.Core, profile_id: i32, id: str, content_type: str,
+    status: nuvio.tracking.TrackingListStatus) -> Result<bool, str> needs { std.sys.Fs, std.sys.Clock } {
+    let now = nuvio.core.now_millis()
+    l.state.with { mut s =>
+        load_library_locked(mut s, core.storage, profile_id)
+        let wanted = library_item_key(id, content_type)
+        let found: Option<LibraryItem> = .None
+        for item in s.snapshot().items {
+            if library_item_key(item.id, item.type_) == wanted { found = .Some(item.clone()) }
+        }
+        if found is .Some(existing) {
+            if !status_allowed(status, content_type) { .Err("That list is for series only.") } else {
+                let changes: Vec<LibraryStatusChange> = [LibraryStatusChange { content_id: existing.id.clone(),
+                    content_type: existing.type_.clone(), status,
+                    status_updated_at: std.num.max(now, existing.status_updated_at + 1i64) }]
+                let moved = s.set_statuses(changes)
+                if moved { save_library(core.storage, s.snapshot()) }
+                .Ok(moved)
+            }
+        } else {
+            .Err("Save this title first.")
+        }
     }
 }
 
@@ -209,7 +231,7 @@ fn LibraryService.pull_changes(l: LibraryService, core: nuvio.core.Core, profile
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.watch.SyncError } {
     let before = l.snapshot()
     let token = before.token
-    if !before.delta_initialized {
+    if before.needs_server_snapshot() {
         let cursor = nuvio.watch.decode_long(nuvio.watch.sync_rpc(core, "sync_get_library_delta_cursor",
             nuvio.watch.profile_params(profile_id, ""))?)?
         let server = library_pull_snapshot(core, profile_id)?

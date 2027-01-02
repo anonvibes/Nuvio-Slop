@@ -49,8 +49,21 @@ fn loaded_ui_state(app: nuvio.App) -> LibraryUiState needs { std.sys.Fs, std.sys
         .Simkl => return simkl_library_state(app, nuvio.watch.active_profile_id(app)),
         .Local => {},
     }
-    app.library.library.ensure_loaded(app.core, nuvio.watch.active_profile_id(app))
+    let profile = nuvio.watch.active_profile_id(app)
+    app.library.library.ensure_loaded(app.core, profile)
+    apply_automatic_statuses(app, profile)
     app.library.library.ui_state()
+}
+
+/// Moves saved titles between the status lists after what has been watched. Screens and library
+/// replies ask for this; the change is uploaded with the next library push.
+pub fn apply_automatic_statuses(app: nuvio.App, profile_id: i32) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    app.watch.progress.ensure_loaded(app.core, profile_id)
+    app.watch.watched.ensure_loaded(app.core, profile_id)
+    let entries = app.watch.progress.entries()
+    let watched = app.watch.watched.ui_state()
+    app.library.library.apply_automatic_statuses(app.core, profile_id, entries.view_of(), watched.items.view_of(),
+        app.watch.watched.fully_watched_series_keys())
 }
 
 /// Where the library comes from: the chosen tracking provider while signed in to it, else this app.
@@ -91,16 +104,44 @@ fn switch_watchlist(app: nuvio.App, item: LibraryItem)
 }
 
 @derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct LibraryCard {
+    id: str,
+    @std.Json(rename: "type")
+    type_: str,
+    name: str,
+    poster: Option<str> = .None,
+    raw_poster: Option<str> = .None,
+    background: Option<str> = .None,
+    logo: Option<str> = .None,
+    description: Option<str> = .None,
+    release_info: Option<str> = .None,
+    rating: Option<str> = .None,
+    genres: Vec<str> = [],
+    list_keys: Vec<str>,
+    /// Only the Nuvio library has status lists of its own.
+    status: Option<str> = .None,
+}
+
+@derive(std.Json)
 struct LibraryScreen {
     loading: bool,
     error: Option<str> = .None,
-    items: Vec<nuvio.watch.MediaCard>,
+    items: Vec<LibraryCard>,
 }
 
 pub fn library_snapshot(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
     let state = loaded_ui_state(app)
-    let items: Vec<nuvio.watch.MediaCard> = []
-    for item in state.items { items.push(nuvio.watch.media_card(item.to_meta_preview())) }
+    let items: Vec<LibraryCard> = []
+    let local = state.source_mode == .Local
+    for item in state.items {
+        let c = nuvio.watch.media_card(item.to_meta_preview())
+        let status: Option<str> = if local { .Some(item.effective_status().wire_value()) } else { .None }
+        items.push(LibraryCard { id: c.id.clone(), type_: c.type_.clone(), name: c.name.clone(), poster: c.poster.clone(),
+            raw_poster: c.raw_poster.clone(), background: c.background.clone(), logo: c.logo.clone(),
+            description: c.description.clone(), release_info: c.release_info.clone(), rating: c.rating.clone(),
+            genres: c.genres.clone(), list_keys: item.list_keys.clone(), status })
+    }
     std.json.encode(LibraryScreen { loading: state.is_loading, error: state.error_message.clone(), items: move items })
 }
 
@@ -193,7 +234,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
         // These wait for the cloud service, so they run beside other calls.
         "cloud.snapshot" | "cloud.refresh" => .Some(nuvio.bridge.MethodOptions.beside()),
         "library.add" => .Some(nuvio.bridge.MethodOptions.beside()),
-        "library.snapshot" | "library.remove" | "library.extras" | "library.setLayout" | "library.setSort" => .Some(nuvio.bridge.MethodOptions.serial()),
+        "library.snapshot" | "library.remove" | "library.setStatus" | "library.extras" | "library.setLayout" | "library.setSort" => .Some(nuvio.bridge.MethodOptions.serial()),
         "downloads.snapshot" | "downloads.pause" | "downloads.resume" | "downloads.retry" | "downloads.remove" | "downloads.pauseAll"
             | "downloads.resumeAll" | "downloads.openFolder" | "downloads.filter.setMaxSizeBytes" | "downloads.filter.setShowUnknownSize"
             | "downloads.filter.setBitrateLimitEnabled" | "downloads.filter.setDataUse" | "downloads.filter.setTierBitrateKbps"
@@ -234,6 +275,8 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
                 switch_watchlist(app, item)?
             } else {
                 let _ = app.library.library.toggle_saved(app.core, profile, item)
+                // A title already watched starts on the list that history says.
+                let _ = apply_automatic_statuses(app, profile)
             }
         }
         app.library.library.push_pending(app.core, app.bridge)
@@ -257,6 +300,20 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
             let _ = app.library.library.remove(app.core, profile, media_id)
         } else if chosen is .Some(item) {
             let _ = app.library.library.toggle_saved(app.core, profile, item)
+        }
+        app.library.library.push_pending(app.core, app.bridge)
+        emit_library(app)
+        return library_snapshot(app)
+    }
+    if call.method == "library.setStatus" {
+        let wanted = call.str_param("status")?
+        let .Some(status) = nuvio.tracking.tracking_list_status_from_wire_value(.Some(wanted))
+            else { fail nuvio.bridge.BridgeError.failed("Unknown list") }
+        if library_source(app) != .Local { fail nuvio.bridge.BridgeError.failed("Change this list in your tracking service.") }
+        let media_id = call.str_param("id")?
+        let media_type = call.str_param("type")?
+        if app.library.library.set_status(app.core, profile, media_id, media_type, status) is .Err(message) {
+            fail nuvio.bridge.BridgeError.failed(message.clone())
         }
         app.library.library.push_pending(app.core, app.bridge)
         emit_library(app)

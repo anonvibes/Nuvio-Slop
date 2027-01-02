@@ -140,6 +140,6 @@ test "library item json" {
     item.list_ranks.insert("b", 2)
     item.list_ranks.insert("a", 1)
     let text = std.json.encode(item.clone())
-    assert text == r#"{"id":"tt1","type":"movie","name":"One","poster":null,"banner":null,"logo":null,"description":null,"releaseInfo":"2001","imdbRating":null,"genres":[],"posterShape":"Poster","addonBaseUrl":null,"listKeys":[],"listRanks":{"a":1,"b":2},"imdbId":null,"tmdbId":null,"traktId":null,"mediaCategory":null,"rawPosterUrl":null,"landscapePoster":null,"trackingProviderId":null,"trackingProviderItemId":null,"trackingSourceUrl":null,"savedAtEpochMs":7}"#
+    assert text == r#"{"id":"tt1","type":"movie","name":"One","poster":null,"banner":null,"logo":null,"description":null,"releaseInfo":"2001","imdbRating":null,"genres":[],"posterShape":"Poster","addonBaseUrl":null,"listKeys":[],"listRanks":{"a":1,"b":2},"imdbId":null,"tmdbId":null,"traktId":null,"mediaCategory":null,"rawPosterUrl":null,"landscapePoster":null,"trackingProviderId":null,"trackingProviderItemId":null,"trackingSourceUrl":null,"savedAtEpochMs":7,"status":null,"statusUpdatedAt":0}"#
     assert std.json.decode<LibraryItem>(text)? == item
 }

@@ -31,6 +31,9 @@ pub struct LibraryItem {
     pub tracking_provider_item_id: Option<str> = .None,
     pub tracking_source_url: Option<str> = .None,
     pub saved_at_epoch_ms: i64,
+    /// The status list this saved title is on; none for libraries saved before status lists.
+    pub status: Option<nuvio.tracking.TrackingListStatus> = .None,
+    pub status_updated_at: i64 = 0,
 }
 
 @derive(Eq, Show, std.Json)

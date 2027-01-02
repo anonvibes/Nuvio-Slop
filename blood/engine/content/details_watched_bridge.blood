@@ -108,6 +108,8 @@ pub fn details_watched_json(app: nuvio.App, kind: Option<str>, id: Option<str>) 
 
 // What follows a change of the history: the Watched page, the poster ticks and Home.
 pub fn publish_watched_change(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    // What was watched can move a saved title to another list.
+    if nuvio.library.apply_automatic_statuses(app, nuvio.watch.active_profile_id(app)) { nuvio.library.emit_library(app) }
     nuvio.watch.emit_watched(app)
     app.bridge.emit(HOME_WATCHED_TOPIC, details_watched_json(app, .None, .None))
     app.bridge.emit("home", nuvio.home.home_json(app))

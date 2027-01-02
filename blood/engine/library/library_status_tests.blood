@@ -1,0 +1,54 @@
+namespace nuvio.library
+
+// Ports of the tests in engine-rs/src/library/library_status.rs.
+
+priv fn status_entry(position: i64, completed: bool, at: i64) -> nuvio.watch.WatchProgressEntry fails { std.json.Bad } {
+    let text = "{\"contentType\":\"series\",\"parentMetaId\":\"a\",\"parentMetaType\":\"series\",\"videoId\":\"a\",\"title\":\"a\",\"lastPositionMs\":$position,\"durationMs\":1000000,\"lastUpdatedEpochMs\":$at,\"isCompleted\":$completed}"
+    std.json.decode<nuvio.watch.WatchProgressEntry>(text)?
+}
+
+priv fn status_item(content_type: str) -> LibraryItem {
+    LibraryItem { id: "a", type_: content_type.clone(), name: "A", saved_at_epoch_ms: 1i64 }
+}
+
+priv fn status_target(content_type: str, position: i64, completed: bool, full: Vec<str>) -> str fails { std.json.Bad } {
+    let changes = library_status_changes([status_item(content_type)], [status_entry(position, completed, 10i64)?], [], full)
+    if changes.is_empty() { "none" } else { changes[0].status.wire_value() }
+}
+
+test "history moves titles between lists" {
+    assert status_target("series", 5000i64, false, [])? == "watching"
+    assert status_target("series", 5000i64, true, [])? == "watching"
+    assert status_target("movie", 5000i64, true, [])? == "completed"
+    assert status_target("movie", 5000i64, false, [])? == "none"
+    assert status_target("series", 5000i64, true, nuvio.watch.watched_item_keys("series", "a", .None, .None))? == "completed"
+}
+
+test "a newer manual choice is left alone" {
+    let item = status_item("series")
+    item.status = .Some(.Dropped)
+    item.status_updated_at = 20i64
+    assert library_status_changes([item], [status_entry(5000i64, false, 10i64)?], [], []).is_empty()
+}
+
+test "watching and on hold are for series only" {
+    assert !status_allowed(.OnHold, "movie")
+    assert status_allowed(.OnHold, "anime")
+    assert status_allowed(.Dropped, "movie")
+}
+
+test "saving starts on plan to watch and can be moved" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        let library = LibraryService.new()
+        let _ = library.toggle_saved(core, 1i32, LibraryItem { id: "tt1", type_: "movie", name: "Film", saved_at_epoch_ms: 1i64 })
+        let first = library.saved_item("tt1")
+        assert first.is_some()
+        if first is .Some(item) { assert item.status == .Some(nuvio.tracking.TrackingListStatus.PlanToWatch) }
+        assert library.set_status(core, 1i32, "tt1", "movie", .OnHold) is .Err(_)
+        assert library.set_status(core, 1i32, "tt1", "movie", .Dropped) is .Ok(_)
+        assert library.ui_state().sections[0].type_ == "local:status:dropped"
+        LibraryService.close(move library)
+    }
+}

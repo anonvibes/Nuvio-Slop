@@ -1,0 +1,97 @@
+namespace nuvio.library
+
+// Port of engine-rs/src/library/library_status.rs: the five status lists of the Nuvio library.
+
+pub struct LibraryStatusChange {
+    pub content_id: str,
+    pub content_type: str,
+    pub status: nuvio.tracking.TrackingListStatus,
+    pub status_updated_at: i64,
+}
+
+fn is_series_type(content_type: str) -> bool {
+    let kind = std.text.lower(content_type.trim())
+    kind == "series" || kind == "tv" || kind == "show" || kind == "tvshow" || kind == "anime"
+}
+
+/// Watching and On Hold only make sense for something with episodes.
+pub fn status_allowed(status: nuvio.tracking.TrackingListStatus, content_type: str) -> bool {
+    match status {
+        .Watching | .OnHold => is_series_type(content_type),
+        _ => true,
+    }
+}
+
+pub fn status_title(status: nuvio.tracking.TrackingListStatus) -> str {
+    match status {
+        .Watching => "Watching",
+        .PlanToWatch => "Plan to Watch",
+        .OnHold => "On Hold",
+        .Completed => "Completed",
+        .Dropped => "Dropped",
+    }
+}
+
+/// A title without a status counts as plan to watch.
+pub fn LibraryItem.effective_status(i: LibraryItem) -> nuvio.tracking.TrackingListStatus {
+    if i.status is .Some(s) { s } else { .PlanToWatch }
+}
+
+pub fn local_status_sections(items: [LibraryItem]) -> Vec<LibrarySection> {
+    let sections: Vec<LibrarySection> = []
+    for status in nuvio.tracking.tracking_list_statuses() {
+        let listed: Vec<LibraryItem> = []
+        for item in items { if item.effective_status() == status { listed.push(item.clone()) } }
+        if listed.is_empty() { continue }
+        sections.push(LibrarySection { type_: "local:status:${status.wire_value()}", display_title: status_title(status),
+            items: move listed })
+    }
+    sections
+}
+
+/// The moves that watch history calls for. Only activity newer than the last status change counts.
+pub fn library_status_changes(items: [LibraryItem], progress: [nuvio.watch.WatchProgressEntry],
+    watched: [nuvio.watch.WatchedItem], fully_watched_series_keys: Vec<str>) -> Vec<LibraryStatusChange> {
+    let changes: Vec<LibraryStatusChange> = []
+    for item in items {
+        let movie = std.text.eq_ignore_ascii_case(item.type_, "movie")
+        if !movie && !is_series_type(item.type_) { continue }
+        let completed_at: i64 = 0i64
+        let played_at: i64 = 0i64
+        for w in watched { if w.id == item.id { completed_at = std.num.max(completed_at, w.marked_at_epoch_ms) } }
+        for i in 0..progress.len() {
+            if progress[i].parent_meta_id != item.id { continue }
+            let at: i64 = progress[i].last_updated_epoch_ms
+            if progress[i].is_effectively_completed() {
+                completed_at = std.num.max(completed_at, at)
+                continue
+            }
+            let percent: f32 = progress[i].normalized_progress_percent() ?? 0.0f32
+            if progress[i].last_position_ms > 0i64 || percent > 0.0f32 { played_at = std.num.max(played_at, at) }
+        }
+        let activity_at = std.num.max(completed_at, played_at)
+        if activity_at <= 0i64 { continue }
+        let fully = false
+        for key in nuvio.watch.watched_item_keys(item.type_, item.id, .None, .None) {
+            if fully_watched_series_keys.contains(key) { fully = true }
+        }
+        let target: nuvio.tracking.TrackingListStatus = .Watching
+        if movie {
+            if completed_at < played_at { continue }
+            target = .Completed
+        } else if fully {
+            target = .Completed
+        }
+        let current = item.effective_status()
+        if target == current { continue }
+        let at: i64 = activity_at
+        if activity_at <= item.status_updated_at {
+            if !(activity_at == item.status_updated_at && current == nuvio.tracking.TrackingListStatus.Watching
+                && target == nuvio.tracking.TrackingListStatus.Completed) { continue }
+            at = activity_at + 1i64
+        }
+        changes.push(LibraryStatusChange { content_id: item.id.clone(), content_type: item.type_.clone(), status: target,
+            status_updated_at: at })
+    }
+    changes
+}

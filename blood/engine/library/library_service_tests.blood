@@ -23,7 +23,7 @@ test "a saved title is kept, sent and removed" {
         defer LibraryService.close(move again)
         again.ensure_loaded(core, 1i32)
         assert again.ui_state().sections.len() == 1
-        assert again.ui_state().sections[0].display_title == "Movie"
+        assert again.ui_state().sections[0].display_title == "Plan to Watch"
         assert again.remove(core, 1i32, "tt1") == 1
         assert !again.is_saved("tt1", "movie")
         assert again.snapshot().has_pending_push()
