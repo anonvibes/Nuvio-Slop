@@ -6,7 +6,8 @@ test "the recogniser config matches the C layout byte for byte" {
     let words = sherpa_config(SherpaStrings { encoder: 11u64, decoder: 12u64, joiner: 13u64, tokens: 14u64,
         provider: 15u64, model_type: 16u64, decoding_method: 17u64 }, 3i32)
     assert words.len() * 8 == 608
-    // (byte offset, value) of every field that is set; offsets from rustc's offset_of! on sherpa_ffi.rs.
+    // (byte offset, value) of every field that is set. The offsets were checked against offsetof() on the
+    // c-api.h of sherpa-onnx v1.13.8.
     let set: Vec<(u64, u64)> = [(0u64, 128u64), (1u64, 62u64), (4u64, 80u64), (8u64, 11u64), (16u64, 12u64), (24u64, 13u64),
         (104u64, 14u64), (112u64, 3u64), (120u64, 15u64), (128u64, 16u64), (528u64, 17u64)]
     for at in 0..608u64 {

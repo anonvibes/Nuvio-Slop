@@ -59,14 +59,22 @@ pub service SpeechLib {
 
 const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 8u32
 
+/// `name` in `folder`, by its full path; 0 when it is not there.
+fn load_from(folder: str, name: str) -> u64 needs { nuvio.native.Kernel } {
+    let directory = folder.replace("/", "\\")
+    let path: str = if directory.ends_with("\\") { "$directory$name" } else { "$directory\\$name" }
+    nuvio.native.Kernel.load_library(nuvio.core.wide(path), 0u64, LOAD_WITH_ALTERED_SEARCH_PATH)
+}
+
 /// The first of `directories` from which `name` loads, with every one of `symbols` found. Empty when none.
-fn load_symbols(directories: [str], name: str, symbols: [str]) -> Vec<u64> needs { nuvio.native.Kernel } {
+/// A folder counts only if `beside` (when not empty) loads from it first: without that, Windows would give
+/// the speech library its own, older onnxruntime.dll from System32, and it crashes the engine.
+fn load_symbols(directories: [str], beside: str, name: str, symbols: [str]) -> Vec<u64> needs { nuvio.native.Kernel } {
     let none: Vec<u64> = []
     if !(std.os.target() is .Windows) { return none }
     for d in 0..directories.len() {
-        let folder = directories[d].replace("/", "\\")
-        let path: str = if folder.ends_with("\\") { "$folder$name" } else { "$folder\\$name" }
-        let module = nuvio.native.Kernel.load_library(nuvio.core.wide(path), 0u64, LOAD_WITH_ALTERED_SEARCH_PATH)
+        if !beside.is_empty() && load_from(directories[d], beside) == 0u64 { continue }
+        let module = load_from(directories[d], name)
         if module == 0u64 { continue }
         let found: Vec<u64> = []
         for i in 0..symbols.len() {
@@ -102,9 +110,10 @@ const MPV_SYMBOLS: [str; 9] = ["mpv_create", "mpv_initialize", "mpv_set_option_s
 fn table_of(t: std.sync.Mutex<Vec<u64>>, i: u64) -> u64 { t.with { mut v => v[i] } }
 
 /// The export at `first`, loading the library if that has not worked yet; 0 when it is not there.
-fn loaded(t: std.sync.Mutex<Vec<u64>>, directories: [str], library: str, symbols: [str]) -> u64 needs { nuvio.native.Kernel } {
+fn loaded(t: std.sync.Mutex<Vec<u64>>, directories: [str], beside: str, library: str, symbols: [str]) -> u64
+    needs { nuvio.native.Kernel } {
     t.with { mut v =>
-        if v.is_empty() { v = load_symbols(directories, library, symbols) }
+        if v.is_empty() { v = load_symbols(directories, beside, library, symbols) }
         if v.is_empty() { 0u64 } else { v[0] }
     }
 }
@@ -112,7 +121,7 @@ fn loaded(t: std.sync.Mutex<Vec<u64>>, directories: [str], library: str, symbols
 fn mpv_new(t: std.sync.Mutex<Vec<u64>>, directories: [str]) -> u64 needs { nuvio.native.Kernel, SoundCalls } {
     let names: Vec<str> = []
     for i in 0..9u64 { names.push(MPV_SYMBOLS[i].clone()) }
-    let fp = loaded(t, directories, "libmpv-2.dll", names.view_of())
+    let fp = loaded(t, directories, "", "libmpv-2.dll", names.view_of())
     if fp == 0u64 { 0u64 } else { SoundCalls.mpv_create(fp) }
 }
 
@@ -207,7 +216,7 @@ fn speech_new(t: std.sync.Mutex<Vec<u64>>, directories: [str], files: Recognizer
     needs { nuvio.native.Kernel, SoundCalls } {
     let names: Vec<str> = []
     for i in 0..8u64 { names.push(SHERPA_SYMBOLS[i].clone()) }
-    let fp = loaded(t, directories, "sherpa-onnx-c-api.dll", names.view_of())
+    let fp = loaded(t, directories, "onnxruntime.dll", "sherpa-onnx-c-api.dll", names.view_of())
     if fp == 0u64 { return 0u64 }
     let made: u64 = 0
     // The config and the strings it points to live until the call returns.

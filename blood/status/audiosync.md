@@ -1,8 +1,9 @@
 # audiosync (Rust `engine-rs/src/audiosync` -> `blood/engine/audiosync`)
 
-Evidence: `blood check` clean; `blood test engine/audiosync` (native) 70 passed, 0 failed. The end-to-end
-case is `engine/player_runtime/session_audio_tests.blood` (fake sound and recogniser; the delay reaches
-the player). **Nothing here has run against the real DLLs or on Windows.**
+Evidence: `blood test engine/audiosync` (native) was 70 passed on Linux. On Windows with `--dev`, 65 passed and
+5 heavy alignment cases ran into the 30 s time limit (pure code, untouched). End-to-end with fakes:
+`engine/player_runtime/session_audio_tests.blood`. **It has also run on Windows against the real DLLs, in the real
+app window** (see below).
 
 ## Ported
 Same file names as the Rust: audio_sync_languages (from desktop/mpv helpers), audio_sync_settings,
@@ -20,23 +21,32 @@ Now wired to the app:
 - Called from subsync_auto/service (only when the subtitle search finds no fit),
   player_runtime/session_subsync and the speech-model bridge methods.
 
-## Only Windows can prove (assumptions about the DLLs)
-1. `libmpv-2.dll` and `sherpa-onnx-c-api.dll` (v1.13.8, with the DLLs it depends on) sit in one of the
-   folders searched for player_bridge.dll. Loaded with LOAD_WITH_ALTERED_SEARCH_PATH. No fallback to the
-   system search path (the Rust has one) and NUVIO_PLAYER_BRIDGE_DIR is not honoured (as for the player).
-2. x86-64. The exported names are as listed in sound_native and have the signatures of the libmpv client
-   API and of sherpa v1.13.8 `c-api.h`.
-3. `mpv_event` starts with `int event_id`; the ids used are 1, 7, 8 and 21. `mpv_command` takes a
-   NULL-terminated array of `char*`. Strings are UTF-8.
-4. The second mpv writes raw 32-bit float, mono, 16 kHz sound to a file that can be read and measured
-   while mpv still has it open.
-5. `mpv_terminate_destroy` returns quickly.
-6. The recogniser config is 608 bytes with the offsets in sherpa_layout (taken from the Rust structs,
-   not from the C header). In the result, timestamps is at byte 8, count at 16, the token array at 32;
-   timestamps are 32-bit floats.
-7. The provider string is `cpu:<cpu.conf path>`, as in the Rust.
-8. Loading the model and decoding one stretch of speech block the listening thread, so closing a film
-   during a model load can take longer than a second. The player thread is not blocked.
+## Files the finished app folder needs
+In `backend\` (the folder with `nuvio-backend.exe`, beside `libmpv-2.dll` and the msvcp140/vcruntime140 files):
+- `sherpa-onnx-c-api.dll` (v1.13.8)
+- `onnxruntime.dll` (the one shipped with that sherpa build)
+The speech model is not shipped: the app downloads it (74 MB) to `<data>/audiosync/asr/`.
+
+## Proven on Windows (real window, practice mode, own stand-in add-on)
+A 429 s film with Windows-voice English speech and a subtitle made 6 s late:
+- The speech model downloaded from the Settings button (progress shown, then "Downloaded").
+- The recogniser loaded, the second mpv sampled the sound, and the lock was -6173 ms (-6089 ms provisional).
+  The retimed copy was on the player: the film showed the right line at the right time.
+- The config layout (608 bytes) and the result offsets match `offsetof()` on the v1.13.8 `c-api.h` from GitHub.
+- Closing the app while it was listening: both processes gone in under 1 s, the temporary sound file gone.
+- Esc on the film while listening: back to the list, listening stopped, temporary file gone.
+- Four plays in one session: engine memory stayed near 460-520 MB (film and model loaded), no growth, and fell
+  to 106 MB a little over 3 minutes after the last one.
+- Without `sherpa-onnx-c-api.dll` or `onnxruntime.dll`: "speech recognizer unavailable", the film plays and the
+  engine lives. Missing only `onnxruntime.dll` used to crash the engine: Windows gave the speech library the
+  old one in System32. Now the recogniser is loaded only after the one beside it (`sound_native`).
+
+## Not proven
+- A real film with real actors (only Windows' synthetic voice), HLS/DASH or a remote server, sampling mode High.
+- What a sync without the speech model finds for a real film (here there was no matching reference).
+- Closing exactly during the model load (closing within a second of the film appearing took under 2 s).
+- `NUVIO_PLAYER_BRIDGE_DIR` is not honoured and there is no fallback to the system search path (as for the player).
+- An `onnxruntime.dll` of the wrong version placed beside the speech library would still crash.
 
 ## Differences
 - `SpotAudioSyncEngine` queues `SpotEffect`s which audio_fallback performs; `AsrSyncEngine` returns locks
