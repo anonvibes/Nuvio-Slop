@@ -88,7 +88,10 @@ fn Session.meta(s: Session, app: nuvio.App) -> Option<nuvio.content.MetaDetails>
     app.content.details.peek(s.args.parent_meta_type, s.args.parent_meta_id)
 }
 
+fn Session.is_trailer(s: Session) -> bool { s.args.parent_meta_type == TRAILER_TYPE }
+
 fn Session.queue_lookups(mut s: Session, app: nuvio.App) {
+    if s.is_trailer() { return }
     let meta_imdb: Option<str> = .None
     if s.meta(app) is .Some(meta) { meta_imdb = extract_parental_guide_imdb_id(meta.id) }
     if s.skip.start_lookup(s.settings.skip_intro_enabled) is .Some(seq) {
@@ -199,13 +202,14 @@ fn Session.scrobble_context(s: Session, app: nuvio.App) -> ScrobbleContext needs
 }
 
 fn Session.tell_playback(s: Session, app: nuvio.App, move sends: Vec<PlaybackSend>) {
-    if sends.is_empty() { return }
+    if sends.is_empty() || s.is_trailer() { return }
     app.player.tell(Notice.Playback { profile_id: s.args.profile_id, sends: move sends })
 }
 
 fn Session.persist_progress(mut s: Session, app: nuvio.App, ended: bool, sync_remote: bool)
     needs { std.sys.Fs, std.sys.Clock } {
     let snapshot = s.state.snapshot
+    if s.is_trailer() { return }
     if !s.state.initial_load_completed || snapshot.duration_ms <= 0i64 { return }
     // A short error video must not replace the title's resume point.
     if nuvio.watch.is_short_placeholder_duration(snapshot.duration_ms) { return }

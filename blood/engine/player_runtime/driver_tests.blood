@@ -250,3 +250,28 @@ test "add-ons, Simkl and MDBList hear of a film that finishes, and of its remove
         assert marked.contains("/sync/history") && marked.contains("/sync/watched")
     }
 }
+
+test "a trailer plays without being kept as watched" {
+    let h = new_host()
+    let p = new_recorder()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let driver = Driver.new()
+        let meta = nuvio.content.MetaDetails { id: "trailer:k", type_: TRAILER_TYPE, name: "Teaser" }
+        let id = app.player.register_stream(film_stream(), .Some(meta), .Some("trailer:k"), TRAILER_TYPE, "trailer:k")
+        let .Player { plan } = prepare_start(app, start_call(id))? else { assert false; return }
+        app.player.send(Command.Start { ticket: 1u64, generation: app.bridge.playback_generation(), plan: move plan })
+        driver.run_commands(app, 1000i64)
+        let _ = std.hot.try_with_box_mut<FakeHost, ()>(h) { mut f =>
+            f.duration_ms = 300000i64
+            f.position_ms = 200000i64
+        }
+        give(h, .Attached)
+        for i in 0..20 { driver.tick(app, 1000i64 + 250i64 * i.to_i64()) }
+        driver.stop(app)
+        assert seen(h) == "attach Teaser,release"
+        assert app.watch.progress.progress_for_video("trailer:k", .Some("trailer:k"), .None, .None).is_none()
+    }
+}

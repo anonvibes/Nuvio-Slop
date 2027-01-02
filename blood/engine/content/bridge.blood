@@ -123,7 +123,7 @@ fn require_own_addons(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } fails 
 }
 
 pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
     if details_method_options(call.method).is_some() { return handle_details(app, call)? }
     if details_watched_method_options(call.method).is_some() { return handle_details_watched(app, call)? }
     if shuffle_method_options(call.method).is_some() { return handle_shuffle(app, call)? }

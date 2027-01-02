@@ -151,6 +151,28 @@ pub fn prepare_start(app: nuvio.App, call: nuvio.bridge.Call) -> Launch
     prepare_record(app, call, move record, stream_id)?
 }
 
+/// A YouTube stream with the address the player can open.
+pub fn youtube_direct(app: nuvio.App, stream: nuvio.streams.StreamItem) -> Option<nuvio.streams.StreamItem>
+    needs { http.Client, std.sys.Clock } {
+    let .Some(video_id) = stream.you_tube_id_to_resolve() else { return .Some(stream.clone()) }
+    let .Some(url) = app.content.trailers.resolve_single_url(nuvio.streams.youtube_watch_url(video_id), app.bridge) else { return .None }
+    let out = stream.clone()
+    out.url = .Some(url.trim().clone())
+    .Some(move out)
+}
+
+/// `trailers.play`: a YouTube trailer in the player. Nothing about it is kept as watched.
+pub fn play_trailer(app: nuvio.App, call: nuvio.bridge.Call, youtube_id: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
+    let id = "trailer:$youtube_id"
+    let title: str = call.opt_str("title") ?? "Trailer"
+    let meta = nuvio.content.MetaDetails { id: id.clone(), type_: TRAILER_TYPE, name: title.clone() }
+    let stream = nuvio.streams.StreamItem { yt_id: .Some(youtube_id.clone()), addon_name: "YouTube", addon_id: "trailer" }
+    start_record(app, call, StreamRecord { id: id.clone(), stream: move stream, meta: .Some(meta), video_id: .Some(id.clone()),
+        kind: TRAILER_TYPE, content_id: id })?
+}
+
 fn prepare_record(app: nuvio.App, call: nuvio.bridge.Call, move record: StreamRecord, stream_id: str) -> Launch
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
     fails { nuvio.bridge.BridgeError } {
@@ -200,9 +222,11 @@ fn prepare_record(app: nuvio.App, call: nuvio.bridge.Call, move record: StreamRe
 
     let .Some(found_meta) = meta
         else { fail nuvio.bridge.BridgeError.of("DETAILS_UNAVAILABLE", DETAILS_UNAVAILABLE_MESSAGE) }
-    // In-app YouTube playback needs the trailer resolver, which is not ported.
     if record.stream.you_tube_id_to_resolve().is_some() {
-        fail nuvio.bridge.BridgeError.of("UNAVAILABLE", YOUTUBE_RESOLVE_ERROR)
+        let .Some(direct) = youtube_direct(app, record.stream)
+            else { fail nuvio.bridge.BridgeError.of("UNAVAILABLE", YOUTUBE_RESOLVE_ERROR) }
+        record.stream = move direct
+        if call.epoch != app.bridge.epoch() { fail nuvio.bridge.BridgeError.of("CANCELLED", START_CANCELLED) }
     }
     if record.stream.should_open_externally() {
         let .Some(url) = record.stream.external_open_url()

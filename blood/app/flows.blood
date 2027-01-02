@@ -531,10 +531,10 @@ pub fn State.flow(mut s: State, move msg: FlowMsg) {
         .PlayStream { group, ix } => s.play_stream(group, ix),
         .StopPlayback => s.go_back(),
         .OpenTrailer(i) => {
-            // Blood has no video element, so a trailer opens in the browser, as the React screen does
-            // when it cannot play one itself.
-            if i < s.mine.trailers.len() {
-                let _ = s.call("app.openExternal", "{\"url\":${quoted(s.mine.trailers[i].url)}}")
+            if i < s.mine.trailers.len() && s.mine.play_request.is_empty() && !s.mine.player_on {
+                let t = s.mine.trailers[i].url.clone()
+                s.mine.playing = "trailer:$t"
+                s.mine.play_request = s.call("trailers.play", obj2("url", quoted(t), "title", quoted(trailer_title(s, i))))
             }
         },
         .ToggleWatched => s.toggle_title_watched(),
@@ -578,8 +578,15 @@ pub fn State.flow_error(mut s: State, id: str, code: str, message: str) -> bool 
         if code.starts_with("PROFILE_CREATED_") { s.x.drafts.insert("copy:made", "yes") }
     } else if id == s.mine.play_request {
         s.mine.play_request = ""
+        let trailer = s.mine.playing.starts_with("trailer:")
+        let url = if trailer { s.mine.playing[8u64..s.mine.playing.len()].clone() } else { "" }
         s.mine.playing = ""
         s.mine.player_on = false
+        if trailer {
+            // YouTube itself plays what the built-in player cannot.
+            if code != "CANCELLED" { let _ = s.call("app.openExternal", obj("url", quoted(url))) }
+            return true
+        }
         if code != "CANCELLED" { s.mine.play_error = message.clone() }
         s.auto_failed(code)
     } else if id == s.mine.streams_request {
@@ -725,6 +732,15 @@ pub fn parse_stream_groups(v: std.json.Value) -> Vec<StreamGroup> {
         }
     }
     out
+}
+
+/// What the player shows while a trailer plays: the title and the trailer's name.
+fn trailer_title(s: State, i: u64) -> str {
+    let name = s.mine.trailers[i].name.clone()
+    match s.details.media {
+        .Some(m) => if name.is_empty() { m.name.clone() } else { "${m.name} · $name" },
+        .None => name,
+    }
 }
 
 pub fn parse_trailers(v: std.json.Value) -> Vec<TrailerItem> {

@@ -99,3 +99,15 @@ test "Back closes a dialog before it leaves the screen" {
     s.flow(.Escape)
     assert s.screen == .Profiles
 }
+
+test "a trailer plays in the built-in player, or on YouTube when it cannot" {
+    let s = State.new()
+    s.screen = .Details
+    s.mine.trailers = [TrailerItem { name: "Teaser", key: "k", url: "https://www.youtube.com/watch?v=k" }]
+    s.flow(.OpenTrailer(0u64))
+    assert sent(s, "trailers.play") == "{\"url\":\"https://www.youtube.com/watch?v=k\",\"title\":\"Teaser\"}"
+    let id = s.mine.play_request.clone()
+    assert s.flow_error(id, "UNAVAILABLE", "no")
+    assert sent(s, "app.openExternal") == "{\"url\":\"https://www.youtube.com/watch?v=k\"}"
+    assert s.mine.play_error.is_empty() && !s.mine.player_on
+}

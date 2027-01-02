@@ -58,3 +58,11 @@ test "the web player gets separate picture and sound" {
         assert found.audio_url == .Some("https://v.invalid/a.m4a")
     }
 }
+
+test "the video id of a YouTube address" {
+    assert youtube_id_of("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1") == "dQw4w9WgXcQ"
+    assert youtube_id_of("https://youtu.be/dQw4w9WgXcQ?si=x") == "dQw4w9WgXcQ"
+    assert youtube_id_of("https://www.youtube.com/embed/dQw4w9WgXcQ") == "dQw4w9WgXcQ"
+    assert youtube_id_of("https://evil.example/watch?v=dQw4w9WgXcQ") == ""
+    assert youtube_id_of("https://www.youtube.com/watch?v=a%20b") == ""
+}

@@ -7,6 +7,8 @@ pub const PRESENTATION_TIMEOUT_MS: u64 = 20000
 pub const CLOSE_TIMEOUT_MS: u64 = 15000
 
 pub const DETAILS_UNAVAILABLE_MESSAGE: str = "Load matching title details before starting playback."
+/// The title type of a trailer: it is played but never recorded as watched.
+pub const TRAILER_TYPE: str = "trailer"
 pub const YOUTUBE_RESOLVE_ERROR: str = "The YouTube stream could not be resolved."
 pub const UNSUPPORTED_EXTERNAL_URL: str = "Unsupported external stream URL"
 pub const NO_PLAYABLE_SOURCE: str = "The selected stream has no playable source."

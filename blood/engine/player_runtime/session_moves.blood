@@ -237,20 +237,15 @@ fn Session.run_episode_effect(mut s: Session, app: nuvio.App, effect: EpisodeEff
 
 // ---- switching ----------------------------------------------------------------------------------
 
-/// Resolves the stream when it needs debrid, then plays it.
+/// Resolves the stream when it needs debrid or is a YouTube link, then plays it.
 fn Session.pick_stream(mut s: Session, app: nuvio.App, move stream: nuvio.streams.StreamItem, move kind: PickKind,
     now_ms: i64) needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
     if stream.needs_server_preparation() {
         s.prepare_picked(app, move stream, move kind)
         return
     }
-    // An NZB link is not playable here; in-app YouTube is not ported.
-    if stream.you_tube_id_to_resolve().is_some() {
-        s.controls.notify(NO_PLAYABLE_SOURCE)
-        return
-    }
     let debrid = s.debrid_settings(app)
-    if !nuvio.debrid.should_resolve_to_playable_stream(debrid, stream) {
+    if stream.you_tube_id_to_resolve().is_none() && !nuvio.debrid.should_resolve_to_playable_stream(debrid, stream) {
         s.play_picked(app, move stream, move kind, now_ms)
         return
     }

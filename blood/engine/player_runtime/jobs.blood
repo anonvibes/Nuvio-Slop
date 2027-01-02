@@ -52,6 +52,14 @@ pub fn Worker.run_one(mut w: Worker, app: nuvio.App) -> bool
             app.player.answer(JobResult.ParentalGuide { generation: generation, guide: guide })
         },
         .Resolve { generation, ticket, stream, season, episode, force_refresh } => {
+            if stream.you_tube_id_to_resolve().is_some() {
+                let found: nuvio.debrid.DirectDebridPlayableResult = match youtube_direct(app, stream) {
+                    .Some(direct) => .Success(direct.clone()),
+                    .None => .Error,
+                }
+                app.player.answer(JobResult.Resolved { generation: generation, ticket: ticket, result: found })
+                return true
+            }
             let settings = app.tracking.debrid.snapshot(app.core.storage, nuvio.watch.active_profile_id(app))
             let result = app.player.debrid.resolve_to_playable_stream(settings, stream, season, episode, force_refresh)
             app.player.answer(JobResult.Resolved { generation: generation, ticket: ticket, result: result })
