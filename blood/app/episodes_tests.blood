@@ -1,0 +1,55 @@
+namespace nuvioapp
+
+fn series_page(style: str, more: str) -> State {
+    let s = State.new()
+    s.open_details("series", "tt1")
+    s.apply_event("{\"topic\":\"details\",\"epoch\":0,\"data\":{\"requestId\":\"${s.details.request}\",\"loading\":false,\"media\":{\"id\":\"tt1\",\"type\":\"series\",\"name\":\"Show\"}}}")
+    for n in 1..4u64 {
+        s.details.episodes.push(Episode { id: "tt1:1:$n", title: "Part $n", season: 1u64, episode: n, thumbnail: "http://x/$n.jpg", overview: "" })
+    }
+    s.mine.trailers.push(TrailerItem { key: "a", name: "Teaser", url: "" })
+    s.apply_event("{\"topic\":\"metadataSettings\",\"epoch\":0,\"data\":{\"episodeCardStyle\":\"$style\",\"showOverallRatings\":true,$more\"items\":[{\"key\":\"EPISODES\",\"enabled\":true,\"order\":0,\"tabGroup\":1},{\"key\":\"TRAILERS\",\"enabled\":true,\"order\":1,\"tabGroup\":1}]}}")
+    let extras = parsed("{\"videos\":[{\"id\":\"tt1:1:1\",\"released\":\"2020-01-09T00:00:00Z\",\"available\":true,\"runtime\":48,\"rating\":8.44},{\"id\":\"tt1:1:2\",\"released\":\"2999-01-09\",\"available\":true,\"runtime\":null,\"rating\":null}]}")
+    s.x.related.today = 20000i64
+    s.x.related.videos = parse_episode_facts(extras)
+    s
+}
+
+test "an episode shows its date, rating, length and number" {
+    let s = series_page("horizontal", "")
+    let words = words_on(s)
+    assert words.contains("Jan 9, 2020 · IMDb 8.4 · 48 min")
+    assert words.contains("S1E1")
+    assert words.contains("Unavailable")
+    let list = words_on(series_page("list", ""))
+    assert list.contains("Jan 9, 2020 · IMDb 8.4")
+    assert !list.contains("48 min")
+}
+
+test "ratings of unwatched episodes can be hidden" {
+    let s = series_page("list", "\"episodeRatingsVisibility\":\"hide_unwatched_episodes\",")
+    assert !words_on(s).contains("IMDb 8.4")
+    s.x.title_watched.episodes.insert("1:1")
+    assert words_on(s).contains("IMDb 8.4")
+}
+
+test "pictures of unwatched episodes are blurred when asked" {
+    let s = series_page("list", "\"blurUnwatchedEpisodes\":true,")
+    s.x.title_watched.episodes.insert("1:2")
+    let (_, first) = s.episode_art(0u64)
+    let (_, second) = s.episode_art(1u64)
+    assert first == .Blur
+    assert second == .Cover
+}
+
+test "sections of one group share a place" {
+    let s = series_page("horizontal", "\"tabLayout\":true,")
+    assert tab_members(s, "EPISODES") == ["EPISODES", "TRAILERS"]
+    assert !words_on(s).contains("Teaser")
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Local { key: "tab:1", value: "TRAILERS" })))
+    assert words_on(s).contains("Teaser")
+    // A list of episodes keeps its own place.
+    let list = series_page("list", "\"tabLayout\":true,")
+    assert tab_members(list, "EPISODES") == ["EPISODES"]
+    assert words_on(list).contains("Teaser")
+}

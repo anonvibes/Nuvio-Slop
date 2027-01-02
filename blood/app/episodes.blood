@@ -1,0 +1,262 @@
+namespace nuvioapp
+
+// The episodes of a title page, as a list or as a row of cards, and the page's sections as tabs.
+
+/// What the engine's second answer adds to an episode.
+pub struct EpisodeFacts {
+    released: str
+    available: bool
+    /// The day it comes out, counted from 1970.
+    day: i64
+    minutes: i64
+    rating: f64
+}
+
+pub const CARD_W: f32 = 320.0
+pub const CARD_H: f32 = 180.0
+
+pub fn parse_episode_facts(v: std.json.Value) -> Map<str, EpisodeFacts> {
+    let out: Map<str, EpisodeFacts> = Map.new()
+    for item in jlist(v, "videos") {
+        let released = json_str(item, "released")
+        let day = if released.is_empty() { 0i64 } else { day_number(released.split("T")[0u64]) }
+        out.insert(json_str(item, "id"), EpisodeFacts {
+            released, available: jbool_or(item, "available", true), day,
+            minutes: jint(item, "runtime", 0i64), rating: jnum(item, "rating", 0.0),
+        })
+    }
+    out
+}
+
+/// The tab group (1 to 3) of each section that has one.
+pub fn parse_groups(v: std.json.Value) -> Map<str, i64> {
+    let out: Map<str, i64> = Map.new()
+    for item in jlist(v, "items") {
+        let group = jint(item, "tabGroup", 0i64)
+        if group > 0i64 { out.insert(json_str(item, "key"), group) }
+    }
+    out
+}
+
+/// "Jan 9, 2024 · IMDb 8.4 · 48 min".
+pub fn episode_line(facts: EpisodeFacts, rated: bool, timed: bool) -> str {
+    let out = ""
+    if !facts.released.is_empty() {
+        out = short_date(facts.released)
+        if facts.released.len() >= 4u64 && out != facts.released { out = "$out, ${facts.released[0..4]}" }
+    }
+    if rated && facts.rating > 0.0 {
+        let tenths = (facts.rating * 10.0 + 0.5).to_u64()
+        if !out.is_empty() { out.push(" · ") }
+        out.push("IMDb ${tenths / 10u64}.${tenths % 10u64}")
+    }
+    if timed && facts.minutes > 0i64 {
+        if !out.is_empty() { out.push(" · ") }
+        out.push("${facts.minutes} min")
+    }
+    out
+}
+
+fn cards_in_row(s: State) -> bool { json_str(s.topic("metadataSettings"), "episodeCardStyle") == "horizontal" }
+
+fn State.episode_seen(s: State, i: u64) -> bool {
+    s.x.title_watched.has(s.details.episodes[i].season.to_i64(), s.details.episodes[i].episode.to_i64())
+}
+
+fn State.rating_shown(s: State, i: u64) -> bool {
+    let m = s.topic("metadataSettings")
+    if !jbool_or(m, "showOverallRatings", true) { return false }
+    match json_str(m, "episodeRatingsVisibility") {
+        "hide_episodes" => false,
+        "hide_unwatched_episodes" => s.episode_seen(i),
+        _ => true,
+    }
+}
+
+/// The picture of an episode, the title's own when it has none, and how it is drawn.
+fn State.episode_art(s: State, i: u64) -> (str, Treatment) {
+    let url = s.details.episodes[i].thumbnail.clone()
+    if url.is_empty() { if s.details.media is .Some(m) { url = if m.background.is_empty() { m.poster.clone() } else { m.background.clone() } } }
+    let hide = json_bool(s.topic("metadataSettings"), "blurUnwatchedEpisodes") && !s.episode_seen(i)
+    (url, if hide { Treatment.Blur } else { Treatment.Cover })
+}
+
+/// Where each episode of the chosen season is in the whole list.
+fn season_places(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.details.episodes.len() { if s.details.episodes[i].season == s.season { out.push(i) } }
+    out
+}
+
+fn episode_pictures(s: State, mut jobs: Vec<PictureJob>, width: f32) {
+    let places = season_places(s)
+    let row = cards_in_row(s)
+    let first = if row { page_first_of(s, "episodes", places.len()) } else { 0u64 }
+    let count = if row { fitting(width, CARD_W) } else { 100u64 + (s.x.offsets.lookup("episodes") ?? 0u64) }
+    for at in first..std.num.min(places.len(), first + count) {
+        let (url, how) = s.episode_art(places[at])
+        if row { want(mut jobs, url, CARD_W, CARD_H, 12.0, how) } else { want(mut jobs, url, EPISODE_W, EPISODE_H, 10.0, how) }
+    }
+}
+
+/// The picture of an episode with its number and marks.
+fn episode_thumb(mut v: ui.View<Msg>, s: State, i: u64, w: f32, h: f32) {
+    let (url, how) = s.episode_art(i)
+    let dark = rgba(0x111111u32, 0.85)
+    let none = rgba(0x000000u32, 0.0)
+    v.stack("thumb", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        if !picture(mut v, s, "p", url, w, h, how) {
+            let blank = fill_style(mut v, rgb(s.look.surface), 10.0)
+            v.col("blank", ui.Box { h: .Fill, style: blank }) { mut v => }
+        }
+        v.row("top", ui.Box { gap: 6.0, pad: ui.Insets.all(8.0) }) { mut v =>
+            backed(mut v, "code", "S${s.details.episodes[i].season}E${s.details.episodes[i].episode}", 12.0, dark, none, 8.0, ui.Insets.xy(8.0, 4.0))
+            if s.x.related.videos.lookup(s.details.episodes[i].id) is .Some(f) {
+                if !f.available || (s.x.related.today > 0i64 && f.day > s.x.related.today) { backed(mut v, "off", "Unavailable", 12.0, dark, none, 8.0, ui.Insets.xy(8.0, 4.0)) }
+            }
+            if s.download_state(s.details.episodes[i].id) is .Some(d) { backed(mut v, "saved", d, 12.0, dark, none, 8.0, ui.Insets.xy(8.0, 4.0)) }
+            v.space()
+            if s.x.title_watched.rewatched.contains("${s.details.episodes[i].season}:${s.details.episodes[i].episode}") {
+                backed(mut v, "again", "Rewatched", 12.0, dark, none, 8.0, ui.Insets.xy(8.0, 4.0))
+            }
+            if s.episode_seen(i) { tick(mut v, "tick") }
+        }
+        if !s.episode_seen(i) {
+            if s.x.title_watched.progress.lookup(s.details.episodes[i].id) is .Some(part) {
+                v.col("part", ui.Box { h: .Fill, justify: .End, pad: ui.Insets.all(8.0) }) { mut v => progress_bar(mut v, s, "bar", part.to_f32(), w - 16.0) }
+            }
+        }
+    }
+}
+
+fn episode_words(mut v: ui.View<Msg>, s: State, i: u64, row: bool) {
+    let title = type_style(mut v, 16.0, FACE_STRONG, TEXT)
+    let small = type_style(mut v, 13.0, FACE_TEXT, MUTED)
+    let name = "${s.details.episodes[i].episode}. ${s.details.episodes[i].title}"
+    v.text("t", if row { fit_line(mut v, name, ui.Font.sized(16.0, FACE_STRONG), CARD_W - 4.0) } else { name }, title)
+    if s.x.related.videos.lookup(s.details.episodes[i].id) is .Some(f) {
+        let line = episode_line(f, s.rating_shown(i), row)
+        if !line.is_empty() { v.text("l", line, small) }
+    }
+    paragraph(mut v, "o", s.details.episodes[i].overview, if row { 44u64 } else { 90u64 }, 3u64, 14.0, SUBTLE)
+}
+
+fn season_buttons(mut v: ui.View<Msg>, s: State) {
+    let numbers = seasons(s.details.episodes)
+    v.row("seasons", ui.Box { gap: 8.0 }) { mut v =>
+        for i in 0..std.num.min(numbers.len(), 16u64) {
+            let n = numbers[i]
+            let on = n == s.season
+            let style = v.style(ui.Style {
+                font: ui.Font.aligned(14.0, FACE_STRONG, .Center), color: .Some(rgb(if on { s.look.on_accent } else { TEXT })),
+                bg: .Some(if on { rgb(s.look.accent) } else { rgba(0x333333u32, 0.8) }), corners: .Capsule,
+            })
+            let label = if n == 0u64 { "Extras" } else { "S$n" }
+            v.button_box("s$n", label, .Fixed { pt: if n == 0u64 { 74.0 } else { 56.0 } }, .Fixed { pt: 36.0 }, style, Msg.PickSeason(n))
+        }
+    }
+}
+
+fn episode_list(mut v: ui.View<Msg>, s: State) {
+    if s.details.episodes.is_empty() { return }
+    let places = season_places(s)
+    let row = cards_in_row(s)
+    let across = fitting(page_w(mut v, s), CARD_W)
+    v.col("episodes", ui.Box { gap: 14.0 }) { mut v =>
+        // The list grows with "Show more"; only the row has arrows.
+        row_head(mut v, s, "episodes", "Episodes", "", if row { places.len() } else { 0u64 }, across)
+        season_buttons(mut v, s)
+        if row {
+            let first = page_first_of(s, "episodes", places.len())
+            v.row("cards", ui.Box { gap: 18.0 }) { mut v =>
+                for at in first..std.num.min(places.len(), first + across) {
+                    let i = places[at]
+                    let card = v.style(ui.Style { hover_opacity: .Some(0.8), radius: 12.0, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
+                    v.col_at("episode", i, ui.Box { w: .Fixed { pt: CARD_W }, gap: 8.0, style: card }) { mut v =>
+                        v.on_click(Msg.Flow(FlowMsg.PlayEpisode(i)))
+                        v.on_right_click(Msg.Extra(ExtraMsg.Menu(MenuFor.Episode(i))))
+                        episode_thumb(mut v, s, i, CARD_W, CARD_H)
+                        episode_words(mut v, s, i, true)
+                    }
+                }
+            }
+        } else {
+            let limit = std.num.min(places.len(), 100u64 + (s.x.offsets.lookup("episodes") ?? 0u64))
+            for at in 0..limit {
+                let i = places[at]
+                let line = v.style(ui.Style { hover_bg: .Some(rgba(0x333333u32, 0.6)), radius: 12.0, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
+                v.row_at("episode", i, ui.Box { gap: 18.0, align: .Center, style: line }) { mut v =>
+                    v.on_click(Msg.Flow(FlowMsg.PlayEpisode(i)))
+                    v.on_right_click(Msg.Extra(ExtraMsg.Menu(MenuFor.Episode(i))))
+                    episode_thumb(mut v, s, i, EPISODE_W, EPISODE_H)
+                    v.col("words", ui.Box { gap: 8.0 }) { mut v => episode_words(mut v, s, i, false) }
+                }
+            }
+            if places.len() > limit {
+                small_button(mut v, "more", "Show ${places.len() - limit} more", 170.0, true, Msg.Extra(ExtraMsg.Page { key: "episodes", forward: true, step: 100u64 }))
+            }
+        }
+    }
+}
+
+/// How a title page's artwork is drawn behind it.
+fn backdrop_kind(s: State) -> Treatment {
+    if json_str(s.topic("metadataSettings"), "backgroundMode") == "dominant_color" { .Wash } else { .Backdrop }
+}
+
+fn section_filled(s: State, key: str) -> bool {
+    match key {
+        "EPISODES" => !s.details.episodes.is_empty(),
+        "PRODUCTION" => !s.x.companies.is_empty(),
+        "CAST" => !s.mine.cast.is_empty(),
+        "TRAILERS" => !s.mine.trailers.is_empty(),
+        "DETAILS" => !s.x.related.facts.is_empty(),
+        "COLLECTION" => s.details.episodes.is_empty() && !s.x.related.set_items.is_empty(),
+        _ => !s.x.related.similar.is_empty(),
+    }
+}
+
+fn section_name(key: str) -> str {
+    match key {
+        "EPISODES" => "Episodes",
+        "PRODUCTION" => "Production",
+        "CAST" => "Cast",
+        "TRAILERS" => "Trailers",
+        "DETAILS" => "Details",
+        "COLLECTION" => "Collection",
+        _ => "More like this",
+    }
+}
+
+/// The sections sharing a tab with `key`, in page order; only itself when it stands alone.
+pub fn tab_members(s: State, key: str) -> Vec<str> {
+    // A list of episodes is too long to share a place.
+    let alone = key == "EPISODES" && !cards_in_row(s)
+    let group = if alone { 0i64 } else { s.x.related.groups.lookup(key.clone()) ?? 0i64 }
+    let out: Vec<str> = []
+    for other in s.x.related.order {
+        if !section_filled(s, other) { continue }
+        if other == key { out.push(other.clone()); continue }
+        if group == 0i64 || (other == "EPISODES" && !cards_in_row(s)) { continue }
+        if (s.x.related.groups.lookup(other.clone()) ?? 0i64) == group { out.push(other.clone()) }
+    }
+    out
+}
+
+/// The sections, those of one group sharing a place with a button for each.
+fn tabbed_sections(mut v: ui.View<Msg>, s: State) {
+    for key in s.x.related.order {
+        let members = tab_members(s, key)
+        if members.is_empty() || members[0] != key { continue }
+        if members.len() == 1u64 { title_section(mut v, s, key); continue }
+        let draft = "tab:${s.x.related.groups.lookup(key.clone()) ?? 0i64}"
+        let chosen = s.draft(draft)
+        let open = if members.contains(chosen) { chosen.clone() } else { members[0].clone() }
+        v.col("tabs-$key", ui.Box { gap: 16.0 }) { mut v =>
+            v.row("chips", ui.Box { gap: 8.0 }) { mut v =>
+                for m in members { filter_chip(mut v, s, m, section_name(m), m == open, Msg.Extra(ExtraMsg.Do(Act.Local { key: draft.clone(), value: m.clone() }))) }
+            }
+            title_section(mut v, s, open)
+        }
+    }
+}

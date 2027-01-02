@@ -11,6 +11,10 @@ pub enum Treatment {
     Hero
     /// Fill the box, heavily darkened (behind a title page).
     Backdrop
+    /// A Backdrop washed from the top with the picture's own average colour.
+    Wash
+    /// Like Cover, but too blurred to give anything away.
+    Blur
     /// Keep the whole picture, no bigger than the box (title logos).
     Fit
 }
@@ -43,7 +47,7 @@ pub const PIXEL_SCALE: f32 = 1.5
 /// A side of a full-window picture that follows the window is rounded to 16 points, so a drag does
 /// not fetch one per pixel and the shape stays within about 1% of what is drawn.
 pub fn picture_step(size: f32, treatment: Treatment) -> f32 {
-    if treatment != .Hero && treatment != .Backdrop { return size }
+    if treatment != .Hero && treatment != .Backdrop && treatment != .Wash { return size }
     if size == HERO_H { return size }
     ((size + 8.0) / 16.0).to_u64().to_f32() * 16.0
 }
@@ -51,13 +55,13 @@ pub fn picture_step(size: f32, treatment: Treatment) -> f32 {
 pub fn image_key(url: str, w: f32, h: f32, treatment: Treatment) -> str {
     let w = picture_step(w, treatment)
     let h = picture_step(h, treatment)
-    let mode: u32 = match treatment { .Cover => 0u32, .Hero => 1u32, .Backdrop => 2u32, .Fit => 3u32 }
+    let mode: u32 = match treatment { .Cover => 0u32, .Hero => 1u32, .Backdrop => 2u32, .Fit => 3u32, .Wash => 4u32, .Blur => 5u32 }
     "$mode:${w.to_u64()}x${h.to_u64()}:$url"
 }
 
 fn want(mut jobs: Vec<PictureJob>, url: str, w: f32, h: f32, radius: f32, treatment: Treatment) {
     if url.is_empty() || !url.starts_with("http") { return }
-    let scale = if treatment == .Hero || treatment == .Backdrop { 1.0f32 } else { PIXEL_SCALE }
+    let scale = if treatment == .Hero || treatment == .Backdrop || treatment == .Wash { 1.0f32 } else { PIXEL_SCALE }
     let key = image_key(url, w, h, treatment)
     let w = picture_step(w, treatment)
     let h = picture_step(h, treatment)
@@ -107,16 +111,10 @@ pub fn wanted_pictures(s: State, width: f32, height: f32) -> Vec<PictureJob> {
         }
     } else if s.screen == .Details {
         if s.details.media is .Some(m) {
-            want(mut jobs, m.background, width, height, 0.0, .Backdrop)
+            want(mut jobs, m.background, width, height, 0.0, backdrop_kind(s))
             want(mut jobs, m.logo, LOGO_W, LOGO_H, 0.0, .Fit)
         }
-        let shown = 0u64
-        for i in 0..s.details.episodes.len() {
-            if s.details.episodes[i].season == s.season && shown < 100u64 + (s.x.offsets.lookup("episodes") ?? 0u64) {
-                want(mut jobs, s.details.episodes[i].thumbnail, EPISODE_W, EPISODE_H, 10.0, .Cover)
-                shown += 1u64
-            }
-        }
+        episode_pictures(s, mut jobs, width)
     }
     flow_pictures(mut jobs, s, width, height)
     extra_pictures(s, mut jobs)
@@ -150,22 +148,46 @@ fn scale_channel(mut rgba: Vec<u8>, at: u64, keep: f32) {
     rgba[at + 2u64] = (rgba[at + 2u64].to_u64().to_f32() * keep).to_u64().to_u8()
 }
 
+/// The average colour, from one pixel in 97.
+fn average(rgba: Vec<u8>) -> (f32, f32, f32) {
+    let (r, g, b, n) = (0u64, 0u64, 0u64, 0u64)
+    let at = 0u64
+    while at + 3u64 < rgba.len() {
+        r += rgba[at].to_u64()
+        g += rgba[at + 1u64].to_u64()
+        b += rgba[at + 2u64].to_u64()
+        n += 1u64
+        at += 388u64
+    }
+    if n == 0u64 { return (0.0, 0.0, 0.0) }
+    (r.to_f32() / n.to_f32(), g.to_f32() / n.to_f32(), b.to_f32() / n.to_f32())
+}
+
+fn tint(mut rgba: Vec<u8>, at: u64, red: f32, green: f32, blue: f32) {
+    let parts = [red, green, blue]
+    for i in 0..3u64 { rgba[at + i] = std.num.min(rgba[at + i].to_u64() + parts[i].to_u64(), 255u64).to_u8() }
+}
+
 fn unit(value: f32) -> f32 {
     if value < 0.0 { 0.0 } else if value > 1.0 { 1.0 } else { value }
 }
 
 /// Darkens the picture the way the React screens' gradients do.
 pub fn shade(mut rgba: Vec<u8>, w: u32, h: u32, treatment: Treatment) {
-    if treatment != .Hero && treatment != .Backdrop { return }
+    if treatment != .Hero && treatment != .Backdrop && treatment != .Wash { return }
+    let (red, green, blue) = if treatment == .Wash { average(rgba) } else { (0.0f32, 0.0f32, 0.0f32) }
     for y in 0..h.to_u64() {
         let fy = y.to_f32() / h.to_u64().to_f32()
         let fade = 1.0 - unit((fy - 0.6) / 0.4)
         for x in 0..w.to_u64() {
             let fx = x.to_f32() / w.to_u64().to_f32()
-            let keep = if treatment == .Backdrop { 0.32f32 } else {
+            let keep = if treatment != .Hero { 0.32f32 } else {
                 fade * (0.1 + 0.9 * unit((fx - 0.08) / 0.55))
             }
-            scale_channel(mut rgba, (y * w.to_u64() + x) * 4u64, keep)
+            let at = (y * w.to_u64() + x) * 4u64
+            let wash = if treatment == .Wash { 0.42 * (1.0 - unit(fy / 0.75)) } else { 0.0f32 }
+            scale_channel(mut rgba, at, keep * (1.0 - wash))
+            if wash > 0.0 { tint(mut rgba, at, red * wash, green * wash, blue * wash) }
         }
     }
 }
@@ -222,6 +244,12 @@ pub fn make_picture(bytes: [u8], job: PictureJob) -> Decoded fails { image.Error
         let big = image.resample(source, w, h, .Bilinear)?
         let cut = image.crop(big, image.Rect { x: (w - job.w) / 2u32, y: (h - job.h) / 2u32, w: job.w, h: job.h })?
         (job.w, job.h, job.pt_w, job.pt_h, cut.pixels.clone())
+    }
+    if job.treatment == .Blur {
+        // Down to a handful of pixels and back up.
+        let whole = image.decode(bytes, image.Caps.default())?
+        let dots = image.resample(whole, 12u32, 7u32, .Bilinear)?
+        rgba = image.resample(dots, out_w, out_h, .Bilinear)?.pixels.clone()
     }
     shade(mut rgba, out_w, out_h, job.treatment)
     round_corners(mut rgba, out_w, out_h, job.radius)

@@ -113,7 +113,7 @@ pub fn picture(mut v: ui.View<Msg>, s: State, key: str, url: str, w: f32, h: f32
     match s.pictures.lookup(image_key(url, w, h, treatment)) {
         .Some(p) => {
             // A full-window picture is drawn at the size asked for, not the step it was made at.
-            let full = treatment == .Hero || treatment == .Backdrop
+            let full = treatment == .Hero || treatment == .Backdrop || treatment == .Wash
             v.image(key, ui.Size { w: if full { w } else { p.w }, h: if full { h } else { p.h } }, p.id)
             true
         },
