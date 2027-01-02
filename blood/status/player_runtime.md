@@ -43,7 +43,7 @@ player (2027-01-02); hosting and episode changes inside the player have no end-t
   reading its log with Blood's process tools, VLC's control port. One player is followed at a time: starting
   another ends the first's following. The last scrobble and account push may be lost if the app closes while a
   player is still followed
-  comes from them; subtitles are not forwarded to them; the binge group is not saved;
+  comes from them; subtitles are not forwarded to them; the binge group is saved when it takes over (tests only);
 - copying the party invite (there is no clipboard here; the party code is shown instead);
 - debrid presentation in the panels, Data Saver in auto-play;
 - auto sync's audio fallback (see `subsync_auto.md`), theme colours, seek previews;

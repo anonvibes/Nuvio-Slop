@@ -11,12 +11,9 @@ The film shows inside the app window; if that window cannot be found the engine 
 Every method in the schema has an engine handler. "Everyday" is how much an ordinary user would notice.
 
 Playing:
-- Custom subtitle fonts fall back to a standard font. Everyday: little.
-- The binge group is not saved for external players. Everyday: little.
+- Imported subtitle fonts and the saved binge group for external players are covered by tests only.
 - External player: mpv was run for real (playing, and the window keeping its stream list); VLC never. Everyday:
   only those who use one.
-
-Sign-in, profiles, library, Home, search:
 
 Everything else:
 - No first-run welcome screen or launch animation. Everyday: no.
@@ -42,7 +39,10 @@ the decoding; 1-2% once stopped. Not light: converting full-HD pictures in memor
   season picker.
 
 ## Known faults, not fixed
-- None known. Stop and closing the window now have a channel of their own; the place in a film is saved every
+- At interface size 200% the profile chooser cuts off "Manage Profiles" (it does not scroll) and the Home
+  description wraps unevenly.
+- The contributors list on the Community page says it could not be loaded: its address did not answer from this PC.
+- Nothing else known. Stop and closing the window now have a channel of their own; the place in a film is saved every
   15 seconds and survives closing the app in the middle of it.
 
 ## Not checked
@@ -61,15 +61,22 @@ the decoding; 1-2% once stopped. Not light: converting full-HD pictures in memor
   title page buttons (Resume, Start over, library, watched, download and delete, trailer), collections (create,
   open a folder, delete), the settings pages, recent and empty results, window sizes, closing and reopening, starting
   with the account server unreachable, an external player (mpv, set to open no window).
+- Seen in the real window in a further pass (throwaway account): Plugins (no repository installed), Community,
+  Licenses, About, theme editor, interface size 75 and 200, hover preview card (only with the button held),
+  custom posters, tab groups on a series page, long row names in a 900-wide window, Home following a renamed row,
+  "Forgot PIN" with a wrong password, the debrid code (nobody signed in), joining a watch party with a wrong code.
 - Still not seen in a real window: the mouse Back button, picture-in-picture (its window would show on screen),
   a game controller, no internet at all (only the account server was cut off, so the "Try again" line on Home is
-  covered by a test only), the message for no external player (mpv is installed here), "Forgot PIN", the debrid
-  code, people pages, hover preview, custom posters, theme editor, interface size, profile backgrounds, tab groups
-  on the title page, the Plugins, Community and Licenses pages.
-- Closing the player with its own X was not tried. The "too many PIN attempts" wait is not shown.
+  covered by a test only), people pages, hosting a watch party.
+- Tests only, because this PC or account cannot show them: "No player was found" (mpv is registered here),
+  the wait after too many wrong PINs (the server asked for none after repeated tries), profile backgrounds
+  (the throwaway account has none to offer).
+- A posted mouse move does not bring the faded title page back (same before this pass), so the test driver
+  clicks the button's place instead. Whether a real mouse wakes it was not checked in this pass.
+- Closing the player with its own X was not tried.
 - Settings that were changed and read back after a restart: Home Layout, Details page, Streams, Hover Preview,
-  Playback, Layout, Poster Card Style, Advanced. Not checked after a restart: Continue Watching, Integrations,
-  Content & Discovery, Account.
+  Playback, Layout, Poster Card Style, Advanced, Continue Watching, Integrations, Content & Discovery. Account has
+  no settings to change.
 - Seen but left: under 900 points wide the Home text would wrap twice (the window cannot be made that small).
 
 ## Differs from the React screens

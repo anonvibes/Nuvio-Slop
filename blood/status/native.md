@@ -34,7 +34,7 @@ the event and log callbacks, and fullscreen, picture-in-picture, thumbnails from
 - No event thread or locks: one owner calls `pump`. Creating, disposing, thumbnail grabs (up to 15 s)
   and subtitle downloads block that caller.
 - The controls page is read from files at run time (Blood cannot build them into the program).
-- Custom subtitle fonts fall back to sans-serif (the font lookup in player settings is not ported).
+- An imported subtitle font is handed to the player by its family name (tests only, not seen on a film).
 - No auto-sync wrapper: the `set_subtitle_uri_with_*_auto_sync` calls load the subtitle unsynced.
 - The stream warm-up is a plain struct the caller runs; it hands the result to
   `PlayerService.use_warmed_address`. Nothing runs it yet.
