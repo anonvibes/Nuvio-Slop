@@ -106,6 +106,9 @@ pub layer PlayerHost.Native(move initial: nuvio.native.PlayerService, player: u6
             nuvio.native.put_desktop(player, move d)
         }
     }
+    fn launch(program: str, arguments: str) -> bool {
+        (std.os.target() is .Windows) && nuvio.native.start_program(program, arguments)
+    }
     fn open_url(url: str) -> bool {
         if !(std.os.target() is .Windows) || !is_web_url(url) { return false }
         nuvio.native.shell_open(url, nuvio.native.SHOW_NORMAL)

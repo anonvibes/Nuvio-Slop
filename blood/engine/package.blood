@@ -15,7 +15,7 @@ Package {
         symbols: [
             "SetEnvironmentVariableW", "GetEnvironmentVariableW", "GetUserDefaultLocaleName",
             "RegOpenKeyExW", "RegCreateKeyExW", "RegQueryValueExW", "RegSetValueExW", "RegDeleteValueW",
-            "RegDeleteTreeW", "RegCloseKey",
+            "RegDeleteTreeW", "RegCloseKey", "RegEnumValueW", "RegEnumKeyExW",
             // native/: the player DLL is loaded at run time and called through its addresses.
             "@indirect", "memcpy", "strlen", "LoadLibraryExW", "GetProcAddress", "GetFileAttributesW",
             "GetModuleFileNameW", "GetModuleHandleW", "SwitchToThread", "Sleep", "GetLastError",

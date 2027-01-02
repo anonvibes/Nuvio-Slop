@@ -115,8 +115,22 @@ pub fn Session.refresh_panels(mut s: Session, app: nuvio.App) needs { std.sys.Fs
 
 fn Session.publish_episode_rows(mut s: Session, app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
     if s.episodes.videos.is_empty() { s.episodes.videos = copy_videos(s.videos) }
+    // Rows of finished or watched episodes are ticked.
+    let entries = app.watch.progress.entries()
     let watched: Set<str> = []
-    s.episodes.publish_panel(mut s.controls, s.args.parent_meta_id, s.active.season, s.active.episode, watched, false)
+    for e in entries { if e.is_effectively_completed() { let _ = watched.insert(e.video_id.clone()) } }
+    for v in s.episodes.videos {
+        if app.watch.watched.is_watched(s.args.parent_meta_id, s.args.parent_meta_type, v.season, v.episode) {
+            let _ = watched.insert(nuvio.watch.build_playback_video_id(s.args.parent_meta_id, v.season, v.episode,
+                .Some(v.id.clone())))
+        }
+    }
+    let settings = nuvio.content.MetaScreenSettings.new()
+    settings.load(app.core.storage.get_string("nuvio_meta_screen_settings",
+        nuvio.core.profile_key("meta_screen_settings", s.args.profile_id)) ?? "")
+    s.next.blur_unwatched = settings.state().blur_unwatched_episodes
+    s.episodes.publish_panel(mut s.controls, s.args.parent_meta_id, s.active.season, s.active.episode, watched,
+        s.next.blur_unwatched)
 }
 
 pub fn Session.publish_tracks(mut s: Session, app: nuvio.App) needs { std.sys.Fs } {
@@ -203,7 +217,9 @@ fn Session.run_episode_effect(mut s: Session, app: nuvio.App, effect: EpisodeEff
         .Select(index) => {
             if index >= s.episodes.videos.len() { return }
             let video = copy_video(s.episodes.videos[index])
-            if s.settings.stream_auto_play_mode != .MANUAL {
+            if s.play_download(app, video, false, now_ms) {
+                s.controls.bump_token("closeModalsToken")
+            } else if s.settings.stream_auto_play_mode != .MANUAL {
                 s.next.card_dismissed = true
                 s.close_episode_streams(app)
                 s.controls.bump_token("closeModalsToken")
@@ -465,6 +481,29 @@ fn Session.play_episode(mut s: Session, app: nuvio.App, move video: nuvio.conten
     s.restart_player(app, now_ms)
 }
 
+/// Moves to the downloaded copy of `video`; false when there is none.
+fn Session.play_download(mut s: Session, app: nuvio.App, video: nuvio.content.MetaVideo, automatic: bool, now_ms: i64)
+    -> bool needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    let .Some(item) = app.library.downloads.playable(app.core, s.args.profile_id, s.args.parent_meta_id,
+        video.season, video.episode, video.id) else { return false }
+    let uri: str = item.local_file_uri.clone() ?? ""
+    s.still.count_episode_switch(automatic)
+    s.cancel_next()
+    s.cancel_still()
+    s.close_episode_streams(app)
+    s.flush_progress(app, .Stop)
+    let video_id = episode_video_id(s.args.parent_meta_id, video)
+    let saved = app.watch.progress.progress_for_video(video_id, .Some(s.args.parent_meta_id.clone()),
+        video.season, video.episode)
+    let resume = episode_resume(.None, saved)
+    s.fallback.restart(uri, .None)
+    if s.active.url != uri { app.servers.stop_playback(s.active.url) }
+    apply_downloaded_episode(mut s.active, s.args, item, video, uri, nuvio.library.local_subtitles(uri), resume)
+    s.state.controls_visible = true
+    s.restart_player(app, now_ms)
+    true
+}
+
 /// The same player, another source.
 fn Session.restart_player(mut s: Session, app: nuvio.App, now_ms: i64)
     needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
@@ -481,7 +520,18 @@ fn Session.restart_player(mut s: Session, app: nuvio.App, now_ms: i64)
 // ---- the next episode ---------------------------------------------------------------------------
 
 pub fn Session.publish_next(mut s: Session, app: nuvio.App) {
-    s.next.publish_fields(mut s.controls, s.args.is_series(), s.still.countdown, false)
+    // The next episode's picture stays blurred until it was seen, when the setting asks for that.
+    let blurred = s.next.blur_unwatched
+    let shown: Option<EpisodeCard> = match s.next.selected {
+        .Some(c) => .Some(copy_card(c)),
+        .None => match s.next.info { .Some(c) => .Some(copy_card(c)), .None => .None },
+    }
+    if blurred && shown is .Some(c) {
+        if app.watch.watched.is_watched(s.args.parent_meta_id, s.args.parent_meta_type, .Some(c.season), .Some(c.episode)) {
+            blurred = false
+        }
+    }
+    s.next.publish_fields(mut s.controls, s.args.is_series(), s.still.countdown, blurred)
 }
 
 pub fn Session.cancel_next(mut s: Session) {
@@ -556,6 +606,8 @@ pub fn Session.begin_episode_pick(mut s: Session, app: nuvio.App, move video: nu
     if s.next.searching || s.next.countdown.is_some() { return }
     let .Some(card) = episode_card(video) else { return }
     if !card.has_aired { return }
+    // A downloaded copy is played without looking for sources.
+    if s.play_download(app, video, automatic, now_ms) { return }
     if explicit { s.next.selected = .Some(move card) }
     s.next.automatic = automatic
     s.next.preload_triggered = false

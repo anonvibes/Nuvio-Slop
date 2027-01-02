@@ -48,7 +48,7 @@ Differs from Rust or missing:
   No periodic re-sync and no device registration.
 - Copying add-ons or settings to a new profile answers "not available".
 - Home settings list no collection rows, so they cannot be hidden, renamed or reordered there.
-- `playbackSettings.snapshot` has no speech model, and finds no external player on PATH.
+- `playbackSettings.snapshot` has no speech model.
 - Member avatars are not downloaded; profile errors are not logged.
 - Choosing a DNS provider answers "not available".
 

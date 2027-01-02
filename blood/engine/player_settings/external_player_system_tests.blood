@@ -1,0 +1,51 @@
+namespace nuvio.player_settings
+
+// The registry lookup over a pretend registry, and the command-line quoting.
+
+layer PlayerRegistry.Fake: PlayerRegistry {
+    fn read(root: RegistryRoot, path: str, name: str) -> Option<str> {
+        if root == .Machine && path == "Software\\RegisteredApplications" && name == "Some Player" {
+            return .Some("Software\\Some\\Capabilities")
+        }
+        if root == .Machine && path == "Software\\Some\\Capabilities\\FileAssociations" && name == ".mkv" {
+            return .Some("Some.mkv")
+        }
+        if root == .Classes && path == "Some.mkv\\shell\\open\\command" && name == "" {
+            return .Some("\"%NUVIO_APPS%/some.exe\" \"%1\"")
+        }
+        .None
+    }
+    fn value_names(root: RegistryRoot, path: str) -> Vec<str> {
+        if root == .Machine && path == "Software\\RegisteredApplications" { return ["Some Player"] }
+        []
+    }
+    fn key_names(root: RegistryRoot, path: str) -> Vec<str> { [] }
+}
+
+test "players listed in the registry are offered by later screens" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, PlayerRegistry.Fake,
+        std.sys.Env.Fixed(std.sys.EnvMap.from([("NUVIO_APPS", "/apps")])?) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        std.sys.Fs.make_dir_all("/apps")?
+        let _ = try std.sys.Fs.write("/apps/some.exe", std.bytes.of_str(""))
+        scan_registry_players(app.core.storage)
+        let found = scanned_players(app.core.storage)
+        assert found.len() == 1
+        assert found[0].executable == "/apps/some.exe"
+        assert found[0].name == "Some Player"
+        provide { std.sys.Env.Empty } {
+            let listed = available_external_players(app.core.storage, 1)
+            assert listed.len() == 1
+            assert listed[0].name == "Some Player"
+        }
+    }
+}
+
+test "arguments for a player are quoted the way Windows reads them back" {
+    assert quote_argument("--start=5") == "--start=5"
+    assert quote_argument("--title=My Film") == "\"--title=My Film\""
+    assert quote_argument("say \"hi\"") == "\"say \\\"hi\\\"\""
+    assert quote_argument("C:\\My Videos\\") == "\"C:\\My Videos\\\\\""
+    assert quote_argument("") == "\"\""
+}

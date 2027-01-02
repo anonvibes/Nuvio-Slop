@@ -1,0 +1,312 @@
+namespace nuvio.player_settings
+
+// The two things the external player asks of Windows: which video players the registry lists
+// (external_player_platform.rs `registered_video_players`) and how to pass them their arguments.
+// `PlayerRegistry` is the layer tests replace; starting the program is `PlayerHost.launch`.
+
+/// Which of the three registry roots.
+@derive(Copy, std.Eq)
+pub enum RegistryRoot { Classes, User, Machine }
+
+pub service PlayerRegistry {
+    /// A text value; `name` "" is the key's default value.
+    fn read(root: RegistryRoot, path: str, name: str) -> Option<str>;
+    fn value_names(root: RegistryRoot, path: str) -> Vec<str>;
+    fn key_names(root: RegistryRoot, path: str) -> Vec<str>;
+}
+
+pub shareable extern service Advapi {
+    fn open_key(root: u64, @ptr path: [u16], options: u32, access: u32, mut key: u64) -> i32 = "RegOpenKeyExW";
+    fn query_value(key: u64, @ptr name: [u16], reserved: u64, mut kind: u32, @ptr mut data: [u8], mut size: u32) -> i32 = "RegQueryValueExW";
+    fn enum_value(key: u64, index: u32, @ptr mut name: [u16], mut length: u32, reserved: u64, kind: u64, data: u64, size: u64) -> i32 = "RegEnumValueW";
+    fn enum_key(key: u64, index: u32, @ptr mut name: [u16], mut length: u32, reserved: u64, class: u64, class_length: u64, written: u64) -> i32 = "RegEnumKeyExW";
+    fn close_key(key: u64) -> i32 = "RegCloseKey";
+}
+
+const KEY_READ: u32 = 0x20019u32
+const NAME_UNITS: u64 = 4096
+const MAX_ENTRIES: u32 = 4096u32
+
+fn root_handle(root: RegistryRoot) -> u64 {
+    match root {
+        .Classes => 0xFFFF_FFFF_8000_0000u64,
+        .User => 0xFFFF_FFFF_8000_0001u64,
+        .Machine => 0xFFFF_FFFF_8000_0002u64,
+    }
+}
+
+fn open_registry(root: RegistryRoot, path: str) -> Option<u64> needs { Advapi } {
+    if !(std.os.target() is .Windows) { return .None }
+    let key: u64 = 0u64
+    if Advapi.open_key(root_handle(root), nuvio.core.wide(path).view_of(), 0u32, KEY_READ, mut key) != 0 { return .None }
+    .Some(key)
+}
+
+fn read_text(key: u64, name: str) -> Option<str> needs { Advapi } {
+    let data: Vec<u8> = Vec.filled(16384u64, 0u8)
+    let kind: u32 = 0u32
+    let size: u32 = 16384u32
+    let code = Advapi.query_value(key, nuvio.core.wide(name).view_of(), 0u64, mut kind,
+        mut data.items.slice_mut(0u64, 16384u64), mut size)
+    // REG_SZ or REG_EXPAND_SZ.
+    if code != 0 || (kind != 1u32 && kind != 2u32) { return .None }
+    let units: Vec<u16> = []
+    let i: u64 = 0
+    while i + 1 < size.to_u64() {
+        units.push(data[i].to_u16() | (data[i + 1].to_u16() << 8u16))
+        i += 2
+    }
+    .Some(nuvio.core.narrow(units.view_of()))
+}
+
+fn listed_names(key: u64, values: bool) -> Vec<str> needs { Advapi } {
+    let out: Vec<str> = []
+    for index in 0u32..MAX_ENTRIES {
+        let name: Vec<u16> = Vec.filled(NAME_UNITS, 0u16)
+        let length: u32 = NAME_UNITS.to_u32()
+        let code = if values {
+            Advapi.enum_value(key, index, mut name.items.slice_mut(0u64, NAME_UNITS), mut length, 0u64, 0u64, 0u64, 0u64)
+        } else {
+            Advapi.enum_key(key, index, mut name.items.slice_mut(0u64, NAME_UNITS), mut length, 0u64, 0u64, 0u64, 0u64)
+        }
+        if code != 0 { break }
+        out.push(nuvio.core.narrow(name.view_of()))
+    }
+    out
+}
+
+pub layer PlayerRegistry.Windows: PlayerRegistry needs { Advapi } {
+    fn read(root: RegistryRoot, path: str, name: str) -> Option<str> {
+        let .Some(key) = open_registry(root, path) else { return .None }
+        defer { let _ = Advapi.close_key(key) }
+        read_text(key, name)
+    }
+    fn value_names(root: RegistryRoot, path: str) -> Vec<str> {
+        let .Some(key) = open_registry(root, path) else { return [] }
+        defer { let _ = Advapi.close_key(key) }
+        listed_names(key, true)
+    }
+    fn key_names(root: RegistryRoot, path: str) -> Vec<str> {
+        let .Some(key) = open_registry(root, path) else { return [] }
+        defer { let _ = Advapi.close_key(key) }
+        listed_names(key, false)
+    }
+}
+
+/// `%NAME%` replaced by the environment variable, as `RegGetValueW` does for REG_EXPAND_SZ.
+pub fn expand_environment(value: str) -> str needs { std.sys.Env } {
+    let parts = value.split("%")
+    if parts.len() < 3 { return value.clone() }
+    let out = std.bytes.Bytes.new()
+    out.push_str(parts[0])
+    let i: u64 = 1
+    while i < parts.len() {
+        let found: Option<str> = if i + 1 < parts.len() && !parts[i].is_empty() {
+            std.sys.Env.var(parts[i])
+        } else {
+            Option.None
+        }
+        match found {
+            .Some(replacement) => {
+                out.push_str(replacement)
+                out.push_str(parts[i + 1])
+                i += 2
+            },
+            .None => {
+                out.push_str("%")
+                out.push_str(parts[i])
+                i += 1
+            },
+        }
+    }
+    out.to_str() catch { _ => value.clone() }
+}
+
+const HANDLER_EXTENSIONS: str = ".mp4 .mkv .avi .mov .webm .m4v .m3u8"
+
+fn read_value(root: RegistryRoot, path: str, name: str) -> Option<str> needs { PlayerRegistry, std.sys.Env } {
+    let .Some(raw) = PlayerRegistry.read(root, path, name) else { return .None }
+    let value = expand_environment(raw)
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+fn put_id(mut ids: Vec<str>, mut names: Vec<str>, id: str, name: str) {
+    for i in 0..ids.len() {
+        if ids[i] == id { return }
+    }
+    ids.push(id.clone())
+    names.push(name.clone())
+}
+
+/// Every program Windows lists as able to open a video.
+pub fn registered_video_players() -> Vec<VideoHandler> needs { PlayerRegistry, std.sys.Env, std.sys.Fs } {
+    let extensions = HANDLER_EXTENSIONS.split(" ")
+    // Class ids and the friendly name each came with ("" for none).
+    let ids: Vec<str> = []
+    let names: Vec<str> = []
+    let roots: Vec<RegistryRoot> = [.User, .Machine]
+    for r in 0..roots.len() {
+        let root = roots[r]
+        let apps = "Software\\RegisteredApplications"
+        let clients = "Software\\Clients\\Media"
+        let app_names: Vec<str> = []
+        let app_paths: Vec<str> = []
+        let registered = PlayerRegistry.value_names(root, apps)
+        for i in 0..registered.len() {
+            app_names.push(registered[i].clone())
+            app_paths.push(read_value(root, apps, registered[i]) ?? "")
+        }
+        let media = PlayerRegistry.key_names(root, clients)
+        for i in 0..media.len() {
+            let client = media[i].clone()
+            let path = "$clients\\$client\\Capabilities"
+            let known = false
+            for j in 0..app_names.len() {
+                if app_names[j] == client {
+                    app_paths[j] = path.clone()
+                    known = true
+                }
+            }
+            if !known {
+                app_names.push(client.clone())
+                app_paths.push(path.clone())
+            }
+        }
+        for i in 0..app_names.len() {
+            if app_paths[i].is_empty() { continue }
+            let associations = "${app_paths[i]}\\FileAssociations"
+            for e in 0..extensions.len() {
+                if read_value(root, associations, extensions[e]) is .Some(id) { put_id(mut ids, mut names, id, app_names[i]) }
+            }
+        }
+    }
+    for e in 0..extensions.len() {
+        let ext = extensions[e].clone()
+        let choice = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\$ext\\UserChoice"
+        if read_value(.User, choice, "ProgId") is .Some(id) { put_id(mut ids, mut names, id, "") }
+        if read_value(.Classes, ext, "") is .Some(id) { put_id(mut ids, mut names, id, "") }
+        let open_with = PlayerRegistry.value_names(.Classes, "$ext\\OpenWithProgids")
+        for i in 0..open_with.len() { put_id(mut ids, mut names, open_with[i], "") }
+    }
+    let applications = PlayerRegistry.key_names(.Classes, "Applications")
+    for i in 0..applications.len() {
+        let app = "Applications\\${applications[i]}"
+        let supported = PlayerRegistry.value_names(.Classes, "$app\\SupportedTypes")
+        let plays = false
+        for s in 0..supported.len() {
+            let wanted = std.text.lower(supported[s])
+            for e in 0..extensions.len() {
+                if extensions[e] == wanted { plays = true }
+            }
+        }
+        if plays { put_id(mut ids, mut names, app, read_value(.Classes, app, "FriendlyAppName") ?? "") }
+    }
+    let handlers: Vec<VideoHandler> = []
+    let seen: Vec<str> = []
+    for i in 0..ids.len() {
+        let .Some(command) = read_value(.Classes, "${ids[i]}\\shell\\open\\command", "") else { continue }
+        let name: Option<str> = if names[i].is_empty() { Option.None } else { .Some(names[i].clone()) }
+        let .Some(handler) = windows_video_handler(command, name) else { continue }
+        let key = std.text.lower(handler.executable)
+        let known = false
+        for j in 0..seen.len() {
+            if seen[j] == key { known = true }
+        }
+        if !known {
+            seen.push(key)
+            handlers.push(handler.clone())
+        }
+    }
+    handlers
+}
+
+const HANDLER_STORE: str = "nuvio_player_handlers"
+const HANDLER_KEY: str = "handlers"
+
+/// Looks the players up and keeps the list for `external_players`. Runs when the engine starts, so a
+/// player installed later is found at the next start.
+pub fn scan_registry_players(storage: nuvio.core.Storage)
+    needs { PlayerRegistry, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let found = registered_video_players()
+    let usual = installed_players([])
+    for i in 0..usual.len() {
+        found.push(VideoHandler { executable: usual[i].executable.clone(), name: usual[i].app.name.clone(), arguments: [] })
+    }
+    let entries: Vec<str> = []
+    for i in 0..found.len() {
+        let arguments: Vec<str> = []
+        for a in 0..found[i].arguments.len() { arguments.push(json_text(found[i].arguments[a])) }
+        let path = json_text(found[i].executable)
+        let name = json_text(found[i].name)
+        entries.push("{\"executable\":$path,\"name\":$name,\"arguments\":[${std.text.join(arguments, ",")}]}")
+    }
+    storage.put_string(HANDLER_STORE, HANDLER_KEY, .Some("[${std.text.join(entries, ",")}]"))
+}
+
+fn handler_list(value: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    match value {
+        .List { items } => {
+            for i in 0..items.len() { out.push(items[i].clone()) }
+        },
+        _ => {},
+    }
+    out
+}
+
+fn handler_field(value: std.json.Value, key: str) -> std.json.Value {
+    value.get(key) catch { _ => std.json.Value.Null }
+}
+
+fn handler_text(value: std.json.Value) -> Option<str> {
+    match value {
+        .Str { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+/// What the last scan found.
+pub fn scanned_players(storage: nuvio.core.Storage) -> Vec<VideoHandler> needs { std.sys.Fs } {
+    let out: Vec<VideoHandler> = []
+    let .Some(text) = storage.get_string(HANDLER_STORE, HANDLER_KEY) else { return out }
+    let value: std.json.Value = std.json.Value.parse(text) catch { _ => std.json.Value.Null }
+    let entries = handler_list(value)
+    for i in 0..entries.len() {
+        let .Some(path) = handler_text(handler_field(entries[i], "executable")) else { continue }
+        let .Some(name) = handler_text(handler_field(entries[i], "name")) else { continue }
+        let arguments: Vec<str> = []
+        let words = handler_list(handler_field(entries[i], "arguments"))
+        for a in 0..words.len() {
+            if handler_text(words[a]) is .Some(word) { arguments.push(word.clone()) }
+        }
+        out.push(VideoHandler { executable: path.clone(), name: name.clone(), arguments: move arguments })
+    }
+    out
+}
+
+/// One argument quoted the way a Windows program splits its command line again.
+pub fn quote_argument(argument: str) -> str {
+    let plain = !argument.is_empty() && !argument.contains(" ") && !argument.contains("\t") && !argument.contains("\"")
+    if plain { return argument.clone() }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    let slashes: u64 = 0
+    for c in argument.chars() {
+        let u: u32 = c
+        if u == 0x5cu32 {
+            slashes += 1
+            out.push_byte('\\')
+        } else if u == 0x22u32 {
+            for i in 0..slashes + 1 { out.push_byte('\\') }
+            out.push_byte('"')
+            slashes = 0
+        } else {
+            let _ = out.push_scalar(u)
+            slashes = 0
+        }
+    }
+    // Backslashes before the closing quote are doubled.
+    for i in 0..slashes { out.push_byte('\\') }
+    out.push_byte('"')
+    out.to_str() catch { _ => "" }
+}

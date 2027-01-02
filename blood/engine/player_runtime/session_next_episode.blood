@@ -85,6 +85,8 @@ pub struct NextEpisodeState {
     pub was_ended: bool = false
     /// The episode the card state belongs to.
     pub item: Option<str> = .None
+    /// "Blur unwatched episodes", as last read.
+    pub blur_unwatched: bool = false
 }
 
 /// A source change: cancel auto play (the host drops its job); a new episode also forgets the dismissed card.

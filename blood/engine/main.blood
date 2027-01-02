@@ -136,6 +136,9 @@ pub fn main() -> u8
                 } else {
                     let app = App.new(move ready)
                     app.player.set_device_languages(nuvio.player_settings.device_preferred_language_codes())
+                    provide { nuvio.player_settings.Advapi, nuvio.player_settings.PlayerRegistry.Windows } {
+                        nuvio.player_settings.scan_registry_players(app.core.storage)
+                    }
                     run(token, move app)
                 }
             }

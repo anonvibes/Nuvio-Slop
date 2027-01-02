@@ -37,12 +37,14 @@ player (2027-01-02); hosting and episode changes inside the player have no end-t
 
 ## Left out
 
-- in-app YouTube; playing the downloaded copy when moving to another episode inside the player;
-- external player launch (web links do open, on Windows only);
+- in-app YouTube;
+- for the external player: mpv/VLC are started but not followed, so no resume point, watched mark or scrobble
+  comes from them; subtitles are not forwarded to them; the binge group is not saved;
 - copying the party invite (there is no clipboard here; the party code is shown instead);
 - debrid presentation in the panels, Data Saver in auto-play;
-- subtitle auto sync, theme colours, seek previews;
-- watched marks and blur in the episodes panel, the stream info panel and sending a submitted intro;
+- subtitle auto sync (the sync engine is ported in `subsync_*`, but its service and mpv coordinator are not,
+  so there is nothing to switch on yet), theme colours, seek previews;
+- blur of the episode streams header, the stream info panel and sending a submitted intro;
 - the app language comes from the saved setting only.
 
 ## Rust tests not ported

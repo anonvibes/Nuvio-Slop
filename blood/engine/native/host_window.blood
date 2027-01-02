@@ -23,7 +23,7 @@ pub shareable extern service Win32 {
     fn fill_rect(dc: u64, @ptr rect: [i32], brush: u64) -> i32 = "FillRect";
     fn load_cursor(instance: u64, name: u64) -> u64 = "LoadCursorW";
     fn stock_object(index: i32) -> u64 = "GetStockObject";
-    fn shell_execute(hwnd: u64, verb: u64, @ptr file: [u16], parameters: u64, folder: u64, show: i32) -> u64 = "ShellExecuteW";
+    fn shell_execute(hwnd: u64, verb: u64, @ptr file: [u16], @ptr parameters: [u16], folder: u64, show: i32) -> u64 = "ShellExecuteW";
 }
 
 pub const SHOW_HIDDEN: i32 = 0
@@ -33,7 +33,15 @@ pub const SHOW_NORMAL: i32 = 1
 /// a number above 32 when it worked. Callers check the address first (`is_web_url`).
 pub fn shell_open(target: str, show: i32) -> bool needs { std.Unsafe, Win32 } {
     let text = nuvio.core.wide(target)
-    Win32.shell_execute(0u64, 0u64, text.view_of(), 0u64, 0u64, show) > 32u64
+    let none = nuvio.core.wide("")
+    Win32.shell_execute(0u64, 0u64, text.view_of(), none.view_of(), 0u64, show) > 32u64
+}
+
+/// Starts a program with its command line. It keeps running on its own.
+pub fn start_program(program: str, arguments: str) -> bool needs { std.Unsafe, Win32 } {
+    let file = nuvio.core.wide(program)
+    let line = nuvio.core.wide(arguments)
+    Win32.shell_execute(0u64, 0u64, file.view_of(), line.view_of(), 0u64, SHOW_NORMAL) > 32u64
 }
 
 pub shareable extern service HostEntry {

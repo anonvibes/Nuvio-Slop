@@ -27,5 +27,7 @@ pub service PlayerHost {
     fn set_volume_fade(fraction: f32);
     /// Opens a web page in the user's browser.
     fn open_url(url: str) -> bool;
+    /// Starts an external video player and leaves it running. `arguments` is one quoted command line.
+    fn launch(program: str, arguments: str) -> bool;
 }
 

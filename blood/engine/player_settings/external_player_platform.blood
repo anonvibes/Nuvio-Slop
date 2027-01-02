@@ -501,7 +501,7 @@ priv fn custom_player(file: str) -> Option<InstalledPlayer> needs { std.sys.Fs }
 
 /// The usual players plus the program the user picked.
 pub fn external_players(storage: nuvio.core.Storage, profile_id: i32) -> Vec<InstalledPlayer> needs { std.sys.Fs, std.sys.Env } {
-    let installed = installed_players([])
+    let installed = installed_players(scanned_players(storage))
     let custom: Option<InstalledPlayer> = match (PlayerSettingsStorage { profile_id: profile_id }).load_custom_player_path(storage) {
         .Some(path) => custom_player(path),
         .None => .None,

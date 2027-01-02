@@ -14,8 +14,8 @@ Evidence: `blood test engine/player_settings` from `blood/` (native), 66 pass (R
 | player_track_preference_storage.rs | player_track_preference_storage.blood | done |
 | player_settings_repository.rs | player_settings_repository.blood | done; see notes |
 | player_track_selection.rs | player_track_selection.blood | done |
-| external_player_platform.rs | external_player_platform.blood | partly: no Windows registry lookup, file dialog, or `external_playback_session` |
-| external_playback.rs | external_playback.blood | partly: tracker and mpv/VLC reply parsing done; starting the player, reading its pipe/socket, saving progress and scrobbling are not |
+| external_player_platform.rs | external_player_platform.blood | done except the file dialog and `external_playback_session`; the registry lookup is `external_player_system.blood` |
+| external_playback.rs | external_playback.blood | partly: tracker and mpv/VLC reply parsing done; reading its pipe/socket, saving progress and scrobbling are not ported |
 | subtitle_repository.rs | subtitle_repository.blood | done except reading the installed add-ons (passed in); the caller passes the add-ons; the player runs it on its job thread |
 | subtitle_fonts.rs | subtitle_fonts.blood | done |
 | player_live_stats.rs | player_live_stats.blood | done |
@@ -33,7 +33,9 @@ Bridge methods not ported (they answer with an error, or are not registered)
 - The snapshot reports the speech model as unsupported.
 - No "integration preferences changed" marker or credential sync after an edit.
 - Handlers have no environment (worker threads), so through the bridge there is no device language
-  and no player found on PATH. Core would need to pass the startup environment to handlers.
+  and no PATH lookup. Players are therefore looked up once when the engine starts (registry, plus the usual mpv
+  and VLC places) and kept in storage: one installed later shows after a restart. The Windows registry and
+  ShellExecuteW calls have only run against pretend ones.
 - The active profile is read from the saved profile list.
 
 Other notes

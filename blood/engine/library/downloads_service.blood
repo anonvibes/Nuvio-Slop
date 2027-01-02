@@ -851,3 +851,31 @@ pub fn DownloadsService.run_next(s: DownloadsService, core: nuvio.core.Core, cha
     changed()
     true
 }
+
+/// The finished copy of an episode whose file is still there (`find_playable_download`): by video id,
+/// else by title and numbers. Its `local_file_uri` is where the file is now.
+pub fn DownloadsService.playable(s: DownloadsService, core: nuvio.core.Core, profile_id: i32, parent_meta_id: str,
+    season: Option<i32>, episode: Option<i32>, video_id: str) -> Option<DownloadItem> needs { std.sys.Fs, std.sys.Clock } {
+    s.ensure_loaded(core, profile_id)
+    let items = s.items()
+    let numbered = season.is_some() && episode.is_some()
+    let dir = downloads_dir(core)
+    for by_id in [true, false] {
+        for item in items {
+            let same = if by_id {
+                !video_id.trim().is_empty() && item.video_id == video_id
+            } else {
+                item.parent_meta_id == parent_meta_id
+                    && (if numbered { item.season_number == season && item.episode_number == episode }
+                        else { item.season_number.is_none() && item.episode_number.is_none() })
+            }
+            if !same || item.status != .Completed { continue }
+            if resolve_local_file_uri(dir, item.local_file_uri, item.file_name) is .Some(uri) {
+                let found = item.clone()
+                found.local_file_uri = .Some(uri.clone())
+                return .Some(found)
+            }
+        }
+    }
+    .None
+}

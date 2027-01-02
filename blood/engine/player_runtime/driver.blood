@@ -88,6 +88,18 @@ pub fn Driver.run_commands(mut d: Driver, app: nuvio.App, now_ms: i64)
                 d.stop(app)
                 app.player.reply(Reply { ticket: ticket })
             },
+            .Launch { ticket, program, arguments } => {
+                d.stop(app)
+                if PlayerHost.launch(program, arguments) {
+                    app.player.set_state("external")
+                    app.player.publish(app.bridge)
+                    app.player.reply(Reply { ticket: ticket, host: "external" })
+                } else {
+                    app.player.failed("UNAVAILABLE")
+                    app.player.publish(app.bridge)
+                    app.player.reply(Reply { ticket: ticket, code: "UNAVAILABLE", message: EXTERNAL_PLAYER_UNAVAILABLE })
+                }
+            },
             .OpenUrl { ticket, url } => {
                 if PlayerHost.open_url(url) {
                     app.player.set_state("external")

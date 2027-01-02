@@ -58,6 +58,10 @@ layer PlayerHost.Fake(handle: u64): PlayerHost {
     fn set_display_sleep_inhibited(inhibited: bool) {}
     fn set_volume_fade(fraction: f32) {}
     fn open_url(url: str) -> bool { false }
+    fn launch(program: str, arguments: str) -> bool {
+        note(handle, "launch $program $arguments")
+        !program.contains("broken")
+    }
 }
 
 priv fn film_stream() -> nuvio.streams.StreamItem {
@@ -87,6 +91,7 @@ priv fn begin(app: nuvio.App, mut driver: Driver, ticket: u64, embedded: Option<
                 plan: move ready })
         },
         .External { url } => { assert false },
+        .App { program, arguments } => { assert false },
     }
     driver.run_commands(app, 1000i64)
 }
@@ -273,5 +278,87 @@ test "a trailer plays without being kept as watched" {
         driver.stop(app)
         assert seen(h) == "attach Teaser,release"
         assert app.watch.progress.progress_for_video("trailer:k", .Some("trailer:k"), .None, .None).is_none()
+    }
+}
+
+test "the episodes panel ticks watched episodes and moves to a downloaded copy" {
+    let h = new_host()
+    let p = new_recorder()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let profile = nuvio.watch.active_profile_id(app)
+        app.watch.watched.ensure_loaded(app.core, profile)
+        let seen_first = nuvio.watch.WatchedItem { id: "tt2", type_: "series", name: "Show", season: .Some(1),
+            episode: .Some(1), marked_at_epoch_ms: 1i64 }
+        let _ = app.watch.watched.mark_local(app.core, profile, [seen_first], true)
+        // The second episode is downloaded.
+        let path = "${nuvio.library.downloads_dir(app.core)}/two.mkv"
+        let _ = try std.sys.Fs.make_dir_all(nuvio.library.downloads_dir(app.core))
+        let _ = try std.sys.Fs.write(path, std.bytes.of_str("video"))
+        let item = nuvio.library.DownloadItem { id: "d", content_type: "series", parent_meta_id: "tt2",
+            parent_meta_type: "series", video_id: "tt2:1:2", title: "Show", season_number: .Some(1),
+            episode_number: .Some(2), stream_title: "Saved two", provider_name: "A", source_url: "https://cdn.example/2.mkv",
+            file_name: "two.mkv", status: .Completed, created_at_epoch_ms: 1i64, updated_at_epoch_ms: 1i64 }
+        app.core.storage.put_string("nuvio_downloads", nuvio.core.profile_key("downloads", profile),
+            .Some(nuvio.library.encode_download_items([item])))
+
+        let videos = std.json.decode<Vec<nuvio.content.MetaVideo>>(
+            "[{\"id\":\"tt2:1:1\",\"title\":\"One\",\"season\":1,\"episode\":1},{\"id\":\"tt2:1:2\",\"title\":\"Two\",\"season\":1,\"episode\":2}]")?
+        let meta = nuvio.content.MetaDetails { id: "tt2", type_: "series", name: "Show", videos: move videos }
+        let driver = Driver.new()
+        let id = app.player.register_stream(film_stream(), .Some(meta), .Some("tt2:1:1"), "series", "tt2")
+        let .Player { plan } = prepare_start(app, start_call(id))? else { assert false; return }
+        app.player.send(Command.Start { ticket: 1u64, generation: app.bridge.playback_generation(), plan: move plan })
+        driver.run_commands(app, 1000i64)
+        give(h, .Attached)
+        driver.tick(app, 1250i64)
+        give(h, .Control { kind: "episodes", value: 0.0 })
+        driver.tick(app, 1500i64)
+        let rows: str = ""
+        if driver.session is .Some(s) { rows = s.controls.to_json() }
+        assert rows.contains("\"isWatched\":true") && rows.contains("\"isWatched\":false")
+
+        give(h, .Control { kind: "selectEpisode", value: 1.0 })
+        driver.tick(app, 1750i64)
+        let url: str = ""
+        if driver.session is .Some(s) { url = s.active.url.clone() }
+        assert url.ends_with("two.mkv") && url.starts_with("file:")
+        assert seen(h).contains("replace")
+    }
+}
+
+test "a start with an external player chosen launches that program instead of the built-in player" {
+    let h = new_host()
+    let p = new_recorder()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null, std.sys.Env.Empty,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let profile = nuvio.watch.active_profile_id(app)
+        std.sys.Fs.make_dir_all("/apps")?
+        let _ = try std.sys.Fs.write("/apps/My player.exe", std.bytes.of_str(""))
+        let picked = nuvio.player_settings.select_custom_player(app.core.storage, profile, "/apps/My player.exe")
+        let id: str = if picked is .Some(player) { player.id.clone() } else { "" }
+        let _ = app.player_settings.repository.set_external_player_id(app.core.storage, profile, .Some(id))
+        let _ = app.player_settings.repository.set_external_player_enabled(app.core.storage, profile, true)
+        let stream = app.player.register_stream(film_stream(), .Some(film()), .Some("tt1"), "movie", "tt1")
+        let driver = Driver.new()
+        match move prepare_start(app, start_call(stream))? {
+            .App { program, arguments } => {
+                assert program == "/apps/My player.exe"
+                assert arguments.contains("https://cdn.example/film.mkv")
+                app.player.send(Command.Launch { ticket: 7u64, program: program, arguments: arguments })
+            },
+            _ => { assert false },
+        }
+        driver.run_commands(app, 1000i64)
+        assert code_of(app, 7u64) == "ok external"
+        assert !driver.has_session()
+        assert seen(h).contains("launch /apps/My player.exe")
+        app.player.send(Command.Launch { ticket: 8u64, program: "/apps/broken.exe", arguments: "" })
+        driver.run_commands(app, 2000i64)
+        assert code_of(app, 8u64) == "UNAVAILABLE"
     }
 }
