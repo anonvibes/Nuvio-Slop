@@ -1,7 +1,7 @@
 # social
 
 Evidence: `blood test engine/social` from `blood/` (58, native), `blood check engine` clean and
-`blood build` in `engine/` (2027-01-02). Stand-in servers only; nothing was run on Windows or against
+`blood build` in `engine/` (2027-01-02), also on Windows. Stand-in servers only, never
 real Discord.
 
 | Rust file | Blood file | State |
@@ -13,7 +13,7 @@ real Discord.
 | party_repository.rs | party_repository.blood, party_actions.blood, party_runner.blood | done |
 | party_channel.rs | party_channel.blood | done; tested against a stand-in live channel |
 | party_bridge.rs, mod.rs | party_bridge.blood, service.blood | every method and snapshot wired |
-| discord_presence_manager.rs | discord_activity.blood, discord_client.blood | done; tested against a stand-in on a Unix socket |
+| discord_presence_manager.rs | discord_activity.blood, discord_client.blood | done; tested against a stand-in on a Windows named pipe (a Unix socket elsewhere) |
 
 The watch party inside the player is in `player_runtime/session_party_host.blood`.
 
@@ -22,7 +22,7 @@ The watch party inside the player is in `player_runtime/session_party_host.blood
 - Notifications have no bridge methods in Rust either; the one setting is synced by account.
 - Party server calls run on the party thread, so a slow call delays reading the live channel.
 - The server's party switch is not re-read when the app returns to the foreground.
-- Discord: opening and reading the Windows named pipe has not been tried on Windows. Reading waits with
+- Discord: never tried with the real Discord app. Reading waits with
   no time limit, so a Discord that stops answering would delay app shutdown.
 - `run_social` starts both the party and Discord threads: one more `fork` in `bridge.serve` fails to
   lower with Blood 0.0.30 (`BIR ownership rule UseUninit`), and `blood check` does not catch it.

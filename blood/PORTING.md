@@ -22,6 +22,7 @@ first line `namespace nuvio.<area>` (subfolders: `nuvio.<area>.<sub>`). Rust tes
 
 - While coding, run only what you touched: `blood test engine -k "words in the test name" --dev`. After a failure: `--failed`.
 - Run all tests of the part you changed (engine, app or player) once, just before the commit. Not the other parts.
+  For the engine on Windows: `powershell -File tools/test-engine.ps1 <blood.exe>` runs everything in three groups at once.
 - Build only the part you changed, with `--dev`. `--release` is for measuring speed and for the copy the owner opens.
 - One build or test at a time on a computer. Never clear the caches or `target` folders.
 - On Windows leave out `--engine vm`: tests that draw, use files or call Windows are refused there.
