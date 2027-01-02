@@ -43,10 +43,11 @@ pub fn ready_port(output: str) -> Option<u16> {
 }
 
 /// The environment for the engine: ours, minus anything that would point it at real data.
+/// The throwaway account stays: the engine opens it only in a folder of its own.
 fn engine_env(data_dir: str) -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
-        if name.starts_with("NUVIO_ENGINE_") { continue }
+        if name.starts_with("NUVIO_ENGINE_") && !(name == "NUVIO_ENGINE_TEST_ACCOUNT" && value == "1") { continue }
         if name.starts_with("=") { continue }
         out.push("$name=$value")
     }

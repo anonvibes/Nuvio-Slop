@@ -110,6 +110,7 @@ pub fn draw_streams(mut v: ui.View<Msg>, s: State) {
                         let shown = 0u64
                         for g in 0..s.mine.groups.len() {
                             if !s.mine.filter.is_empty() && s.mine.filter != s.mine.groups[g].id { continue }
+                            if s.mine.filter.is_empty() && s.mine.groups[g].streams.is_empty() && s.mine.groups[g].error.is_empty() { continue }
                             v.col_at("group", g, ui.Box { gap: 10.0 }) { mut v =>
                                 if s.mine.filter.is_empty() { v.text("h", shorten(s.mine.groups[g].name, 40u64), head) }
                                 if !s.mine.groups[g].error.is_empty() { v.text("e", shorten(s.mine.groups[g].error, 70u64), muted) }
