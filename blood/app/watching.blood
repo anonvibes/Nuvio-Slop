@@ -339,6 +339,7 @@ pub fn State.resume_continue(mut s: State, video: str, from_beginning: bool) {
 }
 
 pub fn State.play_card(mut s: State, c: Continue, from_beginning: bool) {
+    s.end_trailer()
     if c.kind == "cloud" {
         s.change("cloud.play", "{\"itemKey\":${quoted(c.id)},\"videoId\":${quoted(c.video)},\"startFromBeginning\":$from_beginning}")
         return

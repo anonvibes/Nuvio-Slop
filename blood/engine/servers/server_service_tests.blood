@@ -98,3 +98,19 @@ test "a server stream is prepared and what it plays is reported" {
         assert rows[1].title_for(false).contains("Movies")
     }
 }
+
+test "signing out, or deleting a profile, forgets its servers" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        stand_in_jellyfin()
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let connect = r#"{"provider":"jellyfin","address":"http://den:8096","username":"Sam","password":"pw"}"#
+        let _ = handle(app, call_of("servers.connect", connect))?
+        assert app.servers.list(app.core, 1).len() == 1
+        app.servers.remove_profile(app.core, 1)
+        assert app.servers.list(app.core, 1).is_empty()
+        let _ = handle(app, call_of("servers.connect", connect))?
+        nuvio.account.wipe_account_data(app)
+        assert app.servers.list(app.core, 1).is_empty()
+    }
+}

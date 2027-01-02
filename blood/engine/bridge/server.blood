@@ -9,6 +9,8 @@ namespace nuvio.bridge
 const BESIDE_WORKERS: u64 = 4
 /// Stream sources asked at once.
 const STREAM_WORKERS: u64 = 8
+/// One for the player's lookups, the others for the searches of its sources and episodes panels.
+const PLAYER_JOB_WORKERS: u64 = 3
 /// Downloads running at once; further ones wait their turn.
 const DOWNLOAD_WORKERS: u64 = 3
 /// How often the sign-in is checked for renewal.
@@ -565,7 +567,9 @@ fn playback_threads(app: nuvio.App)
     scope {
         let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         workers.push_linear(fork { nuvio.player_runtime.drive(app) })
-        workers.push_linear(fork { nuvio.player_runtime.work(app) })
+        for i in 0..PLAYER_JOB_WORKERS {
+            workers.push_linear(fork { nuvio.player_runtime.work(app, i > 0u64) })
+        }
         workers.push_linear(fork { nuvio.player_runtime.notify(app) })
         for i in 0..STREAM_WORKERS {
             workers.push_linear(fork { nuvio.streams.fetch(app) })

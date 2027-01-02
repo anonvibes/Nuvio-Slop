@@ -357,6 +357,7 @@ fn State.open_streams(mut s: State, video_id: str, season: u64, episode: u64, ep
         .Some(m) => m,
         .None => return,
     }
+    s.end_trailer()
     s.mine.kind = m.kind.clone()
     s.mine.title_id = s.details_id.clone()
     s.mine.video_id = video_id.clone()
@@ -433,6 +434,13 @@ fn State.stop_playback(mut s: State) {
     s.mine.player_on = false
     s.mine.play_request = ""
     s.mine.playing = ""
+}
+
+fn State.trailer_on(s: State) -> bool { s.mine.playing.starts_with("trailer:") }
+
+/// A trailer never outlives its title page, and never stands in the way of the film.
+fn State.end_trailer(mut s: State) {
+    if s.trailer_on() { s.stop_playback() }
 }
 
 fn State.open_person(mut s: State, ix: u64) {
@@ -531,10 +539,13 @@ pub fn State.flow(mut s: State, move msg: FlowMsg) {
         .PlayStream { group, ix } => s.play_stream(group, ix),
         .StopPlayback => s.go_back(),
         .OpenTrailer(i) => {
+            s.end_trailer()
             if i < s.mine.trailers.len() && s.mine.play_request.is_empty() && !s.mine.player_on {
                 let t = s.mine.trailers[i].url.clone()
+                let kind = match s.details.media { .Some(m) => m.kind.clone(), .None => "" }
                 s.mine.playing = "trailer:$t"
-                s.mine.play_request = s.call("trailers.play", obj2("url", quoted(t), "title", quoted(trailer_title(s, i))))
+                // The title goes along: a kids profile may only see trailers of what it may see.
+                s.mine.play_request = s.call("trailers.play", "{\"url\":${quoted(t)},\"title\":${quoted(trailer_title(s, i))},\"type\":${quoted(kind)},\"id\":${quoted(s.details_id)}}")
             }
         },
         .ToggleWatched => s.toggle_title_watched(),
@@ -578,11 +589,12 @@ pub fn State.flow_error(mut s: State, id: str, code: str, message: str) -> bool 
         if code.starts_with("PROFILE_CREATED_") { s.x.drafts.insert("copy:made", "yes") }
     } else if id == s.mine.play_request {
         s.mine.play_request = ""
-        let trailer = s.mine.playing.starts_with("trailer:")
+        let trailer = s.trailer_on()
         let url = if trailer { s.mine.playing[8u64..s.mine.playing.len()].clone() } else { "" }
         s.mine.playing = ""
         s.mine.player_on = false
         if trailer {
+            if code.starts_with("KIDS") { s.notice = message.clone(); return true }
             // YouTube itself plays what the built-in player cannot.
             if code != "CANCELLED" { let _ = s.call("app.openExternal", obj("url", quoted(url))) }
             return true
@@ -671,10 +683,11 @@ pub fn State.flow_topic(mut s: State, topic: str, data: std.json.Value) {
     } else if topic == "playback" {
         let state = json_str(data, "state")
         if s.mine.player_on && (state == "stopped" || state == "failed" || state == "cancelled") {
+            let trailer = s.trailer_on()
             s.mine.player_on = false
             s.mine.playing = ""
             // Watched to the end or closed in the player: back to where Play was pressed.
-            if state == "stopped" && s.screen == .Streams { s.go_back() }
+            if state == "stopped" && s.screen == .Streams && !trailer { s.go_back() }
         } else if s.mine.auto.stopping && state == "stopped" {
             s.mine.auto.stopping = false
             s.reread_progress()

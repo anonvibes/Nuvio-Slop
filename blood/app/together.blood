@@ -7,6 +7,8 @@ namespace nuvioapp
 const CODE_LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 /// What was typed, as a party code: capitals, no spaces, six at most.
+fn join_party(s: State) -> Act { fetch("party.join", obj("code", quoted(s.draft("party:code"))), "partyJoined") }
+
 pub fn party_code(typed: str) -> str {
     let up = std.text.upper(typed)
     let out = ""
@@ -134,8 +136,11 @@ pub fn draw_party(mut v: ui.View<Msg>, s: State) {
                     font: ui.Font.sized(20.0, FACE_STRONG), color: .Some(field_ink(s.draft("party:code"))), caret_ink: .Some(rgb(TEXT)), bg: .Some(rgb(0x101012u32)),
                     border: .Some(rgb(0x3A3F44u32)), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(14.0, 11.0),
                 })
-                v.field("field", "ABC 123", s.draft("party:code"), ui.FieldSpec { w: .Fixed { pt: 412.0 }, h: .Fixed { pt: 50.0 }, style: field },
-                    { move text => Msg.Extra(ExtraMsg.Draft { key: "party:code", text: party_code(text) }) })
+                v.col("box", ui.Box { w: .Hug }) { mut v =>
+                    v.field("field", "ABC 123", s.draft("party:code"), ui.FieldSpec { w: .Fixed { pt: 412.0 }, h: .Fixed { pt: 50.0 }, style: field },
+                        { move text => Msg.Extra(ExtraMsg.Draft { key: "party:code", text: party_code(text) }) })
+                    if s.draft("party:code").len() == 6u64 && !busy { v.on_key(ui.KeyIn.Enter, ui.Mods {}, click(join_party(s))) }
+                }
             }
             let error = s.draft("party:error")
             if !error.is_empty() { paragraph(mut v, "error", error, 54u64, 2u64, 14.0, DANGER) }
@@ -152,7 +157,7 @@ pub fn draw_party(mut v: ui.View<Msg>, s: State) {
                 } else {
                     let typed = s.draft("party:code")
                     small_button(mut v, "join", if busy { "Joining…" } else { "Join" }, 100.0, typed.len() == 6u64 && !busy,
-                        click(fetch("party.join", obj("code", quoted(typed)), "partyJoined")))
+                        click(join_party(s)))
                 }
             }
         }

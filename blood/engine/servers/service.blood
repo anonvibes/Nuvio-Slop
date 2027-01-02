@@ -139,7 +139,10 @@ pub fn Service.clear_local_state(s: Service, core: nuvio.core.Core) needs { std.
 }
 
 pub fn Service.remove_profile(s: Service, core: nuvio.core.Core, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
-    s.saved.with { mut v => v.repo.remove_profile(core.storage, profile_id) }
+    s.saved.with { mut v =>
+        v.generation += 1
+        v.repo.remove_profile(core.storage, profile_id)
+    }
 }
 
 pub fn Service.connection(s: Service, core: nuvio.core.Core, profile_id: i32, connection_id: str) -> Option<ServerConnection>

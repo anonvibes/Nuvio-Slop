@@ -5,20 +5,34 @@ namespace nuvio.watch
 // and queues what add-ons and connected trackers are told (player_runtime/notices.blood). Not ported: the
 // Simkl anime watched fallback.
 
-// Marks episodes or titles seen. A series marked again is offered as "up next" again.
+/// A series watched again is offered as "up next" again.
+pub fn offer_next_up_again(app: nuvio.App, profile_id: i32, series: [str]) needs { std.sys.Fs, std.sys.Clock } {
+    if series.len() == 0u64 { return }
+    let preferences = ContinueWatchingPreferencesRepository.new()
+    preferences.ensure_loaded(app.core.storage, profile_id)
+    let dismissed = preferences.ui_state().dismissed_next_up_keys.clone()
+    for id in series {
+        if dismissed.contains(nuvio.content.uni_trim(id)) {
+            preferences.remove_dismissed_next_up_keys_for_content(app.core.storage, profile_id, id)
+        }
+    }
+    ContinueWatchingPreferencesRepository.close(move preferences)
+}
+
+// Marks episodes or titles seen.
 pub fn mark_watched_all(app: nuvio.App, profile_id: i32, items: [WatchedItem])
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    mark_items(app, profile_id, items, true)
+}
+
+fn mark_items(app: nuvio.App, profile_id: i32, items: [WatchedItem], to_addons: bool)
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let series: Vec<str> = []
     for i in items { if i.is_episode() && !series.contains(i.id) { series.push(i.id.clone()) } }
-    if !series.is_empty() {
-        let preferences = ContinueWatchingPreferencesRepository.new()
-        preferences.ensure_loaded(app.core.storage, profile_id)
-        for id in series { preferences.remove_dismissed_next_up_keys_for_content(app.core.storage, profile_id, id) }
-        ContinueWatchingPreferencesRepository.close(move preferences)
-    }
+    offer_next_up_again(app, profile_id, series.view_of())
     // Add-ons hear only of what was not already seen.
     let changed: Vec<WatchedItem> = []
-    if has_library_addon(app) {
+    if to_addons && has_library_addon(app) {
         app.watch.watched.ensure_loaded(app.core, profile_id)
         for i in items {
             if !app.watch.watched.is_watched(i.id, i.type_, i.season, i.episode) { changed.push(i.clone()) }
@@ -33,10 +47,15 @@ pub fn mark_watched_all(app: nuvio.App, profile_id: i32, items: [WatchedItem])
 
 pub fn unmark_watched_all(app: nuvio.App, profile_id: i32, items: [WatchedItem])
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    unmark_items(app, profile_id, items, true)
+}
+
+fn unmark_items(app: nuvio.App, profile_id: i32, items: [WatchedItem], to_addons: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let removed = app.watch.watched.unmark_local(app.core, profile_id, items, true)
     app.watch.watched.push_deletes(app.core, app.bridge, profile_id, removed)
     nuvio.servers.watched_changed(app, removed, false)
-    if has_library_addon(app) { tell_addons(app, removed, "unwatched") }
+    if to_addons && has_library_addon(app) { tell_addons(app, removed, "unwatched") }
     if !removed.is_empty() { app.player.tell(nuvio.player_runtime.Notice.History { profile_id: profile_id, items: move removed, remove: true }) }
 }
 
@@ -81,7 +100,8 @@ pub fn clear_progress_for(app: nuvio.App, profile_id: i32, video_ids: [str], par
     send_provider_removals(app, profile_id)
 }
 
-// A series is marked seen when every released episode of its main seasons is, and unmarked when not.
+// A series is marked seen when every released episode of its main seasons is, and unmarked when not. Add-ons
+// were told about the episode itself; the whole series would be wrong.
 pub fn reconcile_series_watched_state(app: nuvio.App, profile_id: i32, meta: nuvio.content.MetaDetails)
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if !is_series_like_watching_content_type(meta.type_) { return }
@@ -102,9 +122,9 @@ pub fn reconcile_series_watched_state(app: nuvio.App, profile_id: i32, meta: nuv
     let item = to_series_watched_item(meta, 0i64)
     let marked = app.watch.watched.is_watched(meta.id, meta.type_, .None, .None)
     if should_mark {
-        if !marked { mark_watched_all(app, profile_id, [item]) }
+        if !marked { mark_items(app, profile_id, [item], false) }
     } else if marked {
-        unmark_watched_all(app, profile_id, [item])
+        unmark_items(app, profile_id, [item], false)
     }
 }
 

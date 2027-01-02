@@ -91,6 +91,8 @@ struct Shared {
     replies: Vec<Reply> = []
     jobs: Vec<Job> = []
     notices: Vec<Notice> = []
+    /// The player thread has stopped: no more notices come.
+    ended: bool = false
     results: Vec<JobResult> = []
     streams: Vec<StreamRecord> = []
     sources: StreamPanel = StreamPanel {}
@@ -243,13 +245,22 @@ pub fn Runtime.queue(r: Runtime, move job: Job) {
     }
 }
 
-pub fn Runtime.take_job(r: Runtime) -> Option<Job> {
+/// The oldest stream search, or (`searches` false) the oldest other job.
+pub fn Runtime.take_job(r: Runtime, searches: bool) -> Option<Job> {
     r.shared.with { mut s =>
         let first: Option<Job> = .None
-        if !s.jobs.is_empty() { first = try s.jobs.remove(0u64) }
+        let at: Option<u64> = .None
+        for i in 0..s.jobs.len() {
+            if at.is_none() && (s.jobs[i] is .StreamSearch { .. }) == searches { at = .Some(i) }
+        }
+        if at is .Some(i) { first = try s.jobs.remove(i) }
         move first
     }
 }
+
+pub fn Runtime.ended(r: Runtime) -> bool { r.shared.with { s => s.ended } }
+
+fn Runtime.set_ended(r: Runtime) { r.shared.with { mut s => s.ended = true } }
 
 pub fn Runtime.tell(r: Runtime, move notice: Notice) {
     let carried: Vec<Notice> = []

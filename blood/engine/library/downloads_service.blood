@@ -30,6 +30,8 @@ struct DownloadsState {
     tickets: Vec<Ticket> = [],
     next_ticket: u64 = 0u64,
     running: Vec<str> = [],
+    /// Removed or replaced while a thread was still writing: that thread deletes its part.
+    discarded: Vec<str> = [],
     speeds: Vec<SpeedSample> = [],
     /// Finished downloads whose subtitles are still to be looked at.
     subtitles: Vec<str> = [],
@@ -265,6 +267,21 @@ priv fn DownloadsService.replace(s: DownloadsService, core: nuvio.core.Core, ite
     }
 }
 
+/// Like `revoke`, for a download that is going away.
+priv fn DownloadsService.discard(s: DownloadsService, id: str) {
+    s.revoke(id)
+    s.state.with { mut v => if v.running.contains(id) { v.discarded.push(id.clone()) } }
+}
+
+/// True once for a discarded download.
+priv fn DownloadsService.was_discarded(s: DownloadsService, id: str) -> bool {
+    s.state.with { mut v =>
+        let found = v.discarded.contains(id)
+        v.discarded.retain { x => x != id }
+        found
+    }
+}
+
 /// Stops a transfer of this download (it notices between chunks).
 priv fn DownloadsService.revoke(s: DownloadsService, id: str) {
     s.state.with { mut v =>
@@ -307,7 +324,7 @@ pub fn DownloadsService.resume(s: DownloadsService, core: nuvio.core.Core, id: s
 
 pub fn DownloadsService.remove(s: DownloadsService, core: nuvio.core.Core, id: str) needs { std.sys.Fs, std.sys.Clock } {
     let .Some(item) = s.item(id) else { return }
-    s.revoke(id)
+    s.discard(id)
     remove_files(core, item)
     s.state.with { mut v =>
         let kept: Vec<DownloadItem> = []
@@ -427,7 +444,7 @@ pub fn DownloadsService.enqueue(s: DownloadsService, core: nuvio.core.Core, prof
         if replaced.is_none() && existing.logical_content_key() == key { replaced = .Some(existing.clone()) }
     }
     if replaced is .Some(old) {
-        s.revoke(old.id)
+        s.discard(old.id)
         remove_files(core, old)
     }
     s.state.with { mut v =>
@@ -615,7 +632,7 @@ fn close_body(move handle: http.BodyHandle) needs { http.Client } {
 }
 
 /// Appends the body to `temp`; reports at most once a second.
-priv fn DownloadsService.copy_body(s: DownloadsService, core: nuvio.core.Core, changed: () -> (), id: str, ticket: u64, mut handle: http.BodyHandle,
+priv fn DownloadsService.copy_body(s: DownloadsService, core: nuvio.core.Core, changed: () -> (), stopping: () -> bool, id: str, ticket: u64, mut handle: http.BodyHandle,
     temp: str, starting: i64, total: Option<i64>, end_exclusive: Option<i64>) -> TransferEnd
     needs { http.Client, std.sys.Fs, std.sys.Clock } {
     let how: std.sys.OpenHow = if starting > 0 { .Append } else { .Truncate }
@@ -630,7 +647,7 @@ priv fn DownloadsService.copy_body(s: DownloadsService, core: nuvio.core.Core, c
         defer std.sys.Fs.close_quiet(move fd)
         let done = false
         while !done {
-            if !s.wanted(id, ticket) {
+            if stopping() || !s.wanted(id, ticket) {
                 end = .Stopped
                 break
             }
@@ -672,7 +689,7 @@ priv fn DownloadsService.copy_body(s: DownloadsService, core: nuvio.core.Core, c
 }
 
 /// One request (following redirects) and its body.
-priv fn DownloadsService.transfer(s: DownloadsService, core: nuvio.core.Core, changed: () -> (), item: DownloadItem, ticket: u64, temp: str) -> TransferEnd
+priv fn DownloadsService.transfer(s: DownloadsService, core: nuvio.core.Core, changed: () -> (), stopping: () -> bool, item: DownloadItem, ticket: u64, temp: str) -> TransferEnd
     needs { http.Client, std.sys.Fs, std.sys.Clock } {
     let _ = try std.sys.Fs.make_dir_all(downloads_dir(core))
     let resume_from = file_len(temp)
@@ -731,7 +748,7 @@ priv fn DownloadsService.transfer(s: DownloadsService, core: nuvio.core.Core, ch
             let length: Option<i64> = match headers.get("content-length") { .Some(l) => number(l.trim()), .None => .None }
             if length is .Some(n) && n > 0 { total = .Some(if partial { starting + n } else { n }) }
         }
-        let end = s.copy_body(core, changed, item.id, ticket, mut handle, temp, starting, total, fresh_end)
+        let end = s.copy_body(core, changed, stopping, item.id, ticket, mut handle, temp, starting, total, fresh_end)
         close_body(move handle)
         return end
     }
@@ -813,7 +830,7 @@ pub fn DownloadsService.run_next(s: DownloadsService, core: nuvio.core.Core, cha
     loop {
         if stopping() || !s.wanted(id, claim.ticket) { break }
         let before = file_len(temp)
-        match s.transfer(core, changed, claim.item, claim.ticket, temp) {
+        match s.transfer(core, changed, stopping, claim.item, claim.ticket, temp) {
             .Done { total } => {
                 if s.wanted(id, claim.ticket) { s.finish(core, id, temp, total) }
                 break
@@ -846,7 +863,8 @@ pub fn DownloadsService.run_next(s: DownloadsService, core: nuvio.core.Core, cha
         }
     }
     // A removed item's part may have been written after its files were deleted.
-    if s.item(id).is_none() { delete(temp) }
+    // Another profile's or a signed-out account's part stays: that list still names it.
+    if s.was_discarded(id) { delete(temp) }
     s.release(id)
     changed()
     true

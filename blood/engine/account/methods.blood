@@ -471,6 +471,7 @@ fn delete_profile(app: nuvio.App, call: nuvio.bridge.Call) -> str
     if app.account.profile(index).is_some() {
         fail nuvio.bridge.BridgeError.of("PROFILE_DELETE_FAILED", "Profile could not be deleted")
     }
+    app.servers.remove_profile(app.core, index)
     app.core.storage.clear_profile_data(index)
     if was_active { switch_to_profile(app, app.account.active_profile_id()) }
     profiles_reply(app)

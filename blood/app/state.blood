@@ -133,6 +133,7 @@ fn quoted(text: str) -> str {
 }
 
 fn State.open_details(mut s: State, kind: str, id: str) {
+    s.end_trailer()
     s.remember_page()
     if s.screen != .Details { s.back = s.screen }
     s.screen = .Details
@@ -153,6 +154,7 @@ fn State.open_details(mut s: State, kind: str, id: str) {
 }
 
 fn State.go(mut s: State, screen: Screen) {
+    s.end_trailer()
     s.screen = screen
     s.x.trail = []
     s.notice = ""
@@ -168,11 +170,34 @@ fn State.follow_session(mut s: State) {
     }
 }
 
+/// Somebody else is at the screen: nothing typed, searched or listed for the last profile stays.
+fn State.forget_person(mut s: State) {
+    s.query = ""
+    s.search_request = ""
+    s.search_loading = false
+    s.results = []
+    s.search_first.clear()
+    s.library = []
+    s.x.drafts = Map.new()
+    s.x.offsets = Map.new()
+    s.x.shown = []
+    s.x.picker = ""
+    s.x.menu.clear()
+    // What the engine sends by itself after a switch (appearance, profiles and so on) is left alone.
+    let personal: Vec<str> = ["calendar", "catalog", "cloud", "collectionEditor", "company", "copyAddons", "debrid", "debridCode",
+        "discover", "downloads", "folderDetail", "libraryExtras", "mdblist", "pluginSettings", "plugins", "random", "resumePrompt",
+        "searchHistory", "servers", "simkl", "tmdb", "trackingSettings", "watched"]
+    for topic in personal { let _ = s.x.data.remove(topic.clone()) }
+}
+
 fn State.take_session(mut s: State, v: std.json.Value) {
+    let person = s.active_profile
+    let was_in = s.session == "signedIn"
     s.session = json_str(v, "status")
     s.version = json_str(v, "version")
     s.profiles = parse_profiles(v)
     s.active_profile = json_u64(v, "activeProfile")
+    if s.active_profile != person || (was_in && s.session == "signedOut") { s.forget_person() }
     s.follow_session()
 }
 
@@ -248,6 +273,8 @@ pub fn State.apply_reply(mut s: State, id: str, method: str, text: str) {
         if s.extra_failed(id) { return }
         let code = json_str(error, "code")
         if s.flow_error(id, code, json_str(error, "message")) { return }
+        // A start that was called off while it was still on its way.
+        if method == "playback.start" || method == "trailers.play" { return }
         if code != "stale_epoch" { s.notice = json_str(error, "message") }
         return
     }
@@ -344,7 +371,7 @@ pub fn update(mut s: State, move msg: Msg) {
                 set_first(mut s.search_first, shelf, next)
             }
         },
-        .Back => { if s.back == .Person || s.back == .Company { s.last_page(); return }; s.screen = s.back; if s.screen == .Home { s.ask_home() } },
+        .Back => { s.end_trailer(); if s.back == .Person || s.back == .Company { s.last_page(); return }; s.screen = s.back; if s.screen == .Home { s.ask_home() } },
         .ToggleLibrary => {
             if s.details.media is .Some(m) {
                 let method = if s.in_library(m.id) { "library.remove" } else { "library.add" }

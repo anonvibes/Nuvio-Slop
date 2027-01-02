@@ -381,3 +381,15 @@ test "a Kids setting changed elsewhere stops what plays and a start still being 
         assert seen(h).contains("release")
     }
 }
+
+test "a stream search does not hold up the other lookups" {
+    let runtime = Runtime.new()
+    defer Runtime.close(move runtime)
+    runtime.queue(Job.StreamSearch { panel: .Sources, serial: 1u64, kind: "movie", video_id: "tt1" })
+    runtime.queue(Job.ParentalGuide { generation: 1u64, imdb_id: "tt1" })
+    let other = runtime.take_job(false)
+    assert other is .Some(.ParentalGuide { .. })
+    assert runtime.take_job(false).is_none()
+    let search = runtime.take_job(true)
+    assert search is .Some(.StreamSearch { .. })
+}

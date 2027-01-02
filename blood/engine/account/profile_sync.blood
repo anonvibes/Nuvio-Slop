@@ -223,8 +223,9 @@ fn same_blob(a: Option<std.json.Value>, b: std.json.Value) -> bool {
 }
 
 /// Brings this device and the cloud into line for one profile. A setting changed here since the last
-/// sync is merged and uploaded, never overwritten unread.
-pub fn sync_settings(core: nuvio.core.Core, profile_id: i32, user_id: str)
+/// sync is merged and uploaded, never overwritten unread. `current` is false once somebody else is signed in
+/// (or nobody is): an answer that arrives then is dropped.
+pub fn sync_settings(core: nuvio.core.Core, profile_id: i32, user_id: str, current: () -> bool)
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let pending_key = nuvio.core.profile_key("tmdb_pending_preferences", profile_id)
     let pending = core.storage.get_string("nuvio_tmdb_settings", pending_key)
@@ -239,6 +240,7 @@ pub fn sync_settings(core: nuvio.core.Core, profile_id: i32, user_id: str)
         .Ok(v) => v,
         .Err(_) => return,
     }
+    if !current() { return }
     // An answer that is not a list of rows is a failed download.
     let row: Option<std.json.Value> = first_row(answer) catch { _ => return }
     let remote_json: Option<std.json.Value> = .None
@@ -255,7 +257,7 @@ pub fn sync_settings(core: nuvio.core.Core, profile_id: i32, user_id: str)
         }
     }
     if remote_json.is_none() && unsent {
-        if push_settings_blob(core, profile_id, local) {
+        if push_settings_blob(core, profile_id, local) && current() {
             core.storage.remove("nuvio_tmdb_settings", pending_key)
             save_synced_record(core, profile_id, user_id, local)
         }
@@ -288,7 +290,7 @@ pub fn sync_settings(core: nuvio.core.Core, profile_id: i32, user_id: str)
         // What the cloud holds, so a failed upload is still seen as unsent.
         save_synced_record(core, profile_id, user_id, remote)
         if export_settings_blob(core, profile_id) is .Some(held) {
-            if push_settings_blob(core, profile_id, held) {
+            if push_settings_blob(core, profile_id, held) && current() {
                 core.storage.remove("nuvio_tmdb_settings", pending_key)
                 save_synced_record(core, profile_id, user_id, held)
             }
@@ -338,7 +340,7 @@ fn copy_key(v: ProviderCredentialValue) -> ProviderCredentialValue {
 
 /// The account's provider keys over this device's. A key changed here since the last sync is uploaded
 /// first, so its older value is not pulled over it.
-pub fn sync_provider_keys(core: nuvio.core.Core, profile_id: i32, user_id: str)
+pub fn sync_provider_keys(core: nuvio.core.Core, profile_id: i32, user_id: str, current: () -> bool)
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let places = key_places()
     let local: Vec<ProviderCredentialValue> = []
@@ -356,13 +358,15 @@ pub fn sync_provider_keys(core: nuvio.core.Core, profile_id: i32, user_id: str)
         let before = core.storage.get_string(PENDING_PROVIDER_CREDENTIALS_STORE,
             nuvio.core.profile_key("synced_${place.provider}", profile_id))
         let changed = match before {
-            .Some(text) => text != "$user_id\n${item.value}",
+            // Another account's mark says nothing about this one: its cloud keys win.
+            .Some(text) => text.starts_with("$user_id\n") && text != "$user_id\n${item.value}",
             .None => false,
         }
         if pending.is_some() || changed { unsent.push(copy_key(item)) }
         local.push(item)
     }
     if !unsent.is_empty() && !push_keys(core, profile_id, unsent) { return }
+    if !current() { return }
     for item in unsent {
         core.storage.remove(PENDING_PROVIDER_CREDENTIALS_STORE, pending_credential_key(profile_id, item.provider))
     }
@@ -371,7 +375,7 @@ pub fn sync_provider_keys(core: nuvio.core.Core, profile_id: i32, user_id: str)
         .Ok(v) => v,
         .Err(_) => return,
     }
-    if !answer.is_array() { return }
+    if !current() || !answer.is_array() { return }
     let rows: Vec<SupabaseProviderCredential> = []
     for i in 0..answer.len() {
         let row = answer.at(i) catch { _ => return }
@@ -397,6 +401,7 @@ pub fn sync_provider_keys(core: nuvio.core.Core, profile_id: i32, user_id: str)
         if !sent && !value.value.is_empty() && !has_row.contains(value.provider) { missing.push(copy_key(value)) }
     }
     if !missing.is_empty() && !push_keys(core, profile_id, missing) { return }
+    if !current() { return }
     for place in places {
         let value = stored_text(core, place.store, place.key, profile_id).trim().clone()
         core.storage.put_string(PENDING_PROVIDER_CREDENTIALS_STORE,

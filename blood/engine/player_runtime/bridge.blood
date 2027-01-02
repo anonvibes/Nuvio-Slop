@@ -177,6 +177,8 @@ pub fn youtube_direct(app: nuvio.App, stream: nuvio.streams.StreamItem) -> Optio
 pub fn play_trailer(app: nuvio.App, call: nuvio.bridge.Call, youtube_id: str) -> str
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
     fails { nuvio.bridge.BridgeError } {
+    // A kids profile may see the trailer of a title it may see.
+    nuvio.account.kids_require_media(app, call.opt_str("type"), call.opt_str("id"))?
     let id = "trailer:$youtube_id"
     let title: str = call.opt_str("title") ?? "Trailer"
     let meta = nuvio.content.MetaDetails { id: id.clone(), type_: TRAILER_TYPE, name: title.clone() }
@@ -204,7 +206,9 @@ fn prepare_record(app: nuvio.App, call: nuvio.bridge.Call, move record: StreamRe
     } else {
         .None
     }
-    nuvio.account.kids_require_media(app, kind, title_id)?
+    // `play_trailer` has checked the trailer's title.
+    let is_trailer = record.kind == TRAILER_TYPE
+    if !is_trailer { nuvio.account.kids_require_media(app, kind, title_id)? }
     let start_from_beginning = call.opt_bool("startFromBeginning") ?? false
     // Kotlin `KidsBridge.requireMedia`: the same check "library.add" makes.
     let kids_type: str = record.kind.clone()
@@ -217,7 +221,7 @@ fn prepare_record(app: nuvio.App, call: nuvio.bridge.Call, move record: StreamRe
     }
     let checked = "{\"type\":${json_text(kids_type)},\"id\":${json_text(kids_id)}}"
     let params: std.json.Value = std.json.Value.parse(checked) catch { _ => std.json.Value.Null }
-    nuvio.account.kids_authorize(app, "library.add", params)?
+    if !is_trailer { nuvio.account.kids_authorize(app, "library.add", params)? }
     // Streams listed before the title's details arrived: look once more.
     let meta = copy_meta(record.meta)
     if meta.is_none() && !record.content_id.is_empty() {

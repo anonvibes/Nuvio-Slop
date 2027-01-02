@@ -161,3 +161,25 @@ test "subtitles that could not be fetched are tried again on the next start" {
         assert local_subtitles(uri).len() == 1
     }
 }
+
+fn close_count(move n: std.sync.Mutex<u64>) { let _ = std.sync.Mutex.into_inner(move n) }
+
+test "a transfer cut off by a profile switch or by closing keeps what it has" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(answering(200u16, "0123456789")), std.tasks.PoolTasks } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        let downloads = DownloadsService.new()
+        defer DownloadsService.close(move downloads)
+        let _ = downloads.enqueue(core, 1i32, film_target("tt1"), film_stream("https://files.test/film.mkv"))
+        let part = "${downloads_dir(core)}/${downloads.items()[0].file_name}.part"
+        let asked = std.sync.Mutex.new(0u64)
+        defer close_count(move asked)
+        // Closing: asked before the transfer and before each piece of four bytes.
+        assert downloads.run_next(core, { => {} }, { => asked.with { mut n => n += 1u64; n > 2u64 } })
+        assert std.sys.Fs.read_text(part)? == "0123"
+        assert downloads.items()[0].status == .Downloading
+        // Another profile's list takes its place.
+        assert downloads.run_next(core, { => downloads.clear_local_state() }, { => false })
+        assert std.sys.Fs.exists(part)?
+    }
+}

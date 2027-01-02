@@ -102,6 +102,7 @@ pub fn wipe_account_data(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
     nuvio.tracking.reset(app, app.account.active_profile_id())
     app.library.downloads.clear_local_state()
     app.content.addons.clear_local_state(app.core)
+    app.servers.clear_local_state(app.core)
     app.core.storage.wipe()
     app.player_settings.repository.clear_local_state()
     app.watch.watched.clear_local_state()
@@ -390,9 +391,9 @@ pub fn load_profile_data(app: nuvio.App)
         _ => .None,
     }
     if account_id is .Some(user_id) {
-        sync_settings(app.core, profile, user_id)
+        sync_settings(app.core, profile, user_id, { => app.bridge.epoch() == epoch })
         if overtaken(app, epoch) { return }
-        sync_provider_keys(app.core, profile, user_id)
+        sync_provider_keys(app.core, profile, user_id, { => app.bridge.epoch() == epoch })
         if overtaken(app, epoch) { return }
         app.player_settings.repository.clear_local_state()
         app.tracking.debrid.on_profile_changed(app.core.storage, profile)

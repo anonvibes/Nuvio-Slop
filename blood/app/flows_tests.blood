@@ -105,9 +105,60 @@ test "a trailer plays in the built-in player, or on YouTube when it cannot" {
     s.screen = .Details
     s.mine.trailers = [TrailerItem { name: "Teaser", key: "k", url: "https://www.youtube.com/watch?v=k" }]
     s.flow(.OpenTrailer(0u64))
-    assert sent(s, "trailers.play") == "{\"url\":\"https://www.youtube.com/watch?v=k\",\"title\":\"Teaser\"}"
+    assert sent(s, "trailers.play") == "{\"url\":\"https://www.youtube.com/watch?v=k\",\"title\":\"Teaser\",\"type\":\"\",\"id\":\"\"}"
     let id = s.mine.play_request.clone()
     assert s.flow_error(id, "UNAVAILABLE", "no")
     assert sent(s, "app.openExternal") == "{\"url\":\"https://www.youtube.com/watch?v=k\"}"
     assert s.mine.play_error.is_empty() && !s.mine.player_on
+}
+
+test "a refused trailer is not opened in the browser, and Play stops a running one" {
+    let s = State.new()
+    s.screen = .Details
+    s.details.media = .Some(Media { id: "tt1", kind: "movie", name: "Film", poster: "", background: "", logo: "", description: "", release: "", rating: "", genres: "", runtime: "" })
+    s.details_id = "tt1"
+    s.mine.trailers = [TrailerItem { name: "Teaser", key: "k", url: "https://www.youtube.com/watch?v=k" }]
+    s.flow(.OpenTrailer(0u64))
+    let refused = s.mine.play_request.clone()
+    assert s.flow_error(refused, "KIDS_TITLE_BLOCKED", "Not for kids")
+    assert sent(s, "app.openExternal") == "(none)"
+    assert s.notice == "Not for kids"
+    s.flow(.OpenTrailer(0u64))
+    s.mine.player_on = true
+    s.mine.play_request = ""
+    s.flow(.Play)
+    assert s.screen == .Streams && !s.mine.player_on
+    assert sent(s, "playback.stop") == "{}"
+    // The trailer's own end must not leave the stream list.
+    let ended = std.json.Value.parse("{\"state\":\"stopped\"}") catch { std.json.Bad { .. } => null_value() }
+    s.flow_topic("playback", ended)
+    assert s.screen == .Streams
+}
+
+test "a start that was called off says nothing" {
+    let s = State.new()
+    s.notice = ""
+    s.apply_reply("gone", "playback.start", "{\"error\":{\"code\":\"CANCELLED\",\"message\":\"Playback start was cancelled\"}}")
+    assert s.notice.is_empty()
+    s.apply_reply("gone", "library.add", "{\"error\":{\"code\":\"FAILED\",\"message\":\"No\"}}")
+    assert s.notice == "No"
+}
+
+test "the next profile finds nothing of the last one" {
+    let s = State.new()
+    s.apply_reply("a", "session.snapshot", "{\"result\":{\"status\":\"signedIn\",\"activeProfile\":1}}")
+    s.query = "horror"
+    s.results = [Shelf { key: "r", title: "r", subtitle: "", items: [] }]
+    s.x.drafts.insert("debrid:rd", "secret")
+    s.apply_reply("b", "session.snapshot", "{\"result\":{\"status\":\"signedIn\",\"activeProfile\":1}}")
+    assert s.query == "horror"
+    s.apply_reply("c", "session.snapshot", "{\"result\":{\"status\":\"signedIn\",\"activeProfile\":2}}")
+    assert s.query.is_empty() && s.results.is_empty() && s.draft("debrid:rd").is_empty()
+}
+
+test "two lists with one name stay apart" {
+    let rows: Vec<Row> = []
+    pick(mut rows, "Remove Plex", "", [])
+    pick(mut rows, "Remove Plex", "", [])
+    assert rows[1] is .Pick { title: "Remove Plex (2)", .. }
 }

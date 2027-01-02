@@ -62,12 +62,22 @@ pub fn choice(mut choices: Vec<Choice>, label: str, on: bool, move act: Act) {
     choices.push(Choice { label: label.clone(), note: "", on, act })
 }
 
-/// A list row whose shown value is the label of the ticked choice.
+/// A list row whose shown value is the label of the ticked choice. An open list is known by its title, so a
+/// title already on the page gets a number.
 pub fn pick(mut rows: Vec<Row>, title: str, about: str, move choices: Vec<Choice>) {
     let value = ""
     for i in 0..choices.len() {
         if choices[i].on && value.is_empty() { value = choices[i].label.clone() }
     }
+    let title = title.clone()
+    let same = 1u64
+    for i in 0..rows.len() {
+        match rows[i] {
+            .Pick { title: other, .. } => { if other == title || other.starts_with("$title (") { same += 1u64 } },
+            _ => {},
+        }
+    }
+    if same > 1u64 { title = "$title ($same)" }
     rows.push(Row.Pick { title: title.clone(), note: about.clone(), value, choices, keep: false })
 }
 
@@ -234,8 +244,11 @@ fn draw_input(mut v: ui.View<Msg>, s: State, ix: u64, row: Row, width: f32) {
                 border: .Some(rgb(0x3A3F44u32)), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(14.0, 11.0),
             })
             let name = key.clone()
-            v.field("field", hint, typed, ui.FieldSpec { w: .Fixed { pt: if act is .Nothing { inner } else { inner - 122.0 } }, h: .Fixed { pt: 44.0 }, style: field },
-                { move text => Msg.Extra(ExtraMsg.Draft { key: name.clone(), text }) })
+            v.col("box", ui.Box { w: .Hug }) { mut v =>
+                v.field("field", hint, typed, ui.FieldSpec { w: .Fixed { pt: if act is .Nothing { inner } else { inner - 122.0 } }, h: .Fixed { pt: 44.0 }, style: field },
+                    { move text => Msg.Extra(ExtraMsg.Draft { key: name.clone(), text }) })
+                if !(act is .Nothing) && !typed.trim().is_empty() { v.on_key(ui.KeyIn.Enter, ui.Mods {}, click(act)) }
+            }
             // Part of a longer form: the last field carries the button.
             if !(act is .Nothing) { small_button(mut v, "save", label, 110.0, !typed.trim().is_empty(), click(act)) }
         }

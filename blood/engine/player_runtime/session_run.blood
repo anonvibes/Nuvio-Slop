@@ -246,6 +246,9 @@ fn Session.persist_progress(mut s: Session, app: nuvio.App, ended: bool, sync_re
     let profile = nuvio.watch.active_profile_id(app)
     let saved = app.watch.progress.record_playback(app.core, profile, candidate, sync_remote)
     if saved is .Some(entry) {
+        if entry.season_number.is_some() && entry.episode_number.is_some() {
+            nuvio.watch.offer_next_up_again(app, session.profile_id, [entry.parent_meta_id.clone()])
+        }
         if sync_remote { app.player.queue(Job.PushProgress { profile_id: session.profile_id, entry: entry.clone() }) }
         if nuvio.watch.should_cascade_completed_progress_to_watched_history(entry, false) {
             app.player.tell(Notice.Completed { profile_id: session.profile_id, entry: entry.clone(), sync_remote: sync_remote })

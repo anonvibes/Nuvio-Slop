@@ -27,7 +27,11 @@ fn State.filter_source(s: State) -> Vec<Row> {
     else if s.screen == .Library { library_rows(s) }
     else if s.screen == .Search { discover_rows(s) }
     else if s.screen == .SignedOut { rows_sign_in(s) }
-    else if s.screen == .Editor { rows_kids(s) }
+    else if s.screen == .Editor {
+        let rows = rows_kids(s)
+        Vec.drain_with<Row>(rows_copy(s)) { move row => rows.push(move row) }
+        rows
+    }
     else { [] }
 }
 
@@ -42,6 +46,16 @@ fn State.picker_stays(s: State) -> bool {
     false
 }
 
+/// More than this in one grid would fill the memory; the cards after them show their names.
+const GRID_PICTURES: u64 = 600u64
+
+/// The posters `paged_rail` shows for the row `key`.
+fn want_rail(s: State, mut jobs: Vec<PictureJob>, items: Vec<Media>, key: str) {
+    let first = s.x.offsets.lookup(key.clone()) ?? 0u64
+    if first >= items.len() { first = 0u64 }
+    want_row(mut jobs, items, first, s.per_row + 1u64)
+}
+
 /// The pictures these screens draw.
 fn extra_pictures(s: State, mut jobs: Vec<PictureJob>) {
     avatar_pictures(s, mut jobs)
@@ -49,9 +63,15 @@ fn extra_pictures(s: State, mut jobs: Vec<PictureJob>) {
         if s.x.library_tab == 1u64 {
             let watched = s.topic("watched")
             let names: Vec<str> = ["movies", "series"]
-            for name in names {
-                let items = parse_media_list(jsub(watched, name), "items")
-                want_row(mut jobs, items, 0u64, 30u64)
+            let wire: Vec<str> = ["movie", "series"]
+            for i in 0..names.len() {
+                want_rail(s, mut jobs, parse_media_list(jsub(watched, names[i]), "items"), "watched:${wire[i]}")
+            }
+        } else if s.x.library_tab == 0u64 {
+            if vertical(s.topic("libraryExtras")) { want_row(mut jobs, saved_grid(s), 0u64, GRID_PICTURES) }
+            else {
+                let shelves = saved_shelves(s)
+                for i in 0..shelves.len() { want_rail(s, mut jobs, shelves[i].items, "saved:${shelves[i].key}") }
             }
         }
     } else if s.screen == .Search {

@@ -13,22 +13,23 @@ pub struct Worker {
     pub guides: ParentalGuideCache = ParentalGuideCache {}
 }
 
-/// A job thread: runs until the app shuts down.
-pub fn work(app: nuvio.App)
+/// A job thread: runs until the app shuts down. Stream searches have threads of their own, because one slow
+/// add-on holds a search up for a minute and the link just picked must not wait for that.
+pub fn work(app: nuvio.App, searches: bool)
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let worker = Worker {}
     loop {
         if app.bridge.shutdown_requested() { break }
-        if !worker.run_one(app) {
+        if !worker.run_one(app, searches) {
             try { std.tasks.sleep(std.time.millis(IDLE_STEP_MS))? } catch { std.tasks.Cancelled { .. } => break }
         }
     }
 }
 
 /// Runs the oldest waiting job. False when there is none.
-pub fn Worker.run_one(mut w: Worker, app: nuvio.App) -> bool
+pub fn Worker.run_one(mut w: Worker, app: nuvio.App, searches: bool) -> bool
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
-    let .Some(job) = app.player.take_job() else { return false }
+    let .Some(job) = app.player.take_job(searches) else { return false }
     match move job {
         .StreamSearch { panel, serial, kind, video_id } => search_streams(app, panel, serial, kind, video_id),
         .SkipLookup { generation, seq, settings, request } => {

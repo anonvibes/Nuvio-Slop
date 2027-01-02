@@ -354,7 +354,7 @@ pub fn rows_servers(s: State) -> Vec<Row> {
         button_row(mut rows, "Refresh libraries", "", "Refresh", if on { act_call("servers.refresh", obj("id", sid)) } else { Act.Nothing })
         let remove: Vec<Choice> = []
         choice(mut remove, "Remove $name", false, act_call("servers.remove", obj("id", sid)))
-        pick(mut rows, "Remove server", "", move remove)
+        pick(mut rows, "Remove $name", "", move remove)
     }
     for i in 0..providers.len() {
         let id = json_str(providers[i], "id")

@@ -133,4 +133,5 @@ pub fn drive(app: nuvio.App)
         driver.tick(app, now)
         try { std.tasks.sleep(std.time.millis(THREAD_STEP_MS))? } catch { std.tasks.Cancelled { .. } => break }
     }
+    app.player.set_ended()
 }

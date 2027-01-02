@@ -14,11 +14,14 @@ pub enum Notice {
     Completed { profile_id: i32, entry: nuvio.watch.WatchProgressEntry, sync_remote: bool },
 }
 
-/// The notice thread: runs until the app shuts down.
+/// The notice thread: runs until the app shuts down and the player has told its last.
 pub fn notify(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     loop {
         if run_notice(app) { continue }
-        if app.bridge.shutdown_requested() { break }
+        if app.bridge.shutdown_requested() && app.player.ended() {
+            while run_notice(app) {}
+            break
+        }
         try { std.tasks.sleep(std.time.millis(IDLE_STEP_MS))? } catch { std.tasks.Cancelled { .. } => break }
     }
 }
