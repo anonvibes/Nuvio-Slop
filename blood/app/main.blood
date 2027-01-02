@@ -104,6 +104,11 @@ fn receive(
     changed
 }
 
+/// The smallest window the React app allows is also the smallest here.
+pub fn window_spec(w: f32, h: f32) -> ui.app.WindowSpec {
+    ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w, h }, min: .Some(ui.Size { w: 900.0, h: 600.0 }) } }
+}
+
 /// Sends what the screens asked for: engine calls and missing pictures.
 fn send(mut s: State, pipes: Pipes, mut desk: PictureDesk, width: f32, height: f32) needs { std.sys.Clock } {
     s.ask_art()
@@ -313,7 +318,7 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
         let more = r.next(
             mut s,
             { (state: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) -> () =>
-                sh.window(ui.app.MAIN, "Nuvio-Slop (Blood)", options.width, options.height)
+                sh.window_with(ui.app.MAIN, "Nuvio-Slop (Blood)", window_spec(options.width, options.height))
             },
             { (_id: ui.app.Main, state: State, mut v: ui.View<Msg>) -> () => draw_app(state, mut v) },
             { (mut state: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) -> () =>
