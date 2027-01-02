@@ -113,10 +113,16 @@ fn episode_list(mut v: ui.View<Msg>, s: State) {
             let row = v.style(ui.Style { hover_bg: .Some(rgba(0x333333u32, 0.6)), radius: 12.0, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
             v.row_at("episode", i, ui.Box { gap: 18.0, align: .Center, style: row }) { mut v =>
                 v.on_click(Msg.Flow(FlowMsg.PlayEpisode(i)))
+                v.on_right_click(Msg.Extra(ExtraMsg.Menu(MenuFor.Episode(i))))
                 v.stack("thumb", ui.Box { w: .Fixed { pt: EPISODE_W }, h: .Fixed { pt: EPISODE_H } }) { mut v =>
                     if !picture(mut v, s, "p", s.details.episodes[i].thumbnail, EPISODE_W, EPISODE_H, .Cover) {
                         let blank = fill_style(mut v, rgb(SURFACE), 10.0)
                         v.col("blank", ui.Box { h: .Fill, style: blank }) { mut v => }
+                    }
+                    if s.x.title_watched.has(s.details.episodes[i].season.to_i64(), s.details.episodes[i].episode.to_i64()) {
+                        v.row("seen", ui.Box { justify: .End, pad: ui.Insets.all(8.0) }) { mut v => tick(mut v, "tick") }
+                    } else if s.x.title_watched.progress.lookup(s.details.episodes[i].id) is .Some(part) {
+                        v.col("part", ui.Box { h: .Fill, justify: .End, pad: ui.Insets.all(8.0) }) { mut v => progress_bar(mut v, "bar", part.to_f32(), EPISODE_W - 16.0) }
                     }
                 }
                 v.col("words", ui.Box { gap: 8.0 }) { mut v =>
@@ -168,6 +174,7 @@ pub fn draw_details(mut v: ui.View<Msg>, s: State) {
                             let saved = s.in_library(m.id)
                             let words = if saved { "In Library" } else { "Add to Library" }
                             pill(mut v, "save", words, 180.0, false, Msg.ToggleLibrary)
+                            pill(mut v, "watched", if s.x.title_watched.watched { "Watched" } else { "Mark as watched" }, 190.0, false, Msg.Flow(FlowMsg.ToggleWatched))
                         }
                         episode_list(mut v, s)
                         cast_row(mut v, s)

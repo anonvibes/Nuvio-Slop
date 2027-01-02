@@ -1,0 +1,90 @@
+namespace nuvioapp
+
+const EXTRAS: str = "{\"preferences\":{\"isVisible\":true,\"style\":\"WIDE\",\"sortMode\":\"DEFAULT\",\"clickAction\":\"STREAM\"},\"continueWatching\":[{\"parentMetaId\":\"tt1\",\"parentMetaType\":\"movie\",\"videoId\":\"tt1\",\"title\":\"Old film\",\"durationMs\":7200000,\"resumePositionMs\":600000,\"progressFraction\":0.08,\"canMarkWatched\":true,\"lastUpdatedEpochMs\":10},{\"parentMetaId\":\"tt2\",\"parentMetaType\":\"series\",\"videoId\":\"tt2:1:4\",\"title\":\"Show\",\"seasonNumber\":1,\"episodeNumber\":4,\"durationMs\":2400000,\"resumePositionMs\":1200000,\"progressFraction\":0.5,\"canMarkWatched\":true,\"lastUpdatedEpochMs\":50}],\"upcoming\":[{\"parentMetaId\":\"tt2\",\"parentMetaType\":\"series\",\"videoId\":\"tt2:1:3\",\"title\":\"Show\",\"isNextUp\":true,\"nextUpSeedUpdatedEpochMs\":40,\"lastUpdatedEpochMs\":60},{\"parentMetaId\":\"tt3\",\"parentMetaType\":\"series\",\"videoId\":\"tt3:2:1\",\"title\":\"Later show\",\"seasonNumber\":2,\"episodeNumber\":1,\"isNextUp\":true,\"released\":\"2099-03-09T00:00:00Z\",\"canMarkWatched\":false,\"nextUpSeedSeasonNumber\":1,\"nextUpSeedEpisodeNumber\":8,\"lastUpdatedEpochMs\":30}]}"
+
+fn with_extras(extras: str) -> State {
+    let s = State.new()
+    s.screen = .Home
+    s.ask_home()
+    let id = s.outbox[1].id.clone()
+    s.apply_reply(id, "home.extras.snapshot", "{\"epoch\":0,\"result\":$extras}")
+    s
+}
+
+test "Continue Watching is newest first with one card per title" {
+    let s = with_extras(EXTRAS)
+    assert s.x.continuing.len() == 3u64
+    assert s.x.continuing[0].video == "tt2:1:4"
+    assert s.x.continuing[0].badge() == "20m left"
+    assert s.x.continuing[1].badge() == "Mar 9"
+    assert s.x.continuing[2].badge() == "1h 50m left"
+    let words = words_on(s)
+    assert words.contains("Continue Watching")
+    assert words.contains("Old film")
+}
+
+test "the Upcoming row is split off when the setting asks for it" {
+    let s = with_extras(EXTRAS.replace("DEFAULT", "SPLIT_UPCOMING"))
+    assert s.x.continuing.len() == 2u64
+    assert s.x.upcoming.len() == 1u64
+    assert words_on(s).contains("Upcoming")
+}
+
+test "a Continue Watching card opens its sources and Back returns Home" {
+    let s = with_extras(EXTRAS)
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Select("tt2:1:4"))))
+    assert s.screen == .Streams
+    let last = s.outbox.len() - 1u64
+    assert s.outbox[last].method == "streams.load"
+    assert s.outbox[last].params.contains("\"season\":1,\"episode\":4")
+    s.go_back()
+    assert s.screen == .Home
+}
+
+test "removing an Up Next card names the episode it follows" {
+    let s = with_extras(EXTRAS)
+    update(mut s, Msg.Extra(ExtraMsg.Menu(MenuFor.Continue("tt3:2:1"))))
+    assert words_on(s).contains("Remove")
+    let at = s.x.menu.len() - 1u64
+    let act = s.x.menu[at].act.clone()
+    update(mut s, Msg.Extra(ExtraMsg.Do(act)))
+    assert s.x.menu.is_empty()
+    let last = s.outbox.len() - 1u64
+    assert s.outbox[last].method == "home.continueWatching.dismissUpNext"
+    assert s.outbox[last].params == "{\"contentId\":\"tt3\",\"seasonNumber\":1,\"episodeNumber\":8}"
+}
+
+test "a failed Continue Watching answer shows no message" {
+    let s = State.new()
+    s.ask_home()
+    let id = s.outbox[1].id.clone()
+    s.apply_reply(id, "home.extras.snapshot", "{\"epoch\":0,\"error\":{\"code\":\"x\",\"message\":\"Nope\"}}")
+    assert s.notice.is_empty()
+}
+
+test "a show opens on the season that is next, and ticks what was watched" {
+    let s = State.new()
+    s.open_details("series", "tt9")
+    s.apply_event("{\"topic\":\"details\",\"epoch\":0,\"data\":{\"requestId\":\"${s.details.request}\",\"loading\":false,\"media\":{\"id\":\"tt9\",\"type\":\"series\",\"name\":\"Show\"},\"episodes\":[{\"id\":\"a\",\"title\":\"One\",\"season\":1,\"episode\":1},{\"id\":\"b\",\"title\":\"Two\",\"season\":2,\"episode\":1},{\"id\":\"c\",\"title\":\"Three\",\"season\":2,\"episode\":2}]}}")
+    assert s.season == 1u64
+    assert s.outbox[1].method == "details.watched.snapshot"
+    let id = s.outbox[1].id.clone()
+    s.apply_reply(id, "details.watched.snapshot", "{\"epoch\":0,\"result\":{\"watched\":false,\"episodes\":[{\"season\":1,\"episode\":1}],\"primaryAction\":{\"label\":\"Play S2E1\",\"videoId\":\"b\"}}}")
+    assert s.season == 2u64
+    assert s.mine.play_label == "Play S2E1"
+    assert s.x.title_watched.has(1i64, 1i64)
+    update(mut s, Msg.Extra(ExtraMsg.Menu(MenuFor.Episode(1u64))))
+    let words = words_on(s)
+    assert words.contains("Mark as watched")
+    assert words.contains("Mark previous episodes unwatched")
+    assert words.contains("Mark Season 2 as watched")
+}
+
+test "a watched poster is known by its type and id" {
+    let s = State.new()
+    s.apply_event("{\"topic\":\"homeWatched\",\"epoch\":0,\"data\":{\"watchedKeys\":[\"movie:tt1:-1:-1\"]}}")
+    let m = parse_media(std.json.Value.parse("{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"A\"}")?)
+    assert s.seen(m)
+    s.open_menu(MenuFor.Poster(m))
+    assert s.x.menu[2].label == "Mark as unwatched"
+}

@@ -175,6 +175,7 @@ pub enum FlowMsg {
     StopPlayback
 
     OpenTrailer(u64)
+    ToggleWatched
     OpenPerson(u64)
     OpenCredit(u64)
 
@@ -360,6 +361,7 @@ fn State.open_streams(mut s: State, video_id: str, season: u64, episode: u64, ep
     s.mine.filter = ""
     s.mine.play_error = ""
     s.mine.from_beginning = from_beginning
+    s.x.streams_from = .Details
     s.screen = .Streams
     s.load_streams()
 }
@@ -440,14 +442,19 @@ pub fn State.go_back(mut s: State) {
     else if s.screen == .Editor { s.leave_editor() }
     else if s.screen == .Streams {
         if s.mine.player_on || !s.mine.play_request.is_empty() { s.stop_playback() }
-        else { s.screen = .Details }
+        else {
+            s.screen = s.x.streams_from
+            s.x.streams_from = .Details
+            // What was played counts at once.
+            if s.screen == .Details { s.ask_title_watched() } else { s.ask_home() }
+        }
     } else if s.screen == .Person {
         let kind = s.mine.person_from_kind.clone()
         let id = s.mine.person_from_id.clone()
         let back = s.back
         s.open_details(kind, id)
         s.back = back
-    } else if s.screen == .Details { s.screen = s.back }
+    } else if s.screen == .Details { update(mut s, Msg.Back) }
     else if s.screen == .Profiles {
         if s.mine.managing { s.mine.managing = false }
         else if s.active_profile != 0u64 && !s.shelves.is_empty() { s.screen = .Home }
@@ -522,6 +529,7 @@ pub fn State.flow(mut s: State, move msg: FlowMsg) {
                 let _ = s.call("app.openExternal", "{\"url\":${quoted(s.mine.trailers[i].url)}}")
             }
         },
+        .ToggleWatched => s.toggle_title_watched(),
         .OpenPerson(i) => s.open_person(i),
         .OpenCredit(i) => {
             let kind = ""
@@ -655,9 +663,7 @@ pub fn State.flow_extras(mut s: State, v: std.json.Value) {
     s.mine.play_label = ""
     s.mine.resume_ms = 0u64
     if v.get_view("primaryAction") is .Some(action) {
-        s.mine.play_video = json_str(action, "videoId")
-        s.mine.play_label = json_str(action, "label")
-        s.mine.resume_ms = json_u64(action, "resumePositionMs")
+        s.take_play_action(action)
     }
     s.mine.trailers = parse_trailers(v)
     s.mine.cast = parse_members(v)

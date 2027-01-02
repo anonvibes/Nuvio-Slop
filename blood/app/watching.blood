@@ -1,0 +1,459 @@
+namespace nuvioapp
+
+// Watched marks, the right-click menus and the Continue Watching row.
+
+/// What has been watched of the title on the details page.
+pub struct TitleWatched {
+    watched: bool
+    /// "season:episode".
+    episodes: Set<str>
+    /// How far each started episode is, by its id.
+    progress: Map<str, f64>
+}
+
+pub fn TitleWatched.new() -> TitleWatched { TitleWatched { watched: false, episodes: Set.new(), progress: Map.new() } }
+
+pub fn TitleWatched.has(t: TitleWatched, season: i64, episode: i64) -> bool { t.episodes.contains("$season:$episode") }
+
+/// A card of Continue Watching. Numbers that are missing are -1.
+pub struct Continue {
+    kind: str
+    id: str
+    video: str
+    title: str
+    episode_title: str
+    season: i64
+    episode: i64
+    image: str
+    poster: str
+    background: str
+    logo: str
+    progress: f64
+    minutes_left: i64
+    next_up: bool
+    released: str
+    alert: bool
+    new_season: bool
+    can_mark: bool
+    updated: i64
+    /// The watched episode an Up Next card follows.
+    seed_season: i64
+    seed_episode: i64
+    seed_updated: i64
+}
+
+/// What a right-click was on.
+pub enum MenuFor {
+    Poster(Media)
+    Episode(u64)
+    Continue(str)
+}
+
+pub const WIDE_W: f32 = 432.0
+pub const WIDE_H: f32 = 173.0
+pub const STRIP_W: f32 = 130.0
+pub const ART_CARD_W: f32 = 320.0
+pub const ART_CARD_H: f32 = 181.0
+const CARD_GAP: f32 = 12.0
+
+pub fn parse_title_watched(v: std.json.Value, episodes: Vec<Episode>) -> TitleWatched {
+    let out = TitleWatched.new()
+    out.watched = json_bool(v, "watched") || json_bool(v, "fullyWatched")
+    for e in jlist(v, "episodes") { out.episodes.insert("${jint(e, "season", -1i64)}:${jint(e, "episode", -1i64)}") }
+    if v.get_view("episodeProgress") is .Some(map) {
+        for e in episodes { if map.get_view(e.id) is .Some(part) { out.progress.insert(e.id.clone(), part.as_f64() ?? 0.0) } }
+    }
+    out
+}
+
+fn parse_continue(v: std.json.Value) -> Continue {
+    let duration = jint(v, "durationMs", 0i64)
+    let left = duration - jint(v, "resumePositionMs", 0i64)
+    let thumbnail = json_str(v, "episodeThumbnail")
+    let image = json_str(v, "imageUrl")
+    Continue {
+        kind: json_str(v, "parentMetaType"), id: json_str(v, "parentMetaId"), video: json_str(v, "videoId"),
+        title: json_str(v, "title"), episode_title: json_str(v, "episodeTitle"),
+        season: jint(v, "seasonNumber", -1i64), episode: jint(v, "episodeNumber", -1i64),
+        image: if thumbnail.is_empty() { image } else { thumbnail },
+        poster: json_str(v, "poster"), background: json_str(v, "background"), logo: json_str(v, "logo"),
+        progress: std.num.clamp(jnum(v, "progressPercent", jnum(v, "progressFraction", 0.0) * 100.0) / 100.0, 0.0, 1.0),
+        minutes_left: if duration > 0i64 { std.num.max((left + 59999i64) / 60000i64, 1i64) } else { 0i64 },
+        next_up: json_bool(v, "isNextUp"), released: json_str(v, "released"),
+        alert: json_bool(v, "isReleaseAlert"), new_season: json_bool(v, "isNewSeasonRelease"),
+        can_mark: json_bool(v, "canMarkWatched"), updated: jint(v, "lastUpdatedEpochMs", 0i64),
+        seed_season: jint(v, "nextUpSeedSeasonNumber", -1i64), seed_episode: jint(v, "nextUpSeedEpisodeNumber", -1i64),
+        seed_updated: jint(v, "nextUpSeedUpdatedEpochMs", jint(v, "lastUpdatedEpochMs", 0i64)),
+    }
+}
+
+/// An Up Next episode that has not aired. The engine allows marking everything that has.
+fn Continue.in_future(c: Continue) -> bool { c.next_up && !c.released.is_empty() && !c.can_mark }
+
+fn put_in_order(mut list: Vec<Continue>, move item: Continue, before: (Continue, Continue) -> bool) {
+    let at = list.len()
+    while at > 0u64 && before(item, list[at - 1u64]) { at -= 1u64 }
+    try { list.insert(at, move item)? } catch { std.NotFound { .. } => {} }
+}
+
+fn is_newer(a: Continue, b: Continue) -> bool { a.updated > b.updated || (a.updated == b.updated && !a.next_up && b.next_up) }
+
+fn airs_sooner(a: Continue, b: Continue) -> bool { a.released < b.released }
+
+/// The cards in the order Home shows them: newest first, one per title. The second list is the
+/// "Upcoming" row, filled only when the setting splits it off.
+pub fn order_continue(v: std.json.Value) -> (Vec<Continue>, Vec<Continue>) {
+    let started: Map<str, i64> = Map.new()
+    let all: Vec<Continue> = []
+    for raw in jlist(v, "continueWatching") {
+        let item = parse_continue(raw)
+        started.insert(item.id.clone(), item.updated)
+        put_in_order(mut all, move item, is_newer)
+    }
+    for raw in jlist(v, "upcoming") {
+        let item = parse_continue(raw)
+        // A half-watched episode stays unless a later one produced this card.
+        if started.lookup(item.id) is .Some(at) { if item.seed_updated <= at { continue } }
+        put_in_order(mut all, move item, is_newer)
+    }
+    let sort = json_str(jsub(v, "preferences"), "sortMode").lower()
+    let seen: Set<str> = Set.new()
+    let now: Vec<Continue> = []
+    let later: Vec<Continue> = []
+    for item in all {
+        if !seen.insert(item.id.clone()) { continue }
+        if item.in_future() && (sort == "split_upcoming" || sort == "streaming_style") { put_in_order(mut later, item.clone(), airs_sooner) }
+        else { now.push(item.clone()) }
+    }
+    if sort == "streaming_style" {
+        for item in later { now.push(item.clone()) }
+        later.clear()
+    }
+    (now, later)
+}
+
+/// "Jan 9".
+pub fn short_date(date: str) -> str {
+    let parts = date.split("T")[0u64].split("-")
+    if parts.len() < 3u64 { return date.clone() }
+    let months: Vec<str> = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    "${months[std.num.clamp(number(parts[1]) - 1i64, 0i64, 11i64).to_u64()]} ${number(parts[2])}"
+}
+
+pub fn Continue.badge(c: Continue) -> str {
+    if c.next_up {
+        if c.alert { return if c.new_season { "New Season" } else { "New Episode" } }
+        return if c.in_future() { short_date(c.released) } else { "Up Next" }
+    }
+    if c.minutes_left >= 60i64 { return "${c.minutes_left / 60i64}h ${c.minutes_left % 60i64}m left" }
+    if c.minutes_left > 0i64 { return "${c.minutes_left}m left" }
+    "${std.num.clamp((c.progress * 100.0 + 0.5).to_i64(), 1i64, 99i64)}% watched"
+}
+
+// What the engine is asked, and where the answers go.
+
+/// Topics kept here instead of in `x.data`. True when it was one of them.
+pub fn State.take_watching(mut s: State, topic: str, v: std.json.Value) -> bool {
+    if topic == "homeWatched" {
+        s.x.watched = Set.new()
+        for key in jstrs(v, "watchedKeys") { s.x.watched.insert(key.clone()) }
+        return true
+    }
+    if topic.starts_with("titleWatched:") {
+        // An answer about a title that has been left is dropped.
+        if topic[13u64..topic.len()] != s.details_id { return true }
+        s.x.title_watched = parse_title_watched(v, s.details.episodes)
+        if v.get_view("primaryAction") is .Some(action) { s.take_play_action(action) }
+        return true
+    }
+    if topic == "homeExtras" {
+        let (now, later) = order_continue(v)
+        s.x.continuing = move now
+        s.x.upcoming = move later
+        s.x.data.insert("homeExtras", v.clone())
+        return true
+    }
+    false
+}
+
+/// Calls whose failure is not worth a message: the row or the ticks simply stay as they were.
+pub fn quiet_topic(topic: str) -> bool { topic == "homeWatched" || topic == "homeExtras" || topic.starts_with("titleWatched:") }
+
+pub fn State.ask(mut s: State, method: str, params: str, into: str) {
+    let id = s.call(method, params)
+    s.x.asked.insert(move id, into.clone())
+}
+
+pub fn State.ask_title_watched(mut s: State) {
+    if s.details.media is .Some(m) {
+        s.ask("details.watched.snapshot", obj2("type", quoted(m.kind), "id", quoted(s.details_id)), "titleWatched:${s.details_id}")
+    }
+}
+
+/// Saved progress first; working out what is next can take seconds.
+pub fn State.ask_home(mut s: State) {
+    s.ask("details.watched.snapshot", "{}", "homeWatched")
+    s.ask("home.extras.snapshot", "{}", "homeExtras")
+    s.ask("home.extras.refresh", "{}", "homeExtras")
+}
+
+/// What the Play button does next. The episode list follows it until a season is picked by hand.
+pub fn State.take_play_action(mut s: State, action: std.json.Value) {
+    s.mine.play_video = json_str(action, "videoId")
+    s.mine.play_label = json_str(action, "label")
+    s.mine.resume_ms = json_u64(action, "resumePositionMs")
+    if s.x.season_chosen { return }
+    for i in 0..s.details.episodes.len() {
+        if s.details.episodes[i].id == s.mine.play_video { s.season = s.details.episodes[i].season; return }
+    }
+}
+
+/// The first real season, for a show that has no season 1.
+pub fn first_season(episodes: Vec<Episode>) -> u64 {
+    let numbers = seasons(episodes)
+    for n in numbers { if n > 0u64 { return n } }
+    if numbers.is_empty() { 1u64 } else { numbers[0] }
+}
+
+pub fn State.seen(s: State, m: Media) -> bool { s.x.watched.contains("${m.kind}:${m.id}:-1:-1") }
+
+fn fetch(method: str, params: str, into: str) -> Act {
+    Act.Fetch { method: method.clone(), params: params.clone(), into: into.clone() }
+}
+
+fn State.watched_toggle(s: State, m: Media) -> Act {
+    let params = "{\"id\":${quoted(m.id)},\"type\":${quoted(m.kind)},\"name\":${quoted(m.name)},\"poster\":${quoted(m.poster)},\"releaseInfo\":${quoted(m.release)}}"
+    fetch("details.watched.toggle", params, "titleWatched:${m.id}")
+}
+
+/// The title page's own watched button.
+pub fn State.toggle_title_watched(mut s: State) {
+    if s.details.media is .Some(m) {
+        let act = s.watched_toggle(m)
+        s.act(act)
+    }
+}
+
+fn numbers_json(season: i64, episode: i64) -> str {
+    let out = ""
+    if season >= 0i64 { out.push(",\"seasonNumber\":$season") }
+    if episode >= 0i64 { out.push(",\"episodeNumber\":$episode") }
+    out
+}
+
+fn State.continue_card(s: State, video: str) -> Option<Continue> {
+    for c in s.x.continuing { if c.video == video { return .Some(c.clone()) } }
+    for c in s.x.upcoming { if c.video == video { return .Some(c.clone()) } }
+    .None
+}
+
+pub fn State.open_menu(mut s: State, target: MenuFor) {
+    let choices: Vec<Choice> = []
+    match target {
+        .Poster(m) => {
+            s.x.menu_title = m.name.clone()
+            choice(mut choices, "Open", false, Act.Title { kind: m.kind.clone(), id: m.id.clone() })
+            let saved = s.in_library(m.id)
+            choice(mut choices, if saved { "Remove from library" } else { "Add to library" }, false,
+                act_call(if saved { "library.remove" } else { "library.add" }, obj2("type", quoted(m.kind), "id", quoted(m.id))))
+            choice(mut choices, if s.seen(m) { "Mark as unwatched" } else { "Mark as watched" }, false, s.watched_toggle(m))
+        },
+        .Episode(ix) => {
+            if ix >= s.details.episodes.len() { return }
+            let kind = match s.details.media { .Some(m) => m.kind.clone(), .None => return }
+            let e = s.details.episodes[ix]
+            s.x.menu_title = e.title.clone()
+            let into = "titleWatched:${s.details_id}"
+            let base = "{\"type\":${quoted(kind)},\"id\":${quoted(s.details_id)}"
+            let one = "$base,\"videoId\":${quoted(e.id)},\"season\":${e.season},\"episode\":${e.episode}}"
+            let seen = s.x.title_watched.has(e.season.to_i64(), e.episode.to_i64())
+            choice(mut choices, if seen { "Mark as unwatched" } else { "Mark as watched" }, false, fetch("details.watched.toggleEpisode", one, into))
+            let earlier = 0u64
+            let earlier_seen = true
+            let season_seen = true
+            for o in s.details.episodes {
+                let done = s.x.title_watched.has(o.season.to_i64(), o.episode.to_i64())
+                if o.season > 0u64 && (o.season < e.season || (o.season == e.season && o.episode < e.episode)) {
+                    earlier += 1u64
+                    if !done { earlier_seen = false }
+                }
+                if o.season == e.season && !done { season_seen = false }
+            }
+            if earlier > 0u64 {
+                choice(mut choices, if earlier_seen { "Mark previous episodes unwatched" } else { "Mark previous episodes watched" }, false,
+                    fetch("details.watched.togglePreviousEpisodes", one, into))
+            }
+            choice(mut choices, "Mark Season ${e.season} as ${if season_seen { "unwatched" } else { "watched" }}", false,
+                fetch("details.watched.toggleSeason", "$base,\"season\":${e.season}}", into))
+        },
+        .Continue(video) => {
+            let .Some(c) = s.continue_card(video) else { return }
+            s.x.menu_title = c.title.clone()
+            let cloud = c.kind == "cloud"
+            if !cloud { choice(mut choices, "Go to details", false, Act.Title { kind: c.kind.clone(), id: c.id.clone() }) }
+            if !c.next_up && !cloud { choice(mut choices, "Start from beginning", false, Act.Resume { video: c.video.clone(), beginning: true }) }
+            if c.can_mark {
+                let out = "{\"parentMetaId\":${quoted(c.id)},\"parentMetaType\":${quoted(c.kind)},\"videoId\":${quoted(c.video)},\"title\":${quoted(c.title)},\"episodeTitle\":${quoted(c.episode_title)},\"released\":${quoted(c.released)}${numbers_json(c.season, c.episode)}}"
+                choice(mut choices, "Mark as watched", false, fetch("home.continueWatching.markWatched", out, "homeExtras"))
+            }
+            let gone = if c.next_up { numbers_json(c.seed_season, c.seed_episode) } else { numbers_json(c.season, c.episode) }
+            choice(mut choices, "Remove", false, fetch(if c.next_up { "home.continueWatching.dismissUpNext" } else { "home.continueWatching.remove" },
+                "{\"contentId\":${quoted(c.id)}$gone}", "homeExtras"))
+        },
+    }
+    s.x.menu = move choices
+}
+
+/// A card was clicked: its sources, or the title page when the "On select" setting says so.
+pub fn State.select_continue(mut s: State, video: str) {
+    let .Some(c) = s.continue_card(video) else { return }
+    let wish = json_str(jsub(s.topic("homeExtras"), "preferences"), "clickAction").lower()
+    if c.kind != "cloud" && (wish == "details" || (wish == "details_for_upcoming" && c.in_future())) { s.open_details(c.kind, c.id) }
+    else { s.resume_continue(video, false) }
+}
+
+/// Opens the sources of a card without going through its title page; Back returns to Home.
+pub fn State.resume_continue(mut s: State, video: str, from_beginning: bool) {
+    let .Some(c) = s.continue_card(video) else { return }
+    if c.kind == "cloud" {
+        s.change("cloud.play", "{\"itemKey\":${quoted(c.id)},\"videoId\":${quoted(c.video)},\"startFromBeginning\":$from_beginning}")
+        return
+    }
+    s.mine.kind = c.kind.clone()
+    s.mine.title_id = c.id.clone()
+    s.mine.video_id = c.video.clone()
+    s.mine.season = std.num.max(c.season, 0i64).to_u64()
+    s.mine.episode = std.num.max(c.episode, 0i64).to_u64()
+    s.mine.heading = c.title.clone()
+    s.mine.subheading = if c.season >= 0i64 { "S${c.season} E${c.episode} · ${c.episode_title}" } else { "" }
+    s.mine.backdrop = c.background.clone()
+    s.mine.logo = c.logo.clone()
+    s.mine.filter = ""
+    s.mine.from_beginning = from_beginning
+    s.x.streams_from = s.screen
+    s.screen = .Streams
+    s.load_streams()
+}
+
+// Drawing.
+
+/// The round tick on something watched.
+pub fn tick(mut v: ui.View<Msg>, key: str) {
+    let disc = fill_style(mut v, rgba(0x111111u32, 0.85), 12.0)
+    v.col(key, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: disc }) { mut v =>
+        icon(mut v, "i", ICON_CHECK, 11.0, TEXT)
+    }
+}
+
+fn card_style(s: State) -> str {
+    let style = json_str(jsub(s.topic("homeExtras"), "preferences"), "style").lower()
+    if style.is_empty() { "wide" } else { style }
+}
+
+fn strip_url(c: Continue) -> str {
+    if !c.poster.is_empty() { c.poster.clone() } else if !c.background.is_empty() { c.background.clone() } else { c.image.clone() }
+}
+
+fn card_size(style: str) -> (f32, f32) {
+    if style == "wide" { (WIDE_W, WIDE_H) } else if style == "poster" { (POSTER_W, POSTER_H) } else { (ART_CARD_W, ART_CARD_H) }
+}
+
+fn cards_across(style: str, width: f32) -> u64 {
+    let (w, _) = card_size(style)
+    std.num.max(((width - PAGE_PAD) / (w + CARD_GAP)).to_u64(), 1u64)
+}
+
+fn continue_art(c: Continue, style: str) -> (str, f32, f32) {
+    if style == "wide" { (strip_url(c), STRIP_W, WIDE_H) }
+    else if style == "poster" { (strip_url(c), POSTER_W, POSTER_H) }
+    else { (if c.image.is_empty() { strip_url(c) } else { c.image.clone() }, ART_CARD_W, ART_CARD_H) }
+}
+
+fn continue_copy(mut v: ui.View<Msg>, c: Continue, width: f32) {
+    let strong = type_style(mut v, 15.0, FACE_STRONG, TEXT)
+    let small = type_style(mut v, 12.0, FACE_TEXT, SUBTLE)
+    let letters = (width / 8.6).to_u64()
+    v.text("title", shorten(c.title, letters), strong)
+    v.text("code", if c.season >= 0i64 && c.episode >= 0i64 { "S${c.season} E${c.episode}" } else if c.kind == "movie" { "Movie" } else { "" }, small)
+    if !c.episode_title.is_empty() { v.text("episode", shorten(c.episode_title, letters), small) }
+}
+
+fn continue_card(mut v: ui.View<Msg>, s: State, ix: u64, c: Continue, style: str) {
+    let (w, h) = card_size(style)
+    let card = v.style(ui.Style { bg: .Some(rgb(0x202020u32)), hover_bg: .Some(rgb(0x2B2B2Bu32)), radius: 13.0,
+        border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
+    let (url, art_w, art_h) = continue_art(c, style)
+    let small = type_style(mut v, 12.0, FACE_STRONG, TEXT)
+    v.stack_at("card", ix, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: card }) { mut v =>
+        v.on_click(Msg.Extra(ExtraMsg.Do(Act.Select(c.video.clone()))))
+        v.on_right_click(Msg.Extra(ExtraMsg.Menu(MenuFor.Continue(c.video.clone()))))
+        if style == "wide" {
+            v.row("line", ui.Box { h: .Fill }) { mut v =>
+                v.stack("strip", ui.Box { w: .Fixed { pt: STRIP_W }, h: .Fixed { pt: WIDE_H } }) { mut v =>
+                    let _ = picture(mut v, s, "art", url, art_w, art_h, .Cover)
+                }
+                v.col("copy", ui.Box { h: .Fill, gap: 5.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                    continue_copy(mut v, c, WIDE_W - STRIP_W - 32.0)
+                    v.space()
+                    if !c.next_up && c.progress > 0.0 { progress_bar(mut v, "bar", c.progress.to_f32(), WIDE_W - STRIP_W - 32.0) }
+                    v.text("badge", c.badge(), small)
+                }
+            }
+        } else {
+            let _ = picture(mut v, s, "art", url, art_w, art_h, .Cover)
+            v.col("over", ui.Box { h: .Fill }) { mut v =>
+                v.row("top", ui.Box { justify: .End, pad: ui.Insets.all(8.0) }) { mut v =>
+                    let chip = v.style(ui.Style { font: ui.Font.sized(11.0, FACE_STRONG), color: .Some(rgb(TEXT)),
+                        bg: .Some(rgba(0x000000u32, 0.8)), radius: 4.0, pad: ui.Insets.xy(7.0, 4.0) })
+                    v.text("badge", c.badge(), chip)
+                }
+                v.space()
+                let dark = fill_style(mut v, rgba(0x000000u32, 0.62), 11.0)
+                v.col("copy", ui.Box { gap: 2.0, pad: ui.Insets.all(10.0), style: dark }) { mut v =>
+                    continue_copy(mut v, c, w - 20.0)
+                    if !c.next_up && c.progress > 0.0 { progress_bar(mut v, "bar", c.progress.to_f32(), w - 24.0) }
+                }
+            }
+        }
+    }
+}
+
+fn continue_rail(mut v: ui.View<Msg>, s: State, key: str, title: str, items: Vec<Continue>, style: str) {
+    if items.is_empty() { return }
+    let head = type_style(mut v, 22.0, FACE_STRONG, TEXT)
+    let across = cards_across(style, v.vp().w)
+    let first = s.x.offsets.lookup(key.clone()) ?? 0u64
+    if first >= items.len() { first = 0u64 }
+    v.col(key, ui.Box { gap: 14.0, pad: ui.Insets.xy(PAGE_PAD, 12.0) }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.text("title", title, head)
+            v.space()
+            if first > 0u64 { round_button(mut v, "prev", ICON_PREVIOUS, 34.0, Msg.Extra(ExtraMsg.Page { key: key.clone(), forward: false, step: across })) }
+            if first + across < items.len() { round_button(mut v, "next", ICON_NEXT, 34.0, Msg.Extra(ExtraMsg.Page { key: key.clone(), forward: true, step: across })) }
+        }
+        v.row("cards", ui.Box { gap: CARD_GAP }) { mut v =>
+            for i in first..std.num.min(items.len(), first + across + 1u64) { continue_card(mut v, s, i, items[i], style) }
+        }
+    }
+}
+
+pub fn draw_continue(mut v: ui.View<Msg>, s: State) {
+    if !jbool_or(jsub(s.topic("homeExtras"), "preferences"), "isVisible", true) { return }
+    let style = card_style(s)
+    continue_rail(mut v, s, "continue", "Continue Watching", s.x.continuing, style)
+    continue_rail(mut v, s, "upcoming", "Upcoming", s.x.upcoming, style)
+}
+
+pub fn continue_pictures(s: State, mut jobs: Vec<PictureJob>, width: f32) {
+    let style = card_style(s)
+    let across = cards_across(style, width)
+    let lists = [("continue", s.x.continuing.clone()), ("upcoming", s.x.upcoming.clone())]
+    for pair in lists {
+        let (key, items) = pair
+        let first = s.x.offsets.lookup(key.clone()) ?? 0u64
+        for i in first..std.num.min(items.len(), first + across + 1u64) {
+            let (url, w, h) = continue_art(items[i], style)
+            want(mut jobs, url, w, h, 11.0, .Cover)
+        }
+    }
+}

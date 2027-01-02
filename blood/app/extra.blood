@@ -21,6 +21,18 @@ pub struct Extra {
     offsets: Map<str, u64>
     /// Titles "Random title" has already offered.
     shown: Vec<str>
+    /// The right-click menu that is open; empty when none is.
+    menu: Vec<Choice>
+    menu_title: str
+    /// Everything watched, as "type:id:season:episode" (-1 when it has none).
+    watched: Set<str>
+    title_watched: TitleWatched
+    /// A season was picked by hand on the title page.
+    season_chosen: bool
+    continuing: Vec<Continue>
+    upcoming: Vec<Continue>
+    /// Where Back goes from the stream list.
+    streams_from: Screen
 }
 
 pub enum ExtraMsg {
@@ -32,6 +44,8 @@ pub enum ExtraMsg {
     Page { key: str, forward: bool, step: u64 }
     /// Opens "Random title" (or shuffles it) for a kind: "", "movie" or "series".
     Random(str)
+    /// Opens the right-click menu of a card.
+    Menu(MenuFor)
 }
 
 /// What a click on one of these screens does.
@@ -54,12 +68,17 @@ pub enum Act {
     Filter
     /// Opens a title page.
     Title { kind: str, id: str }
+    /// A Continue Watching card, by its video: clicked, or played from a menu.
+    Select(str)
+    Resume { video: str, beginning: bool }
 }
 
 pub fn Extra.new() -> Extra {
     Extra {
         data: Map.new(), page: "", picker: "", drafts: Map.new(), asked: Map.new(),
         changes: Set.new(), library_tab: 0u64, offsets: Map.new(), shown: [],
+        menu: [], menu_title: "", watched: Set.new(), title_watched: TitleWatched.new(), season_chosen: false,
+        continuing: [], upcoming: [], streams_from: .Details,
     }
 }
 
@@ -190,6 +209,7 @@ pub fn State.refresh_screen(mut s: State) {
 
 /// Escape closes an open list or leaves a settings sub-page. False when there was neither.
 pub fn State.extra_escape(mut s: State) -> bool {
+    if !s.x.menu.is_empty() { s.x.menu.clear(); return true }
     if !s.x.picker.is_empty() { s.x.picker = ""; return true }
     let open: Vec<str> = ["random:open", "downloads:delete"]
     for key in open {
@@ -207,6 +227,8 @@ pub fn State.extra_escape(mut s: State) -> bool {
 
 pub fn State.extra_entered(mut s: State, screen: Screen) {
     s.x.picker = ""
+    s.x.menu.clear()
+    if screen == .Home { s.ask_home() }
     if screen == .Settings { s.x.page = "" }
     let passing: Vec<str> = ["random:open", "downloads:delete", "downloads:show", "filter:return", "cloud:item"]
     for key in passing { let _ = s.x.drafts.remove(key.clone()) }
@@ -219,7 +241,7 @@ pub fn State.extra_entered(mut s: State, screen: Screen) {
 }
 
 pub fn State.extra_topic(mut s: State, topic: str, data: std.json.Value) {
-    s.x.data.insert(topic.clone(), data.clone())
+    if !s.take_watching(topic, data) { s.x.data.insert(topic.clone(), data.clone()) }
 }
 
 pub fn State.extra_reply(mut s: State, id: str, method: str, result: std.json.Value) {
@@ -236,16 +258,20 @@ pub fn State.extra_reply(mut s: State, id: str, method: str, result: std.json.Va
                     if s.x.shown.len() > 100u64 { let _ = s.x.shown.remove(0u64) ?? "" }
                 }
             }
-            s.x.data.insert(move topic, result.clone())
+            if !s.take_watching(topic, result) { s.x.data.insert(move topic, result.clone()) }
         }
         return
     }
     if s.x.changes.remove(id.clone()) { s.refresh_screen() }
 }
 
-pub fn State.extra_failed(mut s: State, id: str) {
-    let _ = s.x.asked.remove(id.clone())
+/// True when the failure needs no message.
+pub fn State.extra_failed(mut s: State, id: str) -> bool {
     let _ = s.x.changes.remove(id.clone())
+    match s.x.asked.remove(id.clone()) {
+        .Some(topic) => quiet_topic(topic),
+        .None => false,
+    }
 }
 
 pub fn State.extra_busy(s: State) -> bool {
@@ -349,6 +375,8 @@ fn State.act(mut s: State, act: Act) {
             let _ = s.x.drafts.remove("random:open")
             s.open_details(kind, id)
         },
+        .Select(video) => s.select_continue(video),
+        .Resume { video, beginning } => s.resume_continue(video, beginning),
     }
 }
 
@@ -362,7 +390,9 @@ pub fn parent_page(page: str) -> str {
 
 pub fn State.extra_update(mut s: State, move msg: ExtraMsg) {
     match msg {
+        .Menu(target) => s.open_menu(target),
         .Do(act) => {
+            s.x.menu.clear()
             // A choice made in the pop-up closes it, unless the row keeps it open.
             let closes = (act is .Call || act is .Local) && !s.x.picker.is_empty() && !s.picker_stays()
             // The delete question closes with its answer.
@@ -372,7 +402,8 @@ pub fn State.extra_update(mut s: State, move msg: ExtraMsg) {
         },
         .Draft { key, text } => s.x.drafts.insert(key.clone(), text.clone()),
         .Close => {
-            if !s.x.picker.is_empty() { s.x.picker = "" }
+            if !s.x.menu.is_empty() { s.x.menu.clear() }
+            else if !s.x.picker.is_empty() { s.x.picker = "" }
             else {
                 let _ = s.x.drafts.remove("downloads:delete")
                 let _ = s.x.drafts.remove("random:open")

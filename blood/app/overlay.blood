@@ -2,6 +2,7 @@ namespace nuvioapp
 
 /// What these screens draw over the page: a list of choices, Random title, the delete question.
 pub fn draw_extra_overlay(mut v: ui.View<Msg>, s: State) {
+    if !s.x.menu.is_empty() { draw_choices(mut v, s.x.menu_title, s.x.menu); return }
     if !s.x.picker.is_empty() {
         let rows = s.filter_source()
         for i in 0..rows.len() {

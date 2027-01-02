@@ -135,6 +135,8 @@ fn State.open_details(mut s: State, kind: str, id: str) {
     s.details = Details.empty()
     s.details_id = id.clone()
     s.season = 1u64
+    s.x.season_chosen = false
+    s.x.title_watched = TitleWatched.new()
     s.extras_request = ""
     s.runtime = ""
     s.cast.clear()
@@ -176,6 +178,8 @@ fn State.take_search(mut s: State, v: std.json.Value) {
 fn State.take_details(mut s: State, v: std.json.Value) {
     if json_str(v, "requestId") != s.details.request { return }
     s.details = parse_details(v)
+    if !s.x.season_chosen { s.season = first_season(s.details.episodes) }
+    if !s.details.loading && s.extras_request.is_empty() { s.ask_title_watched() }
     s.ask_extras()
 }
 
@@ -232,7 +236,7 @@ pub fn State.apply_reply(mut s: State, id: str, method: str, text: str) {
     let epoch = json_u64(reply, "epoch")
     if epoch > s.epoch { s.epoch = epoch }
     if reply.get_view("error") is .Some(error) {
-        s.extra_failed(id)
+        if s.extra_failed(id) { return }
         let code = json_str(error, "code")
         if s.flow_error(id, code, json_str(error, "message")) { return }
         if code != "stale_epoch" { s.notice = json_str(error, "message") }
@@ -245,6 +249,7 @@ pub fn State.apply_reply(mut s: State, id: str, method: str, text: str) {
         if method == "profiles.select" {
             s.screen = .Home
             let _ = s.call("home.refresh", "{\"force\":false}")
+            s.ask_home()
         }
     } else if method == "details.load" {
         if id == s.details.request && !json_bool(result, "loading") { s.take_details(result) }
@@ -330,7 +335,7 @@ pub fn update(mut s: State, move msg: Msg) {
                 set_first(mut s.search_first, shelf, next)
             }
         },
-        .Back => s.screen = s.back,
+        .Back => { s.screen = s.back; if s.screen == .Home { s.ask_home() } },
         .ToggleLibrary => {
             if s.details.media is .Some(m) {
                 let method = if s.in_library(m.id) { "library.remove" } else { "library.add" }
@@ -338,7 +343,7 @@ pub fn update(mut s: State, move msg: Msg) {
                 let _ = s.call(method, params)
             }
         },
-        .PickSeason(n) => s.season = n,
+        .PickSeason(n) => { s.season = n; s.x.season_chosen = true },
         .ToggleAddon(i) => {
             if i < s.addons.len() {
                 let params = "{\"id\":${quoted(s.addons[i].id)},\"enabled\":${!s.addons[i].enabled}}"

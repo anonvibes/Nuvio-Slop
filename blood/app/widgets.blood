@@ -106,6 +106,7 @@ pub fn poster_card(mut v: ui.View<Msg>, s: State, ix: u64, item: Media, move msg
     let card = v.style(ui.Style { hover_opacity: .Some(0.8), radius: POSTER_RADIUS, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
     v.col_at("card", ix, ui.Box { w: .Fixed { pt: POSTER_W }, gap: 6.0, style: card }) { mut v =>
         v.on_click(move msg)
+        v.on_right_click(Msg.Extra(ExtraMsg.Menu(MenuFor.Poster(media_copy(item)))))
         v.stack("art", ui.Box { w: .Fixed { pt: POSTER_W }, h: .Fixed { pt: POSTER_H } }) { mut v =>
             if !picture(mut v, s, "poster", item.poster, POSTER_W, POSTER_H, .Cover) {
                 let blank = fill_style(mut v, rgb(SURFACE), POSTER_RADIUS)
@@ -114,6 +115,7 @@ pub fn poster_card(mut v: ui.View<Msg>, s: State, ix: u64, item: Media, move msg
                     v.text("t", shorten(item.name, 18u64), muted)
                 }
             }
+            if s.seen(item) { v.row("seen", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => tick(mut v, "tick") } }
             if !item.rating.is_empty() {
                 v.row("rating", ui.Box { justify: .End, pad: ui.Insets.all(8.0) }) { mut v =>
                     let badge = v.style(ui.Style {

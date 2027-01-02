@@ -51,6 +51,7 @@ pub fn draw_home(mut v: ui.View<Msg>, s: State) {
                 v.text("t", words, muted)
             }
         }
+        draw_continue(mut v, s)
         for i in 0..s.shelves.len() {
             rail(mut v, s, i, s.shelves[i], shelf_first(s.home_first, i), false)
         }

@@ -87,6 +87,7 @@ pub fn wanted_pictures(s: State, width: f32, height: f32) -> Vec<PictureJob> {
             want(mut jobs, s.hero[s.hero_index].background, width, HERO_H, 0.0, .Hero)
             want(mut jobs, s.hero[s.hero_index].logo, LOGO_W, LOGO_H, 0.0, .Fit)
         }
+        continue_pictures(s, mut jobs, width)
         for i in 0..s.shelves.len() {
             want_row(mut jobs, s.shelves[i].items, shelf_first(s.home_first, i), per_row)
         }
