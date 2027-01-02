@@ -410,6 +410,8 @@ pub fn rows_tracking(s: State) -> Vec<Row> {
     if json_bool(t, "simklConnected") {
         head(mut rows, "ANIME")
         pick_key(mut rows, "Anime ID preference", "Which ID Simkl uses for anime.", "trackingSettings.set", "simklAnimeIdPreference", json_str(t, "simklAnimeIdPreference"), ["IMDB", "MAL", "KITSU", "TVDB"], ["IMDb", "MyAnimeList", "Kitsu", "TVDB"])
+        head(mut rows, "REWATCHES")
+        pick_key(mut rows, "Track Rewatches", "Log repeat viewings of titles finished over 2 days ago as separate Simkl rewatch sessions. Needs Simkl PRO or VIP. Semi-automatic asks once before starting one.", "trackingSettings.set", "simklRewatchMode", json_str(t, "simklRewatchMode"), ["OFF", "SEMI_AUTOMATIC", "AUTOMATIC"], ["Off", "Semi-automatic", "Automatic"])
     }
     rows
 }

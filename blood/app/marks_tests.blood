@@ -1,0 +1,69 @@
+namespace nuvioapp
+
+test "a finished film asks about a rewatch, then plays" {
+    let s = film_page()
+    s.flow(.PlayManually)
+    found_two(mut s)
+    s.flow(.PlayStream { group: 0u64, ix: 0u64 })
+    let first = last_call(s, "playback.start")
+    let id = first.id.clone()
+    s.apply_reply(id, "playback.start", "{\"epoch\":0,\"result\":{\"started\":false,\"askRewatch\":true}}")
+    assert words_on(s).contains("Start a rewatch session on Simkl?")
+    assert count_calls(s, "playback.start") == 1u64
+    let yes = s.x.menu[0].act.clone()
+    update(mut s, Msg.Extra(ExtraMsg.Do(yes)))
+    let told = last_call(s, "playback.answerRewatch")
+    assert told.params == "{\"answer\":\"yes\"}"
+    let told_id = told.id.clone()
+    s.apply_reply(told_id, "playback.answerRewatch", "{\"epoch\":0,\"result\":{\"answered\":true}}")
+    assert count_calls(s, "playback.start") == 2u64
+    assert last_call(s, "playback.start").params == first.params
+}
+
+test "closing the rewatch question still plays the film, even when Simkl fails" {
+    let s = film_page()
+    s.flow(.PlayManually)
+    found_two(mut s)
+    s.flow(.PlayStream { group: 0u64, ix: 0u64 })
+    let id = last_call(s, "playback.start").id.clone()
+    s.apply_reply(id, "playback.start", "{\"epoch\":0,\"result\":{\"started\":false,\"askRewatch\":true}}")
+    assert s.extra_escape()
+    let told = last_call(s, "playback.answerRewatch")
+    assert told.params == "{\"answer\":\"dismiss\"}"
+    let told_id = told.id.clone()
+    s.apply_reply(told_id, "playback.answerRewatch", "{\"epoch\":0,\"error\":{\"code\":\"x\",\"message\":\"No\"}}")
+    assert count_calls(s, "playback.start") == 2u64
+    assert s.notice.is_empty()
+}
+
+test "the source chosen last time is chosen again" {
+    let s = film_page()
+    s.flow(.PlayManually)
+    found_two(mut s)
+    s.apply_event("{\"topic\":\"streamSelection\",\"epoch\":0,\"data\":{\"selectedAddonId\":\"a\"}}")
+    assert s.mine.filter == "a"
+    s.flow(.Filter(""))
+    assert last_call(s, "streams.filter.set").params == "{\"addonId\":null}"
+}
+
+test "a film's button follows its download, and the end is announced" {
+    let s = film_page()
+    s.apply_event("{\"topic\":\"downloads\",\"epoch\":0,\"data\":{\"items\":[{\"id\":\"d\",\"title\":\"Film\",\"parentMetaId\":\"tt1\",\"videoId\":\"tt1\",\"status\":\"downloading\",\"progress\":0.42}]}}")
+    assert s.download_state("tt1") == .Some("Downloading 42%")
+    assert s.notice.is_empty()
+    s.apply_event("{\"topic\":\"downloads\",\"epoch\":0,\"data\":{\"items\":[{\"id\":\"d\",\"title\":\"Film\",\"parentMetaId\":\"tt1\",\"videoId\":\"tt1\",\"status\":\"completed\",\"progress\":1}]}}")
+    assert s.download_state("tt1") == .Some("Downloaded")
+    assert s.notice == "Download complete: Film"
+}
+
+test "starting without internet opens the downloads, once" {
+    let s = State.new()
+    s.apply_event("{\"topic\":\"session\",\"epoch\":0,\"data\":{\"status\":\"signedIn\",\"networkCondition\":\"Checking\"}}")
+    assert s.screen != .Downloads
+    s.apply_event("{\"topic\":\"session\",\"epoch\":0,\"data\":{\"status\":\"signedIn\",\"networkCondition\":\"NoInternet\"}}")
+    assert s.screen == .Downloads
+    s.go_back()
+    assert s.screen == .Profiles
+    s.apply_event("{\"topic\":\"session\",\"epoch\":0,\"data\":{\"status\":\"signedIn\",\"networkCondition\":\"NoInternet\"}}")
+    assert s.screen == .Profiles
+}

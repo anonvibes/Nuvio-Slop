@@ -51,7 +51,11 @@ pub fn State.auto_waiting(s: State) -> bool {
 }
 
 fn State.take_selection(mut s: State, v: std.json.Value) {
-    if s.screen != .Streams || !s.mine.auto.listed { return }
+    if s.screen != .Streams { return }
+    // The engine remembers which source was chosen last.
+    let chosen = json_str(v, "selectedAddonId")
+    if !chosen.is_empty() { s.mine.filter = chosen }
+    if !s.mine.auto.listed { return }
     s.mine.auto.pick = json_str(v, "autoPlayStreamId")
     s.mine.auto.overlay = json_bool(jsub(v, "autoPlay"), "overlayVisible")
     let id = s.mine.auto.pick.clone()

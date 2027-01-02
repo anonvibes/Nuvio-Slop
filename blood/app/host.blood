@@ -7,6 +7,8 @@ pub shareable extern service AppWindow {
     fn owner(window: u64, mut process: u32) -> u32 = "GetWindowThreadProcessId";
     fn this_process() -> u32 = "GetCurrentProcessId";
     fn focus(window: u64) -> u64 = "SetFocus";
+    fn in_front() -> u64 = "GetForegroundWindow";
+    fn key_state(key: i32) -> i16 = "GetAsyncKeyState";
 }
 
 /// The class the drawing library gives its windows.

@@ -119,6 +119,7 @@ pub struct Mine {
     groups: Vec<StreamGroup>
     filter: str
     play_request: str
+    rewatch_request: str
     /// The stream being opened or played.
     playing: str
     player_on: bool
@@ -153,7 +154,7 @@ pub fn Mine.new() -> Mine {
         play_video: "", play_label: "", resume_ms: 0u64, resume_total: 0u64, trailers: [], cast: [],
         kind: "", title_id: "", video_id: "", season: 0u64, episode: 0u64, heading: "", subheading: "",
         backdrop: "", logo: "", streams_request: "", streams_loading: false, groups: [], filter: "",
-        play_request: "", playing: "", player_on: false, player_host: "", inside: false, full: false, full_asked: false, play_error: "", from_beginning: false, auto: Auto.new(true),
+        play_request: "", rewatch_request: "", playing: "", player_on: false, player_host: "", inside: false, full: false, full_asked: false, play_error: "", from_beginning: false, auto: Auto.new(true),
         person_request: "", person_id: 0u64, person: .None, person_error: "", step: 0i32, scroll: 0i32,
     }
 }
@@ -491,6 +492,7 @@ pub fn State.go_back(mut s: State) {
     } else if s.screen == .Catalog || s.screen == .Folder {
         s.screen = s.x.page_from
         if s.screen == .Home { s.ask_home() }
+    } else if s.screen == .Downloads && s.active_profile == 0u64 { s.screen = .Profiles
     } else if s.screen == .Details { update(mut s, Msg.Back) }
     else if s.screen == .Profiles {
         if s.mine.managing { s.mine.managing = false }
@@ -556,7 +558,10 @@ pub fn State.flow(mut s: State, move msg: FlowMsg) {
         .PlayFromStart => s.play_title(true, false),
         .PlayEpisode(i) => s.play_episode(i, false, false),
         .RefreshStreams => s.load_streams(true),
-        .Filter(id) => s.mine.filter = id,
+        .Filter(id) => {
+            let _ = s.call("streams.filter.set", obj("addonId", if id.is_empty() { "null" } else { quoted(id) }))
+            s.mine.filter = id
+        },
         .PlayStream { group, ix } => s.play_stream(group, ix),
         .StopPlayback => s.go_back(),
         .OpenTrailer(i) => {
@@ -597,6 +602,8 @@ pub fn State.profile_locked(s: State, id: u64) -> bool {
 
 /// An error answer to one of these screens' calls. True when it has been dealt with.
 pub fn State.flow_error(mut s: State, id: str, code: str, message: str) -> bool {
+    // The film starts whether or not the rewatch could be noted.
+    if id == s.mine.rewatch_request { s.after_rewatch(); return true }
     if id == s.mine.auth_request {
         s.mine.auth_request = ""
         s.mine.auth_error = message.clone()
@@ -689,8 +696,11 @@ pub fn State.flow_reply(mut s: State, id: str, method: str, result: std.json.Val
             s.mine.player_host = json_str(result, "host")
             s.ask("streams.autoplay.consume", "{}", "autoplay")
         } else {
-            s.mine.playing = ""
+            let waiting = std.mem.take(mut s.mine.playing)
+            if json_bool(result, "askRewatch") { s.ask_rewatch(waiting) }
         }
+    } else if method == "playback.answerRewatch" {
+        s.after_rewatch()
     } else if id == s.mine.person_request {
         s.mine.person = .Some(parse_person(result))
     }

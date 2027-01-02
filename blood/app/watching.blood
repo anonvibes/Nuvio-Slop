@@ -7,11 +7,12 @@ pub struct TitleWatched {
     watched: bool
     /// "season:episode".
     episodes: Set<str>
+    rewatched: Set<str>
     /// How far each started episode is, by its id.
     progress: Map<str, f64>
 }
 
-pub fn TitleWatched.new() -> TitleWatched { TitleWatched { watched: false, episodes: Set.new(), progress: Map.new() } }
+pub fn TitleWatched.new() -> TitleWatched { TitleWatched { watched: false, episodes: Set.new(), rewatched: Set.new(), progress: Map.new() } }
 
 pub fn TitleWatched.has(t: TitleWatched, season: i64, episode: i64) -> bool { t.episodes.contains("$season:$episode") }
 
@@ -61,6 +62,7 @@ pub fn parse_title_watched(v: std.json.Value, episodes: Vec<Episode>) -> TitleWa
     let out = TitleWatched.new()
     out.watched = json_bool(v, "watched") || json_bool(v, "fullyWatched")
     for e in jlist(v, "episodes") { out.episodes.insert("${jint(e, "season", -1i64)}:${jint(e, "episode", -1i64)}") }
+    for e in jlist(v, "rewatchedEpisodes") { out.rewatched.insert("${jint(e, "season", -1i64)}:${jint(e, "episode", -1i64)}") }
     if v.get_view("episodeProgress") is .Some(map) {
         for e in episodes { if map.get_view(e.id) is .Some(part) { out.progress.insert(e.id.clone(), part.as_f64() ?? 0.0) } }
     }
@@ -167,6 +169,11 @@ pub fn State.take_watching(mut s: State, topic: str, v: std.json.Value) -> bool 
         if v.get_view("primaryAction") is .Some(action) { s.take_play_action(action) }
         return true
     }
+    if topic.starts_with("rewatched:") {
+        s.notice = rewatch_words(json_str(v, "message"))
+        if topic[10u64..topic.len()] == s.details_id { s.x.title_watched = parse_title_watched(jsub(v, "snapshot"), s.details.episodes) }
+        return true
+    }
     if topic == "homeExtras" {
         let (now, later) = order_continue(v)
         s.x.continuing = move now
@@ -192,6 +199,7 @@ pub fn State.ask(mut s: State, method: str, params: str, into: str) {
 pub fn State.ask_title_watched(mut s: State) {
     if s.details.media is .Some(m) {
         s.ask("details.watched.snapshot", obj2("type", quoted(m.kind), "id", quoted(s.details_id)), "titleWatched:${s.details_id}")
+        if s.topic("downloads").is_null() { s.ask("downloads.snapshot", "{}", "downloads") }
     }
 }
 
@@ -294,7 +302,12 @@ pub fn State.open_menu(mut s: State, target: MenuFor) {
             let base = "{\"type\":${quoted(kind)},\"id\":${quoted(s.details_id)}"
             let one = "$base,\"videoId\":${quoted(e.id)},\"season\":${e.season},\"episode\":${e.episode}}"
             let seen = s.x.title_watched.has(e.season.to_i64(), e.episode.to_i64())
-            choice(mut choices, if seen { "Mark as unwatched" } else { "Mark as watched" }, false, fetch("details.watched.toggleEpisode", one, into))
+            let again = s.x.title_watched.rewatched.contains("${e.season}:${e.episode}")
+            if seen && s.x.title_watched.rewatched.len() > 0u64 {
+                choice(mut choices, if again { "Mark as not rewatched" } else { "Mark as rewatched" }, false, fetch("details.rewatch.set",
+                    "$base,\"videoId\":${quoted(e.id)},\"season\":${e.season},\"episode\":${e.episode},\"rewatched\":${!again}}", "rewatched:${s.details_id}"))
+            }
+            if !again { choice(mut choices, if seen { "Mark as unwatched" } else { "Mark as watched" }, false, fetch("details.watched.toggleEpisode", one, into)) }
             let earlier = 0u64
             let earlier_seen = true
             let season_seen = true

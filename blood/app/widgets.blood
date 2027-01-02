@@ -222,7 +222,11 @@ pub fn side_menu(mut v: ui.View<Msg>, s: State) {
             menu_item(mut v, s, "calendar", ICON_CALENDAR, "Calendar", s.screen == .Calendar, wide, Msg.Go(.Calendar))
             menu_item(mut v, s, "settings", ICON_SETTINGS, "Settings", s.screen == .Settings, wide, Msg.Go(.Settings))
             v.space()
-            party_button(mut v, s)
+            let p = s.topic("party")
+            if json_bool(p, "available") {
+                let inside = !jsub(p, "party").is_null() || !jsub(p, "resumable").is_null()
+                menu_item(mut v, s, "party", "\u{E902}", "Watch together", inside, wide, click(Act.Party))
+            }
             menu_item(mut v, s, "who", ICON_PEOPLE, "Switch profile", false, wide, Msg.Go(.Profiles))
         }
     }

@@ -150,6 +150,8 @@ fn steer(mut s: State, options: Options, mut step: u64) {
     }
 }
 
+const NOTICE_NS: u64 = 6_000_000_000u64
+
 /// Runs the window until it closes. Returns the exit code.
 fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
     needs { ui.WindowHost, AppWindow, XInput, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
@@ -165,6 +167,9 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
     let was_inside = false
     let pad = Pad.new()
     let hero_shown = 0u64
+    let notice_shown = ""
+    let notice_since = 0u64
+    let back_held = false
     let hero_since = 0u64
     let step = 0u64
     let opened = false
@@ -196,6 +201,17 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
             r.invalidate_all()
         }
         if !shooting && s.hover_tick(std.sys.Clock.now()) { r.invalidate_all() }
+        // A message stays long enough to read.
+        if s.notice != notice_shown { notice_shown = s.notice.clone(); notice_since = std.sys.Clock.now() }
+        else if !s.notice.is_empty() && !shooting && std.sys.Clock.now() - notice_since > NOTICE_NS { s.notice = ""; r.invalidate_all() }
+        // The mouse's Back button does what Escape does; over a film the player's own controls have it.
+        if !shooting && s.host_window != 0u64 {
+            let held = AppWindow.key_state(5i32) != 0i16
+            if held && !back_held && !s.mine.inside && AppWindow.in_front() == s.host_window {
+                let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => { let _ = sh.post_event(ui.engine.EV_KEY, 0u32, 27i32, 0i32) } }
+            }
+            back_held = held
+        }
         // The keys go to the film while it plays; they come back here when it ends.
         if was_inside && !s.mine.inside { let _ = AppWindow.focus(s.host_window) }
         was_inside = s.mine.inside

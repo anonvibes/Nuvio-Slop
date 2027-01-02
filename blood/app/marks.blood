@@ -1,0 +1,80 @@
+namespace nuvioapp
+
+// Small things that follow what the engine says: the rewatch question, download marks, and starting offline.
+
+/// Playing a finished title may count as a new viewing on Simkl; the film waits for the answer.
+fn State.ask_rewatch(mut s: State, stream: str) {
+    s.x.rewatch = stream.clone()
+    s.x.menu_title = "You already finished this title. Start a rewatch session on Simkl?"
+    let choices: Vec<Choice> = []
+    choice(mut choices, "Yes", false, Act.Rewatch("yes"))
+    choice(mut choices, "No", false, Act.Rewatch("no"))
+    s.x.menu = move choices
+}
+
+/// Nothing happens unless the question was on screen.
+fn State.answer_rewatch(mut s: State, answer: str) {
+    if s.x.rewatch.is_empty() || !s.mine.rewatch_request.is_empty() { return }
+    s.mine.rewatch_request = s.call("playback.answerRewatch", obj("answer", quoted(answer)))
+}
+
+fn State.after_rewatch(mut s: State) {
+    s.mine.rewatch_request = ""
+    let stream = std.mem.take(mut s.x.rewatch)
+    if !stream.is_empty() && s.screen == .Streams { s.start_stream(stream) }
+}
+
+fn rewatch_words(key: str) -> str {
+    if key == "detail_episode_marked_rewatched" { "Episode marked as rewatched." }
+    else if key == "detail_episode_marked_not_rewatched" { "Episode marked as not rewatched." }
+    else if key == "detail_rewatch_too_soon" { "Simkl did not record this rewatch: the episode was watched less than 48 hours ago." }
+    else if key == "detail_rewatch_not_recorded" { "Simkl did not record this rewatch." }
+    else { "Could not update the rewatch on Simkl." }
+}
+
+pub const DOWNLOAD_DONE: str = "Download complete: "
+
+/// What to say about the newest download of a video of the open title; nothing when there is none.
+pub fn State.download_state(s: State, video: str) -> Option<str> {
+    let newest = -1i64
+    let words = ""
+    for item in jlist(s.topic("downloads"), "items") {
+        if json_str(item, "parentMetaId") != s.details_id || json_str(item, "videoId") != video { continue }
+        let at = jint(item, "updatedAtEpochMs", 0i64)
+        if at < newest { continue }
+        newest = at
+        let part = 0.0
+        if item.get_view("progress") is .Some(p) { part = p.as_f64() ?? 0.0 }
+        let percent = (std.num.clamp(part, 0.0, 1.0) * 100.0 + 0.5).to_u64()
+        let status = json_str(item, "status")
+        words = if status == "completed" { "Downloaded" } else if status == "failed" { "Download failed" }
+            else if status == "paused" { "Paused $percent%" } else if status == "downloading" { "Downloading $percent%" } else { "" }
+    }
+    if words.is_empty() { .None } else { .Some(words) }
+}
+
+/// Says so when a download that was known before has just finished, on whatever page is open.
+fn State.note_finished(mut s: State, now: std.json.Value) {
+    let before: Map<str, str> = Map.new()
+    for item in jlist(s.topic("downloads"), "items") { before.insert(json_str(item, "id"), json_str(item, "status")) }
+    for item in jlist(now, "items") {
+        if json_str(item, "status") != "completed" { continue }
+        let was = before.lookup(json_str(item, "id")) ?? "completed"
+        if was == "completed" { continue }
+        let words = "$DOWNLOAD_DONE${json_str(item, "title")}"
+        let season = jint(item, "seasonNumber", -1i64)
+        let episode = jint(item, "episodeNumber", -1i64)
+        if season >= 0i64 && episode >= 0i64 { words.push(" · S$season E$episode") }
+        s.notice = move words
+    }
+}
+
+/// Started without internet: what is on this computer can still be watched.
+fn State.follow_network(mut s: State, condition: str) {
+    if s.x.net_known || s.session != "signedIn" { return }
+    if condition == "NoInternet" {
+        s.x.net_known = true
+        s.x.launched = true
+        s.go(.Downloads)
+    } else if !condition.is_empty() && condition != "Unknown" && condition != "Checking" { s.x.net_known = true }
+}

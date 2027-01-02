@@ -3,7 +3,7 @@ namespace nuvioapp
 pub fn draw_search(mut v: ui.View<Msg>, s: State) {
     let width = page_w(mut v, s)
     v.scroll("search", ui.Box { h: .Fill }) { mut v =>
-        v.col("head", ui.Box { gap: 20.0, pad: ui.Insets { left: 16.0, top: top_pad(s, 128.0), right: 16.0, bottom: 10.0 } }) { mut v =>
+        v.col("head", ui.Box { gap: 20.0, pad: ui.Insets { left: PAGE_PAD, top: top_pad(s, 128.0), right: PAGE_PAD, bottom: 10.0 } }) { mut v =>
             let title = type_style(mut v, 38.0, FACE_HEAVY, TEXT)
             v.row("top", ui.Box { align: .Center }) { mut v =>
                 v.text("title", "Search", title)
@@ -14,7 +14,7 @@ pub fn draw_search(mut v: ui.View<Msg>, s: State) {
                 border: .Some(rgb(LINE)), border_w: 1.0, radius: 12.0, pad: ui.Insets.xy(16.0, 14.0),
             })
             v.field("query", "Search movies, shows", s.query, ui.FieldSpec {
-                w: .Fixed { pt: width - 32.0 }, h: .Fixed { pt: 56.0 }, style: field,
+                w: .Fixed { pt: width - 2.0 * PAGE_PAD }, h: .Fixed { pt: 56.0 }, style: field,
             }, { move text => Msg.SearchText(move text) })
             if s.query.is_empty() {
                 v.row("random", ui.Box {}) { mut v =>

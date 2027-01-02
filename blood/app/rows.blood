@@ -299,7 +299,8 @@ pub fn draw_choices(mut v: ui.View<Msg>, title: str, choices: Vec<Choice>) {
         v.col("card", ui.Box { w: .Fixed { pt: 460.0 }, gap: 8.0, pad: ui.Insets.all(18.0), style: card }) { mut v =>
             v.on_click(Msg.Nothing)
             let head = type_style(mut v, 21.0, FACE_HEAVY, TEXT)
-            v.text("title", shorten(title, 36u64), head)
+            let lines = wrap_lines(title, 36u64, 3u64)
+            for i in 0..lines.len() { v.text("title$i", lines[i], head) }
             let fits = choices.len().to_f32() * 48.0
             let room = std.num.min(fits, tall - 220.0)
             v.scroll("list", ui.Box { h: .Fixed { pt: room } }) { mut v =>
