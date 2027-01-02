@@ -173,8 +173,13 @@ impl Library {
 
 /// libmpv-2.dll and WebView2Loader.dll sit next to player_bridge.dll: let Windows look there.
 unsafe fn load_with_search_path(path: &Path) -> Result<libloading::Library, libloading::Error> {
+    #[cfg(not(windows))]
+    { libloading::Library::new(path) }
+    #[cfg(windows)]
+    {
     libloading::os::windows::Library::load_with_flags(path, super::win32::LOAD_WITH_ALTERED_SEARCH_PATH)
         .map(libloading::Library::from)
+    }
 }
 
 /// A UTF-8 C string; interior NULs (never valid in these values) are dropped.

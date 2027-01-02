@@ -369,6 +369,10 @@ fn windows_video_handler(command: &str, name: Option<&str>) -> Option<VideoHandl
 }
 
 fn registered_video_players() -> Vec<VideoHandler> {
+    #[cfg(not(windows))]
+    { Vec::new() }
+    #[cfg(windows)]
+    {
     use winreg::enums::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     use winreg::RegKey;
 
@@ -446,6 +450,7 @@ fn registered_video_players() -> Vec<VideoHandler> {
         })
         .filter(|h| seen.insert(h.executable.to_string_lossy().to_lowercase()))
         .collect()
+    }
 }
 
 /// `RegGetValueW` expands REG_EXPAND_SZ values; winreg does not.
@@ -564,6 +569,10 @@ impl ExternalPlayerPlatform {
 
 /// The system "open file" dialog; `filter` is the Win32 double-NUL list. Blocks until it closes.
 pub(crate) fn choose_file(title: &str, filter: &str) -> Option<PathBuf> {
+    #[cfg(not(windows))]
+    { let _ = (title, filter); None }
+    #[cfg(windows)]
+    {
     use std::os::windows::ffi::OsStringExt;
 
     #[repr(C)]
@@ -614,6 +623,7 @@ pub(crate) fn choose_file(title: &str, filter: &str) -> Option<PathBuf> {
     }
     let length = file.iter().position(|&c| c == 0).unwrap_or(0);
     (length > 0).then(|| PathBuf::from(std::ffi::OsString::from_wide(&file[..length])))
+    }
 }
 
 /// Kotlin `PlayerLaunch.externalPlaybackSession()`.

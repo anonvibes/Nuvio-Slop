@@ -675,6 +675,7 @@ pub(crate) fn launch_external_player(
     if matches!(monitor, Some(Monitor::Vlc { .. })) {
         process.stderr(Stdio::piped());
     }
+    #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW

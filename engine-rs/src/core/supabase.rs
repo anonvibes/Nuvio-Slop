@@ -252,6 +252,10 @@ impl RegistrySessionStore {
 
 impl SessionStore for RegistrySessionStore {
     fn load(&self) -> Option<String> {
+        #[cfg(not(windows))]
+        { None }
+        #[cfg(windows)]
+        {
         let root = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
         let node = root.open_subkey(self.path()).ok()?;
         let raw: String = match node.get_value(java_prefs_encode(&self.key)) {
@@ -267,19 +271,30 @@ impl SessionStore for RegistrySessionStore {
             }
         };
         Some(java_prefs_decode(&raw)).filter(|t| !t.trim().is_empty())
+        }
     }
     fn save(&self, session_json: &str) {
+        #[cfg(not(windows))]
+        { let _ = session_json; }
+        #[cfg(windows)]
+        {
         let root = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
         if let Ok((node, _)) = root.create_subkey(self.path()) {
             let _ = node.set_value(java_prefs_encode(&self.key), &java_prefs_encode(session_json));
         }
+        }
     }
     fn clear(&self) -> std::io::Result<()> {
+        #[cfg(not(windows))]
+        { Ok(()) }
+        #[cfg(windows)]
+        {
         let root = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
         missing_is_cleared(
             root.open_subkey_with_flags(self.path(), winreg::enums::KEY_SET_VALUE)
                 .and_then(|node| node.delete_value(java_prefs_encode(&self.key))),
         )
+        }
     }
 }
 

@@ -221,6 +221,12 @@ fn java_windows_os(major: u32, minor: u32, build: u32, workstation: bool) -> (St
     (name.to_string(), format!("{major}.{minor}"))
 }
 
+#[cfg(not(windows))]
+fn os_name_and_version() -> (String, String) {
+    ("Windows".to_string(), "10.0".to_string())
+}
+
+#[cfg(windows)]
 fn os_name_and_version() -> (String, String) {
     /// `OSVERSIONINFOEXW`.
     #[repr(C)]

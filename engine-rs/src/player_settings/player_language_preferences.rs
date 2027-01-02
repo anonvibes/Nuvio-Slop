@@ -326,6 +326,12 @@ pub fn resolve_content_language(language: Option<&str>, country: Option<&str>) -
 }
 
 /// The user's display language as a tag such as "en-US" (Java `Locale.getDefault()`).
+#[cfg(not(windows))]
+fn device_language_tag() -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
 fn device_language_tag() -> Option<String> {
     #[link(name = "kernel32")]
     extern "system" {

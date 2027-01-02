@@ -228,6 +228,7 @@ async fn copy_to_clipboard(text: String) -> bool {
     use tokio::io::AsyncWriteExt;
     let mut command = tokio::process::Command::new("clip");
     command.stdin(std::process::Stdio::piped());
+    #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let Ok(mut child) = command.spawn() else { return false };
     if let Some(mut stdin) = child.stdin.take() {

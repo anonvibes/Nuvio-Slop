@@ -22,7 +22,9 @@ A personal, vibe-coded desktop media app: Nuvio-Slop with its engine rewritten i
 
 ## Working on it
 
-- Engine tests: `cargo test` in `engine-rs`. Screen tests: `npx vitest run` in `desktop-ui`.
+- Engine tests: `cargo test` in `engine-rs`. Screen tests: `npx vitest run` in `desktop-ui`. Both also run on the Linux server; no copy or patching is needed. The app itself only builds and runs on Windows.
+- On the server, also check the Windows code still compiles: `cargo check --target x86_64-pc-windows-gnu --tests`.
+- Helpers working in the same folder share its `target` folder; never give each one its own `CARGO_TARGET_DIR`.
 - Run a long build or test in the background and wait for it in one call. Never poll it in a loop of short waits.
 - Search files with the Grep tool, not `grep -r`.
 - Build and test only what changed: screens, engine or player, not all three. Never clean or start a fresh build folder without a reason.

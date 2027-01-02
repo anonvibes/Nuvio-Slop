@@ -59,6 +59,10 @@ winreg = "0.52"
 [profile.dev]
 debug = 0
 
+# Tests do real audio maths: lightly optimised, the full run takes about a minute instead of five.
+[profile.test]
+opt-level = 1
+
 [profile.release]
 opt-level = 3
 lto = "thin"

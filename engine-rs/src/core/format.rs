@@ -5,6 +5,12 @@ use chrono::{Datelike, Local, NaiveDate, TimeZone};
 
 use super::time::episode_release::parse_episode_release_local_date;
 
+#[cfg(not(windows))]
+fn us_locale() -> bool {
+    false
+}
+
+#[cfg(windows)]
 fn us_locale() -> bool {
     #[link(name = "kernel32")]
     extern "system" {

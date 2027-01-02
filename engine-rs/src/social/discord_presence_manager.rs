@@ -71,6 +71,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + Sync> DiscordPipe for T {}
 pub type TransportFactory = Box<dyn Fn() -> Option<Box<dyn DiscordPipe>> + Send + Sync>;
 
 fn open_transport() -> Option<Box<dyn DiscordPipe>> {
+    #[cfg(not(windows))]
+    { None }
+    #[cfg(windows)]
+    {
     use tokio::net::windows::named_pipe::ClientOptions;
     (0..10).find_map(|i| {
         ClientOptions::new()
@@ -78,6 +82,7 @@ fn open_transport() -> Option<Box<dyn DiscordPipe>> {
             .ok()
             .map(|pipe| Box::new(pipe) as Box<dyn DiscordPipe>)
     })
+    }
 }
 
 async fn write_frame(pipe: &mut Box<dyn DiscordPipe>, opcode: i32, payload: &str) -> anyhow::Result<()> {

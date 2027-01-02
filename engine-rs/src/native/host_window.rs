@@ -243,6 +243,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs a real Windows window")]
     fn opens_pumps_and_closes() {
         let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let seen = events.clone();
