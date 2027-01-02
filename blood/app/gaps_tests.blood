@@ -270,3 +270,50 @@ test "an expired code, a lost answer and leaving the page" {
     left.s.x.page = ""
     assert !left.s.debrid_tick(60000i64)
 }
+
+/// How far down the window these words are drawn, in a 1280x800 window. Below zero when they are not drawn.
+fn words_top(p: Shown, words: str) -> f32 {
+    let scene = ui.Scene.open<Msg>(4096u64, 1280.0, 800.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(p.s, mut shell, ui.OutlineText {}, { (state: State, mut v: ui.View<Msg>) -> () => draw_app(state, mut v) })
+    let nodes = Vec.new<ui.engine.A11yNode>()
+    let removed = Vec.new<u64>()
+    let bytes = Vec.new<u8>()
+    let _ = scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    for i in 0..nodes.len() {
+        let from = nodes[i].label_at.to_u64()
+        if std.text.from_utf8_lossy(bytes.view_of()[from..from + nodes[i].label_len.to_u64()]) != words { continue }
+        let y = 0.0
+        let at = i
+        while true {
+            y += nodes[at].y
+            let up = nodes[at].parent
+            let next = at
+            for j in 0..nodes.len() { if nodes[j].id == up { next = j } }
+            if next == at { break }
+            at = next
+        }
+        return y
+    }
+    -1.0
+}
+
+test "the PIN keypad and the delete question sit in the middle of the window, not its lower half" {
+    let p = Shown { s: State.new() }
+    p.s.screen = .Editor
+    p.s.mine.edit_id = 2u64
+    p.s.mine.edit_name = "Sam"
+    p.s.mine.pin_mode = .Set
+    let pin = words_top(p, "Enter new PIN")
+    assert pin > 0.0 && pin < 300.0
+    p.s.mine.pin_mode = .Closed
+    p.s.mine.confirm_delete = true
+    let ask = words_top(p, "Delete Sam?")
+    assert ask > 250.0 && ask < 420.0
+    p.s.screen = .Profiles
+    p.s.mine.confirm_delete = false
+    p.s.mine.pin_mode = .Unlock
+    let unlock = words_top(p, "Enter PIN")
+    assert unlock > 0.0 && unlock < 300.0
+}

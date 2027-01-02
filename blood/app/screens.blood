@@ -45,6 +45,7 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
         if s.has_menu() && !s.mine.pip { if s.look.side { side_menu(mut v, s) } else { nav_bar(mut v, s) } }
         draw_hover(mut v, s)
         draw_extra_overlay(mut v, s)
+        if !s.mine.pip { draw_profile_dialogs(mut v, s) }
         if !s.notice.is_empty() {
             v.col("notice", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
                 backed(mut v, "t", shorten(s.notice, 110u64), 14.0, rgb(if good { s.look.raised } else { 0x3A1820u32 }),

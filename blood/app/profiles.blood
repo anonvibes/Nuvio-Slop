@@ -141,7 +141,6 @@ pub fn draw_profiles(mut v: ui.View<Msg>, s: State) {
             }
         }
     }
-    draw_pin(mut v, s)
 }
 
 fn swatch(mut v: ui.View<Msg>, ix: u64, color: str, chosen: bool) {
@@ -195,7 +194,13 @@ pub fn draw_editor(mut v: ui.View<Msg>, s: State) {
             }
         }
     }
-    if s.mine.confirm_delete {
+}
+
+/// The PIN keypad and the delete question. Drawn beside the page rather than inside it, so they cover
+/// the whole window: inside the page's column they only got the lower half.
+pub fn draw_profile_dialogs(mut v: ui.View<Msg>, s: State) {
+    if s.screen != .Profiles && s.screen != .Editor { return }
+    if s.screen == .Editor && s.mine.confirm_delete {
         dialog(mut v, "confirm") { mut v =>
             let head = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
             let note = type_style(mut v, 14.0, FACE_TEXT, MUTED)
