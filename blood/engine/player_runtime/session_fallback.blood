@@ -213,7 +213,8 @@ pub fn FallbackTried.after_failure(
 ) -> Option<nuvio.streams.StreamItem> {
     t.record(failed)
     if t.attempts >= max_sources { return .None }
-    let next = next_source_fallback_candidate(streams, request, t.keys, .None, .None)
+    let next = next_source_fallback_candidate(streams, request, t.keys, .Some(failed.addon_id.clone()),
+        failed.p2p_info_hash())
     if next.is_some() { t.attempts += 1i32 }
     next
 }

@@ -212,3 +212,44 @@ fn moves_next_episode(app: nuvio.App, mut session: Session, streams: [nuvio.stre
     moves_found(app, .EpisodeStreams, streams)
     for i in 0..6 { session.tick_moves(app, 2000i64 + 1100i64 * i.to_i64()) }
 }
+
+test "an automatically picked next episode falls back like any auto-picked source" {
+    let h = new_host()
+    let p = new_recorder()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let driver = Driver.new()
+        moves_begin(app, mut driver, moves_show(), "tt2:1:1")?
+        let found = std.mem.replace(mut driver.session, .None)
+        let session = found.get()?
+        moves_next_episode(app, mut session, [moves_stream("https://cdn.example/two.mkv")])
+        assert session.active.url == "https://cdn.example/two.mkv"
+        assert (session.fallback.auto_selected_url.clone() ?? "") == "https://cdn.example/two.mkv"
+    }
+}
+
+test "a next episode source that debrid cannot give is followed by the next one, then the list" {
+    let h = new_host()
+    let p = new_recorder()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let driver = Driver.new()
+        moves_begin(app, mut driver, moves_show(), "tt2:1:1")?
+        let found = std.mem.replace(mut driver.session, .None)
+        let session = found.get()?
+        moves_enable_debrid(app)
+        moves_next_episode(app, mut session, [moves_debrid_stream("aaaa"), moves_debrid_stream("bbbb")])
+        let first = moves_asked(app).get()?
+        assert first.hash == "aaaa"
+        session.resolved(app, first.ticket, .NotCached, 20000i64)
+        let second = moves_asked(app).get()?
+        assert second.hash == "bbbb"
+        session.resolved(app, second.ticket, .Error, 21000i64)
+        assert moves_asked(app).is_none()
+        assert session.episodes.streams_for.is_some()
+    }
+}

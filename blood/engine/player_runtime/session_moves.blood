@@ -40,7 +40,8 @@ pub struct EpisodePick {
 pub enum PickKind {
     /// A row of the sources panel.
     Source,
-    Episode { video: nuvio.content.MetaVideo, automatic: bool },
+    /// `tried`: auto selection picked the stream (what it tried before); none for a row the user picked.
+    Episode { video: nuvio.content.MetaVideo, automatic: bool, tried: Option<FallbackTried> },
     /// The stream a fallback or link refresh found; `search` goes on when it does not resolve.
     Replacement { search: SourceSearch },
 }
@@ -256,7 +257,8 @@ fn Session.run_episode_effect(mut s: Session, app: nuvio.App, effect: EpisodeEff
             if row >= streams.len() { return }
             let stream = streams[row].clone()
             if s.listed_episode() is .Some(video) {
-                s.pick_stream(app, move stream, .Episode { video: copy_video(video), automatic: false }, now_ms)
+                s.pick_stream(app, move stream,
+                    .Episode { video: copy_video(video), automatic: false, tried: .None }, now_ms)
             }
         },
         .ClearEpisodeStreams => app.player.clear_panel(.EpisodeStreams),
@@ -283,7 +285,7 @@ fn Session.pick_stream(mut s: Session, app: nuvio.App, move stream: nuvio.stream
     }
     let season = s.active.season
     let episode = s.active.episode
-    if kind is .Episode { video, automatic: _ } {
+    if kind is .Episode { video, automatic: _, tried: _ } {
         season = video.season
         episode = video.episode
     }
@@ -308,7 +310,7 @@ fn Session.prepare_picked(mut s: Session, app: nuvio.App, move stream: nuvio.str
     needs { std.sys.Fs, std.sys.Clock } {
     let resume = false
     let saved_at: Option<i64> = .None
-    if kind is .Episode { video, automatic: _ } {
+    if kind is .Episode { video, automatic: _, tried: _ } {
         resume = true
         let video_id = episode_video_id(s.args.parent_meta_id, video)
         let saved = app.watch.progress.progress_for_video(video_id, .Some(s.args.parent_meta_id.clone()),
@@ -339,7 +341,7 @@ pub fn Session.prepared(mut s: Session, app: nuvio.App, ticket: u64, move stream
     match move kind {
         .Replacement { search } => s.replacement_failed(app, move search, now_ms),
         .Source => s.controls.notify(failure),
-        .Episode { video: _, automatic: _ } => s.controls.notify(failure),
+        .Episode { video: _, automatic: _, tried: _ } => s.controls.notify(failure),
     }
     s.push_controls()
 }
@@ -386,7 +388,7 @@ pub fn Session.resolved(mut s: Session, app: nuvio.App, ticket: u64, move result
         s.pick = .Some(move waiting)
         return
     }
-    let PendingPick { ticket: _, stream: _, kind } = move waiting
+    let PendingPick { ticket: _, stream: asked, kind } = move waiting
     let playable: Option<nuvio.streams.StreamItem> = .None
     let failure: str = ""
     let stale = false
@@ -410,9 +412,12 @@ pub fn Session.resolved(mut s: Session, app: nuvio.App, ticket: u64, move result
             s.controls.notify(failure)
             if stale { s.load_sources(app, true) }
         },
-        .Episode { video, automatic: _ } => {
-            s.controls.notify(failure)
-            if stale { s.load_episode_streams(app, video, true) }
+        .Episode { video, automatic, tried } => match move tried {
+            .Some(before) => s.next_episode_source_failed(app, move video, automatic, asked, move before, failure, now_ms),
+            .None => {
+                s.controls.notify(failure)
+                if stale { s.load_episode_streams(app, video, true) }
+            },
         },
     }
     s.push_controls()
@@ -427,7 +432,8 @@ fn Session.play_picked(mut s: Session, app: nuvio.App, move stream: nuvio.stream
                 s.play_replacement(app, stream, url, now_ms)
                 if search.resume_playback { s.state.set_playing_intent(true) }
             },
-            .Episode { video, automatic } => s.play_episode(app, move video, stream, url, automatic, now_ms),
+            .Episode { video, automatic, tried } =>
+                s.play_episode(app, move video, stream, url, automatic, move tried, now_ms),
         },
         // A search wants another link to play: nothing else counts, and no browser is opened for it.
         other => match move kind {
@@ -437,7 +443,7 @@ fn Session.play_picked(mut s: Session, app: nuvio.App, move stream: nuvio.stream
                 .OpenExternal(url) => s.open_external(url),
                 _ => {},
             },
-            .Episode { video: _, automatic: _ } => if other is .OpenExternal(url) { s.open_external(url) },
+            .Episode { video: _, automatic: _, tried: _ } => if other is .OpenExternal(url) { s.open_external(url) },
         },
     }
     s.refresh_panels(app)
@@ -477,7 +483,7 @@ fn Session.save_for_reuse(s: Session, app: nuvio.App, stream: nuvio.streams.Stre
 }
 
 fn Session.play_episode(mut s: Session, app: nuvio.App, move video: nuvio.content.MetaVideo,
-    stream: nuvio.streams.StreamItem, url: str, automatic: bool, now_ms: i64)
+    stream: nuvio.streams.StreamItem, url: str, automatic: bool, move tried: Option<FallbackTried>, now_ms: i64)
     needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
     s.still.count_episode_switch(automatic)
     s.cancel_next()
@@ -490,7 +496,7 @@ fn Session.play_episode(mut s: Session, app: nuvio.App, move video: nuvio.conten
         video.season, video.episode)
     let resume = episode_resume(.None, saved)
     s.save_for_reuse(app, stream, video_id, video.season, video.episode)
-    s.fallback.restart(url, .None)
+    s.fallback.restart(url, move tried)
     if s.active.url != url { app.servers.stop_playback(s.active.url) }
     apply_stream_fields(mut s.active, stream, url)
     apply_episode_fields(mut s.active, video, video_id, resume)
@@ -657,6 +663,29 @@ fn Session.require_manual(mut s: Session, app: nuvio.App, move video: nuvio.cont
     s.push_controls()
 }
 
+/// Debrid could not give the next episode's auto-picked stream: the next source, else the episode's list.
+fn Session.next_episode_source_failed(mut s: Session, app: nuvio.App, move video: nuvio.content.MetaVideo,
+    automatic: bool, failed: nuvio.streams.StreamItem, move tried: FallbackTried, failure: str, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    let max: i32 = if s.settings.stream_auto_play_fallback_active() {
+        s.settings.stream_auto_play_fallback_max_sources
+    } else {
+        0i32
+    }
+    let streams = flatten_streams(app.player.panel_state(.EpisodeStreams).groups)
+    let request = s.auto_play_request(app, s.settings.stream_auto_play_mode,
+        episode_video_id(s.args.parent_meta_id, video))
+    if tried.after_failure(failed, max, streams, request) is .Some(next) {
+        tried.record(next)
+        s.pick_stream(app, next.clone(),
+            .Episode { video: move video, automatic: automatic, tried: .Some(move tried) }, now_ms)
+        return
+    }
+    s.controls.notify(failure)
+    s.load_episode_streams(app, video, true)
+    s.require_manual(app, move video)
+}
+
 fn Session.tick_episode_pick(mut s: Session, app: nuvio.App, now_ms: i64)
     needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
     let .Some(found) = std.mem.replace(mut s.episode_pick, .None) else { return }
@@ -687,7 +716,10 @@ fn Session.tick_episode_pick(mut s: Session, app: nuvio.App, now_ms: i64)
         s.next.card_dismissed = true
         s.next.hide_after_search()
         s.next.finish_search()
-        s.pick_stream(app, move chosen, .Episode { video: move video, automatic: automatic }, now_ms)
+        let tried = FallbackTried {}
+        tried.record(chosen)
+        s.pick_stream(app, move chosen,
+            .Episode { video: move video, automatic: automatic, tried: .Some(move tried) }, now_ms)
         s.publish_next(app)
         s.push_controls()
         return
