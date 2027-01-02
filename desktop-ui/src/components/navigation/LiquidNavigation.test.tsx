@@ -18,6 +18,21 @@ function visuals(count: number) {
 
 describe('LiquidNavigation selection', () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  it('moves the highlight to the hovered tab and back on leave', () => {
+    vi.stubGlobal('ResizeObserver', StubObserver);
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(408);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(48);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 408, height: 48 } as DOMRect);
+    const { container } = render(<LiquidNavigation visuals={visuals(4)} labels={['Home', 'Search', 'Library', 'Settings']} selectedIndex={0} style="expanded" heroEnabled profileOpen={false} glowEnabled={false} routeKey="/" onDragSelect={() => {}} onDragStart={() => {}}><span /></LiquidNavigation>);
+    const nav = container.querySelector('nav')!;
+    const pill = () => container.querySelector<HTMLElement>('.liquid-nav-paint.selected')!.style.clipPath;
+    const home = pill();
+    fireEvent(nav, Object.assign(new MouseEvent('pointermove', { bubbles: true, clientX: 250 }), { pointerType: 'mouse' }));
+    expect(pill()).not.toBe(home);
+    fireEvent(nav, Object.assign(new MouseEvent('pointerout', { bubbles: true, relatedTarget: document.body }), { pointerType: 'mouse' }));
+    expect(pill()).toBe(home);
+  });
   it('keeps animating selection after StrictMode restarts effects', () => {
     vi.stubGlobal('ResizeObserver', StubObserver);
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));

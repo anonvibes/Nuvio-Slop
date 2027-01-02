@@ -1,12 +1,14 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { CalendarDays, Home, LibraryBig, Search as SearchIcon, Settings as SettingsIcon } from 'lucide-react';
+import { CalendarDays, Home, LibraryBig, Search as SearchIcon, Settings as SettingsIcon, UsersRound } from 'lucide-react';
 import { refreshFeature, useFeatureSnapshot, useSelector } from '../../bridge';
 import { ProfileMenu } from '../../features/profiles/ProfileMenu';
 import { Avatar } from '../ui';
 import { LiquidNavigation, type LiquidNavigationController } from './LiquidNavigation';
 import { KotlinNavigationIcon } from './KotlinNavigationIcon';
+import { SidebarHighlight } from './SidebarHighlight';
+import './profileSwitch.css';
 import { sidebarExpanded } from './sidebarState';
 import { translate, useLocale } from '../../i18n/strings';
 import { MAIN_TAB_EVENT } from '../../gamepad/mainTabEvent';
@@ -53,6 +55,7 @@ export const AppNavigation = memo(function AppNavigation({ onSearchFocus }: { on
     selectTab(index);
   }, [selectTab]);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [switchOpen, setSwitchOpen] = useState(false);
   const [sideHover, setSideHover] = useState(false);
   const { code } = useLocale();
   const labels = useMemo(() => navItems.map(item => translate(code, item.key)), [code]);
@@ -71,7 +74,7 @@ export const AppNavigation = memo(function AppNavigation({ onSearchFocus }: { on
   useEffect(() => { if (activeProfileId !== undefined && !profilesLoaded) void refreshFeature('profiles').catch(() => {}); }, [activeProfileId, profilesLoaded]);
   const clearHold = useCallback(() => { if (holdTimer.current) clearTimeout(holdTimer.current); holdTimer.current = null; }, []);
   useEffect(() => () => clearHold(), []);
-  useEffect(() => { setProfileOpen(false); }, [location.pathname]);
+  useEffect(() => { setProfileOpen(false); setSwitchOpen(false); }, [location.pathname]);
   const selectFromDrag = useCallback((index: number) => { held.current = false; selectTab(index); }, [selectTab]);
   const navigation = useMemo(() => <>{navItems.map(({ to,Icon }, index) => { const label = labels[index]; return to === '/settings' ? <div className="profile-anchor settings-profile-anchor" key={to}>
     <Link to={to} className={`nav-link ${selected === to ? 'active' : ''}`} aria-current={selected === to ? 'page' : undefined} aria-haspopup="menu" aria-expanded={profileOpen} title={`${label} — hold to switch profiles`}
@@ -87,9 +90,16 @@ export const AppNavigation = memo(function AppNavigation({ onSearchFocus }: { on
     onDoubleClick={to === '/search' ? event => { event.preventDefault(); onSearchFocus(); if (location.pathname !== '/search') selectTab(index); } : undefined}
   ><Icon size={19} strokeWidth={1.9} /><span>{label}</span></Link>; })}</>, [selected, location.pathname, labels, selectedProfile, profileOpen, clearHold, clickTab, selectTab, onSearchFocus]);
   const sidebar = appearance?.navigationLayout === 'sidebar';
-  return sidebar ? <aside className={`side-nav${sidebarExpanded(navBarStyle, sideHover, profileOpen) ? ' is-expanded' : ''}`} aria-expanded={sidebarExpanded(navBarStyle, sideHover, profileOpen)} onPointerEnter={() => setSideHover(true)} onPointerLeave={() => setSideHover(false)} onFocusCapture={() => setSideHover(true)} onBlurCapture={() => setSideHover(false)}>
-      <nav className="side-nav-links" aria-label="Main navigation">{navigation}</nav>
+  const expanded = sidebarExpanded(navBarStyle, sideHover, profileOpen || switchOpen);
+  const profileSwitch = <div className="profile-anchor profile-switch-anchor">
+    <button type="button" className="nav-link profile-switch" aria-label="Switch profile" title="Switch profile" aria-haspopup="menu" aria-expanded={switchOpen} onClick={() => setSwitchOpen(true)}>
+      <UsersRound size={19} strokeWidth={1.9} /><span>Switch profile</span>
+    </button>{switchOpen && <ProfileMenu onClose={() => setSwitchOpen(false)} />}
+  </div>;
+  return sidebar ? <aside className={`side-nav${expanded ? ' is-expanded' : ''}`} aria-expanded={expanded} onPointerEnter={() => setSideHover(true)} onPointerLeave={() => setSideHover(false)} onFocusCapture={() => setSideHover(true)} onBlurCapture={() => setSideHover(false)}>
+      <nav className="side-nav-links" aria-label="Main navigation"><SidebarHighlight route={location.pathname} />{navigation}</nav>
+      {profileSwitch}
     </aside> : <header className="topbar">
-      <LiquidNavigation controllerRef={liquid} labels={labels} visuals={navigationVisuals} selectedIndex={navItems.findIndex(item => item.to === selected)} style={navBarStyle} heroEnabled={appearance?.home?.heroEnabled !== false} profileOpen={profileOpen} glowEnabled={appearance?.navBarGlowEnabled !== false} routeKey={location.pathname} routeVersion={location.key} onDragStart={clearHold} onDragSelect={selectFromDrag}>{navigation}</LiquidNavigation>
+      <div className="topbar-group"><LiquidNavigation controllerRef={liquid} labels={labels} visuals={navigationVisuals} selectedIndex={navItems.findIndex(item => item.to === selected)} style={navBarStyle} heroEnabled={appearance?.home?.heroEnabled !== false} profileOpen={profileOpen || switchOpen} glowEnabled={appearance?.navBarGlowEnabled !== false} routeKey={location.pathname} routeVersion={location.key} onDragStart={clearHold} onDragSelect={selectFromDrag}>{navigation}</LiquidNavigation>{profileSwitch}</div>
     </header>;
 });
