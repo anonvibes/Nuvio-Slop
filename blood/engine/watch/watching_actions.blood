@@ -1,0 +1,113 @@
+namespace nuvio.watch
+
+// Port of engine-rs/src/watch/watching_actions.rs, with the parts of watched_repository.rs that change
+// history for it. Not ported: add-on "watched" events, tracker (Simkl, MDBList) writes and the Simkl
+// anime fallback. Each function saves on this computer and then tells the account (a guest sends nothing).
+
+// Marks episodes or titles seen. A series marked again is offered as "up next" again.
+pub fn mark_watched_all(app: nuvio.App, profile_id: i32, items: [WatchedItem])
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let series: Vec<str> = []
+    for i in items { if i.is_episode() && !series.contains(i.id) { series.push(i.id.clone()) } }
+    if !series.is_empty() {
+        let preferences = ContinueWatchingPreferencesRepository.new()
+        preferences.ensure_loaded(app.core.storage, profile_id)
+        for id in series { preferences.remove_dismissed_next_up_keys_for_content(app.core.storage, profile_id, id) }
+        ContinueWatchingPreferencesRepository.close(move preferences)
+    }
+    let stamped = app.watch.watched.mark_local(app.core, profile_id, items, false)
+    app.watch.watched.push_marks(app.core, app.bridge, profile_id, stamped)
+}
+
+pub fn unmark_watched_all(app: nuvio.App, profile_id: i32, items: [WatchedItem])
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let removed = app.watch.watched.unmark_local(app.core, profile_id, items, true)
+    app.watch.watched.push_deletes(app.core, app.bridge, profile_id, removed)
+}
+
+pub fn clear_progress_for(app: nuvio.App, profile_id: i32, video_ids: [str], parent_meta_id: str)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let removed = app.watch.progress.clear_progress(app.core, profile_id, video_ids, .Some(parent_meta_id.clone()))
+    app.watch.progress.push_deletes(app.core, app.bridge, profile_id, removed)
+}
+
+// A series is marked seen when every released episode of its main seasons is, and unmarked when not.
+pub fn reconcile_series_watched_state(app: nuvio.App, profile_id: i32, meta: nuvio.content.MetaDetails)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !is_series_like_watching_content_type(meta.type_) { return }
+    app.watch.watched.ensure_loaded(app.core, profile_id)
+    app.watch.progress.ensure_loaded(app.core, profile_id)
+    let keys = app.watch.watched.ui_state().watched_keys.clone()
+    let should_mark = meta_has_watched_all_main_season_episodes(meta, { e =>
+        let seen = false
+        for k in watched_item_keys(meta.type_, meta.id, e.season, e.episode) { if keys.contains(k) { seen = true } }
+        if !seen {
+            if app.watch.progress.progress_for_video(episode_playback_id(meta, e), .Some(meta.id.clone()), e.season, e.episode) is .Some(p) {
+                seen = p.is_completed
+            }
+        }
+        seen
+    })
+    app.watch.watched.update_fully_watched_series(app.core, profile_id, meta.id, meta.type_, should_mark)
+    let item = to_series_watched_item(meta, 0i64)
+    let marked = app.watch.watched.is_watched(meta.id, meta.type_, .None, .None)
+    if should_mark {
+        if !marked { mark_watched_all(app, profile_id, [item]) }
+    } else if marked {
+        unmark_watched_all(app, profile_id, [item])
+    }
+}
+
+// The tick on a poster: a movie flips; a series flips with all its released main season episodes.
+pub fn toggle_poster_watched(app: nuvio.App, profile_id: i32, item: WatchedItem)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    app.watch.watched.ensure_loaded(app.core, profile_id)
+    if !is_series_like_watching_content_type(item.type_) {
+        if app.watch.watched.is_watched(item.id, item.type_, item.season, item.episode) {
+            unmark_watched_all(app, profile_id, [item.clone()])
+        } else {
+            mark_watched_all(app, profile_id, [item.clone()])
+        }
+        return
+    }
+    let current = app.watch.watched.is_watched(item.id, item.type_, .None, .None) || app.watch.watched.is_fully_watched_series(item.id, item.type_)
+    let .Some(meta) = app.content.details.fetch(app, item.type_, item.id, true) else {
+        if current {
+            unmark_watched_all(app, profile_id, [item.clone()])
+            app.watch.watched.update_fully_watched_series(app.core, profile_id, item.id, item.type_, false)
+        }
+        return
+    }
+    let released = released_main_episodes_of(meta)
+    if released.is_empty() {
+        if current {
+            unmark_watched_all(app, profile_id, [to_series_watched_item(meta, 0i64)])
+            app.watch.watched.update_fully_watched_series(app.core, profile_id, meta.id, meta.type_, false)
+        }
+        return
+    }
+    let items: Vec<WatchedItem> = [to_series_watched_item(meta, 0i64)]
+    let videos: Vec<str> = []
+    for v in released {
+        items.push(to_episode_watched_item(meta, v, 0i64))
+        videos.push(episode_playback_id(meta, v))
+    }
+    if current { unmark_watched_all(app, profile_id, items.view_of()) } else { mark_watched_all(app, profile_id, items.view_of()) }
+    clear_progress_for(app, profile_id, videos.view_of(), meta.id)
+    app.watch.watched.update_fully_watched_series(app.core, profile_id, meta.id, meta.type_, !current)
+}
+
+pub fn toggle_episodes_watched(app: nuvio.App, profile_id: i32, meta: nuvio.content.MetaDetails,
+    episodes: [nuvio.content.MetaVideo], currently_watched: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if episodes.len() == 0 { return }
+    let items: Vec<WatchedItem> = []
+    let videos: Vec<str> = []
+    for e in episodes {
+        items.push(to_episode_watched_item(meta, e, 0i64))
+        videos.push(episode_playback_id(meta, e))
+    }
+    if currently_watched { unmark_watched_all(app, profile_id, items.view_of()) } else { mark_watched_all(app, profile_id, items.view_of()) }
+    clear_progress_for(app, profile_id, videos.view_of(), meta.id)
+    reconcile_series_watched_state(app, profile_id, meta)
+}

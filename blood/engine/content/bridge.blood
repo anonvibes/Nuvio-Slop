@@ -23,6 +23,7 @@ pub fn Service.close(move s: Service) {
 pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     if trailer_method_options(method) is .Some(o) { return .Some(o) }
     if details_method_options(method) is .Some(o) { return .Some(o) }
+    if details_watched_method_options(method) is .Some(o) { return .Some(o) }
     match method {
         "addons.snapshot" | "addons.install" | "addons.toggle" | "addons.remove" | "addons.refresh"
             | "addons.refreshAll" | "addons.move" => .Some(nuvio.bridge.MethodOptions.serial()),
@@ -120,6 +121,7 @@ fn require_own_addons(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } fails 
 pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
     if details_method_options(call.method).is_some() { return handle_details(app, call)? }
+    if details_watched_method_options(call.method).is_some() { return handle_details_watched(app, call)? }
     if trailer_method_options(call.method).is_some() { return handle_trailers(app, call)? }
     let addons_method = call.method != "addons.snapshot"
     if addons_method { app.content.addons.initialize(app.core) }

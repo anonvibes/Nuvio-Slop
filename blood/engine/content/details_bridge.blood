@@ -206,7 +206,11 @@ fn primary_action(app: nuvio.App, meta: MetaDetails) -> PrimaryActionCard needs 
         let entries = app.watch.progress.entries()
         let watched = app.watch.watched.ui_state()
         let today = nuvio.watch.today_iso_date()
-        action = meta.series_primary_action(entries.view_of(), watched.items.view_of(), today, false, false,
+        let preferences = nuvio.watch.ContinueWatchingPreferencesRepository.new()
+        preferences.ensure_loaded(app.core.storage, profile_id)
+        let furthest = preferences.ui_state().up_next_from_furthest_episode
+        nuvio.watch.ContinueWatchingPreferencesRepository.close(move preferences)
+        action = meta.series_primary_action(entries.view_of(), watched.items.view_of(), today, furthest, false,
             watched.watched_keys.clone(), true)
     }
     let movie: Option<nuvio.watch.WatchProgressEntry> = .None

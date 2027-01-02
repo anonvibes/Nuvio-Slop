@@ -152,6 +152,24 @@ pub fn WatchedService.is_fully_watched_series(w: WatchedService, id: str, conten
     false
 }
 
+// Adds or drops the "every episode seen" marker of a series; other content types have none.
+pub fn WatchedService.update_fully_watched_series(w: WatchedService, core: nuvio.core.Core, profile_id: i32, id: str,
+    content_type: str, is_fully_watched: bool) needs { std.sys.Fs, std.sys.Clock } {
+    if !is_series_like_watching_content_type(content_type) { return }
+    w.ensure_loaded(core, profile_id)
+    let key = watched_item_key(content_type, id, .None, .None)
+    w.state.with { mut s =>
+        if s.fully_watched.contains(key) == is_fully_watched { return }
+        if is_fully_watched {
+            s.fully_watched.push(key.clone())
+        } else {
+            let gone: str = key.clone()
+            s.fully_watched.retain { k => k != gone }
+        }
+        save_watched_payload(core.storage, s.profile_id, payload_of(s))
+    }
+}
+
 // Marks on this computer. Answers the stored rows, to be sent with `push_marks`.
 // `keep_dates`: keep a positive date already on the item.
 pub fn WatchedService.mark_local(w: WatchedService, core: nuvio.core.Core, profile_id: i32, items: [WatchedItem], keep_dates: bool) -> Vec<WatchedItem>

@@ -1,0 +1,157 @@
+namespace nuvio.content
+
+// `details.watched.*` (engine-rs/src/content/bridge.rs) and the watched state of a title
+// (DetailsExtrasBridge.watchedSnapshot, also the "homeWatched" topic).
+
+pub const HOME_WATCHED_TOPIC: str = "homeWatched"
+
+pub fn details_watched_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "details.watched.snapshot" | "details.watched.toggle" | "details.watched.toggleEpisode"
+            | "details.watched.togglePreviousEpisodes" | "details.watched.toggleSeason" =>
+            .Some(nuvio.bridge.MethodOptions.serial()),
+        _ => .None,
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct WatchedKeysScreen {
+    loaded: bool,
+    watched_keys: Vec<str>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct WatchedEpisodeCard {
+    season: Option<i32>,
+    episode: Option<i32>,
+    video_id: Option<str>,
+    key: str,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct TitleWatchedScreen {
+    loaded: bool,
+    watched_keys: Vec<str>,
+    watched: bool,
+    fully_watched: bool,
+    primary_action: Option<PrimaryActionCard>,
+    episode_progress: Map<str, f64>,
+    episodes: Vec<WatchedEpisodeCard>,
+}
+
+fn filled(value: Option<str>) -> Option<str> {
+    if value is .Some(v) { if !v.trim().is_empty() { return .Some(v.clone()) } }
+    .None
+}
+
+pub fn details_watched_json(app: nuvio.App, kind: Option<str>, id: Option<str>) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let profile = nuvio.watch.active_profile_id(app)
+    app.watch.watched.ensure_loaded(app.core, profile)
+    app.watch.progress.ensure_loaded(app.core, profile)
+    let state = app.watch.watched.ui_state()
+    let .Some(type_) = filled(kind) else {
+        return std.json.encode(WatchedKeysScreen { loaded: state.is_loaded, watched_keys: state.watched_keys.clone() })
+    }
+    let .Some(title) = filled(id) else {
+        return std.json.encode(WatchedKeysScreen { loaded: state.is_loaded, watched_keys: state.watched_keys.clone() })
+    }
+    let meta = app.content.details.peek(type_, title)
+    let action: Option<PrimaryActionCard> = .None
+    let progress: Map<str, f64> = Map.new()
+    if meta is .Some(m) {
+        action = .Some(primary_action(app, m))
+        for v in m.videos {
+            if app.watch.progress.progress_for_video(v.id, .Some(title.clone()), v.season, v.episode) is .Some(p) {
+                if p.duration_ms > 0 && !p.is_completed { progress.insert(v.id.clone(), p.progress_fraction().to_f64()) }
+            }
+        }
+    }
+    let episodes: Vec<WatchedEpisodeCard> = []
+    for i in state.items {
+        if i.id == title && i.type_ == type_ && i.season.is_some() && i.episode.is_some() {
+            episodes.push(WatchedEpisodeCard { season: i.season, episode: i.episode, video_id: copied_text(i.video_id),
+                key: nuvio.watch.watched_item_key(type_, title, i.season, i.episode) })
+        }
+    }
+    std.json.encode(TitleWatchedScreen {
+        loaded: state.is_loaded,
+        watched_keys: state.watched_keys.clone(),
+        watched: app.watch.watched.is_watched(title, type_, .None, .None),
+        fully_watched: app.watch.watched.is_fully_watched_series(title, type_),
+        primary_action: move action,
+        episode_progress: move progress,
+        episodes: move episodes,
+    })
+}
+
+// What follows a change of the history: the Watched page, the poster ticks and Home.
+pub fn publish_watched_change(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    nuvio.watch.emit_watched(app)
+    app.bridge.emit(HOME_WATCHED_TOPIC, details_watched_json(app, .None, .None))
+    app.bridge.emit("home", nuvio.home.home_json(app))
+}
+
+fn loaded_title_meta(app: nuvio.App, call: nuvio.bridge.Call) -> MetaDetails
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    let kind = call.str_param("type")?
+    let id = call.str_param("id")?
+    let meta = app.content.details.peek(kind, id)
+    if meta.is_none() { meta = app.content.details.fetch(app, kind, id, true) }
+    let .Some(found) = meta else { fail unavailable("Title details are unavailable") }
+    found
+}
+
+fn find_episode(meta: MetaDetails, call: nuvio.bridge.Call) -> MetaVideo fails { nuvio.bridge.BridgeError } {
+    let video_id = call.opt_str("videoId")
+    let season: Option<i32> = .None
+    if call.opt_i64("season") is .Some(s) { season = .Some(s.to_i32()) }
+    let number: Option<i32> = .None
+    if call.opt_i64("episode") is .Some(e) { number = .Some(e.to_i32()) }
+    for v in meta.videos {
+        if video_id == .Some(v.id.clone()) || (v.season == season && v.episode == number) { return v.clone() }
+    }
+    fail unavailable("Episode details are unavailable")
+}
+
+pub fn handle_details_watched(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    let profile = nuvio.watch.active_profile_id(app)
+    if call.method == "details.watched.snapshot" {
+        return details_watched_json(app, call.opt_str("type"), call.opt_str("id"))
+    }
+    if call.method == "details.watched.toggle" {
+        let id = call.str_param("id")?
+        let kind = call.str_param("type")?
+        let name = call.str_param("name")?
+        let item = nuvio.watch.WatchedItem { id: id.clone(), type_: kind.clone(), name: move name,
+            poster: call.opt_str("poster"), release_info: call.opt_str("releaseInfo"), marked_at_epoch_ms: 0i64 }
+        nuvio.watch.toggle_poster_watched(app, profile, item)
+        publish_watched_change(app)
+        return details_watched_json(app, .Some(move kind), .Some(move id))
+    }
+    let meta = loaded_title_meta(app, call)?
+    app.watch.watched.ensure_loaded(app.core, profile)
+    if call.method == "details.watched.toggleEpisode" {
+        let episode = find_episode(meta, call)?
+        let current = app.watch.watched.is_watched(meta.id, meta.type_, episode.season, episode.episode)
+        nuvio.watch.toggle_episodes_watched(app, profile, meta, [episode], current)
+    } else {
+        let episodes: Vec<MetaVideo> = []
+        if call.method == "details.watched.togglePreviousEpisodes" {
+            let episode = find_episode(meta, call)?
+            episodes = nuvio.watch.previous_released_episodes_before(meta, episode)
+            if episodes.is_empty() { fail unavailable("No earlier released episodes are available") }
+        } else {
+            episodes = nuvio.watch.released_episodes_for_season(meta, call.i64_param("season")?.to_i32())
+            if episodes.is_empty() { fail unavailable("No released episodes are available for this season") }
+        }
+        let all = true
+        for e in episodes { if !app.watch.watched.is_watched(meta.id, meta.type_, e.season, e.episode) { all = false } }
+        nuvio.watch.toggle_episodes_watched(app, profile, meta, episodes.view_of(), all)
+    }
+    publish_watched_change(app)
+    details_watched_json(app, .Some(meta.type_.clone()), .Some(meta.id.clone()))
+}

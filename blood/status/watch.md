@@ -14,12 +14,15 @@ Evidence: `blood check` clean; `blood test engine/watch` from `blood/` (native),
 | watch_progress_repository.rs | watch_progress_repository.blood, progress_service.blood | rules, and the Nuvio Sync service (load, save, record, remove, delta and full pull, push) done; tracking-provider source and add-on metadata filling are not |
 | watched_repository.rs | watched_repository.blood, watched_service.blood | rules and the Nuvio Sync service done; tracking-provider source, add-on watched events and series reconciliation are not |
 | sync.rs | sync.blood, sync_adapters.blood | done for Nuvio Sync |
-| watching_actions.rs | - | not ported |
+| watching_actions.rs | watching_actions.blood | done except what is listed below |
 | watch_progress_source_coordinator.rs | - | not ported |
 | bridge.rs, mod.rs | bridge.blood | `watched.snapshot`, `setSort`, `loadMore` and the "watched" snapshot done; `watched.artwork`, offline retry loop and resume prompt are not |
 
 Notes
 - The profile number comes from the saved profile list. The account area should call `nuvio.watch.pull_all` and `nuvio.library.pull_all` after sign-in or a profile change; nothing calls them yet.
 - Server calls happen on the calling thread (Rust starts them in the background); saves are immediate.
-- Playback does not call `ProgressService.record_playback` yet, and finishing a title does not mark it watched (watching_actions.rs).
+- Playback does not call `ProgressService.record_playback` yet, and finishing a title does not mark it watched.
+- `details.watched.*` (`content/details_watched_bridge.blood`, tests `watched_routes_tests.blood`): history changes
+  send "watched", "homeWatched" and "home". Missing: add-on "watched" events, Simkl/MDBList history writes and
+  reads, the Simkl anime fallback, and sending "homeWatched" for changes made elsewhere (playback, sync).
 - Only a few Rust service tests are mirrored.
