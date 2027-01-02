@@ -200,6 +200,7 @@ pub fn draw_details(mut v: ui.View<Msg>, s: State) {
                             let saved = s.in_library(m.id)
                             let words = if saved { "In Library" } else { "Add to Library" }
                             pill(mut v, s, "save", words, 180.0, false, Msg.ToggleLibrary)
+                            status_button(mut v, s, m)
                             pill(mut v, s, "watched", if s.x.title_watched.watched { "Watched" } else { "Mark as watched" }, 190.0, false, Msg.Flow(FlowMsg.ToggleWatched))
                             if s.details.episodes.is_empty() { pill(mut v, s, "download", "Download", 150.0, false, Msg.Extra(ExtraMsg.Do(Act.OfferDownload { video: "", title: m.name.clone() }))) }
                             else if s.can_shuffle() { pill(mut v, s, "shuffle", "Random episode", 180.0, false, Msg.Extra(ExtraMsg.Do(Act.Shuffle))) }

@@ -1,0 +1,26 @@
+namespace nuvioapp
+
+fn saved_state() -> State fails { std.json.Bad } {
+    let s = State.new()
+    s.apply_topic("library", std.json.Value.parse("{\"items\":[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Film\",\"status\":\"plantowatch\"}]}")?)
+    s
+}
+
+test "a saved title offers the lists its kind allows and sends the chosen one" {
+    let s = saved_state()?
+    assert s.library_status("movie", "tt1") == "plantowatch"
+    assert status_options("movie").len() == 3u64 && status_options("series").len() == 5u64
+    s.open_status_menu("movie", "tt1", "Film")
+    assert s.x.menu.len() == 3u64 && s.x.menu[0].on
+    let pick = s.x.menu[2].act.clone()
+    update(mut s, Msg.Extra(ExtraMsg.Do(move pick)))
+    let last = s.outbox.len() - 1u64
+    assert s.outbox[last].method == "library.setStatus"
+    assert s.outbox[last].params == "{\"type\":\"movie\",\"id\":\"tt1\",\"status\":\"dropped\"}"
+}
+
+test "a title that is not saved has no list" {
+    let s = saved_state()?
+    s.open_status_menu("movie", "tt2", "Other")
+    assert s.x.menu.is_empty()
+}

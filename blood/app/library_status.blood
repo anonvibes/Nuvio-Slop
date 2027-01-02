@@ -1,0 +1,61 @@
+namespace nuvioapp
+
+// The Nuvio library's status lists (React `LibraryStatusSelect`): shown on the title page and in the
+// menu of a saved poster.
+
+pub fn status_label(status: str) -> str {
+    if status == "watching" { "Watching" }
+    else if status == "plantowatch" { "Plan to Watch" }
+    else if status == "hold" { "On Hold" }
+    else if status == "completed" { "Completed" }
+    else if status == "dropped" { "Dropped" }
+    else { status.clone() }
+}
+
+/// Watching and On Hold only make sense for something with episodes.
+pub fn status_options(kind: str) -> Vec<str> {
+    if kind == "movie" { ["plantowatch", "completed", "dropped"] }
+    else { ["watching", "plantowatch", "hold", "completed", "dropped"] }
+}
+
+/// The `library` topic or reply: the titles and the list each is on.
+pub fn State.take_library(mut s: State, v: std.json.Value) {
+    s.library = parse_media_list(v, "items")
+    let statuses: Map<str, str> = Map.new()
+    for item in jlist(v, "items") {
+        let status = json_str(item, "status")
+        if !status.is_empty() { statuses.insert("${json_str(item, "type")}:${json_str(item, "id")}", status) }
+    }
+    s.x.statuses = move statuses
+}
+
+/// "" when the title is not saved, or the library has no lists of its own (Simkl, MDBList).
+pub fn State.library_status(s: State, kind: str, id: str) -> str { s.x.statuses.lookup("$kind:$id") ?? "" }
+
+/// Opens the list of lists for one saved title.
+pub fn State.open_status_menu(mut s: State, kind: str, id: str, title: str) {
+    let current = s.library_status(kind, id)
+    if current.is_empty() { return }
+    let choices: Vec<Choice> = []
+    for status in status_options(kind) {
+        choice(mut choices, status_label(status), status == current,
+            act_call("library.setStatus", "{\"type\":${quoted(kind)},\"id\":${quoted(id)},\"status\":${quoted(status)}}"))
+    }
+    s.x.menu_title = title.clone()
+    s.x.menu = move choices
+}
+
+/// The entry of a saved poster's menu.
+pub fn State.status_choice(s: State, mut choices: Vec<Choice>, m: Media) {
+    let current = s.library_status(m.kind, m.id)
+    if current.is_empty() { return }
+    choice(mut choices, "List: ${status_label(current)}", false, Act.StatusMenu { kind: m.kind.clone(), id: m.id.clone(), title: m.name.clone() })
+}
+
+/// The button beside "In Library" on the title page.
+pub fn status_button(mut v: ui.View<Msg>, s: State, m: Media) {
+    let current = s.library_status(m.kind, s.details_id)
+    if current.is_empty() { return }
+    pill(mut v, s, "list", "${status_label(current)}  ▾", 180.0, false,
+        Msg.Extra(ExtraMsg.Do(Act.StatusMenu { kind: m.kind.clone(), id: s.details_id.clone(), title: m.name.clone() })))
+}

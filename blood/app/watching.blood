@@ -279,6 +279,7 @@ pub fn State.open_menu(mut s: State, target: MenuFor) {
             let saved = s.in_library(m.id)
             choice(mut choices, if saved { "Remove from library" } else { "Add to library" }, false,
                 act_call(if saved { "library.remove" } else { "library.add" }, obj2("type", quoted(m.kind), "id", quoted(m.id))))
+            s.status_choice(mut choices, m)
             choice(mut choices, if s.seen(m) { "Mark as unwatched" } else { "Mark as watched" }, false, s.watched_toggle(m))
         },
         .Episode(ix) => {

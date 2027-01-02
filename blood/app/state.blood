@@ -201,6 +201,7 @@ fn State.forget_person(mut s: State) {
     s.results = []
     s.search_first.clear()
     s.library = []
+    s.x.statuses = Map.new()
     s.x.drafts = Map.new()
     s.x.offsets = Map.new()
     s.x.shown = []
@@ -266,7 +267,7 @@ pub fn State.apply_topic(mut s: State, topic: str, data: std.json.Value) {
         s.continuing = parse_media_list(data, "continueWatching")
         if s.hero_index >= s.hero.len() { s.hero_index = 0u64 }
     }
-    else if topic == "library" { s.library = parse_media_list(data, "items") }
+    else if topic == "library" { s.take_library(data) }
     else if topic == "addons" { s.addons = parse_addons(data) }
     else if topic == "search" { s.take_search(data) }
     else if topic == "details" { s.take_details(data) }
@@ -317,8 +318,8 @@ pub fn State.apply_reply(mut s: State, id: str, method: str, text: str) {
         if id == s.extras_request { s.take_extras(result) }
     } else if method == "search.start" {
         if id == s.search_request && !json_bool(result, "loading") { s.take_search(result) }
-    } else if method == "library.add" || method == "library.remove" {
-        s.library = parse_media_list(result, "items")
+    } else if method == "library.add" || method == "library.remove" || method == "library.setStatus" {
+        s.take_library(result)
     } else if method == "addons.toggle" {
         s.addons = parse_addons(result)
     } else {
