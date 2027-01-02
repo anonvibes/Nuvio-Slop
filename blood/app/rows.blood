@@ -269,6 +269,23 @@ fn draw_input(mut v: ui.View<Msg>, s: State, ix: u64, row: Row, width: f32) {
 fn starts_card(row: Row) -> bool { row is .Head || row is .Note }
 
 /// Lays the rows out as labelled cards, `width` wide.
+/// Found again by the window loop, which scrolls to it.
+pub const LIT_MARK: str = "lit-mark"
+
+fn row_title(row: Row) -> str {
+    match row {
+        .Head(_) | .Note(_) | .Preview(_) => "",
+        .Toggle { title, .. } => title.clone(),
+        .Link { title, .. } => title.clone(),
+        .LinkSwitch { title, .. } => title.clone(),
+        .Pick { title, .. } => title.clone(),
+        .Step { title, .. } => title.clone(),
+        .Button { title, .. } => title.clone(),
+        .Input { title, .. } => title.clone(),
+        .Info { title, .. } => title.clone(),
+    }
+}
+
 pub fn draw_rows(mut v: ui.View<Msg>, s: State, rows: Vec<Row>, width: f32) {
     let card = fill_style(mut v, rgb(s.look.surface), 24.0)
     let label = type_style(mut v, 14.0, FACE_HEAVY, MUTED)
@@ -289,7 +306,14 @@ pub fn draw_rows(mut v: ui.View<Msg>, s: State, rows: Vec<Row>, width: f32) {
         let end = at
         while end < rows.len() && !starts_card(rows[end]) { end += 1u64 }
         v.col_at("card", at, ui.Box { style: card }) { mut v =>
-            for i in at..end { draw_row(mut v, s, i, rows[i], width) }
+            for i in at..end {
+                if s.x.lit.is_empty() || !is_called(row_title(rows[i]), s.x.lit) { draw_row(mut v, s, i, rows[i], width); continue }
+                let lit = v.style(ui.Style { bg: .Some(rgb(0x2A2A2Du32)), border: .Some(rgb(0x8A8A90u32)), border_w: 1.5, radius: 20.0 })
+                v.col_at("lit", i, ui.Box { style: lit }) { mut v =>
+                    v.spacer(LIT_MARK, .Fixed { pt: 1.0 }, .Fixed { pt: 0.0 })
+                    draw_row(mut v, s, i, rows[i], width)
+                }
+            }
         }
         continue(end)
     }

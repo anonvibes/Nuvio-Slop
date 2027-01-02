@@ -219,6 +219,36 @@ pub fn bring_into_view(mut w: ui.Scene<Msg>, id: ui.Id) {
     if to != now { let _ = w.eph.scroll_by(scroll, to - now, most, w.now_ns) }
 }
 
+/// Scrolls to the setting a search result pointed at. False until it has been drawn.
+pub fn show_lit(mut w: ui.Scene<Msg>) -> bool {
+    let n = w.slab.v.decl.parent.len()
+    for i in 1..n {
+        let up = w.slab.v.decl.parent[i]
+        if up == ui.NO_NODE || w.slab.v.decl.id[i] != w.slab.v.decl.id[up.to_u64()].child(LIT_MARK) { continue }
+        let .Some(spot) = spot_of(w, w.slab.v.decl.id[i]) else { return false }
+        if spot.inside == ui.NO_NODE { return true }
+        let part = spot.inside.to_u64()
+        let view = w.slab.laid.target[part]
+        let scroll = w.slab.v.decl.id[part]
+        let now = w.scroll_of(scroll)
+        let most = std.num.max(0.0, ui.engine.content_h_laid(w.slab.v.decl, part, w.slab.laid.target) - view.h)
+        let to = std.num.clamp(now + spot.at.y - view.y - view.h * 0.4, 0.0, most)
+        if to != now { let _ = w.set_host_scroll(scroll, to, .Settled, w.now_ns) }
+        return true
+    }
+    false
+}
+
+/// The same for the window.
+pub fn show_lit_in(mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool {
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return false }
+    let leased = r.take_slot(ix)
+    let .Some(lw) = move leased else { return false }
+    let done = show_lit(mut lw.session.scene)
+    r.restore_slot(ix, move lw)
+    done
+}
+
 /// How many turns of the window loop a row may take to show its next cards.
 const TURN_WAIT: u64 = 40u64
 

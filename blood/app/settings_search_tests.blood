@@ -21,7 +21,7 @@ test "a settings search result opens its page" {
     match rows[1] {
         .Link { title, act, .. } => {
             assert(title == "Hover Preview")
-            assert(act is .Page(_))
+            assert(act is .Setting { page: _, title: _ })
         },
         _ => assert(false),
     }

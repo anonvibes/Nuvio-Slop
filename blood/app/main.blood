@@ -231,6 +231,7 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
         // The keys go to the film while it plays; they come back here when it ends.
         if was_inside && !s.mine.inside { let _ = AppWindow.focus(s.host_window) }
         was_inside = s.mine.inside
+        if s.x.jump && show_lit_in(mut r) { s.x.jump = false; r.invalidate_all() }
         if arrows.settle(mut r) { r.invalidate_all() }
         if s.mine.way is .Some(way) {
             s.mine.way = .None

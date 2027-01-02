@@ -325,6 +325,22 @@ pub fn search_settings(query: str) -> Vec<Found> {
     found
 }
 
+/// The row a search entry stands for, where the page words it differently.
+pub fn row_called(title: str) -> str {
+    let names = ["Enable TMDB enrichment", "Enable TMDB Enrichment", "Preferred language", "Language", "MDBList API key", "API Key", "Audience score", "Audience Score", "Card width", "Width", "Nuvio license", "Nuvio"]
+    let i = 0u64
+    while i + 1u64 < names.len() { if names[i] == title { return names[i + 1u64].clone() }; i += 2u64 }
+    title.clone()
+}
+
+/// Whether this row is the one looked for. "Overview" answers to "overview section", and either name of the
+/// menu style to both.
+pub fn is_called(row: str, wanted: str) -> bool {
+    if row == wanted { return true }
+    if wanted == "Sidebar or top bar style" { return row == "Sidebar Style" || row == "Top Bar Style" }
+    wanted.ends_with(" section") && search_text("$row section") == search_text(wanted)
+}
+
 /// What the settings list shows while something is typed in the search field.
 pub fn rows_search(query: str) -> Vec<Row> {
     let rows: Vec<Row> = []
@@ -332,7 +348,7 @@ pub fn rows_search(query: str) -> Vec<Row> {
     let found = search_settings(query)
     if found.is_empty() { note(mut rows, "No settings found.") }
     for i in 0..found.len() {
-        let act = if found[i].route == "privacy" { open_url(PRIVACY_URL) } else { Act.Page(found[i].route.clone()) }
+        let act = if found[i].route == "privacy" { open_url(PRIVACY_URL) } else { Act.Setting { page: found[i].route.clone(), title: row_called(found[i].title) } }
         link(mut rows, found[i].title, found[i].about, "", act)
     }
     rows

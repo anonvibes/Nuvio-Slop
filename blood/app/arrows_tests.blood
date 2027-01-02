@@ -110,3 +110,26 @@ test "in a dialog the arrows stay in the dialog" {
     let two = where_now(scene)
     assert two.y > one.y && one.x > 300.0 && two.h < 100.0
 }
+
+test "a settings search result opens its page at that setting, and leaving forgets the search" {
+    let p = Keyed { s: State.new() }
+    p.s.apply_event("{\"topic\":\"playbackSettings\",\"epoch\":0,\"data\":{\"preferredSubtitleLanguage\":\"en\"}}")
+    update(mut p.s, Msg.Go(.Settings))
+    update(mut p.s, Msg.Extra(ExtraMsg.Draft { key: SEARCH_KEY, text: "subtitle auto sync" }))
+    let found = search_settings(p.s.draft(SEARCH_KEY))
+    update(mut p.s, click(Act.Setting { page: found[0].route.clone(), title: found[0].title.clone() }))
+    let scene = ui.Scene.open<Msg>(8192u64, 1280.0, 800.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    lay_out(p, mut scene, mut shell)
+    assert show_lit(mut scene)
+    lay_out(p, mut scene, mut shell)
+    assert scene.scroll_of(w_scroll(scene)) > 300.0
+    update(mut p.s, Msg.Go(.Home))
+    assert p.s.draft(SEARCH_KEY).is_empty() && p.s.x.lit.is_empty()
+}
+
+fn w_scroll(w: ui.Scene<Msg>) -> ui.Id {
+    for i in 0..w.slab.v.decl.parent.len() { if w.slab.v.decl.kind[i] is .Scroll { return w.slab.v.decl.id[i] } }
+    ui.Id.none()
+}

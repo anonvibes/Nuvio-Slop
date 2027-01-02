@@ -8,6 +8,9 @@ pub struct Extra {
     data: Map<str, std.json.Value>
     /// Open settings sub-page, "" for the list of the chosen category.
     page: str
+    /// The setting a search result pointed at, and whether the page still has to move to it.
+    lit: str
+    jump: bool
     /// Title of the settings row whose choices are on screen.
     picker: str
     /// What is typed into a settings field, by field key.
@@ -116,6 +119,8 @@ pub enum Act {
     /// Sends `{fixed, name: draft of key, ...}` from several fields and empties them.
     Submit { method: str, fixed: str, names: Vec<str>, keys: Vec<str> }
     Page(str)
+    /// A page, at the setting with this title.
+    Setting { page: str, title: str }
     Show(Screen)
     Category(u64)
     Pick(str)
@@ -174,7 +179,7 @@ pub enum Act {
 pub fn Extra.new() -> Extra {
     Extra {
         data: Map.new(), page: "", picker: "", drafts: Map.new(), asked: Map.new(),
-        changes: Set.new(), library_tab: 0u64, offsets: Map.new(), shown: [],
+        lit: "", jump: false, changes: Set.new(), library_tab: 0u64, offsets: Map.new(), shown: [],
         menu: [], menu_title: "", watched: Set.new(), title_watched: TitleWatched.new(), rewatch: "", net_known: false, season_chosen: false,
         continuing: [], upcoming: [], streams_from: .Details,
         continue_style: "wide", continue_click: "", continue_visible: true, collections: [], rules: Map.new(), related: Related.new(), launched: false, rating: Rating.new(),
@@ -465,7 +470,14 @@ fn State.act(mut s: State, act: Act) {
             s.notice = ""
             s.change(method, out.to_str() ?? "{}")
         },
+        .Setting { page, title } => {
+            s.act(Act.Page(page.clone()))
+            s.x.lit = title.clone()
+            s.x.jump = true
+        },
         .Page(page) => {
+            s.x.lit = ""
+            s.x.jump = false
             s.x.page = page.clone()
             s.x.picker = ""
             s.notice = ""
