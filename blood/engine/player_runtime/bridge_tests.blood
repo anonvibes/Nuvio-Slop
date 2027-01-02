@@ -135,3 +135,24 @@ test "a saved link handed to the external player is saved again" {
         assert saved_at(app) > first
     }
 }
+
+test "the external player keeps the source's binge group for the next episode" {
+    provide { nuvio.streams.QuickJs, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.sys.Env.Empty,
+        http.Client.Stub(addon_server()), std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let profile = nuvio.watch.active_profile_id(app)
+        std.sys.Fs.make_dir_all("/apps")?
+        let _ = try std.sys.Fs.write("/apps/My player.exe", std.bytes.of_str(""))
+        let picked = nuvio.player_settings.select_custom_player(app.core.storage, profile, "/apps/My player.exe")
+        let player_id: str = if picked is .Some(player) { player.id.clone() } else { "" }
+        let _ = app.player_settings.repository.set_external_player_id(app.core.storage, profile, .Some(player_id))
+        let _ = app.player_settings.repository.set_external_player_enabled(app.core.storage, profile, true)
+        let stream = nuvio.streams.StreamItem { url: .Some("https://cdn.example/e1.mkv"), addon_name: "Alpha",
+            addon_id: "addon:a", behavior_hints: nuvio.streams.StreamBehaviorHints { binge_group: .Some("alpha-1080p") } }
+        let id = app.player.register_stream(stream, .Some(title()), .Some("tt1"), "movie", "tt1")
+        assert prepare_start(app, playback_call(app, id))? is .App { .. }
+        let kept: str = nuvio.streams.binge_group(app.core, profile, "tt1") ?? ""
+        assert kept == "alpha-1080p"
+    }
+}
