@@ -9,10 +9,13 @@ pub fn pull_plugins_from_server(core: nuvio.core.Core, profile_id: i32) -> Resul
         .select("*")
         .eq("profile_id", "$profile_id")
         .order("sort_order", true)
+    let account = nuvio.watch.signed_in_user(core)
     let rows = match try query.run(core.supabase) {
         .Ok(value) => value,
         .Err(e) => return .Err(e.message()),
     }
+    // Signed out or switched meanwhile: nothing of the old account is saved.
+    if nuvio.watch.signed_in_user(core) != account { return .Ok(load_plugins_state(core, profile_id)) }
     let .List { items } = rows else { return .Err("pullFromServer failed") }
     let urls: Vec<str> = []
     for i in 0..items.len() {

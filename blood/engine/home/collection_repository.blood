@@ -79,11 +79,14 @@ pub fn push_collections(core: nuvio.core.Core, profile_id: i32)
 /// server could not be asked or its answer not read.
 pub fn pull_collections(core: nuvio.core.Core, profile_id: i32) -> bool
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let account = nuvio.watch.signed_in_user(core)
     let asked = try core.supabase.rpc("sync_pull_collections", "{\"p_profile_id\":$profile_id}")
     let answer = match move asked {
         .Ok(v) => v,
         .Err(_) => return false,
     }
+    // Signed out or switched meanwhile: this list belongs to an account that is no longer here.
+    if nuvio.watch.signed_in_user(core) != account { return false }
     if !answer.is_array() { return false }
     let _ = load_collections(core, profile_id)
     // An edit that never uploaded, or was made during this download, wins over the server copy.

@@ -465,7 +465,12 @@ fn delete_profile(app: nuvio.App, call: nuvio.bridge.Call) -> str
         put_str(mut out, ORIGIN_CLIENT_ID_PARAM, current_client_id(app.core) ?? "")
         let sent = try app.core.supabase.rpc("sync_delete_profile_data", finish_object(move out))
         match move sent {
-            .Ok(_) => { let _ = pull_account_profiles(app) },
+            .Ok(_) => {
+                // The server has dropped the data: drop ours even if the new list cannot be read.
+                app.content.addons.clear_local_data_for_deleted_profile(app.core, index)
+                app.servers.remove_profile(app.core, index)
+                let _ = pull_account_profiles(app)
+            },
             .Err(error) => app.bridge.log("ProfileRepository", "Failed to delete profile $index: ${error.message()}"),
         }
     }

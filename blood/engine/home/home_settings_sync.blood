@@ -17,6 +17,7 @@ pub fn home_settings_state(core: nuvio.core.Core, profile_id: i32, addons: Vec<n
 
 pub fn pull_home_settings(core: nuvio.core.Core, profile_id: i32, addons: Vec<nuvio.content.ManagedAddon>)
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let account = nuvio.watch.signed_in_user(core)
     let platform = std.json.encode("home_catalog_shared")
     let asked = try core.supabase.rpc("sync_pull_home_catalog_settings",
         "{\"p_profile_id\":$profile_id,\"p_platform\":$platform}")
@@ -24,6 +25,8 @@ pub fn pull_home_settings(core: nuvio.core.Core, profile_id: i32, addons: Vec<nu
         .Ok(v) => v,
         .Err(_) => return,
     }
+    // Signed out or switched meanwhile: nothing of the old account is saved.
+    if nuvio.watch.signed_in_user(core) != account { return }
     if !answer.is_array() || answer.len() == 0 { return }
     let row = answer.at(0) catch { _ => return }
     let .Some(settings) = row.get_view("settings_json") else { return }

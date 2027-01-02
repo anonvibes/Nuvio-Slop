@@ -1,0 +1,186 @@
+namespace nuvio
+
+// A server answer that arrives after the profile or account changed, and profile deletion.
+
+const ACCOUNT_SERVER: str = "http://127.0.0.1:1"
+
+// Each of these changes something while a request is out.
+layer SignsOut(app: nuvio.App): http.Client needs { http.Client, std.sys.Fs } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let _ = app.core.supabase.clear_session()
+        http.Client.open(req)?
+    }
+    ..
+}
+
+layer SignsInSomeoneElse(app: nuvio.App): http.Client needs { http.Client, std.sys.Fs } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        sign_in_user(app.core, "u2")
+        http.Client.open(req)?
+    }
+    ..
+}
+
+layer PicksProfileTwo(app: nuvio.App): http.Client needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        save_active_profile(app.core, 2)
+        http.Client.open(req)?
+    }
+    ..
+}
+
+fn sign_in_user(core: nuvio.core.Core, id: str) needs { std.sys.Fs } {
+    core.supabase.import_session(nuvio.core.Session {
+        json: "{\"access_token\":\"t-$id\",\"refresh_token\":\"r\",\"expires_at\":9999999999,\"user\":{\"id\":\"$id\"}}" })
+}
+
+fn save_active_profile(core: nuvio.core.Core, index: i32) needs { std.sys.Fs, std.sys.Clock } {
+    core.storage.put_string(nuvio.account.PROFILE_STORE, "profiles", .Some("{\"userId\":\"u1\",\"activeProfileIndex\":$index,\"hasEverSelectedProfile\":true,\"rememberLastProfileEnabled\":false,\"profiles\":[{\"profile_index\":1},{\"profile_index\":2}]}"))
+}
+
+fn account_core() -> nuvio.core.Core needs { std.sys.Fs, std.sys.Clock } fails { nuvio.core.CoreError } {
+    let core = nuvio.core.Core.for_tests(.Some(ACCOUNT_SERVER.clone()))?
+    sign_in_user(core, "u1")
+    save_active_profile(core, 1)
+    move core
+}
+
+fn answering_all(body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(body) })
+}
+
+const ADDON_ROWS: str = "[{\"url\":\"https://a.example/manifest.json\",\"name\":\"A\",\"enabled\":true,\"sort_order\":0}]"
+
+fn saved_addons(core: nuvio.core.Core, profile: i32) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    nuvio.content.load_installed_addon_urls(core.storage, profile).len()
+}
+
+fn while_1(app: nuvio.App)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    provide { PicksProfileTwo(app) } {
+        app.content.addons.pull_from_server(app.core, app.bridge, 1)
+    }
+}
+
+fn while_2(app: nuvio.App)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    provide { SignsOut(app) } {
+        app.content.addons.pull_from_server(app.core, app.bridge, 1)
+    }
+}
+
+fn while_3(app: nuvio.App)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    provide { SignsInSomeoneElse(app) } {
+        app.content.addons.pull_from_server(app.core, app.bridge, 1)
+    }
+}
+
+fn while_4(app: nuvio.App)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    provide { SignsOut(app) } {
+        assert !nuvio.home.pull_collections(app.core, 1)
+    }
+}
+
+fn while_5(app: nuvio.App)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    provide { SignsOut(app) } {
+        nuvio.home.pull_home_settings(app.core, 1, [])
+    }
+}
+
+fn while_6(app: nuvio.App)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    provide { SignsOut(app) } {
+        let _ = nuvio.streams.pull_plugins_from_server(app.core, 1)
+    }
+}
+
+test "downloaded add-ons are saved while nothing changes" {
+    provide { http.Client.Stub(answering_all(ADDON_ROWS)), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed } {
+        let app = App.new(account_core()?)
+        defer App.close(move app)
+        app.content.addons.pull_from_server(app.core, app.bridge, 1)
+        assert saved_addons(app.core, 1) == 1
+    }
+}
+
+test "add-ons that arrive after a profile switch are not saved" {
+    provide { http.Client.Stub(answering_all(ADDON_ROWS)), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed } {
+        let app = App.new(account_core()?)
+        defer App.close(move app)
+        while_1(app)
+        assert saved_addons(app.core, 1) == 0 && saved_addons(app.core, 2) == 0
+        assert app.content.addons.ui_state().addons.is_empty()
+    }
+}
+
+test "add-ons that arrive after a sign-out or another sign-in are not saved" {
+    provide { http.Client.Stub(answering_all(ADDON_ROWS)), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed } {
+        let app = App.new(account_core()?)
+        defer App.close(move app)
+        while_2(app)
+        assert saved_addons(app.core, 1) == 0
+        sign_in_user(app.core, "u1")
+        while_3(app)
+        assert saved_addons(app.core, 1) == 0
+    }
+}
+
+test "collections that arrive after a sign-out are not saved" {
+    let rows = "[{\"collections_json\":[{\"id\":\"c\",\"title\":\"T\",\"folders\":[]}]}]"
+    provide { http.Client.Stub(answering_all(rows)), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed } {
+        let app = App.new(account_core()?)
+        defer App.close(move app)
+        while_4(app)
+        assert app.core.storage.entries("nuvio_collections").len() == 0
+        sign_in_user(app.core, "u1")
+        assert nuvio.home.pull_collections(app.core, 1)
+        assert app.core.storage.entries("nuvio_collections").len() > 0
+    }
+}
+
+test "Home settings that arrive after a sign-out are not saved" {
+    let rows = "[{\"settings_json\":{\"hero_enabled\":false,\"items\":[]}}]"
+    provide { http.Client.Stub(answering_all(rows)), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed } {
+        let app = App.new(account_core()?)
+        defer App.close(move app)
+        while_5(app)
+        assert app.core.storage.entries("nuvio_home_catalog_settings").len() == 0
+        sign_in_user(app.core, "u1")
+        nuvio.home.pull_home_settings(app.core, 1, [])
+        assert app.core.storage.entries("nuvio_home_catalog_settings").len() > 0
+    }
+}
+
+test "plugins that arrive after a sign-out are not saved" {
+    let rows = "[{\"url\":\"https://p.example/manifest.json\"}]"
+    provide { http.Client.Stub(answering_all(rows)), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed } {
+        let app = App.new(account_core()?)
+        defer App.close(move app)
+        while_6(app)
+        assert app.core.storage.entries("nuvio_plugins").len() == 0
+        sign_in_user(app.core, "u1")
+        let _ = nuvio.streams.pull_plugins_from_server(app.core, 1)
+        assert app.core.storage.entries("nuvio_plugins").len() > 0
+    }
+}
+
+test "a deleted profile's add-ons go even when the new profile list cannot be read" {
+    let deleted = http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/rest/v1/rpc/sync_delete_profile_data" }, 200u16, "null")
+    let config = http.ClientStubConfig.empty().with_route(move deleted)
+        .with_default_reply(http.StubReply.Ok { status: 500u16, body: std.bytes.of_str("{}") })
+    provide { http.Client.Stub(config), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks,
+        nuvio.streams.QuickJs } {
+        let app = App.new(account_core()?)
+        defer App.close(move app)
+        let repo = app.account.repo()
+        nuvio.account.ensure_profiles_loaded(mut repo, app.core, "u1")
+        app.account.store_repo(move repo)
+        nuvio.content.save_installed_addon_urls(app.core.storage, 2, ["https://a.example/manifest.json"])
+        let reply = call_method(app, "profiles.delete", "{\"id\":2}")
+        assert reply.starts_with("error: ")
+        assert saved_addons(app.core, 2) == 0
+    }
+}

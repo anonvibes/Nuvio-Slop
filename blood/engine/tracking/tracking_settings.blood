@@ -26,6 +26,9 @@ pub struct StoredTrackingSettings {
     pub simkl_watched_threshold_percent: Option<i32> = .None,
     @std.Json(rename: "simklRewatchMode")
     pub simkl_rewatch_mode: Option<str> = .None,
+    // Written by newer versions of the Rust app. Not used here, but a save must not drop it.
+    @std.Json(rename: "mdbListWatchedThresholdPercent", omit_empty)
+    pub mdblist_watched_threshold_percent: Option<i32> = .None,
 }
 
 pub fn parse_stored_tracking_settings(payload: str) -> Option<StoredTrackingSettings> {

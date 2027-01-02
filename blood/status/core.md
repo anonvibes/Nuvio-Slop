@@ -16,7 +16,7 @@ Windows pieces (core/windows.blood, session_sync.blood): tested against the real
 
 Differences from Rust: the real sign-in is held in memory and the server loop copies it to and from the
 registry (`SessionSync`), because Windows calls would otherwise appear in every area's `needs`. It writes a
-change within one loop turn and re-reads only before the 30 s renewal check; no StateFlow (use `std.sync.Mutex`, `session_generation()`); the sign-in is renewed by a
+change within one loop turn and re-reads once a second (and before the 30 s renewal check); no StateFlow (use `std.sync.Mutex`, `session_generation()`); the sign-in is renewed by a
 30 s check in the server loop; `network_status` answers per call, without its own timers; the local time
 offset stands in for %Z in the properties header comment; build-time values come from `core/gen_config.sh`.
 

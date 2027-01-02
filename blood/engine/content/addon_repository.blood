@@ -348,8 +348,11 @@ pub fn AddonRepository.initialize(r: AddonRepository, core: nuvio.core.Core)
 /// Replaces the list with the server's copy for `profile_id`.
 pub fn AddonRepository.pull_from_server(r: AddonRepository, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, profile_id: i32)
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    // The profile may have changed since the caller asked.
+    if profiles_of(core).active_profile_index != profile_id { return }
+    let account = nuvio.watch.signed_in_user(core)
     // Guests have no cloud list.
-    if nuvio.watch.signed_in_user(core).is_none() {
+    if account.is_none() {
         r.initialize(core)
         return
     }
@@ -357,6 +360,12 @@ pub fn AddonRepository.pull_from_server(r: AddonRepository, core: nuvio.core.Cor
     r.inner.with { mut s => s.profile_id = profile_id }
     let source = source_profile(core, profile_id)
     let answer = try server_rows(core, source)
+    // Discard an answer for a profile or account that is no longer active: it must not be saved into
+    // another profile, nor back into a folder that signing out wiped.
+    if r.current_profile_id() != profile_id || profiles_of(core).active_profile_index != profile_id
+        || nuvio.watch.signed_in_user(core) != account {
+        return
+    }
     match answer {
         .Err(e) => {
             bridge.log(ADDON_LOG_TAG, "pullFromServer() failed: ${e.message}")

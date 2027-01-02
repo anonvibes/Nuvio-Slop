@@ -57,7 +57,7 @@ test "the web view folder and locale are read from windows" {
 
 test "a sign-in, a renewal and a sign-out reach the registry" {
     if std.os.target() is .Windows {
-        provide { Windows, std.sys.MemFs } {
+        provide { Windows, std.sys.MemFs, std.sys.Clock.Live } {
             let path = "Software\\NuvioBloodTest_sync"
             let _ = delete_registry_tree(path)
             defer { let _ = delete_registry_tree(path) }
@@ -75,6 +75,15 @@ test "a sign-in, a renewal and a sign-out reach the registry" {
             assert store.save("{\"access_token\":\"second\",\"user\":{\"id\":\"me\"}}")
             sync.pull(core.supabase)
             assert sync.push(core.supabase)
+
+            // What another app saves is noticed within a second, without waiting for the next renewal check.
+            assert store.save("{\"access_token\":\"other\",\"user\":{\"id\":\"them\"}}")
+            std.time.sleep(std.time.millis(1100))
+            assert sync.push(core.supabase)
+            assert (core.supabase.other_saved_account() ?? "") == "them"
+            let _ = core.supabase.clear_session()
+            assert sync.push(core.supabase)
+            assert (store.load() ?? "").contains("\"other\"")
 
             // A sign-in of ours is written.
             let mine = Session.from_json("{\"access_token\":\"third\",\"user\":{\"id\":\"me\"}}")

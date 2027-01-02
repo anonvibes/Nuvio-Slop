@@ -17,3 +17,15 @@ test "a saved Trakt choice is kept until that setting changes" {
     assert tracking_source_to_store(.None, "SIMKL") == .Some("SIMKL")
     assert parse_stored_tracking_settings("").is_none()
 }
+
+test "a setting from a newer app version is kept when another one is saved" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let storage = nuvio.core.Storage.at("/data", "/cache")?
+        defer nuvio.core.Storage.close(move storage)
+        save_tracking_settings_payload(storage, 1, "{\"mdbListWatchedThresholdPercent\":70}")
+        change_tracking_setting(storage, 1, .SimklThreshold { percent: 90 })
+        let saved: str = load_tracking_settings_payload(storage, 1) ?? ""
+        assert saved.contains("\"mdbListWatchedThresholdPercent\":70")
+        assert saved.contains("\"simklWatchedThresholdPercent\":90")
+    }
+}

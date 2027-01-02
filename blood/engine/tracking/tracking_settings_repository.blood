@@ -108,6 +108,7 @@ pub fn change_tracking_setting(storage: nuvio.core.Storage, profile_id: i32, cha
         rating_source: move rating,
         simkl_watched_threshold_percent: .Some(next.simkl_watched_threshold_percent),
         simkl_rewatch_mode: .Some(next.simkl_rewatch_mode.name()),
+        mdblist_watched_threshold_percent: stored.mdblist_watched_threshold_percent,
     }
     save_tracking_settings_payload(storage, profile_id, std.json.encode(written))
 }
