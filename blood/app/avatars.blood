@@ -119,6 +119,8 @@ fn source_choices(s: State, key: str) -> Vec<Choice> {
     choices
 }
 
+pub const SYNC_SETTINGS: str = "Sync settings with another profile"
+
 fn switch_act(s: State, key: str) -> Act { Act.Local { key: key.clone(), value: if s.draft(key).is_empty() { "yes" } else { "" } } }
 
 pub fn rows_picture(s: State) -> Vec<Row> {
@@ -131,11 +133,17 @@ pub fn rows_copy(s: State) -> Vec<Row> {
     let rows: Vec<Row> = []
     let creating = s.mine.edit_id == 0u64
     let sources = source_choices(s, "copy:from")
-    if sources.is_empty() { return rows }
+    if sources.is_empty() {
+        if creating {
+            head(mut rows, "SETTINGS")
+            toggle(mut rows, SYNC_SETTINGS, "Create another profile to enable settings syncing.", false, Act.Nothing)
+        }
+        return rows
+    }
     let kids = !s.draft("kids:on").is_empty()
     head(mut rows, if creating { "START FROM ANOTHER PROFILE" } else { "IMPORT ADD-ONS" })
     let on = !s.draft("copy:on").is_empty()
-    toggle(mut rows, if creating { "Copy add-ons from another profile" } else { "Import add-ons from another profile" },
+    toggle(mut rows, if creating { "Sync add-ons with another profile" } else { "Import add-ons from another profile" },
         if creating { "Copied once. Later changes are not followed." } else { "Only new add-ons are added. What is here stays as it is." }, on, switch_act(s, "copy:on"))
     if on {
         pick(mut rows, "Copy from", "", move sources)
@@ -159,7 +167,8 @@ pub fn rows_copy(s: State) -> Vec<Row> {
     }
     if creating {
         let settings = !s.draft("copy:settings").is_empty()
-        toggle(mut rows, "Copy settings from another profile", "Off starts with the settings of the profile now open. Saved keys are never copied.", settings, switch_act(s, "copy:settings"))
+        toggle(mut rows, SYNC_SETTINGS, if settings { "Settings are copied once; later changes are not followed. Add-ons and saved keys are not copied." }
+            else { "New profiles start with the current profile’s settings. Turn this on to copy another profile’s instead." }, settings, switch_act(s, "copy:settings"))
         if settings { pick(mut rows, "Copy settings from", "", source_choices(s, "copy:settingsFrom")) }
     }
     rows

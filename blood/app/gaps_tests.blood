@@ -156,3 +156,20 @@ test "a length is shown in hours and minutes" {
     assert format_runtime("1 hour 5 minutes") == "1h 5m"
     assert format_runtime("unknown") == "unknown"
 }
+
+fn editor_for_new_profile() -> Shown {
+    let p = Shown { s: State.new() }
+    p.s.apply_event("{\"topic\":\"session\",\"epoch\":0,\"data\":{\"status\":\"signedIn\",\"activeProfile\":1,\"profiles\":[{\"id\":1,\"name\":\"Sam\"}]}}")
+    p.s.open_editor(0u64)
+    p.s.mine.edit_name = "Kim"
+    p
+}
+
+test "a new profile can sync its settings with another one" {
+    let p = editor_for_new_profile()
+    assert click_on(mut p, SYNC_SETTINGS)
+    assert click_on(mut p, "Copy settings from")
+    assert click_on(mut p, "Sam")
+    assert click_on(mut p, "Create profile")
+    assert params_of(p.s, "profiles.create").contains("\"settingsCopyProfileId\":1")
+}
