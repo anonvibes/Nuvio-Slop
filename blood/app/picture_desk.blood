@@ -1,0 +1,72 @@
+namespace nuvioapp
+
+// Which pictures are on their way, which failed, and which have been out of sight long enough to let go.
+
+/// Pictures queued at once. The rest wait, so leaving a screen or typing on drops the ones no longer shown.
+pub const PICTURES_QUEUED: u64 = 12
+/// Above this much picture memory, the ones out of sight longest are let go.
+pub const PICTURE_BUDGET: u64 = 209_715_200
+/// A picture shown this recently (ns) is kept whatever the memory.
+const KEEP_NS: u64 = 5_000_000_000
+/// A picture that failed is tried again after this long (ns), a few times.
+const RETRY_NS: u64 = 20_000_000_000
+const TRIES: u64 = 4
+
+pub struct PictureDesk {
+    /// Asked for and not answered yet.
+    flying: Set<str>
+    failed: Map<str, (u64, u64)>
+    /// When each held picture was last on a shown screen, and its size in bytes.
+    held: Map<str, (u64, u64)>
+    bytes: u64
+}
+
+pub fn PictureDesk.new() -> PictureDesk { PictureDesk { flying: Set.new(), failed: Map.new(), held: Map.new(), bytes: 0u64 } }
+
+pub fn PictureDesk.busy(d: PictureDesk) -> bool { !d.flying.is_empty() }
+
+/// The screen shows this picture now. True when it has to be fetched; it then counts as on its way.
+pub fn PictureDesk.wanted(mut d: PictureDesk, key: str, now: u64) -> bool {
+    if d.held.lookup(key) is .Some(h) {
+        let size = h.1
+        d.held.insert(key.clone(), (now, size))
+        return false
+    }
+    if d.flying.len() >= PICTURES_QUEUED || d.flying.contains(key) { return false }
+    if d.failed.lookup(key) is .Some(f) {
+        if f.1 >= TRIES || now < f.0 + RETRY_NS { return false }
+    }
+    let _ = d.flying.insert(key.clone())
+    true
+}
+
+pub fn PictureDesk.arrived(mut d: PictureDesk, key: str, size: u64, now: u64) {
+    let _ = d.flying.remove(key)
+    let _ = d.failed.remove(key.clone())
+    if d.held.remove(key.clone()) is .Some(old) { d.bytes -= old.1 }
+    d.held.insert(key.clone(), (now, size))
+    d.bytes += size
+}
+
+pub fn PictureDesk.lost(mut d: PictureDesk, key: str, now: u64) {
+    let _ = d.flying.remove(key)
+    let tries = match d.failed.lookup(key) { .Some(f) => f.1, .None => 0u64 }
+    d.failed.insert(key.clone(), (now, tries + 1u64))
+}
+
+/// The pictures to let go of now, out of sight longest first. They are forgotten here.
+pub fn PictureDesk.let_go(mut d: PictureDesk, now: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if d.bytes <= PICTURE_BUDGET { return out }
+    let old: Vec<(u64, str)> = []
+    for key in d.held.keys() {
+        if d.held.lookup(key) is .Some(h) { if h.0 + KEEP_NS < now { old.push((h.0, key.clone())) } }
+    }
+    old.sort_by { a, b => a.0.cmp(b.0) }
+    for (_, key) in old {
+        if d.bytes <= PICTURE_BUDGET * 3u64 / 4u64 { break }
+        if d.held.remove(key.clone()) is .Some(h) { d.bytes -= h.1 }
+        out.push(key.clone())
+    }
+    out
+}
