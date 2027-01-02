@@ -102,6 +102,7 @@ pub fn snapshot(app: App, topic: str) -> Option<str>
         "cloud" => .Some(nuvio.library.cloud_snapshot_json(app.library.cloud.ui_state())),
         "libraryExtras" => .Some(nuvio.library.library_extras_snapshot(app)),
         "watched" => .Some(nuvio.watch.watched_snapshot(app)),
+        "homeExtras" => .Some(nuvio.home.home_extras_json(app)),
         "tmdb" => .Some(nuvio.tracking.tmdb_snapshot(app)),
         "debrid" => .Some(nuvio.tracking.debrid_snapshot(app)),
         "simkl" => .Some(nuvio.tracking.simkl_snapshot(app)),

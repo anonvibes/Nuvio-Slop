@@ -1,0 +1,84 @@
+namespace nuvio
+
+// `home.extras.*`, `home.continueWatching.*`, `home.resumePrompt.consume` and
+// `advanced.clearContinueWatchingCache` through the routes, as a guest.
+
+fn progress_row(id: str, season: i32, number: i32, position: i64) -> nuvio.watch.WatchProgressEntry {
+    nuvio.watch.WatchProgressEntry { content_type: "series", parent_meta_id: id.clone(), parent_meta_type: "series",
+        video_id: "$id:$season:$number", title: "Show", season_number: .Some(season), episode_number: .Some(number),
+        last_position_ms: position, duration_ms: 3000000i64, last_updated_epoch_ms: 1000i64 + number.to_i64() }
+}
+
+fn add_progress(app: App, entry: nuvio.watch.WatchProgressEntry) needs { std.sys.Fs, std.sys.Clock } {
+    app.watch.progress.apply_external(app.core, nuvio.watch.active_profile_id(app), [entry.clone()])
+}
+
+test "home extras: a finished episode gives the next one, and dismissing hides it" {
+    provide { http.Client.Stub(offline()), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks,
+        nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        seed_show(app)
+        add_progress(app, progress_row("tt7", 1, 1, 3000000i64))
+        let local = call_method(app, "home.extras.snapshot", "{}")
+        assert local.starts_with("{\"continueWatching\":[],\"upcoming\":[],\"preferences\":{\"isVisible\":true,\"style\":\"Card\"")
+        assert local.ends_with("\"source\":\"NUVIO_SYNC\"}")
+        let fresh = call_method(app, "home.extras.refresh", "{}")
+        assert fresh.contains("\"videoId\":\"tt7:1:2\"") && fresh.contains("\"subtitle\":\"S1 · E2 · E2\"")
+        assert fresh.contains("\"isNextUp\":true,\"nextUpSeedSeasonNumber\":1,\"nextUpSeedEpisodeNumber\":1")
+        assert call_method(app, "home.continueWatching.dismissUpNext", "{\"contentId\":\"tt7\"}").contains("\"upcoming\":[]")
+    }
+}
+
+test "home extras: a started episode is listed, marked, reset and removed" {
+    provide { http.Client.Stub(offline()), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks,
+        nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        seed_show(app)
+        add_progress(app, progress_row("tt7", 1, 1, 1000000i64))
+        let listed = call_method(app, "home.extras.snapshot", "{}")
+        assert listed.contains("\"progressFraction\":0.33333334,") && listed.contains("\"canMarkWatched\":true")
+        let row = "{\"parentMetaId\":\"tt7\",\"parentMetaType\":\"series\",\"videoId\":\"tt7:1:1\",\"title\":\"Show\"}"
+        let marked = call_method(app, "home.continueWatching.markWatched", row)
+        assert marked.contains("\"continueWatching\":[]") && marked.contains("\"videoId\":\"tt7:1:2\"")
+        let future = "{\"parentMetaId\":\"tt7\",\"parentMetaType\":\"series\",\"videoId\":\"tt7:1:3\",\"title\":\"Show\",\"released\":\"2999-01-01\"}"
+        assert call_method(app, "home.continueWatching.markWatched", future) == "error: This item cannot be marked as watched yet."
+        add_progress(app, progress_row("tt7", 1, 2, 1000000i64))
+        assert call_method(app, "home.continueWatching.reset", "{\"parentMetaId\":\"tt7\",\"videoId\":\"tt7:1:2\"}").contains("\"continueWatching\":[]")
+        add_progress(app, progress_row("tt8", 1, 2, 1000000i64))
+        assert call_method(app, "home.continueWatching.remove", "{\"contentId\":\"tt8\"}").contains("\"continueWatching\":[]")
+        let cleared = call_method(app, "advanced.clearContinueWatchingCache", "{}")
+        assert cleared.starts_with("{\"cleared\":true,\"profileId\":")
+    }
+}
+
+test "home extras: the resume prompt is offered once" {
+    provide { http.Client.Stub(offline()), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks,
+        nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        seed_show(app)
+        add_progress(app, progress_row("tt7", 1, 1, 1000000i64))
+        assert call_method(app, "home.resumePrompt.consume", "{}") == "null"
+        nuvio.watch.mark_player_entered(app.core.storage, "tt7:1:1")
+        let offered = call_method(app, "home.resumePrompt.consume", "{}")
+        assert offered.contains("\"videoId\":\"tt7:1:1\"") && offered.contains("\"resumePositionMs\":1000000,")
+        assert call_method(app, "home.resumePrompt.consume", "{}") == "null"
+        add_progress(app, progress_row("tt7", 1, 2, 3000000i64))
+        nuvio.watch.mark_player_entered(app.core.storage, "tt7:1:2")
+        assert call_method(app, "home.resumePrompt.consume", "{}") == "null"
+    }
+}
+
+test "home extras: a Kids profile sees no unjudged title" {
+    provide { http.Client.Stub(offline()), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks,
+        nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, true)
+        add_progress(app, progress_row("tt7", 1, 1, 1000000i64))
+        let reply = filter_reply(app, "home.extras.snapshot", call_method(app, "home.extras.snapshot", "{}"))
+        assert reply.contains("\"continueWatching\":[]")
+    }
+}

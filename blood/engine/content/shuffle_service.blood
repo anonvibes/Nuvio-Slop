@@ -1,0 +1,31 @@
+namespace nuvio.content
+
+// The episode shuffle the engine holds: saved choices (read from disk each time, as the settings screen
+// writes them too) and the session's memory of what it already picked.
+
+pub struct ShuffleState {
+    pub repository: EpisodeShuffleRepository = EpisodeShuffleRepository {},
+    pub random: nuvio.core.KotlinRandom = nuvio.core.KotlinRandom.new(0i32),
+    pub seeded: bool = false,
+}
+
+pub fn shuffle_profile(app: nuvio.App, profile_id: i32) -> EpisodeShuffleProfile needs { std.sys.Fs } {
+    app.content.shuffle.with { mut s =>
+        s.repository.on_profile_changed(app.core.storage, profile_id)
+        s.repository.ui_state.clone()
+    }
+}
+
+pub fn shuffle_select(app: nuvio.App, profile_id: i32, content_id: str, videos: [MetaVideo], include_watched: bool,
+    watched: [EpisodeNumber], progress: [nuvio.watch.WatchProgressEntry], surface: ShuffleSurface,
+    current: Option<EpisodeNumber>, visit: i64) -> Option<MetaVideo> needs { std.sys.Clock } {
+    let seed = (nuvio.core.now_millis() % 2147483647i64).to_i32()
+    app.content.shuffle.with { mut s =>
+        if !s.seeded {
+            s.random = nuvio.core.KotlinRandom.new(seed)
+            s.seeded = true
+        }
+        s.repository.shuffle.select(mut s.random, profile_id, content_id, videos, include_watched, watched, progress,
+            surface, current, visit)
+    }
+}

@@ -1,24 +1,28 @@
 namespace nuvio.home
 
 // `home.snapshot` and `home.refresh` with `homeJson()` (desktop_bridge_runtime.rs). The rest of
-// home/bridge.rs (continue watching actions, extras, resume prompt) is not ported.
+// home/bridge.rs (continue watching actions, extras, resume prompt) is in extras.blood.
 
 pub const HOME_TOPIC: str = "home"
 
 pub struct Service {
     pub home: HomeRepository,
     pub browse: Browse,
+    pub extras: std.sync.Mutex<ExtrasState>,
 }
 
-pub fn Service.new() -> Service { Service { home: HomeRepository.new(), browse: Browse.new() } }
+pub fn Service.new() -> Service { Service { home: HomeRepository.new(), browse: Browse.new(),
+    extras: std.sync.Mutex.new(ExtrasState {}) } }
 
 pub fn Service.close(move s: Service) {
-    let Service { home, browse } = move s
+    let Service { home, browse, extras } = move s
+    let _ = std.sync.Mutex.into_inner(move extras)
     Browse.close(move browse)
     HomeRepository.close(move home)
 }
 
 pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    if extras_method_options(method) is .Some(o) { return .Some(o) }
     match method {
         "home.snapshot" => .Some(nuvio.bridge.MethodOptions.serial()),
         "home.refresh" => .Some(nuvio.bridge.MethodOptions.beside()),
@@ -164,6 +168,7 @@ pub fn home_json(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
 pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
     app.content.addons.initialize(app.core)
+    if extras_method_options(call.method).is_some() { return handle_extras(app, call)? }
     if call.method == "home.refresh" {
         // The screens send `force: false` when they only need rows; the refresh button sends nothing.
         let force = true

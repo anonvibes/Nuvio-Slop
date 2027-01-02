@@ -92,6 +92,7 @@ pub fn publish_watched_change(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock 
     nuvio.watch.emit_watched(app)
     app.bridge.emit(HOME_WATCHED_TOPIC, details_watched_json(app, .None, .None))
     app.bridge.emit("home", nuvio.home.home_json(app))
+    app.bridge.emit(nuvio.home.HOME_EXTRAS_TOPIC, nuvio.home.home_extras_json(app))
 }
 
 fn loaded_title_meta(app: nuvio.App, call: nuvio.bridge.Call) -> MetaDetails

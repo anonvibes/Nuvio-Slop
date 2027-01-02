@@ -9,12 +9,15 @@ pub struct Service {
     pub addons: AddonRepository,
     pub details: MetaDetailsRepository,
     pub trailers: TrailerPlaybackResolver,
+    pub shuffle: std.sync.Mutex<ShuffleState>,
 }
 
-pub fn Service.new() -> Service { Service { addons: AddonRepository.new(), details: MetaDetailsRepository.new(), trailers: TrailerPlaybackResolver.new() } }
+pub fn Service.new() -> Service { Service { addons: AddonRepository.new(), details: MetaDetailsRepository.new(), trailers: TrailerPlaybackResolver.new(),
+    shuffle: std.sync.Mutex.new(ShuffleState {}) } }
 
 pub fn Service.close(move s: Service) {
-    let Service { addons, details, trailers } = move s
+    let Service { addons, details, trailers, shuffle } = move s
+    let _ = std.sync.Mutex.into_inner(move shuffle)
     TrailerPlaybackResolver.close(move trailers)
     MetaDetailsRepository.close(move details)
     AddonRepository.close(move addons)

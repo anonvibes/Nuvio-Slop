@@ -20,7 +20,7 @@ are shown; a title it refused, did not answer about, or could not be asked about
 | Home rows and banner (`home.snapshot`, "home") | checked titles at once, the rest as they are checked (first 24 first) | home shows only judged titles...; the first home titles are sent before... |
 | Home add-ons | the KidsScreen add-on only; none if it is not set up | home rows come from the KidsScreen add-on only |
 | Home when a screen connects | sent progressively, not after the whole list | same two Home tests (the filter); the connect step itself has no test |
-| Continue watching, home extras | hidden unless allowed | home shows only judged titles; every other list... |
+| Continue watching, home extras, resume prompt | hidden unless allowed | home shows only judged titles; every other list... |
 | Title details (`details.load`, "details") | refused, or an empty page; the title is checked before anything shows | a details page checks its own title...; title details, extras... |
 | More like this, collection, extras | filtered | title details, extras, person and company pages |
 | Person and company pages | filtered | same |

@@ -1,0 +1,567 @@
+namespace nuvio.home
+
+// The rest of engine-rs/src/home/bridge.rs: the "homeExtras" topic (Continue watching and Up next),
+// `home.continueWatching.*` and `home.resumePrompt.consume`. Not ported: tracker rows (hidden and
+// dropped shows, MDBList episode numbers) and rebuilding Up next by itself after a sync.
+
+pub const HOME_EXTRAS_TOPIC: str = "homeExtras"
+priv const UP_NEXT_LIMIT: u64 = 16
+
+@derive(std.Eq)
+pub struct UpNextSeed {
+    pub id: str,
+    pub type_: str,
+    pub season: i32,
+    pub episode: i32,
+    pub updated: i64,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct UpNextCard {
+    pub parent_meta_id: str,
+    pub parent_meta_type: str,
+    pub video_id: str,
+    pub title: str,
+    pub subtitle: str,
+    pub image_url: Option<str>,
+    pub logo: Option<str>,
+    pub poster: Option<str>,
+    pub background: Option<str>,
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+    pub episode_title: Option<str>,
+    pub episode_thumbnail: Option<str>,
+    pub pause_description: Option<str>,
+    pub released: Option<str>,
+    pub is_next_up: bool,
+    pub next_up_seed_season_number: i32,
+    pub next_up_seed_episode_number: i32,
+    pub next_up_seed_updated_epoch_ms: i64,
+    pub last_updated_epoch_ms: i64,
+    pub resume_position_ms: i64,
+    pub duration_ms: i64,
+    pub progress_fraction: i64,
+    pub is_release_alert: bool,
+    pub is_new_season_release: bool,
+    pub can_mark_watched: bool,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ResumableCard {
+    parent_meta_id: str,
+    parent_meta_type: str,
+    video_id: str,
+    title: str,
+    subtitle: str,
+    image_url: Option<str>,
+    logo: Option<str>,
+    poster: Option<str>,
+    background: Option<str>,
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
+    episode_title: Option<str>,
+    episode_thumbnail: Option<str>,
+    pause_description: Option<str>,
+    is_next_up: bool,
+    resume_position_ms: i64,
+    duration_ms: i64,
+    progress_fraction: f64,
+    progress_percent: f64,
+    last_updated_epoch_ms: i64,
+    is_watched: bool,
+    provider_name: Option<str>,
+    can_mark_watched: bool,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ResumeCard {
+    parent_meta_id: str,
+    parent_meta_type: str,
+    video_id: str,
+    title: str,
+    subtitle: str,
+    poster: Option<str>,
+    background: Option<str>,
+    logo: Option<str>,
+    image_url: Option<str>,
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
+    episode_title: Option<str>,
+    episode_thumbnail: Option<str>,
+    resume_position_ms: i64,
+    progress_fraction: f64,
+    resume_progress_fraction: Option<f64>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ExtrasPreferences {
+    is_visible: bool,
+    style: nuvio.watch.ContinueWatchingSectionStyle,
+    up_next_from_furthest_episode: bool,
+    use_episode_thumbnails: bool,
+    show_unaired_next_up: bool,
+    blur_next_up: bool,
+    show_resume_prompt_on_launch: bool,
+    sort_mode: nuvio.watch.ContinueWatchingSortMode,
+    click_action: nuvio.watch.ContinueWatchingClickAction,
+}
+
+pub struct ExtrasState {
+    // Up next as last worked out, for the profile it was worked out for.
+    pub upcoming: Vec<UpNextCard> = [],
+    pub profile_id: i32 = 0,
+    // Each Home activation is a new visit, so shuffled series pick a fresh episode.
+    pub visit: Option<i64> = .None,
+}
+
+pub fn extras_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "home.extras.snapshot" => .Some(nuvio.bridge.MethodOptions.serial()),
+        // These may ask add-ons for episode lists, so they must not hold up other calls.
+        "home.extras.refresh" | "home.resumePrompt.consume" | "home.continueWatching.remove"
+            | "home.continueWatching.reset" | "home.continueWatching.markWatched"
+            | "home.continueWatching.dismissUpNext" => .Some(nuvio.bridge.MethodOptions.beside()),
+        _ => .None,
+    }
+}
+
+fn episode_line(season: i32, episode: i32, title: Option<str>) -> str {
+    let tail = ""
+    if title is .Some(t) { if !t.trim().is_empty() { tail = " · $t" } }
+    "S$season · E$episode$tail"
+}
+
+// Kotlin prints a Float in its shortest form; a plain widening would add digits.
+fn shortest(value: f32) -> f64 {
+    let parsed: Option<f64> = try std.num.parse_f64("$value")
+    parsed ?? value.to_f64()
+}
+
+fn first_some(a: Option<str>, b: Option<str>) -> Option<str> {
+    if a is .Some(v) { return .Some(v.clone()) }
+    if b is .Some(v) { return .Some(v.clone()) }
+    .None
+}
+
+/// The finished episode each show's Up next card follows, newest first. `excluded` holds dismissed shows.
+pub fn up_next_seeds(entries: [nuvio.watch.WatchProgressEntry], watched: [nuvio.watch.WatchedItem], prefer_furthest: bool,
+    excluded: Vec<str>) -> Vec<UpNextSeed> {
+    let rows: Vec<UpNextSeed> = []
+    for e in entries {
+        if !e.is_effectively_completed() { continue }
+        if e.season_number is .Some(season) && e.episode_number is .Some(episode) && season != 0 {
+            rows.push(UpNextSeed { id: e.parent_meta_id.clone(), type_: e.parent_meta_type.clone(), season, episode,
+                updated: e.last_updated_epoch_ms })
+        }
+    }
+    for w in watched {
+        if w.season is .Some(season) && w.episode is .Some(episode) && season != 0 {
+            rows.push(UpNextSeed { id: w.id.clone(), type_: w.type_.clone(), season, episode, updated: w.marked_at_epoch_ms })
+        }
+    }
+    // One row per show, in first-seen order; among equals the first wins.
+    let best: Vec<UpNextSeed> = []
+    let index: Map<str, u64> = Map.new()
+    for row in rows {
+        let trimmed: str = row.id.trim().clone()
+        if excluded.contains(trimmed) { continue }
+        if index.lookup(row.id) is .Some(at) {
+            let i: u64 = at.clone()
+            let better = if prefer_furthest {
+                row.season > best[i].season || (row.season == best[i].season && (row.episode > best[i].episode
+                    || (row.episode == best[i].episode && row.updated > best[i].updated)))
+            } else {
+                row.updated > best[i].updated
+            }
+            if better { best[i] = row.clone() }
+        } else {
+            index.insert(row.id.clone(), best.len())
+            best.push(row.clone())
+        }
+    }
+    std.sort.sort_by_key(mut best) { s => -s.updated }
+    let out: Vec<UpNextSeed> = []
+    for i in 0..std.num.min(UP_NEXT_LIMIT, best.len()) { out.push(best[i].clone()) }
+    out
+}
+
+fn preferences_of(app: nuvio.App, profile_id: i32) -> nuvio.watch.ContinueWatchingPreferencesUiState
+    needs { std.sys.Fs } {
+    let repository = nuvio.watch.ContinueWatchingPreferencesRepository.new()
+    repository.ensure_loaded(app.core.storage, profile_id)
+    let state = repository.ui_state()
+    nuvio.watch.ContinueWatchingPreferencesRepository.close(move repository)
+    state
+}
+
+fn ensure_watch_loaded(app: nuvio.App, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    app.watch.progress.ensure_loaded(app.core, profile_id)
+    app.watch.watched.ensure_loaded(app.core, profile_id)
+}
+
+fn resumable_card(entry: nuvio.watch.WatchProgressEntry) -> ResumableCard needs { std.sys.Clock } {
+    let subtitle = entry.title.clone()
+    if entry.season_number is .Some(s) && entry.episode_number is .Some(e) {
+        subtitle = episode_line(s, e, entry.episode_title)
+    }
+    let fraction = entry.progress_fraction()
+    ResumableCard {
+        parent_meta_id: entry.parent_meta_id.clone(), parent_meta_type: entry.parent_meta_type.clone(),
+        video_id: entry.video_id.clone(), title: entry.title.clone(), subtitle,
+        image_url: first_some(first_some(entry.episode_thumbnail, entry.background), entry.poster),
+        logo: copied(entry.logo), poster: copied(entry.poster), background: copied(entry.background),
+        season_number: entry.season_number, episode_number: entry.episode_number,
+        episode_title: copied(entry.episode_title), episode_thumbnail: copied(entry.episode_thumbnail),
+        pause_description: copied(entry.pause_description), is_next_up: false,
+        resume_position_ms: entry.last_position_ms, duration_ms: entry.duration_ms,
+        progress_fraction: shortest(fraction), progress_percent: shortest(fraction * 100.0),
+        last_updated_epoch_ms: entry.last_updated_epoch_ms, is_watched: entry.is_effectively_completed(),
+        provider_name: copied(entry.provider_name),
+        can_mark_watched: entry.to_continue_watching_item().can_mark_watched(),
+    }
+}
+
+fn episode_key(video: nuvio.content.MetaVideo) -> i64 {
+    (video.season ?? 0).to_i64() * 1000000i64 + (video.episode ?? 0).to_i64()
+}
+
+fn resolve_up_next(app: nuvio.App, profile_id: i32, preferences: nuvio.watch.ContinueWatchingPreferencesUiState) -> Vec<UpNextCard>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let entries = app.watch.progress.entries()
+    let watched = app.watch.watched.ui_state()
+    let seeds = up_next_seeds(entries.view_of(), watched.items.view_of(), preferences.up_next_from_furthest_episode,
+        preferences.dismissed_next_up_keys.clone())
+    let shuffle = nuvio.content.shuffle_profile(app, profile_id)
+    let now = nuvio.core.now_millis()
+    let out: Vec<UpNextCard> = []
+    for seed in seeds {
+        let .Some(meta) = app.content.details.fetch(app, seed.type_, seed.id, true) else { continue }
+        let after = (seed.season).to_i64() * 1000000i64 + seed.episode.to_i64()
+        let next: Option<nuvio.content.MetaVideo> = .None
+        for v in meta.videos {
+            if v.season.is_none() || v.episode.is_none() || v.season == .Some(0) || episode_key(v) <= after { continue }
+            if !preferences.show_unaired_next_up && !nuvio.watch.is_released_by(copied(v.released), true, now) { continue }
+            let earlier = if next is .Some(held) { episode_key(v) < episode_key(held) } else { true }
+            if earlier { next = .Some(v.clone()) }
+        }
+        // A finished series stays on Home while shuffle is on; the snapshot swaps this for a random pick.
+        if next.is_none() && shuffle.settings(seed.id, seed.type_).enabled {
+            for v in meta.videos {
+                if v.season.is_some() && v.episode.is_some() { next = .Some(v.clone())
+                    break
+                }
+            }
+        }
+        let .Some(video) = next else { continue }
+        let .Some(season) = video.season else { continue }
+        let .Some(episode) = video.episode else { continue }
+        let release: Option<i64> = .None
+        if video.released is .Some(date) { release = nuvio.core.parse_episode_release_epoch_ms(date) }
+        let alert = false
+        let new_season = false
+        if episode_key(video) > after {
+            let state = nuvio.watch.calculate_release_alert_state(seed.updated, .Some(seed.season), video.season, release, now)
+            alert = state.is_release_alert
+            new_season = alert && state.is_new_season_release
+        }
+        out.push(UpNextCard {
+            parent_meta_id: seed.id.clone(), parent_meta_type: seed.type_.clone(), video_id: video.id.clone(),
+            title: meta.name.clone(), subtitle: episode_line(season, episode, .Some(video.title.clone())),
+            image_url: first_some(first_some(video.thumbnail, meta.background), meta.poster),
+            logo: copied(meta.logo), poster: copied(meta.poster), background: copied(meta.background),
+            season_number: video.season, episode_number: video.episode, episode_title: .Some(video.title.clone()),
+            episode_thumbnail: copied(video.thumbnail), pause_description: copied(video.overview),
+            released: copied(video.released), is_next_up: true, next_up_seed_season_number: seed.season,
+            next_up_seed_episode_number: seed.episode, next_up_seed_updated_epoch_ms: seed.updated,
+            last_updated_epoch_ms: if alert { release ?? seed.updated } else { seed.updated },
+            resume_position_ms: 0i64, duration_ms: 0i64, progress_fraction: 0i64, is_release_alert: alert,
+            is_new_season_release: new_season,
+            can_mark_watched: nuvio.watch.is_released_by(copied(video.released), true, now),
+        })
+    }
+    out
+}
+
+fn with_fields(encoded: str, fields: str) -> str {
+    let open: str = encoded[0..encoded.len() - 1].clone()
+    "$open,$fields}"
+}
+
+fn copy_card(card: UpNextCard) -> UpNextCard needs {} {
+    UpNextCard {
+        parent_meta_id: card.parent_meta_id.clone(), parent_meta_type: card.parent_meta_type.clone(),
+        video_id: card.video_id.clone(), title: card.title.clone(), subtitle: card.subtitle.clone(),
+        image_url: copied(card.image_url), logo: copied(card.logo), poster: copied(card.poster),
+        background: copied(card.background), season_number: card.season_number, episode_number: card.episode_number,
+        episode_title: copied(card.episode_title), episode_thumbnail: copied(card.episode_thumbnail),
+        pause_description: copied(card.pause_description), released: copied(card.released), is_next_up: card.is_next_up,
+        next_up_seed_season_number: card.next_up_seed_season_number,
+        next_up_seed_episode_number: card.next_up_seed_episode_number,
+        next_up_seed_updated_epoch_ms: card.next_up_seed_updated_epoch_ms,
+        last_updated_epoch_ms: card.last_updated_epoch_ms, resume_position_ms: card.resume_position_ms,
+        duration_ms: card.duration_ms, progress_fraction: card.progress_fraction,
+        is_release_alert: card.is_release_alert, is_new_season_release: card.is_new_season_release,
+        can_mark_watched: card.can_mark_watched,
+    }
+}
+
+// A series with shuffle on keeps only its newest started episode; otherwise its Up next card becomes a
+// randomly picked episode. Both are marked "shufflePlayback" for the card badge.
+fn shuffled_rows(app: nuvio.App, profile_id: i32, progress: [ResumableCard], upcoming: [UpNextCard])
+    -> (Vec<str>, Vec<str>) needs { std.sys.Fs, std.sys.Clock } {
+    let shuffle = nuvio.content.shuffle_profile(app, profile_id)
+    let any = false
+    let newest: Map<str, u64> = Map.new()
+    for i in 0..progress.len() {
+        if !shuffle.settings(progress[i].parent_meta_id, progress[i].parent_meta_type).enabled { continue }
+        any = true
+        let better = if newest.lookup(progress[i].parent_meta_id) is .Some(held) {
+            progress[i].last_updated_epoch_ms > progress[held.clone()].last_updated_epoch_ms
+        } else {
+            true
+        }
+        if better { newest.insert(progress[i].parent_meta_id.clone(), i) }
+    }
+    for card in upcoming { if shuffle.settings(card.parent_meta_id, card.parent_meta_type).enabled { any = true } }
+    let started: Vec<str> = []
+    let next: Vec<str> = []
+    if !any {
+        for i in 0..progress.len() { started.push(std.json.encode(progress[i])) }
+        for card in upcoming { next.push(std.json.encode(card)) }
+        return (started, next)
+    }
+    for i in 0..progress.len() {
+        if !shuffle.settings(progress[i].parent_meta_id, progress[i].parent_meta_type).enabled {
+            started.push(std.json.encode(progress[i]))
+        } else if newest.lookup(progress[i].parent_meta_id) is .Some(held) && held.clone() == i {
+            started.push(with_fields(std.json.encode(progress[i]), "\"shufflePlayback\":true"))
+        }
+    }
+    let entries = app.watch.progress.entries()
+    let keys = app.watch.watched.ui_state().watched_keys.clone()
+    let visit: i64 = app.home.extras.with { mut s => s.visit ?? 0i64 }
+    let now = nuvio.core.now_millis()
+    let seen: Set<str> = Set.new()
+    for card in upcoming {
+        let id: str = card.parent_meta_id.clone()
+        let settings = shuffle.settings(id, card.parent_meta_type)
+        if !settings.enabled {
+            if seen.insert("$id:${card.video_id}") { next.push(std.json.encode(card)) }
+            continue
+        }
+        if newest.contains(id) { continue }
+        let .Some(meta) = app.content.details.peek(card.parent_meta_type, id) else { continue }
+        let watched = nuvio.content.watched_shuffle_episodes(id, card.parent_meta_type, meta.videos.view_of(), keys.clone())
+        let played = nuvio.content.shuffle_episode_progress(id, entries.view_of())
+        let .Some(video) = nuvio.content.shuffle_select(app, profile_id, id, meta.videos.view_of(), settings.include_watched,
+            watched.view_of(), played.view_of(), .Home, .None, visit) else { continue }
+        let picked = copy_card(card)
+        picked.video_id = video.id.clone()
+        picked.season_number = video.season
+        picked.episode_number = video.episode
+        picked.episode_title = .Some(video.title.clone())
+        picked.episode_thumbnail = copied(video.thumbnail)
+        picked.pause_description = copied(video.overview)
+        let artwork = copied(video.thumbnail)
+        if artwork.is_none() {
+            if card.background is .Some(b) { if !b.trim().is_empty() { artwork = .Some(b.clone()) } }
+        }
+        if artwork.is_none() {
+            if card.poster is .Some(p) { if !p.trim().is_empty() { artwork = .Some(p.clone()) } }
+        }
+        picked.image_url = artwork
+        picked.subtitle = video.title.clone()
+        picked.released = copied(video.released)
+        picked.is_release_alert = false
+        picked.is_new_season_release = false
+        picked.can_mark_watched = nuvio.watch.is_released_by(copied(video.released), true, now)
+        let is_watched = false
+        if video.season is .Some(s) && video.episode is .Some(e) {
+            picked.subtitle = episode_line(s, e, .Some(video.title.clone()))
+            for w in watched { if w.season == s && w.episode == e { is_watched = true } }
+            for p in played {
+                if p.season_number == .Some(s) && p.episode_number == .Some(e) && p.is_effectively_completed() { is_watched = true }
+            }
+        }
+        if !seen.insert(id.clone()) { continue }
+        next.push(with_fields(std.json.encode(picked), "\"isWatched\":$is_watched,\"shufflePlayback\":true"))
+    }
+    (started, next)
+}
+
+pub fn home_extras_json(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let profile_id = nuvio.watch.active_profile_id(app)
+    ensure_watch_loaded(app, profile_id)
+    let preferences = preferences_of(app, profile_id)
+    let entries = app.watch.progress.entries()
+    let recent = nuvio.watch.continue_watching_entries_with(entries.view_of(), nuvio.watch.CONTINUE_WATCHING_LIMIT,
+        preferences.up_next_from_furthest_episode)
+    std.sort.sort_by_key(mut recent) { e => -e.last_updated_epoch_ms }
+    let progress: Vec<ResumableCard> = []
+    for i in 0..std.num.min(30u64, recent.len()) { progress.push(resumable_card(recent[i])) }
+    let upcoming: Vec<UpNextCard> = app.home.extras.with { mut s =>
+        let out: Vec<UpNextCard> = []
+        if s.profile_id == profile_id { for card in s.upcoming { out.push(copy_card(card)) } }
+        out
+    }
+    let shown: Vec<UpNextCard> = []
+    for card in upcoming {
+        let trimmed: str = card.parent_meta_id.trim().clone()
+        if !preferences.dismissed_next_up_keys.contains(trimmed) { shown.push(copy_card(card)) }
+    }
+    let (started, next) = shuffled_rows(app, profile_id, progress.view_of(), shown.view_of())
+    let settings = std.json.encode(ExtrasPreferences {
+        is_visible: preferences.is_visible,
+        style: preferences.style,
+        up_next_from_furthest_episode: preferences.up_next_from_furthest_episode,
+        use_episode_thumbnails: preferences.use_episode_thumbnails,
+        show_unaired_next_up: preferences.show_unaired_next_up,
+        blur_next_up: preferences.blur_next_up,
+        show_resume_prompt_on_launch: preferences.show_resume_prompt_on_launch,
+        sort_mode: preferences.sort_mode,
+        click_action: preferences.click_action,
+    })
+    let started_rows = std.text.join(started, ",")
+    let next_rows = std.text.join(next, ",")
+    "{\"continueWatching\":[$started_rows],\"upcoming\":[$next_rows],\"preferences\":$settings,\"source\":\"NUVIO_SYNC\"}"
+}
+
+// Sends what is on this computer at once, then again with Up next worked out.
+fn refreshed(app: nuvio.App) -> str needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let profile_id = nuvio.watch.active_profile_id(app)
+    ensure_watch_loaded(app, profile_id)
+    app.bridge.emit(HOME_EXTRAS_TOPIC, home_extras_json(app))
+    let epoch = app.bridge.epoch()
+    let cards = resolve_up_next(app, profile_id, preferences_of(app, profile_id))
+    if app.bridge.epoch() == epoch {
+        app.home.extras.with { mut s =>
+            s.profile_id = profile_id
+            s.upcoming = move cards
+        }
+    }
+    let data = home_extras_json(app)
+    app.bridge.emit(HOME_EXTRAS_TOPIC, data.clone())
+    data
+}
+
+fn optional_number(call: nuvio.bridge.Call, key: str) -> Option<i32> {
+    if call.opt_i64(key) is .Some(n) { return .Some(n.to_i32()) }
+    .None
+}
+
+fn resume_json(item: nuvio.watch.ContinueWatchingItem) -> str {
+    let resume: Option<f64> = .None
+    if item.resume_progress_fraction is .Some(f) { resume = .Some(shortest(f)) }
+    std.json.encode(ResumeCard {
+        parent_meta_id: item.parent_meta_id.clone(), parent_meta_type: item.parent_meta_type.clone(),
+        video_id: item.video_id.clone(), title: item.title.clone(), subtitle: item.subtitle.clone(),
+        poster: copied(item.poster), background: copied(item.background), logo: copied(item.logo),
+        image_url: copied(item.image_url), season_number: item.season_number, episode_number: item.episode_number,
+        episode_title: copied(item.episode_title), episode_thumbnail: copied(item.episode_thumbnail),
+        resume_position_ms: item.resume_position_ms, progress_fraction: shortest(item.progress_fraction),
+        resume_progress_fraction: resume,
+    })
+}
+
+// What to offer to continue when the app last closed inside the player; "null" otherwise.
+fn consume_resume_prompt(app: nuvio.App) -> str needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let profile_id = nuvio.watch.active_profile_id(app)
+    if !preferences_of(app, profile_id).show_resume_prompt_on_launch {
+        nuvio.watch.mark_player_exited_normally(app.core.storage)
+        return "null"
+    }
+    let .Some(video_id) = nuvio.watch.take_resume_video_id(app.core.storage) else { return "null" }
+    app.watch.progress.ensure_loaded(app.core, profile_id)
+    let .Some(entry) = app.watch.progress.progress_for_video(video_id, .None, .None, .None) else { return "null" }
+    if entry.is_resumable() { return resume_json(entry.to_continue_watching_item()) }
+    if !entry.is_episode() { return "null" }
+    let .Some(meta) = app.content.details.fetch(app, entry.parent_meta_type, entry.parent_meta_id, true) else { return "null" }
+    let settings = nuvio.content.shuffle_profile(app, profile_id).settings(meta.id, meta.type_)
+    let next: Option<nuvio.content.MetaVideo> = .None
+    if settings.enabled {
+        app.watch.watched.ensure_loaded(app.core, profile_id)
+        let keys = app.watch.watched.ui_state().watched_keys.clone()
+        let entries = app.watch.progress.entries()
+        let watched = nuvio.content.watched_shuffle_episodes(meta.id, meta.type_, meta.videos.view_of(), keys)
+        let played = nuvio.content.shuffle_episode_progress(meta.id, entries.view_of())
+        let current = nuvio.content.EpisodeNumber { season: entry.season_number ?? 0, episode: entry.episode_number ?? 0 }
+        next = nuvio.content.shuffle_select(app, profile_id, meta.id, meta.videos.view_of(), settings.include_watched,
+            watched.view_of(), played.view_of(), .Playback, .Some(current), 0i64)
+    } else {
+        next = meta.next_released_episode_after(entry.season_number, entry.episode_number, nuvio.watch.today_iso_date())
+    }
+    let .Some(video) = next else { return "null" }
+    resume_json(entry.to_up_next_continue_watching_item(video))
+}
+
+fn mark_watched(app: nuvio.App, call: nuvio.bridge.Call, profile_id: i32)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    let parent = call.str_param("parentMetaId")?
+    let video_id = call.str_param("videoId")?
+    let found: Option<nuvio.watch.ContinueWatchingItem> = .None
+    for e in app.watch.progress.entries() {
+        if e.parent_meta_id == parent && e.video_id == video_id {
+            found = .Some(e.to_continue_watching_item())
+            break
+        }
+    }
+    if found.is_none() {
+        found = .Some(nuvio.watch.ContinueWatchingItem {
+            parent_meta_type: call.str_param("parentMetaType")?, title: call.str_param("title")?,
+            parent_meta_id: parent.clone(), video_id: video_id.clone(),
+            season_number: optional_number(call, "seasonNumber"), episode_number: optional_number(call, "episodeNumber"),
+            episode_title: call.opt_str("episodeTitle"), released: call.opt_str("released"), is_next_up: true,
+        })
+    }
+    let .Some(item) = found else { return }
+    if !item.can_mark_watched() { fail nuvio.bridge.BridgeError.failed("This item cannot be marked as watched yet.") }
+    nuvio.watch.mark_watched_all(app, profile_id, [item.to_watched_item(0i64)])
+    nuvio.watch.clear_progress_for(app, profile_id, [item.video_id.clone()], item.parent_meta_id)
+    if nuvio.watch.is_series_like_watching_content_type(item.parent_meta_type) {
+        if app.content.details.fetch(app, item.parent_meta_type, item.parent_meta_id, true) is .Some(meta) {
+            nuvio.watch.reconcile_series_watched_state(app, profile_id, meta)
+        }
+    }
+}
+
+pub fn handle_extras(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    if call.method == "home.extras.snapshot" { return home_extras_json(app) }
+    if call.method == "home.resumePrompt.consume" { return consume_resume_prompt(app) }
+    let profile_id = nuvio.watch.active_profile_id(app)
+    ensure_watch_loaded(app, profile_id)
+    if call.method == "home.extras.refresh" {
+        let seed = nuvio.core.now_millis()
+        app.home.extras.with { mut s => s.visit = .Some((s.visit ?? seed) + 1i64) }
+    } else if call.method == "home.continueWatching.remove" {
+        let content_id = call.str_param("contentId")?
+        let removed = app.watch.progress.remove_progress(app.core, profile_id, content_id,
+            optional_number(call, "seasonNumber"), optional_number(call, "episodeNumber"))
+        app.watch.progress.push_deletes(app.core, app.bridge, profile_id, removed)
+    } else if call.method == "home.continueWatching.reset" {
+        let id = call.str_param("parentMetaId")?
+        nuvio.watch.clear_progress_for(app, profile_id, [call.str_param("videoId")?], id)
+        let repository = nuvio.watch.ContinueWatchingPreferencesRepository.new()
+        repository.remove_dismissed_next_up_keys_for_content(app.core.storage, profile_id, id)
+        nuvio.watch.ContinueWatchingPreferencesRepository.close(move repository)
+    } else if call.method == "home.continueWatching.markWatched" {
+        mark_watched(app, call, profile_id)?
+    } else if call.method == "home.continueWatching.dismissUpNext" {
+        let content_id = call.str_param("contentId")?
+        let repository = nuvio.watch.ContinueWatchingPreferencesRepository.new()
+        repository.ensure_loaded(app.core.storage, profile_id)
+        repository.add_dismissed_next_up_key(app.core.storage, profile_id, content_id)
+        nuvio.watch.ContinueWatchingPreferencesRepository.close(move repository)
+    } else {
+        fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
+    }
+    if call.method != "home.extras.refresh" {
+        nuvio.watch.emit_watched(app)
+        app.bridge.emit(HOME_TOPIC, home_json(app))
+    }
+    refreshed(app)
+}

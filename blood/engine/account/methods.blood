@@ -2,7 +2,7 @@ namespace nuvio.account
 
 // The account methods the screens call (account/bridge.rs and the session half of the runtime).
 // Not here, because what they need is not ported: profiles.addons.snapshot, profiles.kids.configure,
-// authOptions.deviceStart/deviceCancel, advanced.clearContinueWatchingCache.
+// authOptions.deviceStart/deviceCancel.
 
 const NOT_YET: str = "This is not available in this build yet"
 const SUPPORTERS_WALL_URL: str = "https://nuvio.tv/api/supporters/wall"
@@ -20,7 +20,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
             | "authOptions.snapshot" | "authOptions.discoverServer" | "authOptions.resetDiscovery"
             | "about.snapshot" | "about.refreshCommunity" | "about.refreshMembership" | "about.setLanguage"
             | "advanced.snapshot" | "advanced.setDiscordPresence" | "advanced.setControllerSounds"
-            | "advanced.setDns" => .Some(nuvio.bridge.MethodOptions.serial()),
+            | "advanced.setDns" | "advanced.clearContinueWatchingCache" => .Some(nuvio.bridge.MethodOptions.serial()),
         _ => .None,
     }
 }
@@ -819,6 +819,15 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         return finish_object(move out)
     }
     if method == "about.snapshot" { return about_reply(app) }
+    if method == "advanced.clearContinueWatchingCache" {
+        let profile = nuvio.watch.active_profile_id(app)
+        let cache = nuvio.watch.ContinueWatchingEnrichmentCache.new()
+        cache.clear_all(app.core.storage, profile, profile)
+        nuvio.watch.ContinueWatchingEnrichmentCache.close(move cache)
+        let _ = app.watch.progress.refresh(app.core, app.bridge, profile, true)
+        app.bridge.emit("advanced", advanced_reply(app))
+        return "{\"cleared\":true,\"profileId\":$profile}"
+    }
     if method == "advanced.setDiscordPresence" {
         discord_setting().set_enabled(app.core.storage, required_flag(call, "enabled")?)
     } else if method == "advanced.setControllerSounds" {

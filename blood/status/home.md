@@ -37,4 +37,8 @@ Left out of those:
   profile or settings changes).
 - No collection rows or collection banner fallback, server rows or MDBList banner ratings. Row settings are
   read but never saved back.
-- The rest of bridge.rs (continue-watching actions, home extras, resume prompt).
+
+`extras.blood` (2027-01-02, guest and stand-in only): `home.extras.snapshot/refresh`, the "homeExtras" topic,
+`home.continueWatching.*`, `home.resumePrompt.consume`, and `advanced.clearContinueWatchingCache`. Differences:
+`refresh` and the actions work out Up next before replying (Rust replies at once); Up next is not rebuilt
+by itself after a sync or playback; no tracker hidden/dropped shows and no MDBList episode renumbering.
