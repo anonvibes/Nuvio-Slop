@@ -206,11 +206,19 @@ pub fn State.ask_home(mut s: State) {
     s.ask("appearance.snapshot", "{}", "appearance")
 }
 
+/// "1h 5m left" of what Play would resume, "" when nothing was started.
+pub fn State.time_left(s: State) -> str {
+    if s.mine.resume_ms == 0u64 || s.mine.resume_total <= s.mine.resume_ms { return "" }
+    let minutes = (s.mine.resume_total - s.mine.resume_ms + 59999u64) / 60000u64
+    if minutes < 60u64 { "${minutes}m left" } else { "${minutes / 60u64}h ${minutes % 60u64}m left" }
+}
+
 /// What the Play button does next. The episode list follows it until a season is picked by hand.
 pub fn State.take_play_action(mut s: State, action: std.json.Value) {
     s.mine.play_video = json_str(action, "videoId")
     s.mine.play_label = json_str(action, "label")
     s.mine.resume_ms = json_u64(action, "resumePositionMs")
+    s.mine.resume_total = json_u64(action, "durationMs")
     s.follow_play()
 }
 

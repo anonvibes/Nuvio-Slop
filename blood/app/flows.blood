@@ -99,6 +99,8 @@ pub struct Mine {
     play_video: str
     play_label: str
     resume_ms: u64
+    /// The length of what Play would resume, 0 when unknown.
+    resume_total: u64
     trailers: Vec<TrailerItem>
     cast: Vec<CastMember>
 
@@ -148,7 +150,7 @@ pub fn Mine.new() -> Mine {
         managing: false, pin_mode: .Closed, pin_profile: 0u64, pin: "", pin_current: "", pin_request: "",
         pin_error: "", account_password: "", edit_id: 0u64, edit_name: "", edit_color: "#1E88E5",
         edit_request: "", edit_error: "", profiles_request: "", confirm_delete: false,
-        play_video: "", play_label: "", resume_ms: 0u64, trailers: [], cast: [],
+        play_video: "", play_label: "", resume_ms: 0u64, resume_total: 0u64, trailers: [], cast: [],
         kind: "", title_id: "", video_id: "", season: 0u64, episode: 0u64, heading: "", subheading: "",
         backdrop: "", logo: "", streams_request: "", streams_loading: false, groups: [], filter: "",
         play_request: "", playing: "", player_on: false, player_host: "", inside: false, full: false, full_asked: false, play_error: "", from_beginning: false, auto: Auto.new(true),

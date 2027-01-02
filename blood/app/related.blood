@@ -7,7 +7,13 @@ pub struct TitleRef { kind: str, id: str }
 
 pub struct Fact { name: str, value: str }
 
+pub struct Score { words: str, color: u32 }
+
 pub struct Related {
+    age: str
+    /// "IN CINEMAS" and the like.
+    release: str
+    scores: Vec<Score>
     facts: Vec<Fact>
     series: bool
     set_name: str
@@ -21,7 +27,7 @@ pub struct Related {
 }
 
 pub fn Related.new() -> Related {
-    Related { facts: [], series: false, set_name: "", set_items: [], similar: [], similar_from: "", trail: [], order: [] }
+    Related { age: "", release: "", scores: [], facts: [], series: false, set_name: "", set_items: [], similar: [], similar_from: "", trail: [], order: [] }
 }
 
 pub const SECTIONS: [str; 7] = ["EPISODES", "PRODUCTION", "CAST", "TRAILERS", "DETAILS", "COLLECTION", "MORE_LIKE_THIS"]
@@ -45,6 +51,9 @@ fn State.clear_related(mut s: State) {
         }
     } else { s.x.related.trail = [] }
     s.x.related.facts = []
+    s.x.related.age = ""
+    s.x.related.release = ""
+    s.x.related.scores = []
     s.x.related.set_items = []
     s.x.related.similar = []
     for key in ["cast", "trailers", "set", "similar", "episodes"] { let _ = s.x.offsets.remove(key.clone()) }
@@ -62,6 +71,30 @@ fn State.last_title(mut s: State) -> bool {
     true
 }
 
+/// The ratings of a title, each in its site's colour.
+pub fn parse_scores(v: std.json.Value) -> Vec<Score> {
+    let out: Vec<Score> = []
+    let given = jlist(v, "externalRatings")
+    let sources = ["imdb", "tmdb", "trakt", "letterboxd", "mal", "tomatoes", "audience", "metacritic"]
+    let names = ["IMDb", "TMDB", "Trakt", "Letterboxd", "MyAnimeList", "Rotten Tomatoes", "Audience", "Metacritic"]
+    let colors = [0xF5C518u32, 0x01B4E4u32, 0xED1C24u32, 0x00E054u32, 0x5B7BD5u32, 0xFA320Au32, 0xFA320Au32, 0xFFCC33u32]
+    for i in 0..sources.len() {
+        let value: f64 = 0.0
+        for item in given { if value <= 0.0 && std.text.eq_ignore_ascii_case(json_str(item, "source"), sources[i]) { value = jnum(item, "value", 0.0) } }
+        let words = ""
+        if value > 0.0 {
+            let tenths = (value * 10.0 + 0.5).to_u64()
+            words = match sources[i] {
+                "imdb" | "letterboxd" | "mal" => "${tenths / 10u64}.${tenths % 10u64}",
+                "tomatoes" | "audience" => "${(value + 0.5).to_u64()}%",
+                _ => "${(value + 0.5).to_u64()}",
+            }
+        } else if i == 0u64 { words = json_str(v, "rating") }
+        if !words.is_empty() { out.push(Score { words: "${names[i]} $words", color: colors[i] }) }
+    }
+    out
+}
+
 fn State.take_related(mut s: State, v: std.json.Value) {
     let facts: Vec<Fact> = []
     let keys = ["status", "releaseInfo", "runtime", "ageRating", "country", "language"]
@@ -72,6 +105,14 @@ fn State.take_related(mut s: State, v: std.json.Value) {
         if !value.is_empty() { facts.push(Fact { name: names[i].clone(), value: move value }) }
     }
     s.x.related.facts = move facts
+    s.x.related.age = json_str(v, "ageRating").trim().clone()
+    s.x.related.release = match json_str(v, "releaseState") {
+        "unreleased" => "UNRELEASED",
+        "in_cinemas" => "IN CINEMAS",
+        "released" => "RELEASED",
+        _ => "",
+    }
+    s.x.related.scores = parse_scores(v)
     s.x.related.series = !s.details.episodes.is_empty()
     s.x.related.set_name = json_str(v, "collectionName")
     s.x.related.set_items = parse_media_list(v, "collectionItems")

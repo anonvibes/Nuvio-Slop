@@ -145,7 +145,9 @@ fn episode_list(mut v: ui.View<Msg>, s: State) {
 pub fn draw_details(mut v: ui.View<Msg>, s: State) {
     let size = v.vp()
     v.stack("details", ui.Box { h: .Fill }) { mut v =>
-        if s.details.media is .Some(m) {
+        // "Normal" shows the page without artwork.
+        let plain = json_str(s.topic("metadataSettings"), "backgroundMode") == "normal"
+        if s.details.media is .Some(m) && !plain {
             let _ = picture(mut v, s, "backdrop", m.background, size.w, size.h, .Backdrop)
         }
         v.scroll("page", ui.Box { h: .Fill }) { mut v =>
@@ -166,11 +168,26 @@ pub fn draw_details(mut v: ui.View<Msg>, s: State) {
                         v.col("title", ui.Box { h: .Fixed { pt: 190.0 }, justify: .End }) { mut v =>
                             if !picture(mut v, s, "logo", m.logo, LOGO_W, LOGO_H, .Fit) { v.text("name", m.name, big) }
                         }
-                        let facts = m.release.clone()
+                        let facts = if m.release.len() > 4u64 && s.details.episodes.is_empty() { m.release[0..4].clone() } else { m.release.clone() }
                         let runtime = if s.runtime.is_empty() { m.runtime.clone() } else { s.runtime.clone() }
                         if !runtime.is_empty() { facts.push("   "); facts.push(runtime) }
-                        v.text("facts", facts, facts_style)
-                        if !m.rating.is_empty() { v.text("rating", "IMDb ${m.rating}", gold) }
+                        v.row("factline", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                            v.text("facts", facts, facts_style)
+                            let back = rgb(0x1B1B1Du32)
+                            let edge = ui.Insets.xy(9.0, 4.0)
+                            if !s.x.related.age.is_empty() { backed(mut v, "age", s.x.related.age, 13.0, back, rgb(0x8A8F95u32), 6.0, edge) }
+                            if !s.x.related.release.is_empty() { backed(mut v, "state", s.x.related.release, 12.0, back, rgb(0x8A8F95u32), 6.0, edge) }
+                            let left = s.time_left()
+                            if !left.is_empty() { backed(mut v, "left", left, 13.0, back, rgb(s.look.accent), 6.0, edge) }
+                        }
+                        if !s.x.related.scores.is_empty() {
+                            v.row("scores", ui.Box { gap: 18.0, align: .Center }) { mut v =>
+                                for i in 0..s.x.related.scores.len() {
+                                    let ink = type_style(mut v, 15.0, FACE_STRONG, s.x.related.scores[i].color)
+                                    v.text("s$i", s.x.related.scores[i].words, ink)
+                                }
+                            }
+                        } else if !m.rating.is_empty() { v.text("rating", "IMDb ${m.rating}", gold) }
                         v.text("genres", m.genres, genre)
                         paragraph(mut v, "about", m.description, 86u64, 6u64, 16.0, SUBTLE)
                         v.row("actions", ui.Box { gap: 14.0, align: .Center }) { mut v =>
@@ -197,6 +214,8 @@ pub fn draw_details(mut v: ui.View<Msg>, s: State) {
         }
         v.row("backrow", ui.Box { pad: ui.Insets.all(24.0) }) { mut v =>
             round_button(mut v, "back", ICON_BACK, 44.0, Msg.Back)
+            v.space()
+            round_button(mut v, "full", ICON_FULLSCREEN, 44.0, Msg.Flow(FlowMsg.Fullscreen))
         }
     }
 }

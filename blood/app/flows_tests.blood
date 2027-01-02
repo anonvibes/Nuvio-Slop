@@ -93,6 +93,22 @@ test "the side menu takes its width only on the pages that show it" {
     assert side_w(s) == 0.0 && s.look.nav == .Compact
 }
 
+test "ratings keep their site's own way of writing" {
+    let scores = parse_scores(std.json.Value.parse("{\"rating\":\"7.1\",\"externalRatings\":[{\"source\":\"Tomatoes\",\"value\":94},{\"source\":\"letterboxd\",\"value\":3.8},{\"source\":\"tmdb\",\"value\":0}]}")?)
+    assert scores.len() == 3u64
+    assert scores[0].words == "IMDb 7.1"
+    assert scores[1].words == "Letterboxd 3.8"
+    assert scores[2].words == "Rotten Tomatoes 94%"
+}
+
+test "time left rounds up to a minute" {
+    let s = State.new()
+    assert s.time_left() == ""
+    s.mine.resume_ms = 60000u64
+    s.mine.resume_total = 3961000u64
+    assert s.time_left() == "1h 6m left"
+}
+
 test "the stream list belongs to the latest search, and Play sends the chosen row" {
     let s = State.new()
     s.apply_event("{\"topic\":\"session\",\"epoch\":1,\"data\":{\"status\":\"signedIn\"}}")
