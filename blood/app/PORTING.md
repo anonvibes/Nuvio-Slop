@@ -59,3 +59,13 @@ one: the title page needs `details.load` and then `details.extras` (running time
 - `button_box` puts its label at the top; use `pill` or `round_button` to centre it.
 - A closure with typed parameters needs its return type: `{ (mut sh: ui.Window) -> () => ... }`.
 - A window cannot draw a picture until it is uploaded, on the drawing thread.
+- `v.on_input` and `v.on_input_masked` do nothing inside an open container: call them right after it closes.
+- Arrow keys (`arrows.blood`) move by position. Every dialog must call `arrow_keys(mut v)` beside its Escape
+  key, keep its sheet `overlay: true` and its card keyed "card". A paged row needs its buttons keyed
+  "prev"/"next" in a box beside the box of cards.
+- A row's title and its entry in `settings_search.blood` must match (or be listed in `row_called`): search
+  results scroll to the row with that title.
+- Tests should click or type in the drawn screen (see `gaps_tests`, `arrows_tests`), not only call `update`:
+  features that were never connected passed tests that did only that.
+- `NUVIO_APP_REPORT=<file>` makes the app write one line about what it shows (`report.blood`); automatic
+  checks wait on that line, never on fixed pauses.
