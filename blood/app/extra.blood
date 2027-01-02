@@ -315,7 +315,7 @@ pub fn State.refresh_screen(mut s: State) {
 pub fn State.extra_escape(mut s: State) -> bool {
     if !s.x.menu.is_empty() { s.x.menu.clear(); s.answer_rewatch("dismiss"); return true }
     if !s.x.picker.is_empty() { s.x.picker = ""; return true }
-    let open: Vec<str> = ["party:open", "random:open", "downloads:delete"]
+    let open: Vec<str> = ["party:open", "random:open", "downloads:delete", CONFIRM_SIGN_OUT, CONFIRM_ADDON]
     for key in open {
         if s.x.drafts.remove(key.clone()) is .Some(_) { return true }
     }
@@ -338,7 +338,7 @@ pub fn State.extra_entered(mut s: State, screen: Screen) {
     s.x.menu.clear()
     if screen == .Home { s.ask_home() }
     if screen == .Settings { s.x.page = "" }
-    let passing: Vec<str> = ["party:open", "random:open", "downloads:delete", "downloads:show", "filter:return", "cloud:item"]
+    let passing: Vec<str> = ["party:open", "random:open", "downloads:delete", "downloads:show", "filter:return", "cloud:item", CONFIRM_SIGN_OUT, CONFIRM_ADDON]
     for key in passing { let _ = s.x.drafts.remove(key.clone()) }
     s.refresh_screen()
     // Discover loads its catalogs when asked to, not by itself.
@@ -555,7 +555,10 @@ pub fn State.extra_update(mut s: State, move msg: ExtraMsg) {
             // A choice made in the pop-up closes it, unless the row keeps it open.
             let closes = (act is .Call || act is .Local || act is .Edit) && !s.x.picker.is_empty() && !s.picker_stays()
             // The delete question closes with its answer.
-            if act is .Call { let _ = s.x.drafts.remove("downloads:delete") }
+            if act is .Call {
+                let asked: Vec<str> = ["downloads:delete", CONFIRM_SIGN_OUT, CONFIRM_ADDON]
+                for key in asked { let _ = s.x.drafts.remove(key.clone()) }
+            }
             if closes { s.x.picker = "" }
             s.act(act)
         },
@@ -570,6 +573,8 @@ pub fn State.extra_update(mut s: State, move msg: ExtraMsg) {
                 let _ = s.x.drafts.remove("downloads:delete")
                 let _ = s.x.drafts.remove("random:open")
                 let _ = s.x.drafts.remove("party:open")
+                let _ = s.x.drafts.remove(CONFIRM_SIGN_OUT)
+                let _ = s.x.drafts.remove(CONFIRM_ADDON)
             }
         },
         .Back => {

@@ -14,12 +14,39 @@ pub fn draw_extra_overlay(mut v: ui.View<Msg>, s: State) {
             }
         }
     }
+    if s.screen == .Settings && !s.draft(CONFIRM_SIGN_OUT).is_empty() {
+        confirm(mut v, s, "Sign Out?", "You will be returned to the login screen.", "Cancel", "Sign Out", act_call("session.signOut", "{}"))
+        return
+    }
+    let leaving = s.draft(CONFIRM_ADDON)
+    if s.screen == .Settings && !leaving.is_empty() {
+        let name = "this add-on"
+        for a in s.addons { if a.id == leaving { name = shorten(a.name, 28u64) } }
+        confirm(mut v, s, "Delete Addon?", "Are you sure you want to delete $name?", "No", "Yes", act_call("addons.remove", obj("id", quoted(leaving))))
+        return
+    }
     if s.screen == .Settings && s.theme_editing() { draw_theme_editor(mut v, s); return }
     if !s.draft("party:open").is_empty() { draw_party(mut v, s); return }
     if s.screen == .Home && !s.topic("resumePrompt").is_null() { draw_resume(mut v, s); return }
     let doomed = s.draft("downloads:delete")
     if s.screen == .Downloads && !doomed.is_empty() { draw_delete(mut v, s, doomed) }
     if !s.draft("random:open").is_empty() { draw_random(mut v, s) }
+}
+
+pub const CONFIRM_SIGN_OUT: str = "confirm:signout"
+pub const CONFIRM_ADDON: str = "confirm:addon"
+
+/// "Are you sure?" before something that cannot be taken back.
+fn confirm(mut v: ui.View<Msg>, s: State, title: str, about: str, keep: str, go: str, move act: Act) {
+    dialog(mut v, "sure") { mut v =>
+        let head = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
+        v.text("t", title, head)
+        paragraph(mut v, "n", about, 36u64, 4u64, 14.0, MUTED)
+        v.row("b", ui.Box { w: .Hug, gap: 12.0 }) { mut v =>
+            pill(mut v, s, "no", keep, 130.0, false, Msg.Extra(ExtraMsg.Close))
+            pill(mut v, s, "yes", go, 130.0, true, Msg.Extra(ExtraMsg.Do(act.clone())))
+        }
+    }
 }
 
 /// The rows of the screen being shown that may have a list open.

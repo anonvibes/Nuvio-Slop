@@ -97,3 +97,36 @@ test "a film in picture-in-picture can be brought back with its button" {
     p.s.apply_event("{\"topic\":\"playback\",\"epoch\":0,\"data\":{\"state\":\"playing\",\"active\":true,\"isInPip\":false}}")
     assert !p.s.mine.pip
 }
+
+fn settings_page(page: str, category: u64) -> Shown {
+    let p = Shown { s: State.new() }
+    p.s.screen = .Settings
+    p.s.settings_tab = category
+    p.s.x.page = page.clone()
+    p
+}
+
+test "signing out asks first" {
+    let p = settings_page("account", 0u64)
+    assert click_on(mut p, "Sign Out")
+    assert calls_to(p.s, "session.signOut") == 0u64
+    assert click_on(mut p, "Cancel")
+    assert p.s.draft(CONFIRM_SIGN_OUT).is_empty()
+    assert click_on(mut p, "Sign Out")
+    // The button in the question is drawn last, so it is the one clicked.
+    assert click_on(mut p, "Sign Out")
+    assert calls_to(p.s, "session.signOut") == 1u64
+    assert p.s.draft(CONFIRM_SIGN_OUT).is_empty()
+}
+
+test "removing an add-on asks first" {
+    let p = settings_page("content/addons", 1u64)
+    p.s.apply_event("{\"topic\":\"addons\",\"epoch\":0,\"data\":{\"items\":[{\"id\":\"a1\",\"name\":\"Catalogue\",\"enabled\":true}]}}")
+    assert click_on(mut p, "Remove")
+    assert calls_to(p.s, "addons.remove") == 0u64
+    assert click_on(mut p, "No")
+    assert p.s.draft(CONFIRM_ADDON).is_empty()
+    assert click_on(mut p, "Remove")
+    assert click_on(mut p, "Yes")
+    assert params_of(p.s, "addons.remove") == "{\"id\":\"a1\"}"
+}

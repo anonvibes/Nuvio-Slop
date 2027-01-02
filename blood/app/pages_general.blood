@@ -64,9 +64,7 @@ pub fn rows_account(s: State) -> Vec<Row> {
     info(mut rows, "Status", if email.is_empty() { "Anonymous" } else { "Signed in" })
     if !email.is_empty() { info(mut rows, "Email", email) }
     head(mut rows, "")
-    let choices: Vec<Choice> = []
-    choice(mut choices, "Sign out and go back to the login screen", false, act_call("session.signOut", "{}"))
-    pick(mut rows, "Sign Out", "You will be returned to the login screen.", move choices)
+    button_row(mut rows, "Sign Out", "You will be returned to the login screen.", "Sign Out", Act.Local { key: CONFIRM_SIGN_OUT, value: "yes" })
     rows
 }
 
@@ -152,9 +150,7 @@ pub fn rows_addons(s: State) -> Vec<Row> {
             button_row(mut rows, "Configure $name", "Opens the add-on's own settings in your browser.", "Configure", open_url("$base/configure"))
         }
         button_row(mut rows, "Refresh $name", "", "Refresh", act_call("addons.refresh", obj("id", quoted(id))))
-        let remove: Vec<Choice> = []
-        choice(mut remove, "Remove $name", false, act_call("addons.remove", obj("id", quoted(id))))
-        pick(mut rows, "Remove $name", "", move remove)
+        button_row(mut rows, "Remove $name", "", "Remove", Act.Local { key: CONFIRM_ADDON, value: id })
     }
     rows
 }
