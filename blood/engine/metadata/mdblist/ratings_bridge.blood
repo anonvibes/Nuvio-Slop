@@ -1,0 +1,137 @@
+namespace nuvio.metadata.mdblist
+
+// The user's own rating: `details.rating.*` of content/bridge.rs with TrackingRatings and MDBList's
+// writer. MDBList is the only rating service that can be written to so far.
+
+fn rating_reference(meta: nuvio.content.MetaDetails, episode: Option<nuvio.content.MetaVideo>)
+    -> nuvio.tracking.TrackingMediaReference {
+    let video_id: Option<str> = .None
+    let season: Option<i32> = .None
+    let number: Option<i32> = .None
+    let title: Option<str> = .None
+    if episode is .Some(e) {
+        video_id = .Some(e.id.clone())
+        season = e.season
+        number = e.episode
+        title = .Some(e.title.clone())
+    }
+    let release: Option<str> = .None
+    if meta.release_info is .Some(r) { release = .Some(r.clone()) }
+    let reference = nuvio.tracking.build_tracking_media_reference(meta.type_, meta.id, video_id,
+        .Some(meta.name.clone()), release, season, number, title)
+    let imdb: Option<str> = .None
+    if meta.imdb_id is .Some(v) { imdb = .Some(v.clone()) }
+    reference.ids = reference.ids.merge_missing(nuvio.tracking.TrackingExternalIds { imdb: move imdb })
+    reference
+}
+
+/// The account's snapshot and the item in it, when MDBList is the chosen and connected rating service.
+fn rating_place(app: nuvio.App, reference: nuvio.tracking.TrackingMediaReference)
+    -> Option<(MdbListAuthScope, MdbListSyncSnapshot, MdbListMutationTarget)> needs { std.sys.Fs } {
+    let scope = current_account(app)
+    let chosen = nuvio.tracking.load_tracking_settings(app.core.storage, scope.profile_id).rating_source
+    let wanted: bool = match chosen {
+        .Some(p) => p == nuvio.tracking.TrackingProviderId.Mdblist,
+        .None => false,
+    }
+    if !wanted { return .None }
+    let state = app.metadata.mdblist.client.store.state()
+    if !state.is_authenticated { return .None }
+    let account_id: i64 = 0
+    if state.user is .Some(u) { account_id = u.id ?? 0 }
+    let snapshot = load_sync_snapshot(app.core.storage, scope.profile_id, account_id)
+    let .Some(target) = mutation_target(snapshot, reference) else { return .None }
+    .Some((scope, snapshot.clone(), target.clone()))
+}
+
+fn rating_json(app: nuvio.App, reference: nuvio.tracking.TrackingMediaReference) -> str needs { std.sys.Fs } {
+    let .Some((_, snapshot, target)) = rating_place(app, reference) else {
+        return "{\"available\":false,\"provider\":null,\"rating\":null}"
+    }
+    let rating: str = "null"
+    if snapshot.ratings is .Some(all) {
+        for record in all { if target.matches_rating(record) { rating = std.json.encode(record.rating) } }
+    }
+    "{\"available\":true,\"provider\":\"MDBList\",\"rating\":$rating}"
+}
+
+/// Sends the rating (None removes it). A failure asks for the ratings again at the next sync.
+fn send_rating(app: nuvio.App, reference: nuvio.tracking.TrackingMediaReference, rating: Option<i32>) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let .Some((scope, snapshot, target)) = rating_place(app, reference) else { return false }
+    let value: Option<std.json.Value> = .None
+    if rating is .Some(r) { value = .Some(std.json.Value.parse("$r") catch { _ => return false }) }
+    let path: str = if rating.is_none() { "/sync/ratings/remove" } else { "/sync/ratings" }
+    let entries: Vec<MdbListSyncEntry> = [MdbListSyncEntry { target: target.clone(), value: move value }]
+    let payload = sync_payload(entries, "rating")
+    let none: Vec<nuvio.metadata.QueryParam> = []
+    let accepted: Vec<i32> = []
+    let sent = try app.metadata.mdblist.client.call(app.core.storage, .Post, path, none.view_of(), payload, scope, accepted.view_of())
+    let refused = true
+    if sent is .Ok(response) {
+        let failures: Option<i64> = try rating_failures(response.body)
+        refused = (failures ?? 1) > 0
+    }
+    if !app.metadata.mdblist.client.store.is_current(scope) { return false }
+    let next = snapshot.clone()
+    if refused {
+        next.invalidated_buckets = with_bucket(next.invalidated_buckets.view_of(), .Ratings)
+    } else if snapshot.ratings is .Some(all) {
+        let kept: Vec<MdbListRatingRecord> = []
+        for record in all { if !target.matches_rating(record) { kept.push(record.clone()) } }
+        if rating is .Some(r) {
+            kept.push(MdbListRatingRecord { r#type: target.r#type, media: target.media.clone(), rating: r.to_f64(),
+                rated_at: nuvio.core.millis_to_iso(nuvio.core.now_millis()), season: target.season, episode: target.episode,
+                episode_tmdb_id: target.episode_tmdb_id, episode_tvdb_id: target.episode_tvdb_id })
+        }
+        next.ratings = .Some(move kept)
+    }
+    save_sync_snapshot(app.core.storage, scope.profile_id, next)
+    !refused
+}
+
+pub fn rating_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "details.rating.snapshot" | "details.rating.set" => .Some(nuvio.bridge.MethodOptions.beside()),
+        _ => .None,
+    }
+}
+
+pub fn rating_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let type_ = call.str_param("type")?
+    let id = call.str_param("id")?
+    let meta: Option<nuvio.content.MetaDetails> = app.content.details.peek(type_, id)
+    if meta.is_none() { meta = app.content.details.fetch(app, type_, id, true) }
+    let .Some(found) = move meta else { fail nuvio.bridge.BridgeError.failed("Title details are unavailable") }
+    let video_id = call.opt_str("videoId")
+    let season = call.opt_i64("season")
+    let number = call.opt_i64("episode")
+    let episode: Option<nuvio.content.MetaVideo> = .None
+    if video_id.is_some() || number.is_some() {
+        for video in found.videos {
+            let by_id = match video_id {
+                .Some(v) => video.id == v,
+                .None => false,
+            }
+            let by_number = false
+            if number is .Some(n) && video.episode is .Some(e) && e.to_i64() == n {
+                by_number = match video.season {
+                    .Some(s) => season == .Some(s.to_i64()),
+                    .None => season.is_none(),
+                }
+            }
+            if episode.is_none() && (by_id || by_number) { episode = .Some(video.clone()) }
+        }
+        if episode.is_none() { fail nuvio.bridge.BridgeError.failed("Episode details are unavailable") }
+    }
+    let reference = rating_reference(found, episode)
+    if call.method == "details.rating.snapshot" { return rating_json(app, reference) }
+    let rating: Option<i32> = .None
+    if call.opt_i64("rating") is .Some(r) {
+        if r < 1 || r > 10 { fail nuvio.bridge.BridgeError.failed("rating must be between 1 and 10") }
+        rating = .Some(r.to_i32())
+    }
+    let saved: str = if send_rating(app, reference, rating) { "true" } else { "false" }
+    "{\"saved\":$saved,\"rating\":${rating_json(app, reference)}}"
+}

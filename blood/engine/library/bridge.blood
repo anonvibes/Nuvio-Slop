@@ -138,6 +138,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     match method {
         // These wait for the cloud service, so they run beside other calls.
         "cloud.snapshot" | "cloud.refresh" => .Some(nuvio.bridge.MethodOptions.beside()),
+        "library.add" => .Some(nuvio.bridge.MethodOptions.beside()),
         "library.snapshot" | "library.remove" | "library.extras" | "library.setLayout" | "library.setSort" => .Some(nuvio.bridge.MethodOptions.serial()),
         "downloads.snapshot" | "downloads.pause" | "downloads.resume" | "downloads.retry" | "downloads.remove" | "downloads.pauseAll"
             | "downloads.resumeAll" | "downloads.openFolder" | "downloads.filter.setMaxSizeBytes" | "downloads.filter.setShowUnknownSize"
@@ -163,6 +164,21 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         let screen = cloud_snapshot_json(app.library.cloud.ui_state())
         app.bridge.emit(CLOUD_TOPIC, screen.clone())
         return screen
+    }
+    if call.method == "library.add" {
+        let media_id = call.str_param("id")?
+        let media_type = call.str_param("type")?
+        let details = app.content.details.fetch(app, media_type, media_id, true)
+        let .Some(found) = move details else { fail nuvio.bridge.BridgeError.failed("Media was not found") }
+        let saved = false
+        for item in loaded_ui_state(app).items { if item.id == media_id && item.type_ == media_type { saved = true } }
+        if !saved {
+            let item = meta_details_to_library_item(found, nuvio.core.now_millis())
+            let _ = app.library.library.toggle_saved(app.core, profile, item)
+        }
+        app.library.library.push_pending(app.core, app.bridge)
+        emit_library(app)
+        return library_snapshot(app)
     }
     if call.method == "library.remove" {
         let media_id = call.str_param("id")?

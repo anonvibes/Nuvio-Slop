@@ -46,3 +46,6 @@ format) but nothing in Blood reads it into watched, progress or library yet. Sig
 client id, which Rust takes from local.properties; core has no setting for it, so `mdblist.connect`
 answers MISSING_CLIENT_ID (`MDBLIST_CLIENT_ID` in metadata/mdblist/bridge.blood). No automatic 15-minute
 sync and no background sign-in polling.
+
+`ratings_bridge` (2027-01-02, stand-in server only): `details.rating.snapshot/set` with MDBList as the
+rating service. With Simkl chosen it answers "not available" (Simkl writes are not ported).

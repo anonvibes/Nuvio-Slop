@@ -19,7 +19,7 @@ Evidence: `blood check .` clean; `blood test library` (native), 49 pass against 
 | downloads_platform_downloader.rs | downloads_service.blood | transfers done (resume, ranges, redirects, retries); opening the folder is not |
 | download_subtitles.rs | - | not ported |
 | download_quality_options_loader.rs | - | not ported |
-| library_extras_bridge.rs | bridge.blood | `library.extras/setLayout/setSort/snapshot/remove` done; `cloud.snapshot/refresh` done; `library.add` (needs metadata service) is not |
+| library_extras_bridge.rs | bridge.blood | `library.extras/setLayout/setSort/snapshot/remove` done; `cloud.snapshot/refresh` done; `library.add` done |
 | downloads_bridge.rs | downloads_bridge.blood | `downloads.*`, filter settings and the "downloads" topic done |
 
 Notes

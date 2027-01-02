@@ -14,6 +14,12 @@ fn mdb_server() -> http.ClientStubConfig {
     config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/sync/playback" }, 200u16, "[]"))
     config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/sync/dropped" }, 200u16, "{\"shows\":[]}"))
     config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/sync/seasons/dropped" }, 200u16, "{\"seasons\":[]}"))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/manifest.json" }, 200u16,
+        "{\"id\":\"m\",\"name\":\"M\",\"version\":\"1\",\"description\":\"d\",\"resources\":[\"meta\"],\"types\":[\"movie\"],\"catalogs\":[]}"))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/meta/movie/tt1.json" }, 200u16,
+        "{\"meta\":{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"One\"}}"))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/sync/ratings" }, 200u16, "{\"movies\":[]}"))
+    config.routes.push(http.StubRoute.text(.Post, .Exact { path: "/sync/ratings" }, 200u16, "{\"added\":{\"movies\":1}}"))
     move config
 }
 
@@ -28,7 +34,7 @@ fn mdb(app: App, method: str, params: str) -> str needs { std.sys.Fs, std.sys.Cl
 }
 
 test "MDBList settings, sign-in code and first sync" {
-    provide { http.Client.Stub(mdb_server()), std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(mdb_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let app = App.new(nuvio.core.Core.for_tests(.None)?)
         defer App.close(move app)
         assert mdb(app, "mdblist.snapshot", "{}").contains("\"mode\":\"disconnected\"")
@@ -50,6 +56,26 @@ test "MDBList settings, sign-in code and first sync" {
         assert synced.contains("\"username\":\"sam\"")
         assert !synced.contains("\"lastSyncedAtEpochMs\":null")
 
+        app.content.addons.initialize(app.core)
+        let _ = app.content.addons.add_addon(app.core, app.bridge, "https://cat.example/manifest.json")
+        assert rated(app, "details.rating.snapshot", "{\"type\":\"movie\",\"id\":\"tt1\"}").contains("\"available\":false")
+        nuvio.tracking.change_tracking_setting(app.core.storage, app.account.active_profile_id(),
+            .Rating { source: .Some(.Mdblist) })
+        assert mdb(app, "mdblist.sync", "{}").starts_with("{\"success\":true,")
+        let saved = rated(app, "details.rating.set", "{\"type\":\"movie\",\"id\":\"tt1\",\"rating\":8}")
+        assert saved.starts_with("{\"saved\":true,")
+        assert saved.contains("\"rating\":8")
+
         assert mdb(app, "mdblist.disconnect", "{}").contains("\"mode\":\"disconnected\"")
+    }
+}
+
+fn rated(app: App, method: str, params: str) -> str needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
+    let call = nuvio.bridge.Call { id: "2", method: method.clone(), epoch: 1u64, params: move value }
+    let reply = try nuvio.metadata.mdblist.rating_handle(app, call)
+    match reply {
+        .Ok(text) => text.clone(),
+        .Err(e) => e.code.clone(),
     }
 }

@@ -148,3 +148,18 @@ test "the calendar shows the next episode of a saved show" {
         assert shown.contains("\"episodeTitle\":\"Pilot\"")
     }
 }
+
+test "library.add saves a title once" {
+    provide { http.Client.Stub(browse_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        app.content.addons.initialize(app.core)
+        let _ = app.content.addons.add_addon(app.core, app.bridge, "https://cat.example/manifest.json")
+        let call = nuvio.bridge.Call { id: "3", method: "library.add", epoch: 1u64,
+            params: std.json.Value.parse("{\"id\":\"tt5\",\"type\":\"series\"}")? }
+        let first = nuvio.library.handle(app, call)?
+        assert first.contains("\"name\":\"Show\"")
+        let again = nuvio.library.handle(app, call)?
+        assert again.contains("\"name\":\"Show\"")
+    }
+}

@@ -56,7 +56,6 @@ Test: "nothing that is not served yet answers at all".
 - Random pick.
 - Download quality options and starting a download. When added they must call
   `nuvio.account.kids_require_media`, as `downloads_bridge.rs` and the Rust runtime do.
-- `library.add`.
 - Media servers (Plex, Silo, Jellyfin, Emby).
 - Setting up a Kids profile (`profiles.kids.configure`): it has to be set up in the current app.
 

@@ -312,5 +312,10 @@ pub fn refresh_sync(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbLis
     let next = synchronize(c, storage, scope, previous, include_ratings)?
     if !c.store.is_current(scope) { fail MdbListSyncFailure { code: "" } }
     if !next.is_projectable() { fail invalid_sync() }
-    storage.put_string(SYNC_STORE, sync_key(scope.profile_id), .Some(std.json.encode(next)))
+    save_sync_snapshot(storage, scope.profile_id, next)
+}
+
+pub fn save_sync_snapshot(storage: nuvio.core.Storage, profile_id: i32, snapshot: MdbListSyncSnapshot)
+    needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_string(SYNC_STORE, sync_key(profile_id), .Some(std.json.encode(snapshot)))
 }

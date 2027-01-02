@@ -19,6 +19,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     if nuvio.home.browse_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.home.collections_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.metadata.mdblist.mdblist_method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.metadata.mdblist.rating_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.content.calendar_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.metadata.metadata_settings_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.streams.method_options(method) is .Some(o) { return .Some(o) }
@@ -52,6 +53,7 @@ pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
     if nuvio.content.calendar_method_options(call.method).is_some() { return nuvio.content.calendar_handle(app) }
     if nuvio.metadata.mdblist.mdblist_method_options(call.method).is_some() { return nuvio.metadata.mdblist.mdblist_handle(app, call)? }
     if nuvio.streams.plugins_method_options(call.method).is_some() { return nuvio.streams.plugins_handle(app, call)? }
+    if nuvio.metadata.mdblist.rating_method_options(call.method).is_some() { return nuvio.metadata.mdblist.rating_handle(app, call)? }
     fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
 }
 
