@@ -91,7 +91,8 @@ pub enum Launch {
     /// A web page: the browser opens it.
     External { url: str },
     /// The user's own video player.
-    App { program: str, arguments: str },
+    /// `follow` is set for mpv and VLC, whose progress is read back.
+    App { program: str, arguments: str, follow: Option<ExternalPlan> },
     Player { plan: StartPlan },
 }
 
@@ -138,8 +139,8 @@ fn send_start(app: nuvio.App, move launch: Launch, stream_id: str, generation: u
     let ticket = app.player.next_id()
     match move launch {
         .External { url } => app.player.send(Command.OpenUrl { ticket: ticket, url: url }),
-        .App { program, arguments } =>
-            app.player.send(Command.Launch { ticket: ticket, program: program, arguments: arguments }),
+        .App { program, arguments, follow } =>
+            app.player.send(Command.Launch { ticket: ticket, program: program, arguments: arguments, follow: move follow }),
         .Player { plan } => app.player.send(Command.Start { ticket: ticket, generation: generation, plan: plan }),
     }
     let .Some(reply) = wait_for(app, ticket, START_WAIT_MS)
@@ -301,7 +302,7 @@ fn prepare_record(app: nuvio.App, call: nuvio.bridge.Call, move record: StreamRe
     if opens_in_external_player(record.stream, settings.external_player_enabled, needs_debrid) {
         let position = if start_from_beginning { 0i64 } else if resumable is .Some(r) { r.last_position_ms } else { 0i64 }
         let external = provide { std.sys.Env.Empty } {
-            external_launch(app, profile_id, settings, playable, url, found_meta, episode, position)?
+            external_launch(app, profile_id, settings, playable, url, found_meta, video_id, episode, resumable, position)?
         }
         if external is .Some(launch) {
             return launch
@@ -329,12 +330,14 @@ fn prepare_record(app: nuvio.App, call: nuvio.bridge.Call, move record: StreamRe
     } }
 }
 
-/// The command that plays `url` in the chosen external player. None keeps the internal player: no player
-/// chosen, or the source needs headers that player cannot send.
+/// The command that plays `url` in the chosen external player, and what to follow it with. None keeps the
+/// internal player: no player chosen, or the source needs headers that player cannot send.
 priv fn external_launch(app: nuvio.App, profile_id: i32, settings: nuvio.player_settings.PlayerSettingsUiState,
-    playable: nuvio.streams.StreamItem, url: str, meta: nuvio.content.MetaDetails,
-    episode: Option<nuvio.content.MetaVideo>, position_ms: i64) -> Option<Launch>
-    needs { std.sys.Fs, std.sys.Env } fails { nuvio.bridge.BridgeError } {
+    playable: nuvio.streams.StreamItem, url: str, meta: nuvio.content.MetaDetails, video_id: str,
+    episode: Option<nuvio.content.MetaVideo>, resumable: Option<nuvio.watch.WatchProgressEntry>,
+    position_ms: i64) -> Option<Launch>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
     let .Some(chosen) = settings.external_player_app else { return .None }
     let request: Option<std.BTreeMap<str, str>> = if playable.behavior_hints.proxy_headers is .Some(proxy) {
         match proxy.request {
@@ -345,20 +348,130 @@ priv fn external_launch(app: nuvio.App, profile_id: i32, settings: nuvio.player_
         Option.None
     }
     if !chosen.accepts_headers(request) { return .None }
-    let season: Option<i32> = if episode is .Some(e) { e.season } else { Option.None }
-    let number: Option<i32> = if episode is .Some(e) { e.episode } else { Option.None }
-    let episode_title: Option<str> = if episode is .Some(e) { .Some(e.title.clone()) } else { Option.None }
-    let wanted = nuvio.player_settings.ExternalPlayerPlaybackRequest {
-        source_url: url.clone(), title: meta.name.clone(), source_headers: sanitize_playback_headers(request),
-        resume_position_ms: position_ms, season: season, episode: number, episode_title: episode_title,
-    }
     let players = nuvio.player_settings.external_players(app.core.storage, profile_id)
     for i in 0..players.len() {
         if players[i].app.id != chosen.id { continue }
+        let args = start_playback_args(profile_id, meta, playable, url, video_id, episode, resumable, false, false,
+            false)
+        let duration: Option<i64> = .None
+        if app.watch.progress.progress_for_video(video_id, .Some(meta.id.clone()), args.season_number,
+            args.episode_number) is .Some(entry) {
+            if entry.duration_ms > 0i64 { duration = .Some(entry.duration_ms) }
+        }
+        let wanted = nuvio.player_settings.ExternalPlayerPlaybackRequest {
+            source_url: url.clone(), title: meta.name.clone(), source_headers: sanitize_playback_headers(request),
+            resume_position_ms: position_ms, season: args.season_number, episode: args.episode_number,
+            episode_title: args.episode_title.clone(), duration_ms: duration,
+            subtitles: forwarded_subtitles(app, settings, playable, meta.type_, video_id, url),
+        }
         let .Some(command) = players[i].command(wanted) else { break }
+        let endpoint: Option<ExternalEndpoint> = .None
+        let protocol: str = players[i].protocol.clone() ?? ""
+        let secret = nuvio.player_settings.name_uuid(random_bytes())
+        if protocol == "mpv" {
+            endpoint = .Some(ExternalEndpoint.Mpv { pipe: nuvio.player_settings.add_mpv_monitor_arguments(mut command, secret) })
+        } else if protocol == "vlc" {
+            let bytes = random_bytes()
+            let port = (49152 + ((bytes[0].to_u64() << 8) | bytes[1].to_u64()) % 16000).to_u16()
+            nuvio.player_settings.add_vlc_monitor_arguments(mut command, port, secret)
+            endpoint = .Some(ExternalEndpoint.Vlc { port: port, password: secret.clone() })
+        }
         let arguments: Vec<str> = []
-        for a in 1..command.len() { arguments.push(nuvio.player_settings.quote_argument(command[a])) }
-        return .Some(Launch.App { program: command[0].clone(), arguments: std.text.join(arguments, " ") })
+        let plain: Vec<str> = []
+        for a in 1..command.len() {
+            arguments.push(nuvio.player_settings.quote_argument(command[a]))
+            plain.push(command[a].clone())
+        }
+        let follow: Option<ExternalPlan> = .None
+        if endpoint is .Some(found) {
+            let last_url: Option<str> = if playable.server_target.is_some() { .None } else { .Some(url.clone()) }
+            follow = .Some(ExternalPlan {
+                endpoint: copy_endpoint(found), program: command[0].clone(), arguments: move plain,
+                session: external_session(args, last_url), request: move wanted,
+            })
+        }
+        return .Some(Launch.App { program: command[0].clone(), arguments: std.text.join(arguments, " "),
+            follow: move follow })
     }
     fail nuvio.bridge.BridgeError.of("UNAVAILABLE", EXTERNAL_PLAYER_UNAVAILABLE)
+}
+
+priv fn copy_endpoint(e: ExternalEndpoint) -> ExternalEndpoint {
+    match e {
+        .Mpv { pipe } => .Mpv { pipe: pipe.clone() },
+        .Vlc { port, password } => .Vlc { port: port, password: password.clone() },
+    }
+}
+
+priv fn random_bytes() -> Vec<u8> needs { std.sys.Random, std.sys.Clock } {
+    let bytes: Vec<u8> = []
+    try {
+        let made = std.sys.Random.bytes(16u64)?
+        for i in 0..made.len() { bytes.push(made[i]) }
+    } catch { std.os.Errno { .. } => {} }
+    while bytes.len() < 16 { bytes.push((std.sys.Clock.now() % 251u64).to_u8()) }
+    bytes
+}
+
+/// external_player_platform.rs `external_playback_session`.
+priv fn external_session(args: PlaybackArgs, move last_source_url: Option<str>)
+    -> nuvio.watch.WatchProgressPlaybackSession {
+    nuvio.watch.WatchProgressPlaybackSession {
+        profile_id: args.profile_id,
+        content_type: args.content_type.clone(),
+        parent_meta_id: args.parent_meta_id.clone(),
+        parent_meta_type: args.parent_meta_type.clone(),
+        video_id: args.video_id.clone(),
+        title: args.title.clone(),
+        logo: args.logo.clone(),
+        poster: args.poster.clone(),
+        background: args.background.clone(),
+        season_number: args.season_number,
+        episode_number: args.episode_number,
+        episode_title: args.episode_title.clone(),
+        episode_thumbnail: args.episode_thumbnail.clone(),
+        provider_name: args.provider_name.clone(),
+        provider_addon_id: args.provider_addon_id.clone(),
+        last_stream_title: args.stream_title.clone(),
+        last_stream_subtitle: args.stream_subtitle.clone(),
+        pause_description: .Some(args.pause_description.clone()),
+        last_source_url: move last_source_url,
+    }
+}
+
+/// session_host.rs `forwarded_subtitles`: a download's own files, else the add-ons', as local files.
+priv fn forwarded_subtitles(app: nuvio.App, settings: nuvio.player_settings.PlayerSettingsUiState,
+    playable: nuvio.streams.StreamItem, type_: str, video_id: str, url: str)
+    -> Option<Vec<nuvio.player_settings.SubtitleInput>>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    let preferred: str = settings.preferred_subtitle_language.clone()
+    if !settings.external_player_forward_subtitles || std.text.eq_ignore_ascii_case(preferred, "none") {
+        return .None
+    }
+    let secondary: Option<str> = settings.secondary_preferred_subtitle_language.clone()
+    let downloaded = nuvio.library.local_subtitles(url)
+    let subtitles: Vec<nuvio.player_settings.SubtitleInput> = []
+    if downloaded.is_empty() {
+        subtitles = nuvio.player_settings.fetch_for_external_player(app.player.subtitles,
+            app.content.addons.ui_state().addons, type_, video_id, preferred, secondary,
+            nuvio.player_settings.SubtitleRequestExtras.from_hints(playable.behavior_hints, .Some(url.clone())), 10000i64)
+    } else {
+        let targets = nuvio.player_settings.forwarded_subtitle_languages(preferred, secondary)
+        for i in 0..downloaded.len() {
+            let wanted = false
+            for j in 0..targets.len() {
+                if nuvio.player_settings.language_matches_preference(.Some(downloaded[i].language.clone()),
+                    targets[j]) { wanted = true }
+            }
+            if wanted {
+                let name: str = downloaded[i].name.clone() ?? downloaded[i].language.clone()
+                subtitles.push(nuvio.player_settings.SubtitleInput { url: downloaded[i].url.clone(), name: move name })
+            }
+        }
+    }
+    if subtitles.is_empty() { return .None }
+    // The original links if caching fails.
+    let cached = nuvio.player_settings.cache_subtitles_for_external_player(app.core.storage.cache, subtitles)
+    if cached is .Some(files) { return .Some(files.clone()) }
+    .Some(move subtitles)
 }

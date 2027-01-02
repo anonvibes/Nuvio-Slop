@@ -91,7 +91,7 @@ priv fn begin(app: nuvio.App, mut driver: Driver, ticket: u64, embedded: Option<
                 plan: move ready })
         },
         .External { url } => { assert false },
-        .App { program, arguments } => { assert false },
+        .App { .. } => { assert false },
     }
     driver.run_commands(app, 1000i64)
 }
@@ -346,10 +346,11 @@ test "a start with an external player chosen launches that program instead of th
         let stream = app.player.register_stream(film_stream(), .Some(film()), .Some("tt1"), "movie", "tt1")
         let driver = Driver.new()
         match move prepare_start(app, start_call(stream))? {
-            .App { program, arguments } => {
+            .App { program, arguments, follow } => {
+                assert follow.is_none()
                 assert program == "/apps/My player.exe"
                 assert arguments.contains("https://cdn.example/film.mkv")
-                app.player.send(Command.Launch { ticket: 7u64, program: program, arguments: arguments })
+                app.player.send(Command.Launch { ticket: 7u64, program: program, arguments: arguments, follow: .None })
             },
             _ => { assert false },
         }
@@ -357,9 +358,40 @@ test "a start with an external player chosen launches that program instead of th
         assert code_of(app, 7u64) == "ok external"
         assert !driver.has_session()
         assert seen(h).contains("launch /apps/My player.exe")
-        app.player.send(Command.Launch { ticket: 8u64, program: "/apps/broken.exe", arguments: "" })
+        app.player.send(Command.Launch { ticket: 8u64, program: "/apps/broken.exe", arguments: "", follow: .None })
         driver.run_commands(app, 2000i64)
         assert code_of(app, 8u64) == "UNAVAILABLE"
+    }
+}
+
+test "a start with mpv chosen asks it to report back, and follows it once it has started" {
+    let h = new_host()
+    let p = new_recorder()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null, std.sys.Env.Empty,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let profile = nuvio.watch.active_profile_id(app)
+        std.sys.Fs.make_dir_all("/apps")?
+        let _ = try std.sys.Fs.write("/apps/mpv.exe", std.bytes.of_str(""))
+        let picked = nuvio.player_settings.select_custom_player(app.core.storage, profile, "/apps/mpv.exe")
+        let id: str = if picked is .Some(player) { player.id.clone() } else { "" }
+        let _ = app.player_settings.repository.set_external_player_id(app.core.storage, profile, .Some(id))
+        let _ = app.player_settings.repository.set_external_player_enabled(app.core.storage, profile, true)
+        let stream = app.player.register_stream(film_stream(), .Some(film()), .Some("tt1"), "movie", "tt1")
+        let driver = Driver.new()
+        match move prepare_start(app, start_call(stream))? {
+            .App { program, arguments, follow } => {
+                assert arguments.contains("--input-ipc-server=")
+                assert follow.is_some()
+                app.player.send(Command.Launch { ticket: 7u64, program: program, arguments: arguments, follow: move follow })
+            },
+            _ => { assert false },
+        }
+        driver.run_commands(app, 1000i64)
+        assert code_of(app, 7u64) == "ok external"
+        let job = app.player.take_external()
+        assert job.is_some()
     }
 }
 

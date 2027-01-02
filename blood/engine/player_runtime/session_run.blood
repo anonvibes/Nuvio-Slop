@@ -214,11 +214,17 @@ fn Session.persist_progress(mut s: Session, app: nuvio.App, ended: bool, sync_re
     if !s.state.initial_load_completed || snapshot.duration_ms <= 0i64 { return }
     // A short error video must not replace the title's resume point.
     if nuvio.watch.is_short_placeholder_duration(snapshot.duration_ms) { return }
-    let session = playback_session(s.args, s.active)
+    save_progress(app, playback_session(s.args, s.active), snapshot.position_ms, snapshot.duration_ms, ended,
+        sync_remote)
+}
+
+/// One Continue Watching save, and what follows from it: Next Up, the account push, the watched mark.
+fn save_progress(app: nuvio.App, session: nuvio.watch.WatchProgressPlaybackSession, position_ms: i64,
+    duration_ms: i64, ended: bool, sync_remote: bool) needs { std.sys.Fs, std.sys.Clock } {
     let candidate = nuvio.watch.ProgressCandidate {
         profile_id: session.profile_id,
-        position_ms: snapshot.position_ms,
-        duration_ms: snapshot.duration_ms,
+        position_ms: position_ms,
+        duration_ms: duration_ms,
         is_ended: ended,
         entry: nuvio.watch.WatchProgressEntry {
             content_type: session.content_type.clone(),

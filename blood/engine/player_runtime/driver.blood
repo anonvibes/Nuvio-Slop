@@ -90,9 +90,14 @@ pub fn Driver.run_commands(mut d: Driver, app: nuvio.App, now_ms: i64)
                 d.stop(app)
                 app.player.reply(Reply { ticket: ticket })
             },
-            .Launch { ticket, program, arguments } => {
+            .Launch { ticket, program, arguments, follow } => {
                 d.stop(app)
-                if PlayerHost.launch(program, arguments) {
+                // VLC is started by the thread that reads its log; it answers the call.
+                let vlc = if follow is .Some(plan) { plan.endpoint is .Vlc { .. } } else { false }
+                if vlc {
+                    if follow is .Some(plan) { app.player.follow(ExternalJob { ticket: .Some(ticket), plan: move plan }) }
+                } else if PlayerHost.launch(program, arguments) {
+                    if follow is .Some(plan) { app.player.follow(ExternalJob { plan: move plan }) }
                     app.player.set_state("external")
                     app.player.publish(app.bridge)
                     app.player.reply(Reply { ticket: ticket, host: "external" })

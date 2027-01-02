@@ -38,7 +38,11 @@ player (2027-01-02); hosting and episode changes inside the player have no end-t
 ## Left out
 
 - in-app YouTube;
-- for the external player: mpv/VLC are started but not followed, so no resume point, watched mark or scrobble
+- for the external player: mpv and VLC are followed (resume point, watched mark, scrobble, forwarded
+  subtitles), but only against a fake link. Never run: mpv's named pipe (Windows calls), starting VLC and
+  reading its log with Blood's process tools, VLC's control port. One player is followed at a time: starting
+  another ends the first's following. The last scrobble and account push may be lost if the app closes while a
+  player is still followed
   comes from them; subtitles are not forwarded to them; the binge group is not saved;
 - copying the party invite (there is no clipboard here; the party code is shown instead);
 - debrid presentation in the panels, Data Saver in auto-play;

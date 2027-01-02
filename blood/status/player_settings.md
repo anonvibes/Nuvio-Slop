@@ -14,8 +14,8 @@ Evidence: `blood test engine/player_settings` from `blood/` (native), 66 pass (R
 | player_track_preference_storage.rs | player_track_preference_storage.blood | done |
 | player_settings_repository.rs | player_settings_repository.blood | done; see notes |
 | player_track_selection.rs | player_track_selection.blood | done |
-| external_player_platform.rs | external_player_platform.blood | done except the file dialog and `external_playback_session`; the registry lookup is `external_player_system.blood` |
-| external_playback.rs | external_playback.blood | partly: tracker and mpv/VLC reply parsing done; reading its pipe/socket, saving progress and scrobbling are not ported |
+| external_player_platform.rs | external_player_platform.blood | done except the file dialog; the registry lookup is `external_player_system.blood` |
+| external_playback.rs | external_playback.blood | decisions; reading the players and saving is `player_runtime/external_follow.blood` and `external_link.blood` |
 | subtitle_repository.rs | subtitle_repository.blood | done except reading the installed add-ons (passed in); the caller passes the add-ons; the player runs it on its job thread |
 | subtitle_fonts.rs | subtitle_fonts.blood | done |
 | player_live_stats.rs | player_live_stats.blood | done |
@@ -24,7 +24,7 @@ Evidence: `blood test engine/player_settings` from `blood/` (native), 66 pass (R
 | tests_live_stats.rs, tests_panel.rs, tests_selection.rs | *_tests.blood | done |
 | tests_bridge.rs | bridge_tests.blood | partly (no speech model case) |
 | external_player_command_tests.rs | external_player_platform_tests.blood, custom_player_tests.blood | mostly done |
-| external_progress_tests.rs | external_playback_tests.blood | tracker decisions only |
+| external_progress_tests.rs | external_playback_tests.blood, player_runtime/external_follow_tests.blood | tracker decisions and following over a fake link |
 
 Bridge methods not ported (they answer with an error, or are not registered)
 - `chooseExternalPlayer` (file dialog) and `speechModel`.

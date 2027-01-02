@@ -30,7 +30,7 @@ pub enum Command {
     Stop { ticket: u64, shutdown: bool },
     OpenUrl { ticket: u64, url: str },
     /// Hands the video to the user's own player program (already quoted).
-    Launch { ticket: u64, program: str, arguments: str },
+    Launch { ticket: u64, program: str, arguments: str, follow: Option<ExternalPlan> },
     /// Open a page in the browser without touching the player (media server sign-in).
     Browse { url: str },
     /// `app.openExternal`: like `Browse`, but the caller hears whether it opened.
@@ -91,6 +91,8 @@ struct Shared {
     replies: Vec<Reply> = []
     jobs: Vec<Job> = []
     notices: Vec<Notice> = []
+    /// External players waiting to be followed.
+    externals: Vec<ExternalJob> = []
     /// The player thread has stopped: no more notices come.
     ended: bool = false
     results: Vec<JobResult> = []
@@ -275,6 +277,23 @@ pub fn Runtime.take_notice(r: Runtime) -> Option<Notice> {
     r.shared.with { mut s =>
         let first: Option<Notice> = .None
         if !s.notices.is_empty() { first = try s.notices.remove(0u64) }
+        move first
+    }
+}
+
+pub fn Runtime.follow(r: Runtime, move job: ExternalJob) {
+    let carried: Vec<ExternalJob> = []
+    carried.push(move job)
+    r.shared.with { mut s =>
+        let last: Option<ExternalJob> = try carried.pop()
+        if last is .Some(j) { s.externals.push(j) }
+    }
+}
+
+pub fn Runtime.take_external(r: Runtime) -> Option<ExternalJob> {
+    r.shared.with { mut s =>
+        let first: Option<ExternalJob> = .None
+        if !s.externals.is_empty() { first = try s.externals.remove(0u64) }
         move first
     }
 }

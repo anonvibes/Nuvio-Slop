@@ -28,6 +28,8 @@ Package {
             "nuvio_host_window_proc", "nuvio_host_window_thread", "nuvio_probe_thread",
             // The Discord test's stand-in pipe.
             "CreateNamedPipeW", "ConnectNamedPipe", "ReadFile", "WriteFile",
+            // native/pipes.blood: mpv's control pipe.
+            "CreateFileW", "PeekNamedPipe",
             // quickjs/: the plugins' JavaScript engine and its calls back.
             "nuvio_js_*",
         ],

@@ -21,7 +21,7 @@ Evidence: `blood check` clean; `blood test engine/watch` from `blood/` (native),
 Notes
 - The profile number comes from the saved profile list. The account area calls `nuvio.watch.pull_all` and `nuvio.library.pull_all` after sign-in or a profile change.
 - Server calls happen on the calling thread (Rust starts them in the background); saves are immediate.
-- The external player (mpv/VLC) is started but not followed, so nothing is saved or marked from it.
+- The external player (mpv/VLC) is followed (status/player_runtime.md); never run with a real player.
 - `details.watched.*` (`content/details_watched_bridge.blood`, tests `watched_routes_tests.blood`): history changes
   send "watched", "homeWatched" and "home". Missing: the Simkl anime fallback, and sending "homeWatched" for changes made elsewhere (playback, sync).
 - Only a few Rust service tests are mirrored.

@@ -1,0 +1,45 @@
+namespace nuvio.native
+
+// A client end of a Windows named pipe (mpv's control pipe), read without blocking.
+
+pub shareable extern service Pipes {
+    fn create_file(@ptr name: [u16], access: u32, share: u32, security: u64, disposition: u32, flags: u32,
+        template: u64) -> u64 = "CreateFileW";
+    fn peek(pipe: u64, into: u64, size: u32, count: u64, mut available: u32, left: u64) -> i32 = "PeekNamedPipe";
+    fn read(pipe: u64, @ptr mut into: [u8], size: u32, mut count: u32, overlapped: u64) -> i32 = "ReadFile";
+    fn write(pipe: u64, @ptr from_: [u8], size: u32, mut count: u32, overlapped: u64) -> i32 = "WriteFile";
+    fn close(pipe: u64) -> i32 = "CloseHandle";
+}
+
+const READ_AND_WRITE: u32 = 0xC0000000u32
+const OPEN_EXISTING: u32 = 3u32
+const NOT_A_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
+/// 0 when the pipe is not there (yet).
+pub fn open_pipe(path: str) -> u64 needs { std.Unsafe, Pipes } {
+    let name = nuvio.core.wide(path)
+    let handle = Pipes.create_file(name.view_of(), READ_AND_WRITE, 0u32, 0u64, OPEN_EXISTING, 0u32, 0u64)
+    if handle == NOT_A_HANDLE { 0u64 } else { handle }
+}
+
+pub fn write_pipe(pipe: u64, bytes: [u8]) -> bool needs { std.Unsafe, Pipes } {
+    let count = 0u32
+    Pipes.write(pipe, bytes, bytes.len().to_u32(), mut count, 0u64) != 0 && count.to_u64() == bytes.len()
+}
+
+/// Appends what is waiting. False once the other end is gone.
+pub fn read_pipe(pipe: u64, mut into: std.bytes.Bytes) -> bool needs { std.Unsafe, Pipes } {
+    let available = 0u32
+    if Pipes.peek(pipe, 0u64, 0u32, 0u64, mut available, 0u64) == 0 { return false }
+    if available == 0u32 { return true }
+    let chunk: Vec<u8> = []
+    for _ in 0..8192 { chunk.push(0u8) }
+    let count = 0u32
+    if Pipes.read(pipe, mut chunk, 8192u32, mut count, 0u64) == 0 { return false }
+    for i in 0..count.to_u64() { into.push_byte(chunk[i]) }
+    true
+}
+
+pub fn close_pipe(pipe: u64) needs { std.Unsafe, Pipes } {
+    let _ = Pipes.close(pipe)
+}

@@ -1,0 +1,259 @@
+namespace nuvio.player_runtime
+
+// Following an external mpv or VLC (engine-rs/src/player_settings/external_playback.rs `Monitor` and
+// `Tracker`): what the player reports becomes the resume point, the watched mark and the scrobbles. It runs
+// on its own thread; the player thread only hands it the plan.
+
+const FOLLOW_STEP_MS: i64 = 100
+const MPV_PIPE_WAIT_MS: i64 = 15000
+const VLC_ASK_EVERY_MS: i64 = 500
+const VLC_QUESTIONS: str = "status\nget_time\nget_length\n"
+
+pub enum ExternalEndpoint {
+    Mpv { pipe: str },
+    Vlc { port: u16, password: str },
+}
+
+pub struct ExternalPlan {
+    pub endpoint: ExternalEndpoint
+    /// The program and its arguments, unquoted.
+    pub program: str
+    pub arguments: Vec<str>
+    pub request: nuvio.player_settings.ExternalPlayerPlaybackRequest
+    pub session: nuvio.watch.WatchProgressPlaybackSession
+}
+
+/// One player to follow. `ticket` means the follower still has to start it and answer the call.
+pub struct ExternalJob {
+    pub ticket: Option<u64> = .None
+    pub plan: ExternalPlan
+}
+
+/// What arrived from the player since the last read.
+pub struct ExternalRead {
+    /// Lines from mpv's pipe or VLC's control port.
+    pub replies: Vec<str> = []
+    /// VLC's log lines.
+    pub log: Vec<str> = []
+    /// The pipe or connection has closed.
+    pub closed: bool = false
+    /// Set once a program started by `start_logged` has ended: whether it ended well.
+    pub exited: Option<bool> = .None
+}
+
+/// The running external player, as far as following it goes. One at a time.
+pub service ExternalLink {
+    /// Starts VLC keeping its log, which says how playback ended.
+    fn start_logged(program: str, arguments: [str]) -> bool;
+    fn connect_pipe(path: str) -> bool;
+    fn connect_port(port: u16) -> bool;
+    fn send(text: str) -> bool;
+    fn read() -> ExternalRead;
+    fn close();
+}
+
+pub struct ExternalFollower {
+    is_mpv: bool
+    pipe: str
+    port: u16
+    password: str
+    mpv: nuvio.player_settings.MpvEvents
+    vlc: nuvio.player_settings.VlcEvents
+    tracker: nuvio.player_settings.ExternalPlaybackTracker
+    pub session: nuvio.watch.WatchProgressPlaybackSession
+    connected: bool = false
+    waiting_for_reply: bool = false
+    give_up_ms: i64
+    next_ask_ms: i64 = 0i64
+}
+
+pub fn ExternalFollower.new(move plan: ExternalPlan, now_ms: i64) -> ExternalFollower {
+    let is_mpv = false
+    let pipe = ""
+    let port = 0u16
+    let password = ""
+    match plan.endpoint {
+        .Mpv { pipe: path } => {
+            is_mpv = true
+            pipe = path.clone()
+        },
+        .Vlc { port: number, password: word } => {
+            port = number
+            password = word.clone()
+        },
+    }
+    ExternalFollower {
+        is_mpv: is_mpv, pipe: move pipe, port: port, password: move password,
+        mpv: nuvio.player_settings.MpvEvents.new(plan.request, now_ms),
+        vlc: nuvio.player_settings.VlcEvents.new(plan.request),
+        tracker: nuvio.player_settings.ExternalPlaybackTracker {},
+        session: plan.session.clone(),
+        give_up_ms: now_ms + MPV_PIPE_WAIT_MS,
+    }
+}
+
+/// One look at the player. False once there is nothing more to follow; call `end` then.
+pub fn ExternalFollower.step(mut f: ExternalFollower, app: nuvio.App, now_ms: i64) -> bool
+    needs { ExternalLink, std.sys.Fs, std.sys.Clock } {
+    let read = ExternalLink.read()
+    let going = if f.is_mpv { f.read_mpv(read, now_ms) } else { f.read_vlc(read, now_ms) }
+    let samples: Vec<nuvio.player_settings.ExternalPlaybackSample> = if f.is_mpv {
+        std.mem.replace(mut f.mpv.out, [])
+    } else {
+        std.mem.replace(mut f.vlc.out, [])
+    }
+    for i in 0..samples.len() {
+        let effects = f.tracker.update(samples[i].clone(), now_ms)
+        apply_external_effects(app, f.session, effects)
+    }
+    if f.tracker.seek_due_ms is .Some(at) {
+        if now_ms >= at {
+            let effects = f.tracker.seek_settled()
+            apply_external_effects(app, f.session, effects)
+        }
+    }
+    going
+}
+
+fn ExternalFollower.read_mpv(mut f: ExternalFollower, read: ExternalRead, now_ms: i64) -> bool needs { ExternalLink } {
+    if !f.connected {
+        if ExternalLink.connect_pipe(f.pipe) {
+            f.connected = true
+            return ExternalLink.send(nuvio.player_settings.mpv_observations())
+        }
+        return now_ms < f.give_up_ms
+    }
+    for i in 0..read.replies.len() {
+        if f.mpv.accept(read.replies[i], now_ms) { return false }
+    }
+    if read.closed {
+        let _ = f.mpv.finish(false, now_ms)
+        return false
+    }
+    // Also with nothing new: a position held back for being too soon after the last one goes out.
+    f.mpv.flush(false, false, now_ms)
+    true
+}
+
+fn ExternalFollower.read_vlc(mut f: ExternalFollower, read: ExternalRead, now_ms: i64) -> bool needs { ExternalLink } {
+    for i in 0..read.log.len() { f.vlc.log(read.log[i]) }
+    for i in 0..read.replies.len() {
+        if f.vlc.accept(read.replies[i]) { f.waiting_for_reply = false }
+    }
+    if f.vlc.detached { return false }
+    if read.exited is .Some(clean) {
+        if clean { f.vlc.finish() }
+        return false
+    }
+    if !f.connected {
+        if ExternalLink.connect_port(f.port) { f.connected = ExternalLink.send("${f.password}\n") }
+        return true
+    }
+    if !f.waiting_for_reply && now_ms >= f.next_ask_ms {
+        f.next_ask_ms = now_ms + VLC_ASK_EVERY_MS
+        // A failed send is followed by the exit, which ends the following.
+        f.waiting_for_reply = ExternalLink.send(VLC_QUESTIONS)
+    }
+    true
+}
+
+/// The player has closed or is no longer followed: the last save (pushed to the account) and stop scrobble.
+pub fn ExternalFollower.end(mut f: ExternalFollower, app: nuvio.App)
+    needs { ExternalLink, std.sys.Fs, std.sys.Clock } {
+    let finish = f.tracker.finish(f.session.clone())
+    apply_external_effects(app, f.session, finish.effects)
+    if finish.result is .Some(result) {
+        apply_external_effects(app, f.session, nuvio.player_settings.external_result_effects(result.clone()))
+    }
+    ExternalLink.close()
+}
+
+fn apply_external_effects(app: nuvio.App, session: nuvio.watch.WatchProgressPlaybackSession,
+    effects: [nuvio.player_settings.PlaybackEffect]) needs { std.sys.Fs, std.sys.Clock } {
+    for i in 0..effects.len() {
+        match effects[i] {
+            .Save { sample, sync_remote } =>
+                save_progress(app, session, sample.position_ms, sample.duration_ms, sample.ended, sync_remote),
+            .Scrobble { action, position_ms, duration_ms, seek } =>
+                send_external_scrobble(app, session, action, position_ms, duration_ms, seek),
+        }
+    }
+}
+
+fn send_external_scrobble(app: nuvio.App, session: nuvio.watch.WatchProgressPlaybackSession,
+    action: nuvio.tracking.TrackingScrobbleAction, position_ms: i64, duration_ms: i64, seek: bool)
+    needs { std.sys.Fs, std.sys.Clock } {
+    if session.profile_id != nuvio.watch.active_profile_id(app) || duration_ms <= 0i64 { return }
+    let sends: Vec<PlaybackSend> = []
+    if !seek {
+        let told: AddonPlaybackAction = match action {
+            .Start => .Start,
+            .Pause => .Pause,
+            .Stop => .Stop,
+        }
+        sends.push(PlaybackSend.Addon {
+            target: AddonPlaybackTarget { type_: session.content_type.clone(), video_id: session.video_id.clone() },
+            action: told, position_ms: position_ms, duration_ms: duration_ms,
+        })
+    }
+    // A media server's own id means nothing to a tracker.
+    if !session.parent_meta_id.starts_with("srv1:") {
+        let video: Option<str> = .Some(session.video_id.clone())
+        let media = nuvio.tracking.build_tracking_media_reference(session.content_type, session.parent_meta_id.clone(),
+            video, .Some(session.title.clone()), .None, session.season_number, session.episode_number,
+            session.episode_title.clone())
+        if media.has_resolvable_identity() {
+            sends.push(PlaybackSend.Scrobble { action: action, media: move media,
+                percent: nuvio.player_settings.scrobble_percent(position_ms, duration_ms).to_f32(), seek: seek })
+        }
+    }
+    if !sends.is_empty() { app.player.tell(Notice.Playback { profile_id: session.profile_id, sends: move sends }) }
+}
+
+/// Ends the player followed so far, if any, and takes up the next.
+fn take_up(app: nuvio.App, mut current: Option<ExternalFollower>, move job: ExternalJob)
+    needs { ExternalLink, std.sys.Fs, std.sys.Clock } {
+    end_external(app, mut current)
+    let ExternalJob { ticket, plan } = move job
+    if ticket is .Some(waiting) {
+        if !ExternalLink.start_logged(plan.program, plan.arguments.view_of()) {
+            app.player.failed("UNAVAILABLE")
+            app.player.publish(app.bridge)
+            app.player.reply(Reply { ticket: waiting, code: "UNAVAILABLE", message: EXTERNAL_PLAYER_UNAVAILABLE })
+            return
+        }
+        app.player.set_state("external")
+        app.player.publish(app.bridge)
+        app.player.reply(Reply { ticket: waiting, host: "external" })
+    }
+    current = .Some(ExternalFollower.new(move plan, nuvio.social.party_mono_ms()))
+}
+
+fn end_external(app: nuvio.App, mut current: Option<ExternalFollower>)
+    needs { ExternalLink, std.sys.Fs, std.sys.Clock } {
+    if std.mem.replace(mut current, .None) is .Some(follower) {
+        let last = move follower
+        last.end(app)
+    }
+}
+
+/// One turn of the follower thread.
+pub fn follow_once(app: nuvio.App, mut current: Option<ExternalFollower>)
+    needs { ExternalLink, std.sys.Fs, std.sys.Clock } {
+    if app.player.take_external() is .Some(job) { take_up(app, mut current, move job) }
+    if std.mem.replace(mut current, .None) is .Some(follower) {
+        let live = move follower
+        if live.step(app, nuvio.social.party_mono_ms()) { current = .Some(move live) } else { live.end(app) }
+    }
+}
+
+/// The follower thread: runs until the app shuts down.
+pub fn follow_external(app: nuvio.App) needs { ExternalLink, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let current: Option<ExternalFollower> = .None
+    loop {
+        follow_once(app, mut current)
+        if app.bridge.shutdown_requested() && app.player.ended() { break }
+        try { std.tasks.sleep(std.time.millis(FOLLOW_STEP_MS))? } catch { std.tasks.Cancelled { .. } => break }
+    }
+    end_external(app, mut current)
+}

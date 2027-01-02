@@ -1,0 +1,164 @@
+namespace nuvio.player_runtime
+
+// Following mpv and VLC over a fake link: what they report, and what is saved from it.
+
+struct FakeLink {
+    reads: Vec<ExternalRead> = []
+    sent: Vec<str> = []
+    refuses: bool = false
+}
+
+fn new_link() -> u64 { std.hot.box_new_shared(FakeLink {}) }
+
+fn link_note(handle: u64, line: str) {
+    let _ = std.hot.try_with_box_mut<FakeLink, ()>(handle) { mut f => f.sent.push(line.clone()) }
+}
+
+fn link_seen(handle: u64) -> str {
+    std.hot.try_with_box_mut<FakeLink, str>(handle) { mut f => std.text.join(f.sent, ",") } ?? "?"
+}
+
+fn arrives(handle: u64, move read: ExternalRead) {
+    let carried: Vec<ExternalRead> = []
+    carried.push(move read)
+    let _ = std.hot.try_with_box_mut<FakeLink, ()>(handle) { mut f =>
+        let last: Option<ExternalRead> = try carried.pop()
+        if last is .Some(r) { f.reads.push(move r) }
+    }
+}
+
+layer ExternalLink.Fake(handle: u64): ExternalLink {
+    fn start_logged(program: str, arguments: [str]) -> bool {
+        link_note(handle, "start $program")
+        !(std.hot.try_with_box_mut<FakeLink, bool>(handle) { mut f => f.refuses } ?? true)
+    }
+    fn connect_pipe(path: str) -> bool {
+        link_note(handle, "pipe $path")
+        true
+    }
+    fn connect_port(port: u16) -> bool {
+        link_note(handle, "port $port")
+        true
+    }
+    fn send(text: str) -> bool {
+        link_note(handle, "send ${text.trim()}")
+        true
+    }
+    fn read() -> ExternalRead {
+        std.hot.try_with_box_mut<FakeLink, ExternalRead>(handle) { mut f =>
+            let next: Option<ExternalRead> = .None
+            if !f.reads.is_empty() { next = try f.reads.remove(0u64) }
+            let read: ExternalRead = match move next {
+                .Some(r) => move r,
+                .None => ExternalRead {},
+            }
+            move read
+        } ?? ExternalRead {}
+    }
+    fn close() { link_note(handle, "close") }
+}
+
+const SOURCE: str = "https://cdn.example/film.mkv"
+
+fn plan(move endpoint: ExternalEndpoint) -> ExternalPlan {
+    ExternalPlan {
+        endpoint: move endpoint,
+        program: "/apps/player.exe",
+        arguments: [],
+        request: nuvio.player_settings.ExternalPlayerPlaybackRequest { source_url: SOURCE },
+        session: nuvio.watch.WatchProgressPlaybackSession {
+            profile_id: 1, content_type: "movie", parent_meta_id: "tt1", parent_meta_type: "movie",
+            video_id: "tt1", title: "Film",
+        },
+    }
+}
+
+fn property(name: str, data: str) -> str {
+    "{\"event\":\"property-change\",\"name\":\"$name\",\"data\":$data}"
+}
+
+fn saved_position(app: nuvio.App) -> i64 {
+    let saved = app.watch.progress.progress_for_video("tt1", .Some("tt1"), .None, .None)
+    let position: i64 = -1i64
+    if saved is .Some(entry) { position = entry.last_position_ms }
+    position
+}
+
+test "what mpv reports becomes the resume point, and a finished film is marked watched" {
+    let h = new_link()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, ExternalLink.Fake(h),
+        http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let follower = ExternalFollower.new(plan(.Mpv { pipe: "\\\\.\\pipe\\mpv-x" }), 0i64)
+        assert follower.step(app, 0i64)
+        assert link_seen(h).starts_with("pipe \\\\.\\pipe\\mpv-x,send {\"command\":[\"observe_property\"")
+
+        arrives(h, ExternalRead { replies: [property("path", "\"$SOURCE\""), property("duration", "3600.0"),
+            property("pause", "false"), property("time-pos", "600.0")] })
+        assert follower.step(app, 100i64)
+        assert saved_position(app) == 600000i64
+
+        arrives(h, ExternalRead { replies: [property("eof-reached", "true")] })
+        assert !follower.step(app, 200i64)
+        follower.end(app)
+        assert link_seen(h).ends_with("close")
+        while run_notice(app) {}
+        assert app.watch.watched.is_watched("tt1", "movie", .None, .None)
+    }
+}
+
+test "VLC is asked where it is, and a clean exit keeps the last answer" {
+    let h = new_link()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, ExternalLink.Fake(h) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let follower = ExternalFollower.new(plan(.Vlc { port: 50000u16, password: "pw" }), 0i64)
+        assert follower.step(app, 0i64)
+        assert link_seen(h) == "port 50000,send pw"
+        assert follower.step(app, 100i64)
+        assert link_seen(h).ends_with("send status\nget_time\nget_length")
+
+        arrives(h, ExternalRead { replies: ["( new input: $SOURCE )", "( state playing )", "900", "3600"] })
+        assert follower.step(app, 200i64)
+        assert saved_position(app) == 900000i64
+
+        arrives(h, ExternalRead { exited: .Some(true) })
+        assert !follower.step(app, 300i64)
+        follower.end(app)
+        assert saved_position(app) == 900000i64
+        assert link_seen(h).ends_with("close")
+    }
+}
+
+test "the follower thread starts VLC, answers the start, and says when it could not" {
+    let h = new_link()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, ExternalLink.Fake(h) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let current: Option<ExternalFollower> = .None
+        app.player.follow(ExternalJob { ticket: .Some(7u64), plan: plan(.Vlc { port: 50000u16, password: "pw" }) })
+        follow_once(app, mut current)
+        assert current.is_some()
+        assert link_seen(h).contains("start /apps/player.exe")
+        let host: str = if app.player.take_reply(7u64) is .Some(r) { r.host.clone() } else { "" }
+        assert host == "external"
+
+        let _ = std.hot.try_with_box_mut<FakeLink, ()>(h) { mut f => f.refuses = true }
+        app.player.follow(ExternalJob { ticket: .Some(8u64), plan: plan(.Vlc { port: 50001u16, password: "pw" }) })
+        follow_once(app, mut current)
+        assert current.is_none()
+        let code: str = if app.player.take_reply(8u64) is .Some(r) { r.code.clone() } else { "" }
+        assert code == "UNAVAILABLE"
+    }
+}
+
+test "only whole lines are taken from what the player has sent" {
+    let buffer = std.bytes.Bytes.new()
+    buffer.push_str("one\r\ntwo\nthr")
+    let lines = take_lines(mut buffer)
+    assert lines.len() == 2 && lines[0] == "one" && lines[1] == "two"
+    buffer.push_str("ee\n")
+    let rest = take_lines(mut buffer)
+    assert rest.len() == 1 && rest[0] == "three"
+}

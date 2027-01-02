@@ -563,7 +563,8 @@ fn request_threads(app: nuvio.App, q: Queues)
 /// The player's threads and the stream search.
 fn playback_threads(app: nuvio.App)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks, nuvio.streams.QuickJs,
-        nuvio.player_runtime.PlayerHost, nuvio.player_runtime.Player } {
+        nuvio.player_runtime.PlayerHost, nuvio.player_runtime.Player,
+        nuvio.player_runtime.ExternalLink } {
     scope {
         let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         workers.push_linear(fork { nuvio.player_runtime.drive(app) })
@@ -573,6 +574,7 @@ fn playback_threads(app: nuvio.App)
         workers.push_linear(fork { nuvio.subsync_auto.work(app) })
         workers.push_linear(fork { nuvio.subsync_auto.work_cues(app) })
         workers.push_linear(fork { nuvio.player_runtime.notify(app) })
+        workers.push_linear(fork { nuvio.player_runtime.follow_external(app) })
         for i in 0..STREAM_WORKERS {
             workers.push_linear(fork { nuvio.streams.fetch(app) })
         }
@@ -598,7 +600,8 @@ pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
     needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.tasks.Tasks, nuvio.streams.QuickJs,
         nuvio.core.Windows, std.Unsafe, std.sys.TlsRoots, http.HostLookup, tls.Tls,
         nuvio.native.Kernel, nuvio.native.Calls, nuvio.native.Callbacks, nuvio.native.Win32, nuvio.native.Threads,
-        nuvio.native.HostEntry, nuvio.player_runtime.PlayerHost, nuvio.player_runtime.Player }
+        nuvio.native.HostEntry, nuvio.player_runtime.PlayerHost, nuvio.player_runtime.Player,
+        nuvio.player_runtime.ExternalLink }
     fails { std.sys.IoError } {
     defer std.sys.Net.close_quiet(move listener)
     let poll = std.sys.Poll.open()?

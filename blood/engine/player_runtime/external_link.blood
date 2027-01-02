@@ -1,0 +1,142 @@
+namespace nuvio.player_runtime
+
+// The real link to an external player: mpv's named pipe, or VLC's program, log and control port.
+
+const LINE_LIMIT: u64 = 65536
+
+struct LinkState {
+    child: Option<std.sys.IoChild> = .None
+    socket: Option<std.os.Fd> = .None
+    pipe: u64 = 0u64
+    replies: std.bytes.Bytes = std.bytes.Bytes.new()
+    log: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub layer ExternalLink.Live: ExternalLink
+    needs { std.sys.Process, std.sys.Net, std.Unsafe, nuvio.native.Pipes } {
+    let state: std.sync.Mutex<LinkState> = std.sync.Mutex.new(LinkState {})
+    defer close_link(move state)
+    fn start_logged(program: str, arguments: [str]) -> bool {
+        let command = std.sys.command(program)
+        for i in 0..arguments.len() { std.sys.arg(mut command, arguments[i].clone()) }
+        let options = std.sys.SpawnOptions.piped()
+        options.stdin = .Null
+        options.stdout = .Null
+        try {
+            let child = std.sys.spawn_io(command, options)?
+            let old = state.with { mut s => std.mem.replace(mut s.child, .Some(move child)) }
+            match move old { .Some(previous) => forget_child(move previous), .None => {} }
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    fn connect_pipe(path: str) -> bool {
+        if !(std.os.target() is .Windows) { return false }
+        let handle = nuvio.native.open_pipe(path)
+        if handle == 0u64 { return false }
+        state.with { mut s => s.pipe = handle }
+        true
+    }
+    fn connect_port(port: u16) -> bool {
+        try {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port),
+                .Some(std.os.Timespec { sec: 0, nsec: 250000000 }))?
+            if (try std.sys.Net.set_nonblocking(fd, true)) is .Err(_) {
+                std.sys.Net.close_quiet(move fd)
+                return false
+            }
+            let old = state.with { mut s => std.mem.replace(mut s.socket, .Some(move fd)) }
+            match move old { .Some(previous) => std.sys.Net.close_quiet(move previous), .None => {} }
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    fn send(text: str) -> bool {
+        state.with { mut s =>
+            if s.pipe != 0u64 {
+                nuvio.native.write_pipe(s.pipe, std.bytes.of_str(text))
+            } else if s.socket is .Some(fd) {
+                try { std.sys.Net.send(fd, std.bytes.of_str(text))? ; true } catch { std.sys.IoError { .. } => false }
+            } else {
+                false
+            }
+        }
+    }
+    fn read() -> ExternalRead {
+        state.with { mut s =>
+            let closed = false
+            let exited: Option<bool> = .None
+            if s.pipe != 0u64 { closed = !nuvio.native.read_pipe(s.pipe, mut s.replies) }
+            if s.socket is .Some(fd) {
+                try {
+                    if std.sys.Net.recv_upto(fd, mut s.replies, LINE_LIMIT)? == 0u64 { closed = true }
+                } catch {
+                    err => if !(err.kind is .WouldBlock) { closed = true }
+                }
+            }
+            if std.mem.replace(mut s.child, .None) is .Some(running) {
+                let child = move running
+                // Drained every time, so a full pipe never stalls the player.
+                try { let _ = child.read_stderr_within(mut s.log, 1000000u64)? } catch { std.sys.IoError { .. } => {} }
+                try {
+                    if child.try_wait()? is .Some(status) {
+                        exited = .Some(status is .Code { code } && code == 0u8)
+                    }
+                } catch { std.sys.IoError { .. } => exited = .Some(false) }
+                let emptied = std.mem.replace(mut s.child, .Some(move child))
+                match move emptied { .Some(previous) => forget_child(move previous), .None => {} }
+            }
+            ExternalRead { replies: take_lines(mut s.replies), log: take_lines(mut s.log), closed: closed,
+                exited: exited }
+        }
+    }
+    fn close() {
+        let old = take_link(state)
+        drop_link(move old)
+    }
+}
+
+fn take_link(state: std.sync.Mutex<LinkState>) -> LinkState {
+    state.with { mut s => std.mem.replace(mut s, LinkState {}) }
+}
+
+/// Lets go of everything the link holds.
+fn drop_link(move old: LinkState) needs { std.sys.Process, std.sys.Net, std.Unsafe, nuvio.native.Pipes } {
+    let LinkState { child, socket, pipe, replies, log } = move old
+    if pipe != 0u64 { nuvio.native.close_pipe(pipe) }
+    match move socket { .Some(fd) => std.sys.Net.close_quiet(move fd), .None => {} }
+    // A player still open stays open; it is only no longer followed.
+    match move child { .Some(running) => forget_child(move running), .None => {} }
+}
+
+fn forget_child(move child: std.sys.IoChild) needs { std.sys.Process } {
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(refused) => {
+            // Rare: then the only way to let go is to wait for the player to close.
+            let std.sys.IoDetachError { child: kept, error } = move refused
+            try { let _ = kept.close_exit()? } catch { std.sys.IoError { .. } => {} }
+        },
+    }
+}
+
+fn close_link(move state: std.sync.Mutex<LinkState>) needs { std.sys.Process, std.sys.Net, std.Unsafe, nuvio.native.Pipes } {
+    drop_link(std.sync.Mutex.into_inner(move state))
+}
+
+/// The whole lines in `buffer`, without their line endings; a part line stays for next time.
+pub fn take_lines(mut buffer: std.bytes.Bytes) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..buffer.len() {
+        if buffer.view_of()[i] != 10u8 { continue }
+        let end = if i > start && buffer.view_of()[i - 1] == 13u8 { i - 1 } else { i }
+        lines.push(nuvio.core.lossy_text(buffer.view_of()[start..end]))
+        start = i + 1
+    }
+    let rest = std.bytes.Bytes.new()
+    // A line this long is not one of the player's.
+    if buffer.len() - start < LINE_LIMIT {
+        for i in start..buffer.len() { rest.push_byte(buffer.view_of()[i]) }
+    }
+    buffer = move rest
+    lines
+}
