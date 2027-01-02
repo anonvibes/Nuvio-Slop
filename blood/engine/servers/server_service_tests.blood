@@ -114,3 +114,27 @@ test "signing out, or deleting a profile, forgets its servers" {
         assert app.servers.list(app.core, 1).is_empty()
     }
 }
+
+test "a watched mark on a server title is told to its media server, and an unmark taken back" {
+    let config = http.ClientStubConfig.empty()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(move config),
+        std.tasks.PoolTasks } {
+        stand_in_jellyfin()
+        http.ClientStubCtrl.on_post("/UserPlayedItems/film", 200u16, "{}")
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let connection = app.servers.connect_with_password(app.core, 1, "jellyfin", "http://den:8096", "Sam", "pw")?
+        let reference = ServerItemRef { connection_id: connection.id.clone(), item_id: "film" }
+        let item = nuvio.watch.WatchedItem { id: reference.encode(), type_: "movie", name: "Film", marked_at_epoch_ms: 1i64 }
+        http.ClientStubCtrl.clear_requests()
+        nuvio.watch.mark_watched_all(app, 1, [item.clone()])
+        while app.servers.take_job() is .Some(job) { run_server_job(app, job) }
+        nuvio.watch.unmark_watched_all(app, 1, [item])
+        while app.servers.take_job() is .Some(job) { run_server_job(app, job) }
+        let told: Vec<str> = []
+        for r in http.ClientStubCtrl.requests() {
+            if r.url.contains("/UserPlayedItems/film") { told.push("${r.method}") }
+        }
+        assert std.text.join(told, ",") == "Method.Post,Method.Delete"
+    }
+}

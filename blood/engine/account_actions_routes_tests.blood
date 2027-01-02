@@ -109,3 +109,26 @@ test "account actions: a new profile starts with the add-ons picked from another
             == "error: Choose a different profile and turn off Sync all add-ons to copy"
     }
 }
+
+test "a pull notices a Kids setting changed elsewhere on the active profile, and only a change" {
+    provide { http.Client.Stub(signed_in_stub()), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks,
+        nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.Some("http://127.0.0.1:1"))?)
+        defer App.close(move app)
+        let _ = call_method(app, "session.signIn", "{\"email\":\"u@example.test\",\"password\":\"pw\"}")
+        assert nuvio.account.pull_account_profiles(app)
+        assert app.account.active_profile_id() == 1
+        let before = app.bridge.epoch()
+        assert nuvio.account.pull_account_profiles(app)
+        assert app.bridge.epoch() == before
+        // The same account, with Kids switched on for the profile in use from another device.
+        let changed = http.ClientStubConfig.empty().with_default_reply(reply(200u16, "[]"))
+        post(mut changed, "/rest/v1/rpc/sync_pull_profiles",
+            "[{\"profile_index\":1,\"name\":\"Parent\",\"kids_enabled\":true,\"kids_max_rating\":\"G\"}]")
+        provide { http.Client.Stub(move changed) } {
+            assert nuvio.account.pull_account_profiles(app)
+        }
+        assert app.bridge.epoch() > before
+        assert nuvio.account.kids_profile(app).is_some()
+    }
+}
