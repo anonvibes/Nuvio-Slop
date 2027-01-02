@@ -44,24 +44,42 @@ pub fn save_display_settings(core: nuvio.core.Core, profile_id: i32, state: Libr
 }
 
 fn loaded_ui_state(app: nuvio.App) -> LibraryUiState needs { std.sys.Fs, std.sys.Clock } {
-    if library_source(app) == .Mdblist { return nuvio.metadata.mdblist.library_state(app) }
+    match library_source(app) {
+        .Mdblist => return nuvio.metadata.mdblist.library_state(app),
+        .Simkl => return simkl_library_state(app, nuvio.watch.active_profile_id(app)),
+        .Local => {},
+    }
     app.library.library.ensure_loaded(app.core, nuvio.watch.active_profile_id(app))
     app.library.library.ui_state()
 }
 
 /// Where the library comes from: the chosen tracking provider while signed in to it, else this app.
-/// Simkl's library is not ported, so it shows the local one.
 pub fn library_source(app: nuvio.App) -> LibrarySourceMode needs { std.sys.Fs, std.sys.Clock } {
     let profile = nuvio.watch.active_profile_id(app)
     let chosen: str = nuvio.tracking.load_tracking_settings(app.core.storage, profile).library_source_mode.clone()
     if chosen == "MDBLIST" && nuvio.tracking.mdblist_signed_in(app.core.storage, profile) { return .Mdblist }
+    if chosen == "SIMKL" {
+        app.tracking.simkl.ensure_loaded(app.core, profile)
+        if app.tracking.simkl.is_connected() { return .Simkl }
+    }
     .Local
 }
 
 /// Loads a tracking provider's library when it is old, and tells the screens.
-pub fn refresh_provider_library(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock } {
-    if library_source(app) != .Mdblist { return }
-    if nuvio.metadata.mdblist.refresh_library(app, .Automatic) { emit_library(app) }
+pub fn refresh_provider_library(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    match library_source(app) {
+        .Mdblist => if nuvio.metadata.mdblist.refresh_library(app, .Automatic) { emit_library(app) },
+        .Simkl => {
+            let profile = nuvio.watch.active_profile_id(app)
+            let snapshot = nuvio.tracking.simkl.load_simkl_sync_snapshot(app.core.storage, profile)
+            if nuvio.tracking.simkl.should_run_simkl_refresh(.Automatic, snapshot.last_checked_at_epoch_ms,
+                nuvio.core.now_millis(), app.tracking.simkl.sync_error().is_some()) {
+                let preference = nuvio.tracking.load_tracking_settings(app.core.storage, profile).simkl_anime_id_preference
+                if app.tracking.simkl.sync(app.core, profile, preference) { emit_library(app) }
+            }
+        },
+        .Local => {},
+    }
 }
 
 /// Saved in the chosen provider's library: "add" and "remove" then switch its watchlist.
@@ -210,7 +228,9 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         for item in loaded_ui_state(app).items { if item.id == media_id && item.type_ == media_type { saved = true } }
         if !saved {
             let item = meta_details_to_library_item(found, nuvio.core.now_millis())
-            if library_source(app) == .Mdblist {
+            if library_source(app) == .Simkl {
+                fail nuvio.bridge.BridgeError.failed("Changing Simkl lists is not available here yet.")
+            } else if library_source(app) == .Mdblist {
                 switch_watchlist(app, item)?
             } else {
                 let _ = app.library.library.toggle_saved(app.core, profile, item)
@@ -229,7 +249,9 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         let chosen: Option<LibraryItem> = .None
         for item in matches { if chosen.is_none() && item.type_ == media_type { chosen = .Some(item.clone()) } }
         if chosen.is_none() && matches.len() == 1 { chosen = .Some(matches[0].clone()) }
-        if library_source(app) == .Mdblist {
+        if library_source(app) == .Simkl {
+            fail nuvio.bridge.BridgeError.failed("Changing Simkl lists is not available here yet.")
+        } else if library_source(app) == .Mdblist {
             if chosen is .Some(item) { switch_watchlist(app, item)? }
         } else if matches.is_empty() {
             let _ = app.library.library.remove(app.core, profile, media_id)

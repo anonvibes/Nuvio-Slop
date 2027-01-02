@@ -1,0 +1,162 @@
+namespace nuvio.watch
+
+// Watch history and resume points read back from a tracking provider (the provider halves of
+// watched_repository.rs and watch_progress_repository.rs, and watch_progress_source_coordinator.rs).
+// When the chosen source is Simkl or MDBList and it is signed in, the two services show that
+// provider's view instead of Nuvio Sync's; Nuvio's own files are left as they are. The view is built
+// from the provider's saved snapshot, so it is there again after a restart.
+
+/// The source in use: the chosen provider while signed in to it, else Nuvio Sync.
+pub fn watch_source(app: nuvio.App, profile_id: i32) -> nuvio.tracking.WatchProgressSource
+    needs { std.sys.Fs, std.sys.Clock } {
+    let chosen = nuvio.tracking.load_tracking_settings(app.core.storage, profile_id).watch_progress_source
+    let signed_in = match chosen {
+        .Simkl => {
+            app.tracking.simkl.ensure_loaded(app.core, profile_id)
+            app.tracking.simkl.is_connected()
+        },
+        .Mdblist => nuvio.tracking.mdblist_signed_in(app.core.storage, profile_id),
+        _ => false,
+    }
+    if signed_in { chosen } else { nuvio.tracking.WatchProgressSource.NuvioSync }
+}
+
+fn simkl_entry(mark: nuvio.tracking.simkl.SimklProgressMark) -> WatchProgressEntry {
+    WatchProgressEntry {
+        content_type: mark.content_type.clone(),
+        parent_meta_id: mark.parent_meta_id.clone(),
+        parent_meta_type: mark.content_type.clone(),
+        video_id: mark.video_id.clone(),
+        title: mark.title.clone(),
+        poster: mark.poster.clone(),
+        season_number: mark.season_number,
+        episode_number: mark.episode_number,
+        episode_title: mark.episode_title.clone(),
+        last_position_ms: mark.last_position_ms,
+        duration_ms: mark.duration_ms,
+        last_updated_epoch_ms: mark.last_updated_epoch_ms,
+        is_completed: mark.is_completed,
+        progress_percent: .Some(mark.progress_percent),
+        source: WATCH_PROGRESS_SOURCE_SIMKL_PLAYBACK.clone(),
+        tracking_provider_id: .Some("simkl"),
+        tracking_provider_item_id: mark.tracking_provider_item_id.clone(),
+        tracking_source_url: mark.tracking_source_url.clone(),
+        progress_key: .Some(mark.progress_key.clone()),
+    }
+}
+
+fn simkl_item(mark: nuvio.tracking.simkl.SimklWatchedMark) -> WatchedItem {
+    let video: Option<str> = .None
+    if mark.episode.is_some() {
+        video = .Some(build_playback_video_id(mark.content_id, mark.season, mark.episode, .None))
+    }
+    WatchedItem {
+        id: mark.content_id.clone(),
+        type_: mark.content_type.clone(),
+        name: mark.title.clone(),
+        season: mark.season,
+        episode: mark.episode,
+        video_id: move video,
+        marked_at_epoch_ms: mark.marked_at_epoch_ms,
+        poster: mark.poster.clone(),
+        release_info: mark.release_info.clone(),
+        tracking_provider_id: .Some("simkl"),
+        tracking_provider_item_id: mark.provider_item_id.clone(),
+        tracking_source_url: mark.source_url.clone(),
+    }
+}
+
+/// Puts the source in use into the two services. Called after every download and setting change.
+pub fn apply_watch_source(app: nuvio.App, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    app.watch.progress.ensure_loaded(app.core, profile_id)
+    app.watch.watched.ensure_loaded(app.core, profile_id)
+    match watch_source(app, profile_id) {
+        .NuvioSync => {
+            app.watch.progress.use_own()
+            app.watch.watched.use_own()
+        },
+        .Simkl => {
+            let preference = nuvio.tracking.load_tracking_settings(app.core.storage, profile_id).simkl_anime_id_preference
+            let snapshot = nuvio.tracking.simkl.load_simkl_sync_snapshot(app.core.storage, profile_id)
+            let entries: Vec<WatchProgressEntry> = []
+            for session in snapshot.playback {
+                if nuvio.tracking.simkl.simkl_progress_mark(session.clone(), snapshot.entries.clone(), preference) is .Some(mark) {
+                    entries.push(simkl_entry(mark))
+                }
+            }
+            let items: Vec<WatchedItem> = []
+            for mark in nuvio.tracking.simkl.simkl_watched_marks(snapshot, preference) { items.push(simkl_item(mark)) }
+            let hidden = nuvio.tracking.simkl.SimklHiddenContentIndex.build(snapshot, preference).canonical_content_ids.clone()
+            app.watch.progress.use_provider(.Simkl, entries, hidden)
+            app.watch.watched.use_provider(items, [])
+        },
+        .Mdblist => {
+            let view = nuvio.metadata.mdblist.watch_view(app, profile_id)
+            app.watch.progress.use_provider(.Mdblist, view.entries, view.hidden)
+            app.watch.watched.use_provider(view.items, view.keys)
+        },
+    }
+}
+
+/// Downloads the chosen provider's history when it is due (`Automatic`: every 15 minutes at most, as
+/// in Rust) and shows it. False when a provider is chosen and it could not be read.
+pub fn refresh_watch_source(app: nuvio.App, profile_id: i32, intent: nuvio.tracking.TrackingRefreshIntent) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let ok = match watch_source(app, profile_id) {
+        .NuvioSync => true,
+        .Simkl => {
+            let snapshot = nuvio.tracking.simkl.load_simkl_sync_snapshot(app.core.storage, profile_id)
+            let failed = app.tracking.simkl.sync_error().is_some()
+            if nuvio.tracking.simkl.should_run_simkl_refresh(intent, snapshot.last_checked_at_epoch_ms,
+                nuvio.core.now_millis(), failed) {
+                let preference = nuvio.tracking.load_tracking_settings(app.core.storage, profile_id).simkl_anime_id_preference
+                app.tracking.simkl.sync(app.core, profile_id, preference)
+            } else {
+                true
+            }
+        },
+        .Mdblist => nuvio.metadata.mdblist.refresh_watch(app, profile_id, intent),
+    }
+    apply_watch_source(app, profile_id)
+    ok
+}
+
+/// `refresh_watch_source`, then tells the screens when the shown history changed.
+pub fn show_watch_source(app: nuvio.App, profile_id: i32, intent: nuvio.tracking.TrackingRefreshIntent) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let before = watch_view_stamp(app)
+    let ok = refresh_watch_source(app, profile_id, intent)
+    if watch_view_stamp(app) != before {
+        emit_watched(app)
+        app.bridge.emit("home", nuvio.home.home_json(app))
+    }
+    ok
+}
+
+// Enough of the shown history to notice a change.
+fn watch_view_stamp(app: nuvio.App) -> str {
+    let out = ""
+    for e in app.watch.progress.entries() { out.push("${e.video_id}:${e.last_position_ms}:${e.is_completed};") }
+    for i in app.watch.watched.ui_state().items { out.push("${watched_key_of(i)};") }
+    out
+}
+
+/// Tells the provider to forget the resume points just removed here.
+pub fn send_provider_removals(app: nuvio.App, profile_id: i32)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let removed = app.watch.progress.take_provider_removals()
+    if removed.is_empty() { return }
+    match watch_source(app, profile_id) {
+        .NuvioSync => {},
+        .Simkl => {
+            let keys: Vec<Option<str>> = []
+            for e in removed { keys.push(e.progress_key.clone()) }
+            app.tracking.simkl.remove_playback(app.core, profile_id, nuvio.tracking.simkl.simkl_playback_session_ids(keys))
+        },
+        .Mdblist => {
+            for e in removed {
+                let _ = nuvio.metadata.mdblist.clear_playback(app, profile_id, e.parent_meta_id, e.season_number, e.episode_number)
+            }
+        },
+    }
+}

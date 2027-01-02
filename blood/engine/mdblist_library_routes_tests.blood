@@ -58,3 +58,27 @@ test "MDBList lists load into the library and the watchlist can be switched" {
         assert nuvio.library.library_extras_snapshot(app).starts_with("{\"source\":\"local\",")
     }
 }
+
+test "a chosen MDBList replaces watch history and resume points" {
+    provide { http.Client.Stub(lists_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        app.metadata.mdblist.client.client_id = "client"
+        let profile = app.account.active_profile_id()
+        app.metadata.mdblist.client.store.select_profile(app.core.storage, profile)
+        let scope = app.metadata.mdblist.client.store.scope()
+        let tokens = nuvio.metadata.mdblist.MdbListTokens { access_token: "a", refresh_token: "r", expires_at_epoch_ms: 4000000000000 }
+        assert app.metadata.mdblist.client.store.apply(app.core.storage, scope, .Authorize { tokens: move tokens }, .None)
+        assert app.metadata.mdblist.client.store.apply(app.core.storage, app.metadata.mdblist.client.store.scope(),
+            .SaveUser { user: std.json.decode<nuvio.metadata.mdblist.MdbListUser>("{\"user_id\":5,\"username\":\"sam\"}")? }, .None)
+        let saved = std.json.decode<nuvio.metadata.mdblist.MdbListSyncSnapshot>(
+            "{\"accountId\":5,\"isInitialized\":true,\"watched\":[{\"type\":\"MOVIE\",\"watchedAt\":\"2026-01-02T10:00:00Z\",\"media\":{\"title\":\"Seen\",\"ids\":{\"imdb\":\"tt100\"}}}],\"playback\":[{\"id\":7,\"type\":\"MOVIE\",\"progress\":40,\"updatedAt\":\"2026-01-03T10:00:00Z\",\"media\":{\"title\":\"Half\",\"ids\":{\"imdb\":\"tt200\"}}}]}")?
+        nuvio.metadata.mdblist.save_sync_snapshot(app.core.storage, profile, saved)
+        nuvio.tracking.change_tracking_setting(app.core.storage, profile, .WatchProgress { source: .Mdblist })
+        nuvio.watch.apply_watch_source(app, profile)
+        assert app.watch.watched.is_watched("tt100", "movie", .None, .None)
+        let entries = app.watch.progress.entries()
+        assert entries.len() == 1
+        assert entries[0].parent_meta_id == "tt200"
+    }
+}

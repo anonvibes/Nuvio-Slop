@@ -1,0 +1,61 @@
+namespace nuvio.watch
+
+// A saved Simkl download shown as watch history, resume points and library. No network is needed for
+// the view; the download itself has its own tests against a stand-in server.
+
+const FILM: str = "{\"mediaType\":\"movies\",\"status\":\"completed\",\"last_watched_at\":\"2026-01-02T10:00:00Z\",\"movie\":{\"title\":\"Seen\",\"ids\":{\"simkl\":1,\"imdb\":\"tt100\"}}}"
+const PAUSED: str = "{\"id\":7,\"progress\":40,\"paused_at\":\"2026-01-03T10:00:00Z\",\"type\":\"movie\",\"movie\":{\"title\":\"Half\",\"runtime\":100,\"ids\":{\"simkl\":2,\"imdb\":\"tt200\"}}}"
+
+fn save_simkl(app: nuvio.App, profile: i32) needs { std.sys.Fs, std.sys.Clock } {
+    let film: Result<nuvio.tracking.simkl.SimklLibraryEntry, std.json.Bad> =
+        try std.json.decode<nuvio.tracking.simkl.SimklLibraryEntry>(FILM)
+    let paused: Result<nuvio.tracking.simkl.SimklPlaybackSession, std.json.Bad> =
+        try std.json.decode<nuvio.tracking.simkl.SimklPlaybackSession>(PAUSED)
+    if film is .Ok(entry) && paused is .Ok(session) {
+        nuvio.tracking.simkl.save_simkl_sync_snapshot(app.core.storage, profile, nuvio.tracking.simkl.SimklSyncSnapshot {
+            is_initialized: true, entries: [entry.clone()], playback: [session.clone()] })
+    }
+    nuvio.tracking.simkl.save_simkl_access_token(app.core.storage, profile, .Some("t"))
+}
+
+test "a chosen Simkl replaces history, resume points and library, and gives them back" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let profile = active_profile_id(app)
+        save_simkl(app, profile)
+        apply_watch_source(app, profile)
+        assert app.watch.progress.entries().is_empty()
+        nuvio.tracking.change_tracking_setting(app.core.storage, profile, .WatchProgress { source: .Simkl })
+        nuvio.tracking.change_tracking_setting(app.core.storage, profile, .Library { mode: "SIMKL" })
+        apply_watch_source(app, profile)
+        let entries = app.watch.progress.entries()
+        assert entries.len() == 1
+        assert entries[0].parent_meta_id == "tt200"
+        assert app.watch.progress.progress_for_video("tt200", .Some("tt200"), .None, .None).is_some()
+        assert app.watch.watched.is_watched("tt100", "movie", .None, .None)
+        assert nuvio.library.library_snapshot(app).contains("\"tt100\"")
+        nuvio.tracking.change_tracking_setting(app.core.storage, profile, .WatchProgress { source: .NuvioSync })
+        apply_watch_source(app, profile)
+        assert app.watch.progress.entries().is_empty()
+        assert !app.watch.watched.is_watched("tt100", "movie", .None, .None)
+    }
+}
+
+test "removing a Simkl resume point takes it off Simkl" {
+    let server = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str("{}") })
+    provide { http.Client.Stub(move server), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let profile = active_profile_id(app)
+        save_simkl(app, profile)
+        nuvio.tracking.change_tracking_setting(app.core.storage, profile, .WatchProgress { source: .Simkl })
+        apply_watch_source(app, profile)
+        clear_progress_for(app, profile, ["tt200"], "tt200")
+        assert app.watch.progress.entries().is_empty()
+        let sent = false
+        for r in http.ClientStubCtrl.requests() { if r.url.contains("/sync/playback/7") { sent = true } }
+        assert sent
+        assert nuvio.tracking.simkl.load_simkl_sync_snapshot(app.core.storage, profile).playback.is_empty()
+    }
+}

@@ -23,8 +23,8 @@ The provider registry, saved-sign-in calls, catalog, streams, playback, watched 
 
 ## Not ported
 
-- Marking a title watched or unwatched is not passed on to media servers: `watched_changed` in
-  `server_watched.blood` has no caller.
+- Telling media servers about marks and unmarks is wired (`watching_actions.blood`) but has no test of
+  its own.
 
 ## Differences from Rust
 

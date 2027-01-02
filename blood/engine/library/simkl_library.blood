@@ -1,0 +1,82 @@
+namespace nuvio.library
+
+// `to_simkl_library_projection` (simkl_projections.rs): the Simkl lists as this app's library, read
+// from the saved Simkl download. Changing those lists from here is not ported.
+
+fn simkl_item(entry: nuvio.tracking.simkl.SimklLibraryEntry, list_key: str, synced_at: Option<i64>,
+    preference: nuvio.tracking.simkl.SimklAnimeIdPreference) -> Option<LibraryItem> {
+    let .Some(media) = entry.media() else { return .None }
+    let .Some(id) = nuvio.tracking.simkl.canonical_content_id_with(media, preference) else { return .None }
+    let ids = nuvio.tracking.simkl.to_tracking_external_ids(media)
+    let name: str = id.clone()
+    if media.title is .Some(t) && !nuvio.content.is_blank(t) { name = t.clone() }
+    let year: Option<str> = .None
+    if media.year is .Some(y) { year = .Some("$y") }
+    let category: Option<str> = .None
+    if entry.media_type == nuvio.tracking.simkl.SimklMediaType.Anime { category = .Some("anime") }
+    let tmdb: Option<i32> = .None
+    if ids.tmdb is .Some(n) && n >= 0 && n <= 2147483647 { tmdb = .Some(n.to_i32()) }
+    let imdb: Option<str> = .None
+    if ids.imdb is .Some(v) { imdb = .Some(v.clone()) }
+    let saved = nuvio.tracking.simkl.parse_simkl_utc_epoch_ms(entry.added_to_watchlist_at)
+    if saved.is_none() { saved = nuvio.tracking.simkl.parse_simkl_utc_epoch_ms(entry.last_watched_at) }
+    if saved.is_none() { saved = synced_at }
+    let kind: str = if entry.is_movie_entry() { "movie" } else { "series" }
+    .Some(LibraryItem {
+        id: move id,
+        type_: move kind,
+        name: move name,
+        poster: nuvio.tracking.simkl.resolved_poster_url(entry),
+        release_info: move year,
+        list_keys: [list_key.clone()],
+        imdb_id: move imdb,
+        tmdb_id: tmdb,
+        media_category: move category,
+        tracking_provider_id: .Some("simkl"),
+        tracking_provider_item_id: nuvio.tracking.simkl.simkl_tracking_provider_item_id(media),
+        tracking_source_url: nuvio.tracking.simkl.build_simkl_source_url(entry.media_type, media),
+        saved_at_epoch_ms: saved ?? 0,
+    })
+}
+
+// Newest first, one entry for each title.
+fn newest_distinct(items: Vec<LibraryItem>) -> Vec<LibraryItem> {
+    let order: Vec<u64> = []
+    for i in 0..items.len() {
+        order.push(i)
+        let at = i
+        while at > 0 && items[order[at - 1]].saved_at_epoch_ms < items[i].saved_at_epoch_ms {
+            order[at] = order[at - 1]
+            at -= 1
+        }
+        order[at] = i
+    }
+    let seen: Set<str> = []
+    let out: Vec<LibraryItem> = []
+    for i in order { if seen.insert("${items[i].type_}:${items[i].id}") { out.push(items[i].clone()) } }
+    out
+}
+
+pub fn simkl_library_state(app: nuvio.App, profile_id: i32) -> LibraryUiState needs { std.sys.Fs, std.sys.Clock } {
+    let preference = nuvio.tracking.load_tracking_settings(app.core.storage, profile_id).simkl_anime_id_preference
+    let snapshot = nuvio.tracking.simkl.load_simkl_sync_snapshot(app.core.storage, profile_id)
+    let out = LibraryUiState { source_mode: .Simkl }
+    out.is_loading = app.tracking.simkl.is_syncing()
+    out.error_message = app.tracking.simkl.sync_error()
+    let all: Vec<LibraryItem> = []
+    for definition in nuvio.tracking.simkl.simkl_library_status_definitions() {
+        let items: Vec<LibraryItem> = []
+        for entry in snapshot.entries {
+            if entry.status != .Some(definition.status) { continue }
+            if simkl_item(entry, definition.key, snapshot.last_synced_at_epoch_ms, preference) is .Some(item) {
+                items.push(item.clone())
+            }
+        }
+        let items = newest_distinct(items)
+        if items.is_empty() { continue }
+        for item in items { all.push(item.clone()) }
+        out.sections.push(LibrarySection { type_: definition.key.clone(), display_title: definition.title.clone(), items: move items })
+    }
+    out.items = newest_distinct(all)
+    out
+}

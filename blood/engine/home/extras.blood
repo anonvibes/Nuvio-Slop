@@ -543,6 +543,7 @@ pub fn handle_extras(app: nuvio.App, call: nuvio.bridge.Call) -> str
         let removed = app.watch.progress.remove_progress(app.core, profile_id, content_id,
             optional_number(call, "seasonNumber"), optional_number(call, "episodeNumber"))
         app.watch.progress.push_deletes(app.core, app.bridge, profile_id, removed)
+        nuvio.watch.send_provider_removals(app, profile_id)
     } else if call.method == "home.continueWatching.reset" {
         let id = call.str_param("parentMetaId")?
         nuvio.watch.clear_progress_for(app, profile_id, [call.str_param("videoId")?], id)

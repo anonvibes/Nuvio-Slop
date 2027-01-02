@@ -83,3 +83,18 @@ pub fn SimklService.scrobble(s: SimklService, core: nuvio.core.Core, profile_id:
     }
     true
 }
+
+/// Takes these resume points off Simkl, and out of the saved download when it agreed.
+pub fn SimklService.remove_playback(s: SimklService, core: nuvio.core.Core, profile_id: i32, session_ids: Vec<i64>)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    s.ensure_loaded(core, profile_id)
+    if !s.is_connected() { return }
+    let removed: Vec<i64> = []
+    for id in session_ids {
+        let request = SimklApiRequest { method: .Delete, path: "/sync/playback/$id" }
+        if s.write(core, profile_id, request).is_some() { removed.push(id) }
+    }
+    if without_playback_sessions(load_simkl_sync_snapshot(core.storage, profile_id), removed) is .Some(next) {
+        save_simkl_sync_snapshot(core.storage, profile_id, next)
+    }
+}

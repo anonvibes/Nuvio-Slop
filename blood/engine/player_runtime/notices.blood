@@ -28,8 +28,22 @@ pub fn run_notice(app: nuvio.App) -> bool needs { http.Client, std.sys.Fs, std.s
     let .Some(notice) = app.player.take_notice() else { return false }
     match move notice {
         .Library { content_type, id, action, video_ids } => send_library_event(app, content_type, id, action, video_ids),
-        .History { profile_id, items, remove } => send_history_writes(app, profile_id, items, remove),
-        .Playback { profile_id, sends } => send_playback(app, profile_id, sends),
+        .History { profile_id, items, remove } => {
+            send_history_writes(app, profile_id, items, remove)
+            if profile_id == app.account.active_profile_id() {
+                let _ = nuvio.watch.show_watch_source(app, profile_id, .Invalidated)
+            }
+        },
+        .Playback { profile_id, sends } => {
+            let stopped = false
+            for send in sends {
+                if send is .Scrobble { action, .. } && action == .Stop { stopped = true }
+            }
+            send_playback(app, profile_id, sends)
+            if stopped && profile_id == app.account.active_profile_id() {
+                let _ = nuvio.watch.show_watch_source(app, profile_id, .Invalidated)
+            }
+        },
         .Completed { profile_id, entry, sync_remote } => mark_completed(app, profile_id, entry, sync_remote),
     }
     true

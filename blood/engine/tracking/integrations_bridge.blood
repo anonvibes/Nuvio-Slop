@@ -478,6 +478,8 @@ pub fn tick(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.
     let profile = active_profile(app)
     let preference = load_tracking_settings(app.core.storage, profile).simkl_anime_id_preference
     if app.tracking.simkl.poll_if_due(app.core, profile, preference) { emit_simkl(app) }
+    // A chosen tracker's history is downloaded again when it is 15 minutes old.
+    let _ = nuvio.watch.show_watch_source(app, profile, .Automatic)
 }
 
 /// `"name":<url>,"snapshot":<screen>`, in the order the method gives them.
@@ -597,18 +599,23 @@ pub fn tracking_snapshot(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Cloc
     })
 }
 
-/// Pulls watched history and progress again. Only Nuvio Sync feeds them so far: with a tracking
-/// provider chosen this reports failure.
+/// Pulls watched history and progress again from the source in use.
 fn refresh_progress(app: nuvio.App, profile_id: i32) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let state = load_tracking_settings(app.core.storage, profile_id)
     let on = connected(app, profile_id)
     let own = state.watch_progress_source == .NuvioSync || !on.allows(state.watch_progress_source.provider_id())
     app.tracking.refresh.with { mut r => { r.refreshing = true } }
     app.bridge.emit(TRACKING_TOPIC, tracking_snapshot(app))
-    if own { nuvio.watch.pull_all(app, profile_id) }
+    let ok = true
+    if own {
+        let _ = nuvio.watch.show_watch_source(app, profile_id, .Automatic)
+        nuvio.watch.pull_all(app, profile_id)
+    } else {
+        ok = nuvio.watch.show_watch_source(app, profile_id, .UserInitiated)
+    }
     app.tracking.refresh.with { mut r =>
         r.refreshing = false
-        r.succeeded = .Some(own)
+        r.succeeded = .Some(ok)
     }
 }
 
@@ -696,7 +703,12 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
 
 pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
-    if call.method.starts_with("simkl.") { return simkl_call(app, call)? }
+    if call.method.starts_with("simkl.") {
+        let reply = simkl_call(app, call)?
+        // A sign-in, sync or sign-out changes what the chosen source shows.
+        let _ = nuvio.watch.show_watch_source(app, active_profile(app), .Automatic)
+        return reply
+    }
     match call.method {
         "tmdb.snapshot" => tmdb_snapshot(app),
         "tmdb.set" => {

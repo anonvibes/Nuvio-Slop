@@ -20,6 +20,11 @@ pub struct WatchedState {
     pub last_successful_push_epoch_ms: i64 = 0,
     pub delta_cursor_event_id: i64 = 0,
     pub delta_initialized: bool = false,
+    // provider_source.blood: a tracking provider's history, shown instead of `delta.items` when set,
+    // with the keys of the titles' other ids.
+    pub provider_on: bool = false,
+    pub provider: Map<str, WatchedItem> = [],
+    pub provider_keys: Vec<str> = [],
 }
 
 pub struct WatchedService {
@@ -113,16 +118,35 @@ pub fn WatchedService.clear_local_state(w: WatchedService) {
     }
 }
 
+pub fn WatchedService.use_own(w: WatchedService) {
+    w.state.with { mut s =>
+        s.provider_on = false
+        s.provider = Map.new()
+        s.provider_keys = []
+    }
+}
+
+pub fn WatchedService.use_provider(w: WatchedService, items: [WatchedItem], keys: [str]) {
+    let rows = ordered_watched_items(items)
+    let extra: Vec<str> = []
+    for k in keys { extra.push(k.clone()) }
+    w.state.with { mut s =>
+        s.provider_on = true
+        s.provider = rows.clone()
+        s.provider_keys = extra.clone()
+    }
+}
+
 pub fn WatchedService.ui_state(w: WatchedService) -> WatchedUiState {
     w.state.with { mut s =>
-        let items = newest_first(s.delta.items)
-        let keys: Vec<str> = []
+        let items = if s.provider_on { newest_first(s.provider) } else { newest_first(s.delta.items) }
+        let keys: Vec<str> = s.provider_keys.clone()
         for i in items { keys.push(watched_key_of(i)) }
         WatchedUiState {
             items: move items,
             watched_keys: sorted_unique(keys),
             is_loaded: s.has_loaded,
-            has_loaded_remote_items: s.has_loaded_remote,
+            has_loaded_remote_items: s.has_loaded_remote || s.provider_on,
         }
     }
 }
@@ -140,7 +164,13 @@ pub fn WatchedService.is_watched(w: WatchedService, id: str, content_type: str, 
     let keys = watched_item_keys(content_type, id, season, episode)
     w.state.with { mut s =>
         let found = false
-        for k in keys { if s.delta.items.contains(k) { found = true } }
+        for k in keys {
+            if s.provider_on {
+                if s.provider.contains(k) || s.provider_keys.contains(k) { found = true }
+            } else if s.delta.items.contains(k) {
+                found = true
+            }
+        }
         found
     }
 }
@@ -187,6 +217,7 @@ pub fn WatchedService.mark_local(w: WatchedService, core: nuvio.core.Core, profi
         for item in stamped {
             let key = watched_key_of(item)
             s.delta.items.insert(key.clone(), item.clone())
+            if s.provider_on { s.provider.insert(key.clone(), item.clone()) }
             if !s.delta.dirty_keys.contains(key) { s.delta.dirty_keys.push(key.clone()) }
             let _ = s.delta.pending_deletes.shift_remove(key)
         }
@@ -204,6 +235,20 @@ pub fn WatchedService.unmark_local(w: WatchedService, core: nuvio.core.Core, pro
         let removed: Vec<WatchedItem> = []
         for item in items {
             let keys = watched_item_keys(item.type_, item.id, item.season, item.episode)
+            // The provider's copy goes too, and is reported as removed so the provider is told.
+            let theirs: Option<WatchedItem> = .None
+            if s.provider_on {
+                for key in keys {
+                    if s.provider.shift_remove(key.clone()) is .Some(found) { theirs = .Some(found.clone()) }
+                    let gone: str = key.clone()
+                    s.provider_keys.retain { k => k != gone }
+                }
+            }
+            if theirs is .Some(found) {
+                let ours = false
+                for key in keys { if s.delta.items.contains(key) { ours = true } }
+                if !ours { removed.push(found.clone()) }
+            }
             for key in keys {
                 if !s.delta.items.contains(key) { continue }
                 if s.delta.items.shift_remove(key.clone()) is .Some(stored) {

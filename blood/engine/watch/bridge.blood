@@ -165,6 +165,8 @@ pub fn pull_all(app: nuvio.App, profile_id: i32)
     let _ = app.watch.progress.refresh(app.core, app.bridge, profile_id, false)
     app.watch.watched.push_pending(app.core, app.bridge, profile_id)
     app.watch.progress.push_pending(app.core, app.bridge, profile_id)
+    // A chosen tracking provider's history, over Nuvio's.
+    let _ = refresh_watch_source(app, profile_id, .Automatic)
 }
 
 pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {

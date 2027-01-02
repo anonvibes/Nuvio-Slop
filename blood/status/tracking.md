@@ -14,11 +14,14 @@ Simkl and MDBList are told what is watched (history writes on a mark or unmark, 
 add-ons get their "watched" and player events: `player_runtime/notices.blood`. Not ported there: MDBList
 episode numbering maps between add-ons.
 
+Read back (`watch/provider_source.blood`, `library/simkl_library.blood`): with Simkl or MDBList chosen,
+watch history and resume points come from it (Simkl's lists are the library too). Downloaded at start,
+on choosing or signing in, after a history write or a stop, and when 15 minutes old. Removing a resume
+point removes it there. Stand-in servers only.
+
 Not ported:
-- Watched history and progress do not read from Simkl or MDBList yet, nor the library from Simkl. A chosen provider is
-  saved and shown, but the app keeps using Nuvio Sync, and "refresh progress" then reports failure.
-- Simkl list changes, ratings writes, related titles, the anime watched fallback, and the
-  automatic refresh every 15 minutes. Only sign-in and "sync now" call `sync`.
+- Changing Simkl's lists, ratings writes, related titles, the anime watched fallback and alternate anime
+  ids, and MDBList's episode numbering maps between add-ons.
 - Settings changes are not marked for account settings sync (TMDB, debrid; account area).
 - `tracking_reads`, `tracking_library_*` and `tracking_list_manager` (putting a title on a tracker's lists).
 

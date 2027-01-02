@@ -26,6 +26,7 @@ pub fn mark_watched_all(app: nuvio.App, profile_id: i32, items: [WatchedItem])
     }
     let stamped = app.watch.watched.mark_local(app.core, profile_id, items, false)
     app.watch.watched.push_marks(app.core, app.bridge, profile_id, stamped)
+    nuvio.servers.watched_changed(app, stamped, true)
     if !stamped.is_empty() { app.player.tell(nuvio.player_runtime.Notice.History { profile_id: profile_id, items: move stamped, remove: false }) }
     tell_addons(app, changed, "watched")
 }
@@ -34,6 +35,7 @@ pub fn unmark_watched_all(app: nuvio.App, profile_id: i32, items: [WatchedItem])
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let removed = app.watch.watched.unmark_local(app.core, profile_id, items, true)
     app.watch.watched.push_deletes(app.core, app.bridge, profile_id, removed)
+    nuvio.servers.watched_changed(app, removed, false)
     if has_library_addon(app) { tell_addons(app, removed, "unwatched") }
     if !removed.is_empty() { app.player.tell(nuvio.player_runtime.Notice.History { profile_id: profile_id, items: move removed, remove: true }) }
 }
@@ -76,6 +78,7 @@ pub fn clear_progress_for(app: nuvio.App, profile_id: i32, video_ids: [str], par
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let removed = app.watch.progress.clear_progress(app.core, profile_id, video_ids, .Some(parent_meta_id.clone()))
     app.watch.progress.push_deletes(app.core, app.bridge, profile_id, removed)
+    send_provider_removals(app, profile_id)
 }
 
 // A series is marked seen when every released episode of its main seasons is, and unmarked when not.

@@ -19,6 +19,7 @@ pub struct MdbListSyncStatus {
     pub library_error: Option<str> = .None
     pub library_retry_at: i64 = 0
     pub library_attempted_at: i64 = 0
+    pub watch_attempted_at: i64 = 0
 }
 
 pub struct MdbListAccount {
@@ -307,6 +308,11 @@ pub fn mdblist_method_options(method: str) -> Option<nuvio.bridge.MethodOptions>
     }
 }
 
+fn show_history(app: nuvio.App, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    nuvio.watch.apply_watch_source(app, profile_id)
+    nuvio.watch.emit_watched(app)
+}
+
 pub fn mdblist_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
     let method: str = call.method.clone()
@@ -355,6 +361,7 @@ pub fn mdblist_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
             .Err(_) => false,
         }
         remove_sync_snapshot(app.core.storage, scope.profile_id)
+        show_history(app, scope.profile_id)
         let after = current_account(app)
         app.metadata.mdblist.status.with { mut s => s = MdbListSyncStatus { generation: after.generation, revoke_failed: !revoked } }
         emit_mdblist(app)
@@ -365,6 +372,7 @@ pub fn mdblist_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
             fail nuvio.bridge.BridgeError.of("ACCOUNT_REQUIRED", "Connect MDBList before syncing your library")
         }
         let ok = sync_now(app, scope)
+        show_history(app, scope.profile_id)
         load_lists(app, .UserInitiated)
         emit_mdblist(app)
         let success: str = if ok { "true" } else { "false" }

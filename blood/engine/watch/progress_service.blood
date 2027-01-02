@@ -34,6 +34,13 @@ pub struct ProgressState {
     pub title_failures: Map<str, TitleFailure> = [],
     pub titles_running: bool = false,
     pub titles_wanted: bool = false,
+    // provider_source.blood: a tracking provider's rows, shown instead of `entries` when set.
+    pub provider_on: bool = false,
+    pub provider: Map<str, WatchProgressEntry> = [],
+    pub provider_source: nuvio.tracking.WatchProgressSource = .NuvioSync,
+    pub provider_hidden: Vec<str> = [],
+    // Provider rows removed here and not yet reported to it.
+    pub provider_removed: Vec<WatchProgressEntry> = [],
 }
 
 pub struct ProgressService {
@@ -134,24 +141,69 @@ pub fn ProgressService.clear_local_state(p: ProgressService) {
     }
 }
 
-// Newest first.
-pub fn ProgressService.entries(p: ProgressService) -> Vec<WatchProgressEntry> {
-    let out = p.state.with { mut s => entries_by_key(s.entries) }
+pub fn ProgressService.take_provider_removals(p: ProgressService) -> Vec<WatchProgressEntry> {
+    p.state.with { mut s =>
+        let out = s.provider_removed.clone()
+        s.provider_removed = []
+        out
+    }
+}
+
+pub fn ProgressService.use_own(p: ProgressService) {
+    p.state.with { mut s =>
+        s.provider_on = false
+        s.provider = Map.new()
+        s.provider_source = .NuvioSync
+        s.provider_hidden = []
+    }
+}
+
+pub fn ProgressService.use_provider(p: ProgressService, source: nuvio.tracking.WatchProgressSource,
+    entries: [WatchProgressEntry], hidden: [str]) {
+    let rows: Map<str, WatchProgressEntry> = Map.new()
+    for e in entries {
+        let key = resolved_progress_key(e)
+        if rows.lookup(key) is .Some(held) && held.last_updated_epoch_ms >= e.last_updated_epoch_ms { continue }
+        rows.insert(move key, e.clone())
+    }
+    let dropped: Vec<str> = []
+    for h in hidden { dropped.push(h.clone()) }
+    p.state.with { mut s =>
+        s.provider_on = true
+        s.provider = rows.clone()
+        s.provider_source = source
+        s.provider_hidden = dropped.clone()
+    }
+}
+
+// Every row of the source in use, newest first.
+fn ProgressService.all_entries(p: ProgressService) -> Vec<WatchProgressEntry> {
+    let out = p.state.with { mut s =>
+        if s.provider_on { entries_by_key(s.provider) } else { entries_by_key(s.entries) }
+    }
     std.sort.sort_by_key(mut out) { e => -e.last_updated_epoch_ms }
     out
 }
 
+// Newest first, without the shows a provider says were dropped.
+pub fn ProgressService.entries(p: ProgressService) -> Vec<WatchProgressEntry> {
+    let hidden = p.state.with { mut s => s.provider_hidden.clone() }
+    let out = p.all_entries()
+    if !hidden.is_empty() { out.retain { e => !hidden.contains(e.parent_meta_id) } }
+    out
+}
+
 pub fn ProgressService.ui_state(p: ProgressService) -> WatchProgressUiState {
-    let loaded = p.state.with { mut s => s.has_loaded_remote }
+    let (loaded, source) = p.state.with { mut s => (s.has_loaded_remote || s.provider_on, s.provider_source) }
     WatchProgressUiState {
-        source: .NuvioSync,
+        source: source,
         entries: p.entries(),
         has_loaded_remote_progress: loaded,
     }
 }
 
 pub fn ProgressService.progress_for_video(p: ProgressService, video_id: str, parent_meta_id: Option<str>, season: Option<i32>, episode: Option<i32>) -> Option<WatchProgressEntry> {
-    let all = p.entries()
+    let all = p.all_entries()
     resolve_progress_for_video(all, video_id, parent_meta_id, season, episode)
 }
 
@@ -221,6 +273,7 @@ pub fn ProgressService.record_playback(p: ProgressService, core: nuvio.core.Core
         if sync_remote && s.sent_recently(target, entry, now) { return .None }
         let key = resolved_progress_key(entry)
         s.entries.insert(key.clone(), entry.clone())
+        if s.provider_on { s.provider.insert(key.clone(), entry.clone()) }
         let _ = s.pending_deletes.shift_remove(key)
         if !s.dirty_keys.contains(key) { s.dirty_keys.push(key.clone()) }
         save_progress(core.storage, s)
@@ -254,6 +307,9 @@ fn ProgressService.remove_keys(p: ProgressService, core: nuvio.core.Core, target
         let removed: Vec<WatchProgressEntry> = []
         for target in targets {
             let key = resolved_progress_key(target)
+            if s.provider_on {
+                if s.provider.shift_remove(key.clone()) is .Some(theirs) { s.provider_removed.push(theirs.clone()) }
+            }
             if s.entries.shift_remove(key) is .Some(held) {
                 let stamped = held.clone()
                 stamped.last_updated_epoch_ms = now

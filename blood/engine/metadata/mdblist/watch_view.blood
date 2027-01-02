@@ -1,0 +1,77 @@
+namespace nuvio.metadata.mdblist
+
+// The history half of MdbListTracker: what the saved MDBList download says was watched, and fetching
+// it when due. Episode numbering maps between add-ons are not ported (status/watch.md).
+
+const WATCH_STALE_MS: i64 = 900000
+const WATCH_RETRY_MS: i64 = 60000
+
+pub struct MdbListWatchView {
+    pub entries: Vec<nuvio.watch.WatchProgressEntry> = []
+    pub items: Vec<nuvio.watch.WatchedItem> = []
+    pub keys: Vec<str> = []
+    pub hidden: Vec<str> = []
+}
+
+pub fn watch_view(app: nuvio.App, profile_id: i32) -> MdbListWatchView needs { std.sys.Fs, std.sys.Clock } {
+    let _ = current_account(app)
+    let view = MdbListWatchView {}
+    let .Some(account_id) = signed_in_id(app) else { return view }
+    let snapshot = load_sync_snapshot(app.core.storage, profile_id, account_id)
+    if !snapshot.is_initialized { return view }
+    let projection = progress_projection(snapshot)
+    for e in projection.progress { view.entries.push(e.clone()) }
+    for e in projection.next_up_seeds { view.entries.push(e.clone()) }
+    view.items = projection.watched_items.clone()
+    for key in projection.watched_keys.items_view() { view.keys.push(key.clone()) }
+    for id in projection.hidden_content_ids.items_view() { view.hidden.push(id.clone()) }
+    view
+}
+
+/// Downloads history when asked to or when it is old. False when it could not be read.
+pub fn refresh_watch(app: nuvio.App, profile_id: i32, intent: nuvio.tracking.TrackingRefreshIntent) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let scope = current_account(app)
+    if scope.profile_id != profile_id { return false }
+    let (retry_at, attempted) = app.metadata.mdblist.status.with { mut s => (s.retry_at, s.watch_attempted_at) }
+    let now = nuvio.core.now_millis()
+    if retry_at > now { return false }
+    if intent == .Automatic {
+        let recent = attempted > 0 && now - attempted >= 0 && now - attempted < WATCH_RETRY_MS
+        if signed_in_id(app) is .Some(account_id) {
+            let snapshot = load_sync_snapshot(app.core.storage, profile_id, account_id)
+            if snapshot.is_initialized && snapshot.checked_at_epoch_ms is .Some(at)
+                && now - at >= 0 && now - at < WATCH_STALE_MS { return true }
+        }
+        if recent { return false }
+    }
+    app.metadata.mdblist.status.with { mut s => { s.watch_attempted_at = now } }
+    sync_now(app, scope)
+}
+
+/// Takes the resume points of a title (or one episode) off MDBList. False when MDBList did not.
+pub fn clear_playback(app: nuvio.App, profile_id: i32, content_id: str, season: Option<i32>, episode: Option<i32>) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let scope = current_account(app)
+    if scope.profile_id != profile_id { return false }
+    let .Some(account_id) = signed_in_id(app) else { return false }
+    let every = season.is_none() || episode.is_none()
+    let done = true
+    for session in load_sync_snapshot(app.core.storage, profile_id, account_id).playback {
+        if !session.media.ids.aliases().contains(content_id) { continue }
+        if !every && !(session.season == season && session.episode == episode) { continue }
+        let target = MdbListMutationTarget { r#type: session.r#type, media: session.media.clone(), season: session.season,
+            episode: session.episode }
+        let built = try target.scrobble_body(.None)
+        let .Ok(body) = built else { done = false; continue }
+        let none: Vec<nuvio.metadata.QueryParam> = []
+        let accepted: Vec<i32> = [404]
+        let answer = try app.metadata.mdblist.client.call(app.core.storage, .Post, "/scrobble/clear",
+            none.view_of(), body.encode(), scope, accepted.view_of())
+        if answer is .Err(_) { done = false; continue }
+        let next = load_sync_snapshot(app.core.storage, profile_id, account_id)
+        next.playback.retain { p => !target.matches_playback(p) }
+        save_sync_snapshot(app.core.storage, profile_id, next)
+    }
+    done
+}
