@@ -1,11 +1,13 @@
 namespace nuvio.watch
 
 // The area's state inside `nuvio.App` and the methods of engine-rs/src/watch/bridge.rs:
-// `watched.snapshot`, `watched.setSort`, `watched.loadMore`. Saved artwork is shown; looking up
-// missing artwork (`watched.artwork`) needs the add-on metadata service and is not registered.
+// `watched.snapshot`, `watched.setSort`, `watched.loadMore` and `watched.artwork`, which looks up the
+// artwork of poster-less cards and saves it.
 
 pub const WATCHED_TOPIC: str = "watched"
 priv const PAGE_SIZE: i32 = 18
+priv const MAX_ARTWORK_REQUEST: u64 = 60
+priv const ARTWORK_RETRY_AFTER_MS: i64 = 60000
 priv const ARTWORK_STORE: str = "nuvio_watched_artwork"
 
 pub struct RowLimits {
@@ -17,14 +19,18 @@ pub struct Service {
     pub watched: WatchedService,
     pub progress: ProgressService,
     pub row_limits: std.sync.Mutex<RowLimits>,
+    // "type:id" to when its lookup last failed or was started.
+    pub artwork_tried: std.sync.Mutex<Map<str, i64>>,
 }
 
 pub fn Service.new() -> Service {
-    Service { watched: WatchedService.new(), progress: ProgressService.new(), row_limits: std.sync.Mutex.new(RowLimits {}) }
+    Service { watched: WatchedService.new(), progress: ProgressService.new(), row_limits: std.sync.Mutex.new(RowLimits {}),
+        artwork_tried: std.sync.Mutex.new(Map.new()) }
 }
 
 pub fn Service.close(move s: Service) {
-    let Service { watched, progress, row_limits } = move s
+    let Service { watched, progress, row_limits, artwork_tried } = move s
+    let _ = std.sync.Mutex.into_inner(move artwork_tried)
     WatchedService.close(move watched)
     ProgressService.close(move progress)
     let _ = std.sync.Mutex.into_inner(move row_limits)
@@ -164,12 +170,71 @@ pub fn pull_all(app: nuvio.App, profile_id: i32)
 pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     match method {
         "watched.snapshot" | "watched.setSort" | "watched.loadMore" => .Some(nuvio.bridge.MethodOptions.serial()),
+        // The lookups wait for add-ons, so it runs beside other calls.
+        "watched.artwork" => .Some(nuvio.bridge.MethodOptions.beside()),
         _ => .None,
     }
 }
 
+fn text_of(value: std.json.Value) -> Option<str> {
+    if value.as_str() is .Some(t) { return .Some(t.clone()) }
+    if value.as_i64() is .Some(n) { return .Some("$n") }
+    .None
+}
+
+fn filled_art(value: Option<str>) -> Option<str> {
+    if value is .Some(v) { if !v.trim().is_empty() { return .Some(v.clone()) } }
+    .None
+}
+
+// The (type, id) pairs of the request's "items"; entries without both are skipped.
+fn requested_titles(call: nuvio.bridge.Call) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let .Some(value) = call.get("items") else { return out }
+    match value {
+        .List { items } => {
+            for i in 0..items.len() {
+                let kind: Option<str> = .None
+                let id: Option<str> = .None
+                try { kind = text_of(items[i].get("type")?) } catch { std.NotFound { .. } => {} }
+                try { id = text_of(items[i].get("id")?) } catch { std.NotFound { .. } => {} }
+                if kind is .Some(t) && id is .Some(k) { out.push((t.clone(), k.clone())) }
+            }
+        },
+        _ => {},
+    }
+    out
+}
+
+fn look_up_artwork(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let titles = requested_titles(call)
+    let count = std.num.min(titles.len(), MAX_ARTWORK_REQUEST)
+    for i in 0..count {
+        let (kind, id) = titles[i].clone()
+        let key = "$kind:$id"
+        if app.core.storage.get_string(ARTWORK_STORE, key).is_some() { continue }
+        let now = nuvio.core.now_millis()
+        let recent = app.watch.artwork_tried.with { mut tried =>
+            let held: i64 = if tried.lookup(key) is .Some(at) { at.clone() } else { 0i64 }
+            let skip = held + ARTWORK_RETRY_AFTER_MS > now
+            if !skip { tried.insert(key.clone(), now) }
+            skip
+        }
+        if recent { continue }
+        let .Some(meta) = app.content.details.fetch_card_artwork(app, kind, id) else { continue }
+        if filled_art(meta.poster).is_none() { continue }
+        let art = SavedArtwork { poster: filled_art(meta.poster), background: filled_art(meta.background),
+            logo: filled_art(meta.logo), release_info: filled_art(meta.release_info) }
+        app.core.storage.put_string(ARTWORK_STORE, key, .Some(std.json.encode(art)))
+        emit_watched(app)
+    }
+    "{\"requested\":$count}"
+}
+
 pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
-    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    if call.method == "watched.artwork" { return look_up_artwork(app, call) }
     if call.method == "watched.setSort" {
         let .Some(wanted) = call.opt_str("sort") else { fail nuvio.bridge.BridgeError.failed("sort is required") }
         let option: nuvio.library.LibraryWatchedSortOption = match std.text.lower(wanted) {

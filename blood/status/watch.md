@@ -16,7 +16,7 @@ Evidence: `blood check` clean; `blood test engine/watch` from `blood/` (native),
 | sync.rs | sync.blood, sync_adapters.blood | done for Nuvio Sync |
 | watching_actions.rs | watching_actions.blood | done except what is listed below |
 | watch_progress_source_coordinator.rs | - | not ported |
-| bridge.rs, mod.rs | bridge.blood | `watched.snapshot`, `setSort`, `loadMore` and the "watched" snapshot done; `watched.artwork`, offline retry loop and resume prompt are not |
+| bridge.rs, mod.rs | bridge.blood | `watched.snapshot`, `setSort`, `loadMore`, `artwork` and the "watched" snapshot done (`artwork` looks titles up one after another before replying; the full Watched catalog page is not resent); offline retry loop is not |
 
 Notes
 - The profile number comes from the saved profile list. The account area should call `nuvio.watch.pull_all` and `nuvio.library.pull_all` after sign-in or a profile change; nothing calls them yet.

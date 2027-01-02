@@ -1,0 +1,64 @@
+namespace nuvio.home
+
+// `random.pick` (RandomPickBridge.kt): one title from the add-ons' catalogs.
+
+priv const CATALOG_TRIES: u64 = 5
+
+pub struct PickableCatalog {
+    pub manifest_url: str,
+    pub type_: str,
+    pub catalog_id: str,
+}
+
+fn pickable_type(kind: str) -> bool { kind == "movie" || kind == "series" }
+
+// Catalogs that can be read without first choosing a genre or typing a search.
+pub fn pickable_catalogs(addons: [nuvio.content.ManagedAddon], wanted: Option<str>) -> Vec<PickableCatalog> {
+    let out: Vec<PickableCatalog> = []
+    for addon in addons {
+        let .Some(manifest) = addon.manifest else { continue }
+        for c in manifest.catalogs {
+            if !pickable_type(c.type_) { continue }
+            if wanted is .Some(t) && c.type_ != t { continue }
+            let required = false
+            for e in c.extra { if e.is_required { required = true } }
+            if required { continue }
+            out.push(PickableCatalog { manifest_url: addon.manifest_url.clone(), type_: c.type_.clone(), catalog_id: c.id.clone() })
+        }
+    }
+    out
+}
+
+// Up to five catalogs, in random order, are read until one has a title not shown yet.
+fn random_pick(app: nuvio.App, call: nuvio.bridge.Call) -> str needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let wanted = call.opt_str("type")
+    let shown: Set<str> = Set.new()
+    if call.get("exclude") is .Some(value) {
+        match value {
+            .List { items } => {
+                for i in 0..items.len() { if items[i].as_str() is .Some(t) { let _ = shown.insert(t.clone()) } }
+            },
+            _ => {},
+        }
+    }
+    app.content.addons.initialize(app.core)
+    let addons = browse_addons(app)
+    let catalogs = pickable_catalogs(addons.view_of(), wanted)
+    let random = nuvio.core.KotlinRandom.new((nuvio.core.now_millis() % 2147483647i64).to_i32())
+    let tried: Set<u64> = Set.new()
+    while !catalogs.is_empty() && tried.len() < std.num.min(CATALOG_TRIES, catalogs.len()) {
+        let at = random.int(0i32, catalogs.len().to_i32()).to_u64()
+        if !tried.insert(at) { continue }
+        let .Ok(page) = move fetch_catalog_page(catalogs[at].manifest_url, catalogs[at].type_, catalogs[at].catalog_id,
+            .None, .None, .None, .None, false) else { continue }
+        let fresh: Vec<u64> = []
+        for i in 0..page.items.len() {
+            let item_key = "${page.items[i].type_}:${page.items[i].id}"
+            if pickable_type(page.items[i].type_) && !shown.contains(item_key) { fresh.push(i) }
+        }
+        if fresh.is_empty() { continue }
+        let chosen = fresh[random.int(0i32, fresh.len().to_i32()).to_u64()]
+        return "{\"item\":${std.json.encode(home_card(page.items[chosen].clone()))}}"
+    }
+    "{\"item\":null}"
+}

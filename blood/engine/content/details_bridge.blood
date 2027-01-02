@@ -182,6 +182,12 @@ struct ExtrasScreen {
     videos: Vec<VideoCard>,
 }
 
+fn video_card(v: MetaVideo) -> VideoCard {
+    VideoCard { id: v.id.clone(), title: v.title.clone(), released: copied_text(v.released), available: v.available,
+        thumbnail: copied_text(v.thumbnail), season_poster: copied_text(v.season_poster), season: v.season, episode: v.episode,
+        overview: copied_text(v.overview), runtime: v.runtime, rating: v.rating }
+}
+
 fn cards(items: [nuvio.home.MetaPreview]) -> Vec<nuvio.watch.MediaCard> {
     let out: Vec<nuvio.watch.MediaCard> = []
     for item in items { out.push(nuvio.watch.media_card(item.clone())) }
@@ -285,11 +291,7 @@ fn extras_json(app: nuvio.App, meta: MetaDetails) -> str needs { std.sys.Fs, std
         cast.push(PersonCard { name: p.name.clone(), role: copied_text(p.role), photo: copied_text(p.photo), tmdb_id: p.tmdb_id })
     }
     let videos: Vec<VideoCard> = []
-    for v in meta.videos {
-        videos.push(VideoCard { id: v.id.clone(), title: v.title.clone(), released: copied_text(v.released), available: v.available,
-            thumbnail: copied_text(v.thumbnail), season_poster: copied_text(v.season_poster), season: v.season, episode: v.episode,
-            overview: copied_text(v.overview), runtime: v.runtime, rating: v.rating })
-    }
+    for v in meta.videos { videos.push(video_card(v)) }
     let source: Option<str> = .None
     if meta.more_like_this_source is .Some(s) {
         source = .Some(match s {

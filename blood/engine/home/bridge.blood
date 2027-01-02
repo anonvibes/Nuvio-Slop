@@ -22,6 +22,8 @@ pub fn Service.close(move s: Service) {
 }
 
 pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    // It reads add-on catalogs, so it runs beside other calls.
+    if method == "random.pick" { return .Some(nuvio.bridge.MethodOptions.beside()) }
     if extras_method_options(method) is .Some(o) { return .Some(o) }
     match method {
         "home.snapshot" => .Some(nuvio.bridge.MethodOptions.serial()),
@@ -169,6 +171,7 @@ pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
     app.content.addons.initialize(app.core)
     if extras_method_options(call.method).is_some() { return handle_extras(app, call)? }
+    if call.method == "random.pick" { return random_pick(app, call) }
     if call.method == "home.refresh" {
         // The screens send `force: false` when they only need rows; the refresh button sends nothing.
         let force = true

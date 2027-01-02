@@ -1,0 +1,61 @@
+namespace nuvio
+
+// `random.pick`, `details.shuffle.*` and `watched.artwork` through the routes, against a stand-in add-on.
+
+const PICK_MANIFEST: str = "{\"id\":\"c\",\"name\":\"Gamma\",\"description\":\"d\",\"version\":\"1.0.0\",\"resources\":[\"catalog\",\"meta\"],\"types\":[\"movie\"],\"catalogs\":[{\"type\":\"movie\",\"id\":\"top\",\"name\":\"Top\"}]}"
+
+fn pick_server() -> http.ClientStubConfig {
+    http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://c.example/manifest.json"), 200, PICK_MANIFEST.clone()))
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://c.example/catalog/movie/top.json"), 200,
+            "{\"metas\":[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Only\"}]}"))
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://c.example/meta/movie/tt1.json"), 200,
+            "{\"meta\":{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Only\",\"poster\":\"https://c.example/p.jpg\"}}"))
+        .with_default_reply(http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("{}") })
+}
+
+fn add_picker(app: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    app.content.addons.initialize(app.core)
+    let _ = app.content.addons.add_addon(app.core, app.bridge, "https://c.example/manifest.json")
+}
+
+test "shuffle and pick: a random title, then none once it was shown" {
+    provide { http.Client.Stub(pick_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks,
+        nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        add_picker(app)
+        assert call_method(app, "random.pick", "{}").starts_with("{\"item\":{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Only\"")
+        assert call_method(app, "random.pick", "{\"exclude\":[\"movie:tt1\"]}") == "{\"item\":null}"
+        assert call_method(app, "random.pick", "{\"type\":\"series\"}") == "{\"item\":null}"
+    }
+}
+
+test "shuffle and pick: watched artwork is looked up once and saved" {
+    provide { http.Client.Stub(pick_server()), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks,
+        nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        add_picker(app)
+        let wanted = "{\"items\":[{\"type\":\"movie\",\"id\":\"tt1\"},{\"id\":\"no type\"}]}"
+        assert call_method(app, "watched.artwork", wanted) == "{\"requested\":1}"
+        assert (app.core.storage.get_string("nuvio_watched_artwork", "movie:tt1") ?? "").contains("p.jpg")
+    }
+}
+
+test "shuffle and pick: episodes are picked and the choice is saved only when shuffle is on" {
+    provide { http.Client.Stub(pick_server()), std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, std.tasks.PoolTasks,
+        nuvio.streams.QuickJs } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        seed_show(app)
+        let off = call_method(app, "details.shuffle.snapshot", "{$SHOW}")
+        assert off == "{\"available\":false,\"enabled\":false,\"includeWatched\":false,\"allCount\":2,\"unwatchedCount\":2,\"episode\":null,\"watched\":false,\"hideArtwork\":false,\"resume\":false}"
+        assert call_method(app, "details.shuffle.save", "{$SHOW}") == "error: Enable episode shuffle in Details settings first"
+        let profile = nuvio.watch.active_profile_id(app)
+        app.content.shuffle.with { mut s => let _ = s.repository.set_available(app.core.storage, true, profile) }
+        assert call_method(app, "details.shuffle.save", "{$SHOW,\"includeWatched\":true}").contains("\"enabled\":true,\"includeWatched\":true")
+        let picked = call_method(app, "details.shuffle.pick", "{$SHOW,\"reroll\":true}")
+        assert picked.contains("\"episode\":{\"id\":\"tt7:1:")
+    }
+}

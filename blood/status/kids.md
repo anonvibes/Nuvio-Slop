@@ -27,6 +27,8 @@ are shown; a title it refused, did not answer about, or could not be asked about
 | Every other `details.*` with a title | refused unless allowed | a call that opens or saves a title is checked first |
 | Streams (`streams.load`) | refused unless allowed | a call that opens or saves... |
 | Playing a stream (`playback.start`) | refused unless its title is allowed | a stream plays only if its title is allowed |
+| Random pick | KidsScreen add-on only, and only an allowed title | generic reply filter; no test of its own |
+| Episode shuffle | refused unless the title is allowed (a `details.*` call) | as other title calls |
 | Library list | filtered | the saved library shows only allowed titles |
 | Library add and remove | refused unless allowed | a call that opens or saves... |
 | Downloads list | filtered | downloads show and change only allowed titles |
@@ -54,7 +56,6 @@ are shown; a title it refused, did not answer about, or could not be asked about
 
 Test: "nothing that is not served yet answers at all".
 
-- Random pick.
 - Media servers (Plex, Silo, Jellyfin, Emby).
 - Setting up a Kids profile (`profiles.kids.configure`): it has to be set up in the current app.
 

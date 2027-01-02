@@ -29,3 +29,80 @@ pub fn shuffle_select(app: nuvio.App, profile_id: i32, content_id: str, videos: 
             surface, current, visit)
     }
 }
+
+// ---- details.shuffle.* (engine-rs/src/content/bridge.rs) ---------------------------------------
+
+pub fn shuffle_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "details.shuffle.snapshot" | "details.shuffle.pick" | "details.shuffle.save" =>
+            .Some(nuvio.bridge.MethodOptions.serial()),
+        _ => .None,
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ShuffleScreen {
+    available: bool,
+    enabled: bool,
+    include_watched: bool,
+    all_count: u64,
+    unwatched_count: u64,
+    episode: Option<VideoCard>,
+    watched: bool,
+    hide_artwork: bool,
+    resume: bool,
+}
+
+pub fn handle_shuffle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    let profile_id = nuvio.watch.active_profile_id(app)
+    app.watch.watched.ensure_loaded(app.core, profile_id)
+    app.watch.progress.ensure_loaded(app.core, profile_id)
+    let meta = loaded_title_meta(app, call)?
+    let profile = shuffle_profile(app, profile_id)
+    let include_watched = call.opt_bool("includeWatched") ?? profile.settings(meta.id, meta.type_).include_watched
+    if call.method == "details.shuffle.save" {
+        if !profile.available { fail unavailable("Enable episode shuffle in Details settings first") }
+        let settings = EpisodeShuffleSettings { enabled: call.opt_bool("enabled") ?? true, include_watched }
+        let saved = app.content.shuffle.with { mut s =>
+            s.repository.save(app.core.storage, meta.id, settings, profile_id, profile_id)
+        }
+        if !saved { fail unavailable("Shuffle settings could not be saved") }
+        profile = shuffle_profile(app, profile_id)
+    }
+    let keys = app.watch.watched.ui_state().watched_keys.clone()
+    let watched = watched_shuffle_episodes(meta.id, meta.type_, meta.videos.view_of(), keys)
+    let entries = app.watch.progress.entries()
+    let progress = shuffle_episode_progress(meta.id, entries.view_of())
+    let picker = RandomEpisodePicker.new(meta.id, meta.videos.view_of(), watched.view_of(), progress.view_of())
+    let selected: Option<MetaVideo> = .None
+    if call.method == "details.shuffle.pick" {
+        if call.opt_bool("reroll") ?? false {
+            app.content.shuffle.with { mut s => s.repository.shuffle.clear_selection(profile_id, meta.id, .Detail) }
+        }
+        selected = shuffle_select(app, profile_id, meta.id, meta.videos.view_of(), include_watched, watched.view_of(),
+            progress.view_of(), .Detail, .None, 0i64)
+    }
+    let settings = MetaScreenSettings.new()
+    let payload: str = app.core.storage.get_string("nuvio_meta_screen_settings",
+        nuvio.core.profile_key("meta_screen_settings", profile_id)) ?? ""
+    settings.load(payload)
+    let blur = settings.state().blur_unwatched_episodes
+    let kind = std.text.lower(meta.type_)
+    let series = kind == "series" || kind == "tv" || kind == "show" || kind == "tvshow"
+    let is_watched = false
+    let resume = false
+    let card: Option<VideoCard> = .None
+    if selected is .Some(v) {
+        is_watched = picker.is_watched(v)
+        for p in progress {
+            if p.season_number == v.season && p.episode_number == v.episode && p.is_resumable() { resume = true }
+        }
+        card = .Some(video_card(v))
+    }
+    let saved_now = profile.settings(meta.id, meta.type_)
+    std.json.encode(ShuffleScreen { available: profile.available && series, enabled: saved_now.enabled, include_watched,
+        all_count: picker.count(true), unwatched_count: picker.count(false), episode: move card, watched: is_watched,
+        hide_artwork: selected.is_some() && blur && !is_watched, resume })
+}

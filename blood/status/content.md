@@ -32,3 +32,7 @@ Not started: files in `engine-rs/src/content` with no `.blood` beside these.
 `calendar_repository` (2027-01-02, stand-in server only): `calendar.snapshot`. Opening the screen fetches
 what is due; there is no background refresh when the lists change. Left out: Simkl anime watched marks,
 "next up" shows that are not yet in the stored schedule, and tracking services' sibling ids and dropped shows.
+
+2027-01-02: `details.watched.*`, `details.shuffle.snapshot/pick/save` (`shuffle_service.blood`) and
+`random.pick` (`home/random_pick.blood`) are served. Tests: `watched_routes_tests.blood`,
+`shuffle_pick_routes_tests.blood`, against stand-in servers.
