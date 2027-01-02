@@ -143,7 +143,8 @@ pub fn PartyRepo.start_session(mut r: PartyRepo, move party: ActiveParty, playba
 }
 
 pub fn PartyRepo.stop_session(mut r: PartyRepo) {
-    if r.party.is_some() { r.session += 1 }
+    let had_party = r.party.is_some()
+    if had_party { r.session += 1 }
     r.party = .None
     r.playback = .None
     r.shared_stream = .None
@@ -154,7 +155,7 @@ pub fn PartyRepo.stop_session(mut r: PartyRepo) {
     r.persist_due_ms = .None
     r.clock_samples_left = 0
     r.chat.stop()
-    r.changed = true
+    if had_party { r.changed = true }
 }
 
 /// Ends the session and tells the player why.
