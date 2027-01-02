@@ -43,6 +43,7 @@ are shown; a title it refused, did not answer about, or could not be asked about
 | Trailers | as Rust: no rule of their own; a trailer is reached from a title page that was checked | a call that opens or saves... |
 | Rating service unreachable | everything refused or hidden | an unreachable rating service refuses everything |
 | Kids setting changed on another device | loaded titles dropped, add-ons and Home read again | a changed Kids setting drops what was loaded before (the step that notices it has no test) |
+| Kids setting changed on another device, while playing | playback stops, a start still being prepared is cancelled | `player_runtime/driver_tests.blood` (the step that notices the change has no test) |
 | Switching profile | loaded title details dropped | none |
 | New profile's default add-on | not installed for Kids | `content/addon_repository.blood`; no test of its own |
 | KidsScreen add-on kept in the list | added and switched on | `content/addon_models_tests.blood` |
@@ -54,7 +55,6 @@ are shown; a title it refused, did not answer about, or could not be asked about
 
 ## Differences from Rust
 
-- When a Kids setting changes, Rust also stops playback. Blood does not yet.
 - Rust asks KidsScreen about several batches of 200 at once; Blood asks one after another.
 - Rust drops an answer if the profile changed while TMDB was being asked through the proxy; Blood does not.
 - The Plex art link rewriting that shares these filters in Rust is not ported.

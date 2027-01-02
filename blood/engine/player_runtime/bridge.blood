@@ -78,6 +78,14 @@ pub fn stop(app: nuvio.App) needs { std.tasks.Tasks } fails { nuvio.bridge.Bridg
     app.bridge.emit(PLAYBACK_TOPIC, "{\"playing\":false,\"active\":false,\"state\":\"stopped\"}")
 }
 
+/// Stops what plays and cancels a start still being prepared, without waiting: for a Kids setting changed on
+/// another device (Rust's profile observer).
+pub fn stop_for_policy_change(app: nuvio.App) {
+    let _ = app.bridge.next_playback()
+    app.player.send(Command.Stop { ticket: app.player.next_id(), shutdown: false })
+    app.bridge.emit(PLAYBACK_TOPIC, "{\"playing\":false,\"active\":false,\"state\":\"stopped\"}")
+}
+
 /// What a start does after its checks.
 pub enum Launch {
     /// A web page: the browser opens it.

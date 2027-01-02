@@ -326,8 +326,9 @@ pub fn pull_account_profiles(app: nuvio.App) -> bool
 }
 
 /// The active profile's Kids setting changed elsewhere: nothing loaded under the old one stays, and the
-/// add-ons and Home are read again (Rust's profile observer).
+/// add-ons and Home are read again (Rust's profile observer). Playback stops too.
 pub fn apply_kids_change(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    nuvio.player_runtime.stop_for_policy_change(app)
     advance_epoch(app)
     app.content.details.clear()
     app.home.home.clear()
