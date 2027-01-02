@@ -344,3 +344,39 @@ test "Home says why it is empty and offers to try again" {
     p.s.apply_event("{\"topic\":\"home\",\"epoch\":0,\"data\":{\"loading\":false,\"error\":null,\"hero\":[],\"shelves\":[],\"continueWatching\":[]}}")
     assert p.s.home_error.is_empty()
 }
+
+test "recent searches line up with the Search title" {
+    let p = Shown { s: State.new() }
+    p.s.screen = .Search
+    p.s.session = "signedIn"
+    p.s.apply_event("{\"topic\":\"searchHistory\",\"epoch\":0,\"data\":{\"enabled\":true,\"items\":[\"dune\"]}}")
+    assert words_left(p, "Search") > 0.0
+    assert words_left(p, "Recent searches") == words_left(p, "Search")
+}
+
+fn words_left(p: Shown, words: str) -> f32 {
+    let scene = ui.Scene.open<Msg>(4096u64, 1280.0, 800.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(p.s, mut shell, ui.OutlineText {}, { (state: State, mut v: ui.View<Msg>) -> () => draw_app(state, mut v) })
+    let nodes = Vec.new<ui.engine.A11yNode>()
+    let removed = Vec.new<u64>()
+    let bytes = Vec.new<u8>()
+    let _ = scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    for i in 0..nodes.len() {
+        let from = nodes[i].label_at.to_u64()
+        if std.text.from_utf8_lossy(bytes.view_of()[from..from + nodes[i].label_len.to_u64()]) != words { continue }
+        let x = 0.0
+        let at = i
+        while true {
+            x += nodes[at].x
+            let up = nodes[at].parent
+            let next = at
+            for j in 0..nodes.len() { if nodes[j].id == up { next = j } }
+            if next == at { break }
+            at = next
+        }
+        return x
+    }
+    -1.0
+}
