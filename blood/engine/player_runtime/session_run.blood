@@ -45,6 +45,7 @@ pub fn Session.enter(mut s: Session, app: nuvio.App) needs { std.sys.Fs, std.sys
 pub fn Session.start_source(mut s: Session, app: nuvio.App, now_ms: i64)
     needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
     s.needs_source_start = false
+    s.events.reset()
     s.generation = app.player.next_id()
     s.source_started_ms = now_ms
     s.loaded_at_ms = .None
@@ -172,11 +173,34 @@ pub fn Session.push_controls(mut s: Session) needs { Player, PlayerHost } {
 
 // ---- progress -----------------------------------------------------------------------------------
 
-/// `flushWatchProgress` without the tracking services: saves where this video stands.
+/// `flushWatchProgress`: the tracking scrobble, the add-on player event and the saved progress.
 pub fn Session.flush_progress(mut s: Session, app: nuvio.App, action: nuvio.tracking.TrackingScrobbleAction)
     needs { std.sys.Fs, std.sys.Clock } {
+    let sends: Vec<PlaybackSend> = []
+    s.events.flush(action, s.scrobble_context(app), mut sends)
+    s.tell_playback(app, move sends)
     let ended = s.state.snapshot.is_ended
     s.persist_progress(app, ended, true)
+}
+
+fn Session.scrobble_context(s: Session, app: nuvio.App) -> ScrobbleContext needs { std.sys.Fs, std.sys.Clock } {
+    let imdb: Option<str> = .None
+    if s.meta(app) is .Some(meta) { imdb = meta.imdb_id.clone() }
+    let session = playback_session(s.args, s.active)
+    ScrobbleContext {
+        position_ms: s.state.snapshot.position_ms,
+        duration_ms: s.state.snapshot.duration_ms,
+        is_playing: s.state.snapshot.is_playing,
+        is_ended: s.state.snapshot.is_ended,
+        should_play: s.state.should_play,
+        media: current_tracking_media(s.args, s.active, imdb),
+        target: AddonPlaybackTarget { type_: session.content_type.clone(), video_id: session.video_id.clone() },
+    }
+}
+
+fn Session.tell_playback(s: Session, app: nuvio.App, move sends: Vec<PlaybackSend>) {
+    if sends.is_empty() { return }
+    app.player.tell(Notice.Playback { profile_id: s.args.profile_id, sends: move sends })
 }
 
 fn Session.persist_progress(mut s: Session, app: nuvio.App, ended: bool, sync_remote: bool)
@@ -219,6 +243,9 @@ fn Session.persist_progress(mut s: Session, app: nuvio.App, ended: bool, sync_re
     let saved = app.watch.progress.record_playback(app.core, profile, candidate, sync_remote)
     if saved is .Some(entry) {
         if sync_remote { app.player.queue(Job.PushProgress { profile_id: session.profile_id, entry: entry.clone() }) }
+        if nuvio.watch.should_cascade_completed_progress_to_watched_history(entry, false) {
+            app.player.tell(Notice.Completed { profile_id: session.profile_id, entry: entry.clone(), sync_remote: sync_remote })
+        }
     }
 }
 
@@ -248,6 +275,9 @@ pub fn Session.advance(mut s: Session, app: nuvio.App, now_ms: i64) -> SessionEx
     if due(s.seek_sync_ms, now_ms) {
         s.seek_sync_ms = .None
         s.persist_progress(app, false, true)
+        let sends: Vec<PlaybackSend> = []
+        s.events.after_seek(s.restart_scrobble, s.scrobble_context(app), mut sends)
+        s.tell_playback(app, move sends)
     }
     if due(s.startup_deadline_ms, now_ms) {
         s.startup_deadline_ms = .None
@@ -337,12 +367,20 @@ fn Session.poll(mut s: Session, app: nuvio.App, now_ms: i64) -> SessionExit
         let effects = s.state.on_signals_changed()
         if effects.ended {
             s.seek_sync_ms = .None
-            s.persist_progress(app, true, true)
-        } else if effects.flush_pause {
-            s.seek_sync_ms = .None
-            s.persist_progress(app, false, true)
-        } else if effects.persist_tick && s.state.progress_persist_due(now_ms) {
-            s.persist_progress(app, false, true)
+            s.flush_progress(app, .Stop)
+            s.events.pending_seek_scrobble = false
+        } else {
+            if effects.flush_pause {
+                s.seek_sync_ms = .None
+                s.events.pending_seek_scrobble = false
+                s.flush_progress(app, .Pause)
+            }
+            let sends: Vec<PlaybackSend> = []
+            s.events.on_playing_changed(effects.previous_is_playing, s.scrobble_context(app), mut sends)
+            s.tell_playback(app, move sends)
+            if !effects.flush_pause && effects.persist_tick && s.state.progress_persist_due(now_ms) {
+                s.persist_progress(app, false, true)
+            }
         }
         s.update_display_sleep()
         let still = s.still.on_playback_changed(s.state.snapshot.is_playing)
@@ -423,6 +461,7 @@ fn Session.tick_skip(mut s: Session, app: nuvio.App, now_ms: i64) needs { Player
 
 /// A seek whose progress is saved once the presses stop.
 pub fn Session.seek_and_sync(mut s: Session, target_ms: i64, now_ms: i64) needs { Player } {
+    s.restart_scrobble = s.state.should_play || s.state.snapshot.is_playing
     Player.seek_to(target_ms)
     s.schedule_progress_sync(now_ms)
 }

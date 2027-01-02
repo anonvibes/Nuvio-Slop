@@ -566,6 +566,7 @@ fn playback_threads(app: nuvio.App)
         let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         workers.push_linear(fork { nuvio.player_runtime.drive(app) })
         workers.push_linear(fork { nuvio.player_runtime.work(app) })
+        workers.push_linear(fork { nuvio.player_runtime.notify(app) })
         for i in 0..STREAM_WORKERS {
             workers.push_linear(fork { nuvio.streams.fetch(app) })
         }

@@ -10,7 +10,7 @@ Nothing here has driven a real player or been run against a real service.
 | session_state.rs | session_state.blood | 5 | done |
 | session_controls.rs | session_controls.blood | 4 | payload fields, theme, party rows done |
 | session.rs | session.blood | 14 | playback state, attach request, controls payload done; the session loop is in driver.blood and session_run.blood |
-| session_events.rs | session_events.blood | 6 | scrobble and add-on event rules done; sending them is the host's |
+| session_events.rs | session_events.blood | 6 | done; sent by `notices.blood` |
 | session_engine.rs | session_engine.blood | - | auto sync candidates only |
 | session_style.rs | session_style.blood | 4 | cue lines, fonts, style events done |
 | session_tracks.rs | session_tracks.blood | 17 | done, tested with a recording player |
@@ -39,7 +39,6 @@ player (2027-01-02); hosting and episode changes inside the player have no end-t
 
 - media-server playback, in-app YouTube, plugin scrapers, downloads playback;
 - external player launch (web links do open, on Windows only);
-- scrobbling and add-on player events;
 - copying the party invite (there is no clipboard here; the party code is shown instead);
 - stream badges and debrid presentation in the panels, Data Saver in auto-play;
 - resume prompt, subtitle auto sync, theme colours, seek previews;

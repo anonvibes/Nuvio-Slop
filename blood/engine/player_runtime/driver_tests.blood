@@ -174,3 +174,79 @@ test "a player that does not attach fails the start, and a stale stream id is re
         assert refused == STREAM_GONE
     }
 }
+
+priv fn services() -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str("{}") })
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/manifest.json" }, 200u16,
+        "{\"id\":\"w\",\"name\":\"Watcher\",\"version\":\"1\",\"description\":\"d\",\"resources\":[\"library\",\"player\"],\"types\":[\"movie\"]}"))
+    move config
+}
+
+priv fn asked() -> str needs { http.ClientStubCtrl } {
+    let urls: Vec<str> = []
+    let requests = http.ClientStubCtrl.requests()
+    for r in requests { urls.push("${r.url}") }
+    std.text.join(urls, "\n")
+}
+
+priv fn send_all(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    while run_notice(app) {}
+}
+
+test "add-ons, Simkl and MDBList hear of a film that finishes, and of its removed mark" {
+    let h = new_host()
+    let p = new_recorder()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+        http.Client.Stub(services()), std.tasks.PoolTasks, PlayerHost.Fake(h), Player.Recording(p) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let profile = nuvio.watch.active_profile_id(app)
+        let added = app.content.addons.add_addon(app.core, app.bridge, "https://w.example/manifest.json")
+        // An add-on that wants to hear of playback is only installed with consent.
+        if added is .TrackingConsentRequired { manifest } {
+            let _ = app.content.addons.install_with_tracking_consent(app.core, app.bridge, manifest)
+        }
+        nuvio.tracking.simkl.save_simkl_access_token(app.core.storage, profile, .Some("t"))
+        app.metadata.mdblist.client.client_id = "client"
+        app.metadata.mdblist.client.store.select_profile(app.core.storage, profile)
+        let scope = app.metadata.mdblist.client.store.scope()
+        let tokens = nuvio.metadata.mdblist.MdbListTokens { access_token: "a", refresh_token: "r", expires_at_epoch_ms: 4000000000000 }
+        assert app.metadata.mdblist.client.store.apply(app.core.storage, scope, .Authorize { tokens: move tokens }, .None)
+        assert app.metadata.mdblist.client.store.apply(app.core.storage, app.metadata.mdblist.client.store.scope(),
+            .SaveUser { user: std.json.decode<nuvio.metadata.mdblist.MdbListUser>("{\"user_id\":5,\"username\":\"sam\"}")? }, .None)
+
+        let driver = Driver.new()
+        begin(app, mut driver, 7u64, .None)?
+        let _ = std.hot.try_with_box_mut<FakeHost, ()>(h) { mut f =>
+            f.duration_ms = 3600000i64
+            f.position_ms = 3500000i64
+        }
+        give(h, .Attached)
+        for i in 0..20 { driver.tick(app, 1000i64 + 250i64 * i.to_i64()) }
+        driver.stop(app)
+        send_all(app)
+
+        assert app.watch.watched.is_watched("tt1", "movie", .None, .None)
+        let heard = asked()
+        assert heard.contains("w.example/player/movie/tt1/action=start")
+        assert heard.contains("w.example/player/movie/tt1/action=stop")
+        assert heard.contains("/scrobble/start") && heard.contains("/scrobble/stop")
+        // Finishing is a scrobble, not a second history write.
+        assert !heard.contains("/sync/history") && !heard.contains("action=watched")
+
+        let seen_item = nuvio.watch.WatchedItem { id: "tt1", type_: "movie", name: "Film", marked_at_epoch_ms: 0i64 }
+        http.ClientStubCtrl.clear_requests()
+        nuvio.watch.unmark_watched_all(app, profile, [seen_item.clone()])
+        send_all(app)
+        let removed = asked()
+        assert removed.contains("w.example/library/movie/tt1/action=unwatched")
+        assert removed.contains("/sync/history/remove") && removed.contains("/sync/watched/remove")
+
+        http.ClientStubCtrl.clear_requests()
+        nuvio.watch.mark_watched_all(app, profile, [seen_item])
+        send_all(app)
+        let marked = asked()
+        assert marked.contains("w.example/library/movie/tt1/action=watched")
+        assert marked.contains("/sync/history") && marked.contains("/sync/watched")
+    }
+}

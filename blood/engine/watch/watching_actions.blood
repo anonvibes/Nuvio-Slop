@@ -1,8 +1,9 @@
 namespace nuvio.watch
 
 // Port of engine-rs/src/watch/watching_actions.rs, with the parts of watched_repository.rs that change
-// history for it. Not ported: add-on "watched" events, tracker (Simkl, MDBList) writes and the Simkl
-// anime fallback. Each function saves on this computer and then tells the account (a guest sends nothing).
+// history for it. Each function saves on this computer and then tells the account (a guest sends nothing),
+// and queues what add-ons and connected trackers are told (player_runtime/notices.blood). Not ported: the
+// Simkl anime watched fallback.
 
 // Marks episodes or titles seen. A series marked again is offered as "up next" again.
 pub fn mark_watched_all(app: nuvio.App, profile_id: i32, items: [WatchedItem])
@@ -15,14 +16,60 @@ pub fn mark_watched_all(app: nuvio.App, profile_id: i32, items: [WatchedItem])
         for id in series { preferences.remove_dismissed_next_up_keys_for_content(app.core.storage, profile_id, id) }
         ContinueWatchingPreferencesRepository.close(move preferences)
     }
+    // Add-ons hear only of what was not already seen.
+    let changed: Vec<WatchedItem> = []
+    if has_library_addon(app) {
+        app.watch.watched.ensure_loaded(app.core, profile_id)
+        for i in items {
+            if !app.watch.watched.is_watched(i.id, i.type_, i.season, i.episode) { changed.push(i.clone()) }
+        }
+    }
     let stamped = app.watch.watched.mark_local(app.core, profile_id, items, false)
     app.watch.watched.push_marks(app.core, app.bridge, profile_id, stamped)
+    if !stamped.is_empty() { app.player.tell(nuvio.player_runtime.Notice.History { profile_id: profile_id, items: move stamped, remove: false }) }
+    tell_addons(app, changed, "watched")
 }
 
 pub fn unmark_watched_all(app: nuvio.App, profile_id: i32, items: [WatchedItem])
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let removed = app.watch.watched.unmark_local(app.core, profile_id, items, true)
     app.watch.watched.push_deletes(app.core, app.bridge, profile_id, removed)
+    if has_library_addon(app) { tell_addons(app, removed, "unwatched") }
+    if !removed.is_empty() { app.player.tell(nuvio.player_runtime.Notice.History { profile_id: profile_id, items: move removed, remove: true }) }
+}
+
+fn has_library_addon(app: nuvio.App) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let addons = app.content.addons.ui_state().addons
+    for addon in addons {
+        if !addon.is_active() { continue }
+        let .Some(manifest) = addon.manifest else { continue }
+        for r in manifest.resources {
+            if r.name == nuvio.content.ADDON_LIBRARY_RESOURCE { return true }
+        }
+    }
+    false
+}
+
+// One event per title: for its episodes, unless the title itself is among what changed.
+fn tell_addons(app: nuvio.App, changed: [WatchedItem], action: str) {
+    let done: Vec<str> = []
+    for first in changed {
+        let key = "${first.type_}\n${first.id}"
+        if done.contains(key) { continue }
+        done.push(move key)
+        let whole = false
+        let videos: Vec<str> = []
+        for i in changed {
+            if i.type_ != first.type_ || i.id != first.id { continue }
+            if !i.is_episode() { whole = true }
+            let video: str = i.video_id.clone() ?? ""
+            if video.trim().is_empty() { video = build_playback_video_id(i.id, i.season, i.episode, .None) }
+            videos.push(move video)
+        }
+        if whole { videos = [] }
+        app.player.tell(nuvio.player_runtime.Notice.Library { content_type: first.type_.clone(), id: first.id.clone(),
+            action: action.clone(), video_ids: move videos })
+    }
 }
 
 pub fn clear_progress_for(app: nuvio.App, profile_id: i32, video_ids: [str], parent_meta_id: str)

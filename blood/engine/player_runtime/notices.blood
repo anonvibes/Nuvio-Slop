@@ -1,0 +1,157 @@
+namespace nuvio.player_runtime
+
+// What other services are told about watching: add-on "watched" and player events
+// (engine-rs/src/content/addon_events.rs), Simkl and MDBList history writes and scrobbles, and the watched
+// mark a finished video gets. One queue and one thread, so that a stop never overtakes its start.
+
+const LIBRARY_EVENT_VIDEOS: u64 = 100
+
+pub enum Notice {
+    /// "watched" or "unwatched" for the add-ons; no videos means the title itself.
+    Library { content_type: str, id: str, action: str, video_ids: Vec<str> },
+    History { profile_id: i32, items: Vec<nuvio.watch.WatchedItem>, remove: bool },
+    Playback { profile_id: i32, sends: Vec<PlaybackSend> },
+    Completed { profile_id: i32, entry: nuvio.watch.WatchProgressEntry, sync_remote: bool },
+}
+
+/// The notice thread: runs until the app shuts down.
+pub fn notify(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    loop {
+        if run_notice(app) { continue }
+        if app.bridge.shutdown_requested() { break }
+        try { std.tasks.sleep(std.time.millis(IDLE_STEP_MS))? } catch { std.tasks.Cancelled { .. } => break }
+    }
+}
+
+/// Sends the oldest waiting notice. False when there is none.
+pub fn run_notice(app: nuvio.App) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(notice) = app.player.take_notice() else { return false }
+    match move notice {
+        .Library { content_type, id, action, video_ids } => send_library_event(app, content_type, id, action, video_ids),
+        .History { profile_id, items, remove } => send_history_writes(app, profile_id, items, remove),
+        .Playback { profile_id, sends } => send_playback(app, profile_id, sends),
+        .Completed { profile_id, entry, sync_remote } => mark_completed(app, profile_id, entry, sync_remote),
+    }
+    true
+}
+
+fn send_library_event(app: nuvio.App, content_type: str, id: str, action: str, video_ids: [str])
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    if video_ids.len() == 0 {
+        send_addon_event(app, nuvio.content.ADDON_LIBRARY_RESOURCE, content_type, id, [("action", action.clone())])
+        return
+    }
+    let ids: Vec<str> = []
+    for v in video_ids {
+        if !v.trim().is_empty() && !ids.contains(v) { ids.push(v.clone()) }
+    }
+    let chunk: Vec<str> = []
+    for i in 0..ids.len() {
+        chunk.push(ids[i].clone())
+        if chunk.len() == LIBRARY_EVENT_VIDEOS || i + 1 == ids.len() {
+            send_addon_event(app, nuvio.content.ADDON_LIBRARY_RESOURCE, content_type, id,
+                [("action", action.clone()), ("videoId", std.text.join(chunk, ","))])
+            chunk = []
+        }
+    }
+}
+
+/// Tells every add-on that asked for this kind of event. Their answers are not used.
+fn send_addon_event(app: nuvio.App, resource: str, content_type: str, id: str, extra: [(str, str)])
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    if content_type.trim().is_empty() || id.trim().is_empty() { return }
+    if nuvio.servers.ServerItemRef.is_server_id(.Some(id.clone())) { return }
+    let parts: Vec<str> = []
+    for pair in extra {
+        let (name, value) = pair.clone()
+        parts.push("${nuvio.content.encode_addon_path_segment(name)}=${nuvio.content.encode_addon_path_segment(value)}")
+    }
+    let segment = std.text.join(parts, "&")
+    let seen: Vec<str> = []
+    let addons = app.content.addons.ui_state().addons
+    for addon in addons {
+        if !addon.is_active() { continue }
+        let .Some(manifest) = addon.manifest else { continue }
+        if !manifest.supports_resource(resource, content_type, id) || seen.contains(manifest.transport_url) { continue }
+        seen.push(manifest.transport_url.clone())
+        let url = nuvio.content.build_addon_resource_url(manifest.transport_url, resource, content_type, id, .Some(segment.clone()))
+        if (try nuvio.content.addon_get_text(url, true)) is .Err(_) {
+            app.bridge.log("AddonEvents", "${manifest.id} $resource event failed")
+        }
+    }
+}
+
+fn send_history_writes(app: nuvio.App, profile_id: i32, items: [nuvio.watch.WatchedItem], remove: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if profile_id != app.account.active_profile_id() { return }
+    // A media server's own ids mean nothing to a tracker.
+    let mine: Vec<nuvio.watch.WatchedItem> = []
+    for item in items {
+        if !nuvio.servers.ServerItemRef.is_server_id(.Some(item.id.clone())) { mine.push(item.clone()) }
+    }
+    if mine.is_empty() { return }
+    let preference = nuvio.tracking.load_tracking_settings(app.core.storage, profile_id).simkl_anime_id_preference
+    if !app.tracking.simkl.write_history(app.core, profile_id, mine, remove, preference) {
+        app.bridge.log("WatchedRepository", "Failed to write watched items to Simkl")
+    }
+    if !nuvio.metadata.mdblist.write_history(app, profile_id, mine, remove) {
+        app.bridge.log("WatchedRepository", "Failed to write watched items to MDBList")
+    }
+}
+
+fn send_playback(app: nuvio.App, profile_id: i32, sends: [PlaybackSend])
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if profile_id != app.account.active_profile_id() { return }
+    for send in sends {
+        match send {
+            .Scrobble { action, media, percent, seek } => {
+                // A seek restarts the session on MDBList only.
+                if !seek {
+                    let preference = nuvio.tracking.load_tracking_settings(app.core.storage, profile_id).simkl_anime_id_preference
+                    if !app.tracking.simkl.scrobble(app.core, profile_id, action, media, percent.to_f64(), preference) {
+                        app.bridge.log("TrackingScrobble", "Simkl scrobble ${action.wire_value()} failed")
+                    }
+                }
+                if !nuvio.metadata.mdblist.scrobble_playback(app, profile_id, action, media, percent.to_f64()) {
+                    app.bridge.log("TrackingScrobble", "MDBList scrobble ${action.wire_value()} failed")
+                }
+            },
+            .Addon { target, action, position_ms, duration_ms } => {
+                let word: str = match action {
+                    .Start => "start",
+                    .Pause => "pause",
+                    .Stop => "stop",
+                }
+                send_addon_event(app, nuvio.content.ADDON_PLAYER_RESOURCE, target.type_, target.video_id,
+                    [("action", word.clone()), ("currentTime", "${std.num.max(position_ms, 0i64)}"),
+                        ("duration", "${std.num.max(duration_ms, 0i64)}")])
+            },
+        }
+    }
+}
+
+/// `onProgressEntryUpdated`: a finished video is marked watched, and its series when that was the last one.
+fn mark_completed(app: nuvio.App, profile_id: i32, entry: nuvio.watch.WatchProgressEntry, sync_remote: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if profile_id != nuvio.watch.active_profile_id(app) { return }
+    let item = nuvio.watch.WatchedItem {
+        id: entry.parent_meta_id.clone(),
+        type_: entry.parent_meta_type.clone(),
+        name: entry.title.clone(),
+        poster: entry.poster.clone(),
+        season: entry.season_number,
+        episode: entry.episode_number,
+        marked_at_epoch_ms: entry.last_updated_epoch_ms,
+    }
+    let items: Vec<nuvio.watch.WatchedItem> = [move item]
+    let stamped = app.watch.watched.mark_local(app.core, profile_id, items, false)
+    if sync_remote {
+        app.watch.watched.push_marks(app.core, app.bridge, profile_id, stamped)
+        if entry.season_number.is_some() && entry.episode_number.is_some() {
+            if app.content.details.fetch(app, entry.parent_meta_type, entry.parent_meta_id, true) is .Some(meta) {
+                nuvio.watch.reconcile_series_watched_state(app, profile_id, meta)
+            }
+        }
+    }
+    nuvio.watch.emit_watched(app)
+}

@@ -1,0 +1,85 @@
+namespace nuvio.tracking.simkl
+
+// Port of the history writer and scrobbler of engine-rs/src/tracking/simkl/simkl_mutation_repository.rs and
+// the watched adapter's push and delete. Not ported: the optimistic anime watched fallback.
+
+fn SimklService.write(s: SimklService, core: nuvio.core.Core, profile_id: i32, request: SimklApiRequest) -> Option<SimklApiResponse>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let client = SimklApiClient { config: s.config.clone() }
+    match try client.execute(request, s.token()) {
+        .Ok(response) => .Some(SimklApiResponse { status: response.status, body: response.body.clone(), is_soft_success: response.is_soft_success }),
+        .Err(e) => {
+            if (e.status ?? 0u16) == 401u16 { s.disconnect(core, profile_id, .Some(.AuthorizationRevoked)) }
+            .None
+        },
+    }
+}
+
+fn watched_media(snapshot: SimklSyncSnapshot, item: nuvio.watch.WatchedItem, preference: SimklAnimeIdPreference)
+    -> nuvio.tracking.TrackingMediaReference {
+    media_reference(snapshot, item.id, item.type_, MediaReferenceFields {
+        title: .Some(item.name.clone()), release_info: item.release_info.clone(), season: item.season,
+        episode: item.episode, video_id: item.video_id.clone(), poster_url: item.poster.clone(),
+    }, preference)
+}
+
+/// Adds these marks to, or removes them from, the Simkl history. False when Simkl did not take them all.
+pub fn SimklService.write_history(s: SimklService, core: nuvio.core.Core, profile_id: i32,
+    items: [nuvio.watch.WatchedItem], remove: bool, preference: SimklAnimeIdPreference) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    s.ensure_loaded(core, profile_id)
+    if !s.is_connected() { return true }
+    let snapshot = load_simkl_sync_snapshot(core.storage, profile_id)
+    let history: Vec<nuvio.tracking.TrackingHistoryItem> = []
+    let removal: Vec<nuvio.tracking.TrackingMediaReference> = []
+    for item in items {
+        if simkl_is_whole_series_mark(item.type_, item.season, item.episode) { continue }
+        if remove && !simkl_can_remove_from_history(item.type_, item.season, item.episode) { continue }
+        let media = enrich_media_reference(snapshot, watched_media(snapshot, item, preference))
+        let resolved = resolve_anime_episode_for_simkl(media)
+        if !resolved.has_resolvable_identity() { continue }
+        if remove {
+            removal.push(move resolved)
+        } else {
+            history.push(nuvio.tracking.TrackingHistoryItem { media: move resolved, watched_at_epoch_ms: .Some(item.marked_at_epoch_ms) })
+        }
+    }
+    if history.is_empty() && removal.is_empty() { return true }
+    let request = SimklApiRequest {
+        method: .Post,
+        path: if remove { "/sync/history/remove" } else { "/sync/history" },
+        body: if remove { build_simkl_history_removal_body(removal) } else { build_simkl_history_mutation_body(history) },
+        retry_policy: .SyncWrite,
+    }
+    let .Some(response) = s.write(core, profile_id, request) else { return false }
+    let receipt = if remove { to_history_removal_receipt(response, removal) } else { to_history_mutation_receipt(response, history) }
+    let next = apply_mutation_receipt(load_simkl_sync_snapshot(core.storage, profile_id), receipt, nuvio.core.now_millis(), preference)
+    save_simkl_sync_snapshot(core.storage, profile_id, next)
+    true
+}
+
+/// One start, pause or stop of playback.
+pub fn SimklService.scrobble(s: SimklService, core: nuvio.core.Core, profile_id: i32,
+    action: nuvio.tracking.TrackingScrobbleAction, media: nuvio.tracking.TrackingMediaReference, percent: f64,
+    preference: SimklAnimeIdPreference) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    s.ensure_loaded(core, profile_id)
+    if !s.is_connected() { return true }
+    let snapshot = load_simkl_sync_snapshot(core.storage, profile_id)
+    let enriched = enrich_media_reference(snapshot, media)
+    let event = nuvio.tracking.TrackingScrobbleEvent { media: resolve_anime_episode_for_simkl(enriched), progress_percent: percent }
+    if simkl_scrobble_refusal(event) is .Some(_) { return false }
+    let request = SimklApiRequest {
+        method: .Post,
+        path: "/scrobble/${action.wire_value()}",
+        body: build_simkl_scrobble_body(event),
+        retry_policy: .Never,
+        scrobble_stop_conflict_is_success: action == nuvio.tracking.TrackingScrobbleAction.Stop,
+    }
+    let .Some(response) = s.write(core, profile_id, request) else { return false }
+    if action != nuvio.tracking.TrackingScrobbleAction.Start {
+        let result = to_simkl_scrobble_result(response, action, event)
+        let next = apply_scrobble_result(load_simkl_sync_snapshot(core.storage, profile_id), result, nuvio.core.now_millis(), preference)
+        save_simkl_sync_snapshot(core.storage, profile_id, next)
+    }
+    true
+}

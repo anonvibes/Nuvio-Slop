@@ -48,7 +48,7 @@ answers MISSING_CLIENT_ID (`MDBLIST_CLIENT_ID` in metadata/mdblist/bridge.blood)
 sync and no background sign-in polling.
 
 `ratings_bridge` (2027-01-02, stand-in server only): `details.rating.snapshot/set` with MDBList as the
-rating service. With Simkl chosen it answers "not available" (Simkl writes are not ported).
+rating service. With Simkl chosen it answers "not available" (Simkl rating writes are not ported).
 
 MDBList lists (`library_service.blood`, stand-in server only): loaded after sign-in, on `mdblist.sync`, when
 MDBList is chosen as the library and with the account pull, then every 15 minutes at the most when one of

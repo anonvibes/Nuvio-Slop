@@ -1,0 +1,130 @@
+namespace nuvio.metadata.mdblist
+
+// Port of the history writes and scrobbles of engine-rs/src/metadata/mdblist/writes.rs (MdbListWrites) and the
+// watched adapter's push and delete. Not ported: episode numbering maps between add-ons and MDBList.
+
+const HISTORY_BATCH: u64 = 100
+
+fn invalidate_watched(app: nuvio.App, scope: MdbListAuthScope, account_id: i64) needs { std.sys.Fs, std.sys.Clock } {
+    let snapshot = load_sync_snapshot(app.core.storage, scope.profile_id, account_id)
+    if !snapshot.invalidated_buckets.contains(.Watched) { snapshot.invalidated_buckets.push(.Watched) }
+    save_sync_snapshot(app.core.storage, scope.profile_id, snapshot)
+}
+
+fn watched_target(snapshot: MdbListSyncSnapshot, item: nuvio.watch.WatchedItem) -> Option<MdbListMutationTarget> {
+    let reference = nuvio.tracking.build_tracking_media_reference(item.type_, item.id, item.video_id.clone(),
+        .Some(item.name.clone()), item.release_info.clone(), item.season, item.episode, .None)
+    mutation_target(snapshot, reference)
+}
+
+fn send_history(app: nuvio.App, scope: MdbListAuthScope, account_id: i64, changes: [MdbListHistoryChange], remove: bool) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let query: Vec<nuvio.metadata.QueryParam> = []
+    if !remove { query.push(nuvio.metadata.QueryParam { name: "report_added", value: "true" }) }
+    let accepted: Vec<i32> = []
+    let path: str = if remove { "/sync/watched/remove" } else { "/sync/watched" }
+    let answer = try app.metadata.mdblist.client.call(app.core.storage, .Post, path, query.view_of(),
+        history_payload(changes), scope, accepted.view_of())
+    let response = match move answer {
+        .Ok(r) => r.clone(),
+        .Err(_) => {
+            invalidate_watched(app, scope, account_id)
+            return false
+        },
+    }
+    let decoded = try decode_history_receipt(response.body, changes, remove)
+    let .Ok(receipt) = decoded else {
+        invalidate_watched(app, scope, account_id)
+        return false
+    }
+    let snapshot = load_sync_snapshot(app.core.storage, scope.profile_id, account_id)
+    let kept: Vec<MdbListWatchedRecord> = []
+    for record in snapshot.watched {
+        let gone = false
+        if remove && receipt.complete {
+            for c in changes {
+                if c.target.matches_watched(record) { gone = true }
+                if c.target.r#type == MdbListItemType.Show && record.r#type != MdbListItemType.Movie && c.target.media.ids.matches(record.media.ids) { gone = true }
+            }
+        } else {
+            for r in receipt.confirmed {
+                let target = MdbListMutationTarget {
+                    r#type: r.r#type, media: r.media.clone(), season: r.season, episode: r.episode,
+                    episode_title: r.episode_title.clone(), episode_tmdb_id: r.episode_tmdb_id,
+                    episode_tvdb_id: r.episode_tvdb_id, scrobble_coordinates_resolved: true,
+                }
+                if target.matches_watched(record) { gone = true }
+            }
+        }
+        if !gone { kept.push(record.clone()) }
+    }
+    if !(remove && receipt.complete) {
+        for r in receipt.confirmed { kept.push(r.clone()) }
+    }
+    snapshot.watched = move kept
+    if receipt.needs_snapshot && !snapshot.invalidated_buckets.contains(.Watched) { snapshot.invalidated_buckets.push(.Watched) }
+    save_sync_snapshot(app.core.storage, scope.profile_id, snapshot)
+    receipt.complete
+}
+
+/// Adds these marks to, or removes them from, the MDBList history. False when MDBList did not take them all.
+pub fn write_history(app: nuvio.App, profile_id: i32, items: [nuvio.watch.WatchedItem], remove: bool) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let scope = current_account(app)
+    if scope.profile_id != profile_id { return true }
+    let .Some(account_id) = signed_in_id(app) else { return true }
+    let snapshot = load_sync_snapshot(app.core.storage, scope.profile_id, account_id)
+    let complete = true
+    let changes: Vec<MdbListHistoryChange> = []
+    let seen: Vec<str> = []
+    for item in items {
+        let .Some(target) = watched_target(snapshot, item) else {
+            complete = false
+            continue
+        }
+        let key = target.key()
+        if seen.contains(key) { continue }
+        seen.push(move key)
+        let watched_at: Option<str> = .None
+        if !remove { watched_at = .Some(nuvio.core.millis_to_iso(item.marked_at_epoch_ms)) }
+        changes.push(MdbListHistoryChange { target: move target, watched_at: move watched_at })
+        if changes.len() == HISTORY_BATCH {
+            if !send_history(app, scope, account_id, changes.view_of(), remove) { complete = false }
+            changes = []
+        }
+    }
+    if !changes.is_empty() && !send_history(app, scope, account_id, changes.view_of(), remove) { complete = false }
+    complete
+}
+
+/// One start, pause or stop of playback.
+pub fn scrobble_playback(app: nuvio.App, profile_id: i32, action: nuvio.tracking.TrackingScrobbleAction,
+    media: nuvio.tracking.TrackingMediaReference, percent: f64) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let scope = current_account(app)
+    if scope.profile_id != profile_id { return true }
+    let .Some(account_id) = signed_in_id(app) else { return true }
+    let snapshot = load_sync_snapshot(app.core.storage, scope.profile_id, account_id)
+    let .Some(target) = mutation_target(snapshot, media) else { return true }
+    if target.r#type == MdbListItemType.Show || !target.scrobble_coordinates_resolved { return true }
+    let built = try target.scrobble_body(.Some(std.num.clamp(percent, 0.0f64, 100.0f64)))
+    let .Ok(body) = built else { return false }
+    let none: Vec<nuvio.metadata.QueryParam> = []
+    let accepted: Vec<i32> = []
+    let answer = try app.metadata.mdblist.client.call(app.core.storage, .Post, "/scrobble/${action.wire_value()}",
+        none.view_of(), body.encode(), scope, accepted.view_of())
+    let response = match move answer {
+        .Ok(r) => r.clone(),
+        .Err(_) => {
+            invalidate_watched(app, scope, account_id)
+            return false
+        },
+    }
+    let decoded = try decode_scrobble_receipt(response.body, response.header("date"), target, action, nuvio.core.now_millis())
+    let .Ok(receipt) = decoded else {
+        invalidate_watched(app, scope, account_id)
+        return false
+    }
+    let next = apply_scrobble(load_sync_snapshot(app.core.storage, scope.profile_id, account_id), receipt)
+    save_sync_snapshot(app.core.storage, scope.profile_id, next)
+    true
+}

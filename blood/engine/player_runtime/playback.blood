@@ -88,6 +88,7 @@ struct Shared {
     commands: Vec<Command> = []
     replies: Vec<Reply> = []
     jobs: Vec<Job> = []
+    notices: Vec<Notice> = []
     results: Vec<JobResult> = []
     streams: Vec<StreamRecord> = []
     sources: StreamPanel = StreamPanel {}
@@ -244,6 +245,23 @@ pub fn Runtime.take_job(r: Runtime) -> Option<Job> {
     r.shared.with { mut s =>
         let first: Option<Job> = .None
         if !s.jobs.is_empty() { first = try s.jobs.remove(0u64) }
+        move first
+    }
+}
+
+pub fn Runtime.tell(r: Runtime, move notice: Notice) {
+    let carried: Vec<Notice> = []
+    carried.push(move notice)
+    r.shared.with { mut s =>
+        let last: Option<Notice> = try carried.pop()
+        if last is .Some(n) { s.notices.push(n) }
+    }
+}
+
+pub fn Runtime.take_notice(r: Runtime) -> Option<Notice> {
+    r.shared.with { mut s =>
+        let first: Option<Notice> = .None
+        if !s.notices.is_empty() { first = try s.notices.remove(0u64) }
         move first
     }
 }

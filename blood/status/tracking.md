@@ -10,10 +10,14 @@ Also done: Simkl PIN sign-in, cancel, disconnect, user settings and "sync now"
 `tracking` topics (`integrations_bridge.blood`). The Simkl client id comes from `SIMKL_CLIENT_ID` /
 `SIMKL_APP_NAME` (added to `core/gen_config.sh`; empty in the committed config).
 
+Simkl and MDBList are told what is watched (history writes on a mark or unmark, scrobbles while playing), and
+add-ons get their "watched" and player events: `player_runtime/notices.blood`. Not ported there: MDBList
+episode numbering maps between add-ons.
+
 Not ported:
 - Watched history and progress do not read from Simkl or MDBList yet, nor the library from Simkl. A chosen provider is
   saved and shown, but the app keeps using Nuvio Sync, and "refresh progress" then reports failure.
-- Simkl writes (marking watched, scrobbling, list changes), ratings, related titles, and the
+- Simkl list changes, ratings writes, related titles, the anime watched fallback, and the
   automatic refresh every 15 minutes. Only sign-in and "sync now" call `sync`.
 - Settings changes are not marked for account settings sync (TMDB, debrid; account area).
 - `reset(app, profile)` is there for the account area to call on sign-out and profile change.

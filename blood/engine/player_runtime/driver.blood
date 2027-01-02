@@ -28,6 +28,7 @@ pub struct Session {
     pub first_frame: bool = false
     pub seek_sync_ms: Option<i64> = .None
     pub restart_scrobble: bool = false
+    pub events: ScrobbleState = ScrobbleState {}
     pub startup_deadline_ms: Option<i64> = .None
     pub track_tick_ms: i64 = 0i64
     pub panel_version: u64 = 0u64
