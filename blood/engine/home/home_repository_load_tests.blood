@@ -41,8 +41,8 @@ test "two automatic Home loads at once fetch the rows once" {
             app.home.home.refresh(app, false, { => shown.with { mut n => n += 1 } })
             true
         }
-        // The load shows: started, the row, finished. The one that waited only shows the result.
-        assert std.sync.Mutex.into_inner(move shown) == 4
+        // The load says: started, finished (rows in between go out on their own). The one that waited only shows the result.
+        assert std.sync.Mutex.into_inner(move shown) == 3
         assert app.home.home.ui_state().sections.len() == 1
         assert app.home.home.ui_state().hero_items.len() == 1
         assert !app.home.home.ui_state().is_loading

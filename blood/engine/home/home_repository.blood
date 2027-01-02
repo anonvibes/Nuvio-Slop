@@ -1,8 +1,8 @@
 namespace nuvio.home
 
 // HomeRepository.kt and HomeHeroMetaRepository.kt. Rust loads rows in background jobs; here `refresh`
-// loads them in parallel batches inside the call that asked (which runs beside others) and `on_update`
-// runs after each batch. See status/home.md for what is left out.
+// loads them in parallel inside the call that asked (which runs beside others) and `on_update`
+// runs as rows arrive. See status/home.md for what is left out.
 
 const HOME_HERO_ITEM_LIMIT: u64 = 8
 const HOME_COLLECTION_HERO_SOURCE_LIMIT: u64 = 6
@@ -11,7 +11,10 @@ const HOME_CATALOG_CACHE_TTL_MS: i64 = 1200000
 const DESKTOP_PREVIEW_ITEM_LIMIT: u64 = 64
 const SERVER_PREVIEW_FETCH_LIMIT: i32 = 18
 const DESKTOP_PREVIEW_MAX_PAGES: i32 = 4
-const ROWS_AT_ONCE: u64 = 8
+// HOME_CATALOG_FETCH_TOTAL and HOME_CATALOG_FETCH_PER_SERVER
+const ROWS_AT_ONCE: u64 = 16
+const ROWS_PER_SERVER: u64 = 4
+const QUICK_RETRY_WINDOW_MS: i64 = 10000
 
 pub struct HomeInner {
     pub ui: HomeUiState = HomeUiState {},
@@ -91,33 +94,71 @@ pub fn fetch_catalog_page(manifest_url: str, type_: str, catalog_id: str, genre:
     let fetched = try nuvio.content.addon_get_text(url, force_refresh)
     match move fetched {
         .Err(e) => .Err(e.message()),
-        .Ok(payload) => {
-            let parsed = try parse_catalog_response(payload, max_items)
-            match move parsed {
-                .Err(e) => .Err(e.message.clone()),
-                .Ok(response) => {
-                    let next_skip: Option<i32> = .None
-                    if response.raw_item_count > 0 { next_skip = .Some((skip ?? 0) + response.raw_item_count) }
-                    .Ok(CatalogPage { items: response.items.clone(), raw_item_count: response.raw_item_count, next_skip: next_skip })
-                },
-            }
+        .Ok(payload) => read_catalog_page(payload, skip, max_items),
+    }
+}
+
+fn read_catalog_page(payload: str, skip: Option<i32>, max_items: Option<i32>) -> Result<CatalogPage, str> {
+    let parsed = try parse_catalog_response(payload, max_items)
+    match move parsed {
+        .Err(e) => .Err(e.message.clone()),
+        .Ok(response) => {
+            let next_skip: Option<i32> = .None
+            if response.raw_item_count > 0 { next_skip = .Some((skip ?? 0) + response.raw_item_count) }
+            .Ok(CatalogPage { items: response.items.clone(), raw_item_count: response.raw_item_count, next_skip: next_skip })
         },
     }
 }
 
-// A Home row: pages are asked for until the row is full.
-fn load_row(definition: HomeCatalogDefinition, pattern: str, force: bool) -> Result<HomeCatalogSection, str>
-    needs { http.Client } {
+// A network error, a timeout (408) or a server error.
+fn may_pass(e: nuvio.content.AddonFetchError) -> bool {
+    match e {
+        .Failed { reason: _ } => true,
+        .Status { status } => status == 408 || (status >= 500 && status <= 599),
+        .Empty => false,
+    }
+}
+
+// A page for a Home row: a quick failure that may pass is asked again after 0.5 and 1 second.
+fn fetch_row_page(definition: HomeCatalogDefinition, genre: Option<str>, skip: Option<i32>, room: i32, force: bool)
+    -> Result<CatalogPage, str> needs { http.Client, std.sys.Clock } {
+    let url = build_catalog_url(definition.manifest_url, definition.type_, definition.catalog_id, genre, .None, skip)
+    let retries: u64 = 0
+    while true {
+        let started = nuvio.core.now_millis()
+        let fetched = try nuvio.content.addon_get_text(url, force)
+        match move fetched {
+            .Ok(payload) => { return read_catalog_page(payload, skip, .Some(room)) },
+            .Err(e) => {
+                if retries == 2 || !may_pass(e) || nuvio.core.now_millis() - started > QUICK_RETRY_WINDOW_MS {
+                    return .Err(e.message())
+                }
+            },
+        }
+        std.time.sleep(std.time.millis(if retries == 0 { 500 } else { 1000 }))
+        retries += 1
+    }
+    .Err("")
+}
+
+// A Home row. Without `start` only its first page; with it (the row after that page) the pages that fill it.
+fn load_row(definition: HomeCatalogDefinition, start: Option<HomeCatalogSection>, pattern: str, force: bool)
+    -> Result<HomeCatalogSection, str> needs { http.Client, std.sys.Clock } {
     let items: Vec<MetaPreview> = []
     let raw_count: i32 = 0
     let next_skip: Option<i32> = .None
     let pages: i32 = 0
     let genre: Option<str> = .None
     if definition.genre is .Some(g) { genre = .Some(g.clone()) }
+    if start is .Some(first) {
+        items = first.items.clone()
+        raw_count = first.available_item_count
+        next_skip = .Some(raw_count)
+        pages = 1
+    }
     while true {
         let room = (DESKTOP_PREVIEW_ITEM_LIMIT - items.len()).to_i32()
-        let fetched = fetch_catalog_page(definition.manifest_url, definition.type_, definition.catalog_id, genre.clone(),
-            .None, next_skip, .Some(room), force)
+        let fetched = fetch_row_page(definition, genre.clone(), next_skip, room, force)
         match move fetched {
             .Err(message) => {
                 // A first page already read stays on screen.
@@ -134,32 +175,135 @@ fn load_row(definition: HomeCatalogDefinition, pattern: str, force: bool) -> Res
                 pages += 1
             },
         }
-        if !definition.supports_pagination || next_skip.is_none() || items.len() >= DESKTOP_PREVIEW_ITEM_LIMIT
+        if start.is_none() || !definition.supports_pagination || next_skip.is_none() || items.len() >= DESKTOP_PREVIEW_ITEM_LIMIT
             || pages >= DESKTOP_PREVIEW_MAX_PAGES { break }
     }
+    .Ok(row_section(definition, items, pattern, genre, raw_count, next_skip.is_some()))
+}
+
+fn row_section(definition: HomeCatalogDefinition, items: Vec<MetaPreview>, pattern: str, genre: Option<str>, raw_count: i32,
+    more: bool) -> HomeCatalogSection {
     let shown: Vec<MetaPreview> = []
     if nuvio.content.is_blank(pattern) { shown = items.clone() } else { shown = with_custom_poster_urls(items.view_of(), pattern) }
-    .Ok(HomeCatalogSection {
+    HomeCatalogSection {
         key: definition.key.clone(),
         title: definition.default_title.clone(),
         subtitle: definition.addon_name.clone(),
         addon_name: definition.addon_name.clone(),
         target: CatalogTarget.Addon { manifest_url: definition.manifest_url.clone(), content_type: definition.type_.clone(),
-            catalog_id: definition.catalog_id.clone(), genre: move genre, paginates: definition.supports_pagination },
+            catalog_id: definition.catalog_id.clone(), genre: genre.clone(), paginates: definition.supports_pagination },
         items: move shown,
         available_item_count: raw_count,
-        has_more: definition.supports_pagination && next_skip.is_some(),
-    })
+        has_more: definition.supports_pagination && more,
+    }
 }
 
-fn load_rows(app: nuvio.App, profile_id: i32, batch: Vec<HomeCatalogDefinition>, pattern: str, force: bool)
-    -> Vec<Result<HomeCatalogSection, str>> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
-    std.tasks.for_n_bounded(batch.len(), ROWS_AT_ONCE) { i =>
-        if batch[i].server_connection_id is .Some(connection) {
-            load_server_row(app, profile_id, batch[i], connection)
-        } else {
-            load_row(batch[i], pattern, force)
+// One load's shared list of work: what is still to fetch and what came in since the last look.
+struct RowLoad {
+    waiting: Vec<RowTask>,
+    working: u64 = 0,
+    busy: Map<str, u64> = Map.new(),
+    // Banner sources not yet tried to the end and without a first page.
+    hero_waiting: Set<str>,
+    changed: bool = false,
+    // The banner's titles are known: their details can be fetched.
+    hero_details: bool = false,
+    workers: u64,
+}
+
+// A row's first page, or (with the row so far) the rest of it. The rest goes to the back of the line, so every row
+// shows something before any row is filled up.
+struct RowTask { definition: HomeCatalogDefinition, start: Option<HomeCatalogSection> }
+
+enum RowJob { Row(RowTask), HeroDetails, Wait, Stop }
+
+fn server_key(definition: HomeCatalogDefinition) -> str {
+    if definition.server_connection_id is .Some(c) { return c.clone() }
+    nuvio.core.host_of(definition.manifest_url) ?? definition.manifest_url.clone()
+}
+
+// The first row in line whose server has room.
+fn next_job(load: std.sync.Mutex<RowLoad>) -> RowJob {
+    load.with { mut l =>
+        if l.hero_details {
+            l.hero_details = false
+            return .HeroDetails
         }
+        if l.waiting.is_empty() && l.working == 0 { return .Stop }
+        for i in 0..l.waiting.len() {
+            let server = server_key(l.waiting[i].definition)
+            let held: u64 = 0
+            if l.busy.lookup(server) is .Some(n) { held = n }
+            if held < ROWS_PER_SERVER {
+                l.busy.insert(server, held + 1)
+                l.working += 1
+                let job = RowTask { definition: l.waiting[i].definition.clone(), start: l.waiting[i].start.clone() }
+                let _ = try l.waiting.remove(i)
+                return .Row(move job)
+            }
+        }
+        .Wait
+    }
+}
+
+// No other load has taken over since.
+fn HomeRepository.still_wanted(r: HomeRepository, plan: HomePlan) -> bool {
+    r.inner.with { mut s => s.request_key == plan.request_key }
+}
+
+fn row_worker(r: HomeRepository, app: nuvio.App, profile_id: i32, plan: HomePlan, load: std.sync.Mutex<RowLoad>, force: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    while !app.bridge.shutdown_requested() && r.still_wanted(plan) {
+        match next_job(load) {
+            .Stop => { break },
+            .Wait => { std.time.sleep(std.time.millis(25)) },
+            .HeroDetails => { r.load_hero_metas(app, { => load.with { mut l => l.changed = true } }) },
+            .Row(task) => {
+                let definition = task.definition.clone()
+                let result = if definition.server_connection_id is .Some(connection) {
+                    load_server_row(app, profile_id, definition, connection)
+                } else {
+                    load_row(definition, task.start, plan.pattern, force)
+                }
+                let rest: Option<HomeCatalogSection> = .None
+                if result is .Ok(row) && task.start.is_none() && definition.server_connection_id.is_none() && row.has_more
+                    && row.items.len() < DESKTOP_PREVIEW_ITEM_LIMIT { rest = .Some(row.clone()) }
+                r.row_arrived(plan, load, definition, result, rest.is_none())
+                load.with { mut l =>
+                    l.working -= 1
+                    if rest.is_some() { l.waiting.push(RowTask { definition: definition.clone(), start: rest.clone() }) }
+                    let server = server_key(definition)
+                    let held: u64 = 1
+                    if l.busy.lookup(server) is .Some(n) { held = n }
+                    l.busy.insert(server, held - 1)
+                }
+            },
+        }
+    }
+    load.with { mut l => l.workers -= 1 }
+}
+
+// Keeps a row (or its first page) unless another load has taken over. Only a whole row counts as fresh.
+fn HomeRepository.row_arrived(r: HomeRepository, plan: HomePlan, load: std.sync.Mutex<RowLoad>, definition: HomeCatalogDefinition,
+    result: Result<HomeCatalogSection, str>, complete: bool) {
+    let key = definition.cache_key()
+    let has_items = false
+    let current = r.inner.with { mut s =>
+        if s.request_key != plan.request_key { return false }
+        match result {
+            .Ok(section) => {
+                has_items = !section.items.is_empty()
+                s.sections.insert(key.clone(), section.clone())
+                if complete { s.fetched_at.insert(key.clone(), plan.now) } else { let _ = s.fetched_at.remove(key) }
+            },
+            .Err(message) => { if s.last_error.is_none() { s.last_error = .Some(message.clone()) } },
+        }
+        true
+    }
+    if !current { return }
+    load.with { mut l =>
+        l.changed = true
+        if complete || has_items { let _ = l.hero_waiting.remove(key) }
     }
 }
 
@@ -359,6 +503,48 @@ fn HomeRepository.publish(r: HomeRepository, plan: HomePlan, is_loading: bool, w
     }
 }
 
+// Fetches the rows that are due, several at once, and shows what came in at most five times a second. The banner
+// is chosen once, as soon as its sources have something: it must not change under the mouse. Answers whether it was.
+fn HomeRepository.fetch_rows(r: HomeRepository, app: nuvio.App, profile_id: i32, plan: HomePlan, to_fetch: Vec<HomeCatalogDefinition>,
+    force: bool) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let hero_shown = false
+    let hero_waiting: Set<str> = Set.new()
+    if plan.settings.hero_enabled {
+        for d in to_fetch { if is_hero_source(plan, d.key) { let _ = hero_waiting.insert(d.cache_key()) } }
+    }
+    let waiting: Vec<RowTask> = []
+    for d in to_fetch { waiting.push(RowTask { definition: d.clone(), start: .None }) }
+    let count = std.num.min(to_fetch.len(), ROWS_AT_ONCE)
+    let load = std.sync.Mutex.new(RowLoad { waiting: move waiting, hero_waiting: move hero_waiting, workers: count })
+    scope {
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for _ in 0..count { workers.push_linear(fork { row_worker(r, app, profile_id, plan, load, force) }) }
+        let since: u64 = 4
+        while load.with({ mut l => l.workers > 0 }) {
+            std.time.sleep(std.time.millis(50))
+            since += 1
+            if since < 4 { continue }
+            let (changed, hero_ready) = load.with { mut l =>
+                let was = l.changed
+                l.changed = false
+                (was, l.hero_waiting.is_empty())
+            }
+            if !changed || !r.still_wanted(plan) { continue }
+            let pick = hero_ready && !hero_shown
+            r.publish(plan, true, pick)
+            if pick && !r.ui_state().hero_items.is_empty() {
+                hero_shown = true
+                load.with { mut l => l.hero_details = true }
+            }
+            app.bridge.emit(HOME_TOPIC, home_json(app))
+            since = 0
+        }
+        workers.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
+    let _ = std.sync.Mutex.into_inner(move load)
+    hero_shown
+}
+
 /// Loads the rows of the enabled add-ons (of the KidsScreen add-on alone for a Kids profile).
 pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on_update: () -> ())
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
@@ -438,41 +624,16 @@ pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on
     if to_fetch.is_empty() { r.run_ended(run) }
     r.publish(plan, !to_fetch.is_empty(), to_fetch.is_empty())
     on_update()
-    // Rows are asked for several at once.
-    let start: u64 = 0
-    while start < to_fetch.len() {
-        // The first screenful is shown on its own; the rest are claimed as threads come free.
-        let end = if start == 0 && ROWS_AT_ONCE < to_fetch.len() { ROWS_AT_ONCE } else { to_fetch.len() }
-        let batch: Vec<HomeCatalogDefinition> = []
-        for i in start..end { batch.push(to_fetch[i].clone()) }
-        let rows = load_rows(app, profile_id, batch, plan.pattern, force)
-        for i in 0..rows.len() {
-            let definition = to_fetch[start + i].clone()
-            let current = r.inner.with { mut s =>
-                if s.request_key != plan.request_key {
-                    false
-                } else {
-                    match rows[i] {
-                        .Ok(section) => {
-                            s.sections.insert(definition.cache_key(), section.clone())
-                            s.fetched_at.insert(definition.cache_key(), now)
-                        },
-                        .Err(message) => { if s.last_error.is_none() { s.last_error = .Some(message.clone()) } },
-                    }
-                    true
-                }
-            }
-            if !current {
-                r.run_ended(run)
-                return
-            }
+    let hero_shown = false
+    if !to_fetch.is_empty() {
+        hero_shown = r.fetch_rows(app, profile_id, plan, to_fetch, force)
+        if !r.still_wanted(plan) {
+            r.run_ended(run)
+            return
         }
-        r.publish(plan, true, false)
-        on_update()
-        start = end
     }
     if !to_fetch.is_empty() {
-        r.publish(plan, false, true)
+        r.publish(plan, false, !hero_shown)
         r.run_ended(run)
         on_update()
     }
